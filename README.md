@@ -52,6 +52,7 @@ ship focus t7                  # focus addr, terminal name, p<id>, ws:<x>, tab:<
 ship rename tab "API Logs"     # rename ws | tab | pane
 ship close pane --keep         # close pane | tab | ws (--keep leaves terminal running in hc)
 ship zoom [on|off|toggle]
+ship broadcast [on|off|toggle]                # sync input across visible splits in active tab
 ship sidebar [show|hide|toggle] [--group type|agent|none] [--sort attention|updated|name] [--dir asc|desc] [--attention-only]
 ship layout [auto|desktop|mobile]
 ship files [open|close|toggle] [--refresh]    # toggle/refresh Files & Changes panel
@@ -78,6 +79,7 @@ ship commands                  # list all 'ship do' commands offline
 | `ctrl+b H/J/K/L` | Swap pane left/down/up/right |
 | `ctrl+b r` | Interactive resize mode |
 | `ctrl+b z` / `ctrl+b Z` | Zoom / unzoom split pane · **Zen mode** (hide `Spaces` & `Code` + zoom active pane, restore on toggle) |
+| `ctrl+b b` | Toggle **Broadcast / Sync Panes** for the active tab (`SYNC (N)` badge + tab `⇄` + pane `[SYNC]`) |
 | `ctrl+b [` | Vim Copy Mode |
 | `ctrl+b e` | Edit focused pane scrollback in `$EDITOR` |
 | `ctrl+b a` | Quick Agent Launcher (also tab-bar `+` click) |
@@ -88,7 +90,7 @@ ship commands                  # list all 'ship do' commands offline
 | `ctrl+b B` / `ctrl+b O` | **Swap** panel sides (Left↔Right / Top↔Bottom) / **Rotate** panel orientation (`auto`/`vertical`/`horizontal` for vertical monitors) |
 | `ctrl+b G` / `S` / `F` | Cycle sidebar grouping (`T`/`A`/`≡`), sort (`att`/`upd`/`az` asc/desc), or attention filter (`!`) |
 | `ctrl+b m` / `t` / `:` | Machines / Templates / Run custom command |
-| `ctrl+b o` | Jump to latest agent notification |
+| `ctrl+b o` / `ctrl+b i` | Jump to latest unread alert · Open **Alert Inbox** notification history & triage modal (`y`/`n`/`r`/`d`/`C`) |
 | `ctrl+b *` / `ctrl+b u` / `ctrl+b ctrl+k` | Pin/unpin agent (`herdr.pinned`) / mark unread / toggle `--keep` |
 | `ctrl+b q` | Detach (all terminals keep running in `herdr-core`) |
 

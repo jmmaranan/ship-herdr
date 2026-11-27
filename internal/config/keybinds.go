@@ -19,6 +19,7 @@ const (
 	ActionDetach
 	ActionReloadConfig
 	ActionOpenNotificationTarget
+	ActionOpenNotifications
 	ActionWorkspacePicker
 	ActionOpenNavigator
 	ActionNewWorkspace
@@ -55,6 +56,7 @@ const (
 	ActionLastPane
 	ActionZoom
 	ActionZenMode
+	ActionToggleBroadcast
 	ActionEnterResizeMode
 	ActionResizePaneLeft
 	ActionResizePaneDown
@@ -153,6 +155,7 @@ func DefaultKeyBindings() KeysConfig {
 		Detach:                 []string{"prefix+q"},
 		ReloadConfig:           []string{"prefix+shift+r"},
 		OpenNotificationTarget: []string{"prefix+o"},
+		OpenNotifications:      []string{"prefix+i"},
 		WorkspacePicker:        []string{"prefix+w"},
 		Goto:                   []string{"prefix+g"},
 		NewWorkspace:           []string{"prefix+shift+n"},
@@ -180,6 +183,7 @@ func DefaultKeyBindings() KeysConfig {
 		CyclePanePrevious:      []string{"prefix+shift+tab"},
 		Zoom:                   []string{"prefix+z"},
 		ZenMode:                []string{"prefix+shift+z"},
+		ToggleBroadcast:        []string{"prefix+b"},
 		ResizeMode:             []string{"prefix+r"},
 		SidebarGroup:           []string{"prefix+shift+g"},
 		SidebarSort:            []string{"prefix+shift+s"},
@@ -258,6 +262,7 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("detach", ActionDetach, cfg.Detach, false)
 	addList("reload_config", ActionReloadConfig, cfg.ReloadConfig, false)
 	addList("open_notification_target", ActionOpenNotificationTarget, cfg.OpenNotificationTarget, false)
+	addList("open_notifications", ActionOpenNotifications, cfg.OpenNotifications, false)
 	addList("workspace_picker", ActionWorkspacePicker, cfg.WorkspacePicker, false)
 	addList("goto", ActionOpenNavigator, cfg.Goto, false)
 	addList("new_workspace", ActionNewWorkspace, cfg.NewWorkspace, false)
@@ -294,6 +299,7 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("last_pane", ActionLastPane, cfg.LastPane, false)
 	addList("zoom", ActionZoom, cfg.Zoom, false)
 	addList("zen_mode", ActionZenMode, cfg.ZenMode, false)
+	addList("toggle_broadcast", ActionToggleBroadcast, cfg.ToggleBroadcast, false)
 	addList("resize_mode", ActionEnterResizeMode, cfg.ResizeMode, false)
 	addList("resize_pane_left", ActionResizePaneLeft, cfg.ResizePaneLeft, false)
 	addList("resize_pane_down", ActionResizePaneDown, cfg.ResizePaneDown, false)
@@ -592,6 +598,7 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionDetach, Field: "detach", Group: "global", Label: "detach (terminals keep running)"},
 		{Action: ActionReloadConfig, Field: "reload_config", Group: "global", Label: "reload config"},
 		{Action: ActionOpenNotificationTarget, Field: "open_notification_target", Group: "global", Label: "jump to latest notification"},
+		{Action: ActionOpenNotifications, Field: "open_notifications", Group: "global", Label: "notification history & triage"},
 		{Action: ActionOpenMachines, Field: "open_machines", Group: "global", Label: "machines (local & SSH)"},
 		{Action: ActionOpenLauncher, Field: "open_launcher", Group: "global", Label: "quick agent launcher"},
 		{Action: ActionOpenTemplates, Field: "open_templates", Group: "global", Label: "launch agent template"},
@@ -633,6 +640,7 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionLastPane, Field: "last_pane", Group: "panes & sidebar", Label: "jump to last pane"},
 		{Action: ActionZoom, Field: "zoom", Group: "panes & sidebar", Label: "zoom / unzoom pane"},
 		{Action: ActionZenMode, Field: "zen_mode", Group: "panes & sidebar", Label: "zen mode (focus terminal only)"},
+		{Action: ActionToggleBroadcast, Field: "toggle_broadcast", Group: "panes & sidebar", Label: "toggle broadcast / sync tab panes"},
 		{Action: ActionEnterResizeMode, Field: "resize_mode", Group: "panes & sidebar", Label: "interactive resize mode"},
 		{Action: ActionWorkspacePicker, Field: "workspace_picker", Group: "panes & sidebar", Label: "focus / toggle Spaces & HERD panel"},
 		{Action: ActionCycleSidebarGroup, Field: "sidebar_group", Group: "panes & sidebar", Label: "cycle sidebar grouping"},
@@ -672,6 +680,8 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.ReloadConfig
 	case "open_notification_target":
 		return &keys.OpenNotificationTarget
+	case "open_notifications":
+		return &keys.OpenNotifications
 	case "workspace_picker":
 		return &keys.WorkspacePicker
 	case "goto":
@@ -744,6 +754,8 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.Zoom
 	case "zen_mode":
 		return &keys.ZenMode
+	case "toggle_broadcast":
+		return &keys.ToggleBroadcast
 	case "resize_mode":
 		return &keys.ResizeMode
 	case "resize_pane_left":

@@ -615,6 +615,39 @@ func (p *PaneVT) LineText(absRow int) string {
 	return p.lineTextLocked(absRow)
 }
 
+// TailLines returns up to maxLines most recent non-empty trimmed lines from the live screen
+// (and recent scrollback if needed) in chronological order, for zero-latency Agent Peek previews.
+func (p *PaneVT) TailLines(maxLines int) []string {
+	if maxLines <= 0 {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	total := p.emu.Height()
+	if !p.emu.IsAltScreen() {
+		total += p.emu.ScrollbackLen()
+	}
+	if total <= 0 {
+		return nil
+	}
+	minRow := total - 80
+	if minRow < 0 {
+		minRow = 0
+	}
+	rev := make([]string, 0, maxLines)
+	for r := total - 1; r >= minRow && len(rev) < maxLines; r-- {
+		line := strings.TrimSpace(p.lineTextLocked(r))
+		if line == "" {
+			continue
+		}
+		rev = append(rev, line)
+	}
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev
+}
+
 func (p *PaneVT) lineTextLocked(absRow int) string {
 	w := p.emu.Width()
 	var sb strings.Builder

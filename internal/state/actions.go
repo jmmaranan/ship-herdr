@@ -859,29 +859,155 @@ func (s *AppState) ActiveToast(now time.Time) *Toast {
 	return s.Toast
 }
 
-// PushNotification records a jumpable notification target (capped at 20).
+// PushNotification records a jumpable notification target (capped at 50).
 func (s *AppState) PushNotification(target PaneLocation, status, summary string) {
-	n := Notification{
-		Target:    target,
-		Status:    status,
-		Summary:   summary,
-		CreatedAt: time.Now(),
+	s.PushRichNotification(Notification{
+		Target:  target,
+		Status:  status,
+		Summary: summary,
+	})
+}
+
+// PushRichNotification records an enriched alert in the notification history (deduped & capped at 50).
+func (s *AppState) PushRichNotification(n Notification) {
+	if n.CreatedAt.IsZero() {
+		n.CreatedAt = time.Now()
 	}
+	if n.TerminalName == "" && n.Target.TerminalAddr != "" {
+		if t := s.Terminals[n.Target.TerminalAddr]; t != nil {
+			n.TerminalName = t.DisplayName()
+			if !n.HasProgram {
+				p := programs.Resolve(t)
+				if p.Name != "" {
+					n.Program = p
+					n.HasProgram = true
+				}
+			}
+		} else {
+			n.TerminalName = n.Target.TerminalAddr
+		}
+	}
+	if n.WorkspaceName == "" && n.Target.WorkspaceIdx >= 0 && n.Target.WorkspaceIdx < len(s.Workspaces) {
+		n.WorkspaceName = s.Workspaces[n.Target.WorkspaceIdx].Name
+	}
+	// Dedupe consecutive identical alert for the same terminal at the head of history.
+	if len(s.Notifications) > 0 {
+		head := &s.Notifications[0]
+		if head.Target.TerminalAddr == n.Target.TerminalAddr && head.Status == n.Status && head.Summary == n.Summary {
+			head.CreatedAt = n.CreatedAt
+			head.Message = n.Message
+			head.StatusKind = n.StatusKind
+			head.Target = n.Target
+			head.Read = false
+			return
+		}
+	}
+	s.notifSeq++
+	n.ID = s.notifSeq
+	n.Read = false
 	s.Notifications = append([]Notification{n}, s.Notifications...)
-	if len(s.Notifications) > 20 {
-		s.Notifications = s.Notifications[:20]
+	if len(s.Notifications) > 50 {
+		s.Notifications = s.Notifications[:50]
 	}
 }
 
-// OpenLatestNotification focuses the most recent valid notification target.
+// OpenLatestNotification focuses the most recent unread valid notification target
+// (falling back to the newest valid history entry) and marks that terminal's alerts read.
 func (s *AppState) OpenLatestNotification() bool {
-	for i, n := range s.Notifications {
-		if s.FocusLocation(n.Target) {
+	for i := range s.Notifications {
+		if s.Notifications[i].Read {
+			continue
+		}
+		if s.FocusLocation(s.Notifications[i].Target) {
+			addr := s.Notifications[i].Target.TerminalAddr
+			s.Notifications[i].Read = true
+			if addr != "" {
+				s.MarkTerminalNotificationsRead(addr)
+			}
+			return true
+		}
+	}
+	for i := range s.Notifications {
+		if s.FocusLocation(s.Notifications[i].Target) {
+			s.Notifications[i].Read = true
+			return true
+		}
+	}
+	return false
+}
+
+// UnreadNotificationCount returns the count of unread alerts in notification history.
+func (s *AppState) UnreadNotificationCount() int {
+	n := 0
+	for i := range s.Notifications {
+		if !s.Notifications[i].Read {
+			n++
+		}
+	}
+	return n
+}
+
+// MarkTerminalNotificationsRead marks all notifications referencing terminal addr as read.
+func (s *AppState) MarkTerminalNotificationsRead(addr string) {
+	if addr == "" {
+		return
+	}
+	for i := range s.Notifications {
+		if s.Notifications[i].Target.TerminalAddr == addr {
+			s.Notifications[i].Read = true
+		}
+	}
+}
+
+// DismissNotification removes the notification matching id from history.
+func (s *AppState) DismissNotification(id uint64) bool {
+	for i := range s.Notifications {
+		if s.Notifications[i].ID == id {
 			s.Notifications = append(s.Notifications[:i], s.Notifications[i+1:]...)
 			return true
 		}
 	}
 	return false
+}
+
+// ClearNotifications clears all notification history entries.
+func (s *AppState) ClearNotifications() {
+	s.Notifications = nil
+}
+
+// FilteredNotifications returns notifications matching filter ("", "unread", "blocked") and optional query.
+func (s *AppState) FilteredNotifications(filter, query string) []Notification {
+	f := strings.ToLower(strings.TrimSpace(filter))
+	q := strings.ToLower(strings.TrimSpace(query))
+	tokens := strings.Fields(q)
+	out := make([]Notification, 0, len(s.Notifications))
+	for _, n := range s.Notifications {
+		switch f {
+		case "unread":
+			if n.Read {
+				continue
+			}
+		case "blocked":
+			if n.Status != "blocked" {
+				continue
+			}
+		}
+		if len(tokens) > 0 {
+			hay := strings.ToLower(n.TerminalName + " " + n.WorkspaceName + " " + n.Status + " " + n.StatusKind + " " + n.Message + " " + n.Summary + " " + n.Target.TerminalAddr)
+			ok := true
+			for _, tok := range tokens {
+				if !strings.Contains(hay, tok) {
+					ok = false
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 // StatusPriority ranks OSC 7501 states for workspace/agent sorting & badges.

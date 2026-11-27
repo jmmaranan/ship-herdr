@@ -209,6 +209,8 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		} else {
 			a.state.SetToast("No pending notifications", false, 2*time.Second)
 		}
+	case config.ActionOpenNotifications:
+		a.openNotificationsModal(ctx)
 	case config.ActionWorkspacePicker, config.ActionToggleSidebar:
 		a.toggleSpacesPanel(ctx, prevMode == state.ModeNavigate)
 	case config.ActionOpenNavigator:
@@ -405,6 +407,8 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		}
 	case config.ActionZenMode:
 		a.toggleZenMode(ctx)
+	case config.ActionToggleBroadcast:
+		a.toggleTabBroadcast(ctx)
 	case config.ActionEnterResizeMode:
 		a.state.Mode = state.ModeResize
 	case config.ActionResizePaneLeft:
@@ -691,6 +695,7 @@ func (a *App) toggleSpacesPanel(ctx context.Context, wasFocused bool) {
 			a.state.SelectedAgentRow = 0
 		}
 		a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
+		a.refreshSelectedHerdPeek(ctx, false)
 	}
 }
 
@@ -739,6 +744,7 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 			if len(rows) > 0 {
 				a.state.SelectedAgentRow = (a.state.SelectedAgentRow + delta + len(rows)) % len(rows)
 				a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
+				a.refreshSelectedHerdPeek(ctx, false)
 			}
 		} else if len(a.state.Workspaces) > 0 {
 			a.state.SelectedWorkspace = (a.state.SelectedWorkspace + delta + len(a.state.Workspaces)) % len(a.state.Workspaces)
@@ -779,6 +785,7 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 				a.state.SelectedAgentRow = 0
 			}
 			a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
+			a.refreshSelectedHerdPeek(ctx, false)
 		} else {
 			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
 		}
@@ -860,11 +867,47 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 			moveSelection(-1)
 		case 'l':
 			setGroupCollapsed(false)
+		case 'y':
+			if a.state.NavigateSection == 1 {
+				if e, ok := a.selectedHerdAgent(); ok {
+					a.quickApproveOrDeny(ctx, e.TerminalAddr, e.PaneName, e.Status, true)
+				}
+			}
+		case 'c':
+			if a.state.NavigateSection == 1 {
+				if e, ok := a.selectedHerdAgent(); ok {
+					a.quickInterruptAgent(ctx, e.TerminalAddr, e.PaneName)
+				}
+			}
+		case 'p':
+			if a.state.NavigateSection == 1 {
+				a.state.SidebarPeekEnabled = !a.state.SidebarPeekEnabled
+				a.cfg.SidebarPeek = a.state.SidebarPeekEnabled
+				a.recomputeAndSync(ctx)
+				if a.state.SidebarPeekEnabled {
+					a.refreshSelectedHerdPeek(ctx, false)
+					a.state.SetToast("Agent peek: on", false, 1500*time.Millisecond)
+				} else {
+					a.state.SetToast("Agent peek: off", false, 1500*time.Millisecond)
+				}
+			}
 		case 'n':
+			if a.state.NavigateSection == 1 {
+				if e, ok := a.selectedHerdAgent(); ok {
+					a.quickApproveOrDeny(ctx, e.TerminalAddr, e.PaneName, e.Status, false)
+				}
+				return
+			}
 			a.state.Mode = state.ModeNormal
 			a.state.MobileInboxOpen = false
 			a.executeBinding(ctx, config.Binding{Action: config.ActionNewWorkspace})
 		case 'r':
+			if a.state.NavigateSection == 1 {
+				if e, ok := a.selectedHerdAgent(); ok {
+					a.openQuickReplyModal(e.TerminalAddr, e.PaneName, e.Message)
+				}
+				return
+			}
 			a.state.Mode = state.ModeNormal
 			a.state.MobileInboxOpen = false
 			a.executeBinding(ctx, config.Binding{Action: config.ActionRenameWorkspace})
@@ -1300,6 +1343,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleLauncherModalKey(ctx, m, ev)
 	case state.ModalPalette:
 		a.handlePaletteModalKey(ctx, m, ev)
+	case state.ModalNotifications:
+		a.handleNotificationsModalKey(ctx, m, ev)
 	}
 }
 
@@ -1722,6 +1767,10 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 	case "sidebar_attention_only":
 		a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
 		a.recomputeAndSync(ctx)
+	case "sidebar_peek":
+		a.cfg.SidebarPeek = !a.cfg.SidebarPeek
+		a.state.SidebarPeekEnabled = a.cfg.SidebarPeek
+		a.recomputeAndSync(ctx)
 	case "show_tab_bar":
 		a.cfg.ShowTabBar = !a.cfg.ShowTabBar
 		a.state.TabBarVisible = a.cfg.ShowTabBar
@@ -1851,6 +1900,10 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 	case state.InputRunCommand:
 		if val != "" {
 			a.splitFocused(ctx, layout.SplitVertical, nil, val)
+		}
+	case state.InputSendToTerminal:
+		if val != "" {
+			a.sendQuickReply(ctx, m.TargetAddr, m.Extra, val)
 		}
 	}
 }

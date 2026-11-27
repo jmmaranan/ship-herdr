@@ -44,7 +44,7 @@ type GlobalOptions struct {
 func IsSubcommand(arg string) bool {
 	switch arg {
 	case "ls", "status", "tab", "split", "ws", "workspace",
-		"focus", "rename", "close", "zoom", "sidebar", "layout", "toast",
+		"focus", "rename", "close", "zoom", "broadcast", "sidebar", "layout", "files", "changes", "diff", "drawer", "panels", "toast",
 		"pin", "unread", "do", "commands", "help":
 		return true
 	default:
@@ -139,6 +139,8 @@ func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr 
 		return runClose(ctx, rest, opts, stdout, stderr)
 	case "zoom":
 		return runZoom(ctx, rest, opts, stdout, stderr)
+	case "broadcast":
+		return runBroadcast(ctx, rest, opts, stdout, stderr)
 	case "sidebar":
 		return runSidebar(ctx, rest, opts, stdout, stderr)
 	case "layout":
@@ -734,6 +736,19 @@ func runZoom(ctx context.Context, args []string, opts GlobalOptions, stdout, std
 		mode = args[0]
 	}
 	return execDo(ctx, "pane.zoom", map[string]any{"mode": mode}, opts, stdout, stderr)
+}
+
+func runBroadcast(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship broadcast [on|off|toggle]")
+		return 0
+	}
+	mode := "toggle"
+	if len(args) > 0 {
+		mode = args[0]
+	}
+	return execDo(ctx, "tab.broadcast", map[string]any{"mode": mode}, opts, stdout, stderr)
 }
 
 func runSidebar(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
@@ -1339,6 +1354,9 @@ func formatStatus(w io.Writer, st control.StatusSnapshot) {
 	zoom := ""
 	if st.Zoomed {
 		zoom = " [zoomed]"
+	}
+	if st.Broadcast {
+		zoom += " [SYNC]"
 	}
 	fmt.Fprintf(w, "  tab:       %d: %s%s\n", st.ActiveTabIndex, st.ActiveTab, zoom)
 	focusDesc := fmt.Sprintf("%s (%s)", st.FocusedPane, st.FocusedTerminal)

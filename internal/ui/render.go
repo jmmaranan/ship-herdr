@@ -96,6 +96,9 @@ type ViewGeometry struct {
 	SidebarGroupRect     layout.Rect
 	SidebarSortRect      layout.Rect
 	SidebarFilterRect    layout.Rect
+	SidebarPeekRect      layout.Rect
+	SidebarPeekButtons   []ModalButtonHit
+	StatusNotifRect      layout.Rect
 	InboxButtonRect      layout.Rect
 	TabHits              []TabHit
 	TabScrollLeftRect    layout.Rect
@@ -539,6 +542,45 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 		return rx
 	}
 
+	reservePeekCard := func(agRect layout.Rect) layout.Rect {
+		if st.Mode != state.ModeNavigate || st.NavigateSection != 1 || !st.SidebarPeekEnabled {
+			return agRect
+		}
+		if agRect.H < 8 || agRect.W < 18 {
+			return agRect
+		}
+		if st.SelectedAgentRow < 0 || st.SelectedAgentRow >= len(rows) {
+			return agRect
+		}
+		row := rows[st.SelectedAgentRow]
+		if row.Kind != state.SidebarRowEntry {
+			return agRect
+		}
+		peekH := 6
+		if agRect.H == 8 {
+			peekH = 5
+		}
+		if peekH > agRect.H-3 {
+			peekH = agRect.H - 3
+		}
+		if peekH < 4 {
+			return agRect
+		}
+		g.SidebarPeekRect = layout.Rect{
+			X: agRect.X,
+			Y: agRect.Y + agRect.H - peekH,
+			W: agRect.W,
+			H: peekH,
+		}
+		g.SidebarPeekButtons = layoutSidebarPeekButtons(g.SidebarPeekRect, row.Entry)
+		return layout.Rect{
+			X: agRect.X,
+			Y: agRect.Y,
+			W: agRect.W,
+			H: agRect.H - peekH,
+		}
+	}
+
 	if isTabbed {
 		// Tabbed mode: row 0 has [SPACES] [HERD] on left and fixed-anchor controls + ◫ [✕] on right.
 		hdrY := content.Y
@@ -572,7 +614,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 			populateWSRows(g.SidebarWSRect)
 		} else {
 			g.SidebarAgentHeaderRect = layout.Rect{X: content.X, Y: content.Y, W: content.W, H: 1}
-			g.SidebarAgentRect = layout.Rect{X: content.X, Y: content.Y + 1, W: content.W, H: content.H - 1}
+			g.SidebarAgentRect = reservePeekCard(layout.Rect{X: content.X, Y: content.Y + 1, W: content.W, H: content.H - 1})
 			populateAgentRows(g.SidebarAgentRect)
 		}
 		return
@@ -595,7 +637,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 		agX := content.X + wsW + 1
 		agW := content.W - wsW - 1
 		g.SidebarAgentHeaderRect = layout.Rect{X: agX, Y: content.Y, W: agW, H: 1}
-		g.SidebarAgentRect = layout.Rect{X: agX, Y: content.Y + 1, W: agW, H: content.H - 1}
+		g.SidebarAgentRect = reservePeekCard(layout.Rect{X: agX, Y: content.Y + 1, W: agW, H: content.H - 1})
 
 		rightX := placeRightPanelControls(agX, content.Y, agW)
 		pad := (agX + agW) - rightX
@@ -627,9 +669,9 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 	}
 	if content.H >= 6 {
 		g.SidebarDividerRect = layout.Rect{X: content.X, Y: baseY + wsH, W: content.W, H: 1}
-		g.SidebarAgentRect = layout.Rect{X: content.X, Y: baseY + wsH + 1, W: content.W, H: content.H - wsH - 1}
+		g.SidebarAgentRect = reservePeekCard(layout.Rect{X: content.X, Y: baseY + wsH + 1, W: content.W, H: content.H - wsH - 1})
 	} else {
-		g.SidebarAgentRect = layout.Rect{X: content.X, Y: baseY + wsH, W: content.W, H: content.H - wsH}
+		g.SidebarAgentRect = reservePeekCard(layout.Rect{X: content.X, Y: baseY + wsH, W: content.W, H: content.H - wsH})
 	}
 
 	populateWSRows(g.SidebarWSRect)
@@ -719,6 +761,13 @@ func tabPillParts(st *state.AppState, tab *state.Tab, idx int, cfg config.Config
 			name += "[Z]"
 		} else {
 			name += " [Z]"
+		}
+	}
+	if tab.Broadcast && !tab.Zoomed && tab.Layout != nil && tab.Layout.PaneCount() > 1 {
+		if compact {
+			name += "⇄"
+		} else {
+			name += " ⇄"
 		}
 	}
 	status, unseen = st.TabStatus(tab)
@@ -939,7 +988,7 @@ func Render(
 	if geom.MobileInboxOpen {
 		renderTabBar(screen, st, geom, cfg, pal, now)
 		RenderSidebarAt(screen, st, geom, cfg, pal, now)
-		renderStatusBar(screen, st, geom, pal, km)
+		renderStatusBar(screen, st, &geom, pal, km)
 	} else {
 		RenderSidebarAt(screen, st, geom, cfg, pal, now)
 		renderTabBar(screen, st, geom, cfg, pal, now)
@@ -950,7 +999,7 @@ func Render(
 			vm := buildDrawerViewModel(st, geom.IsMobile, geom.DrawerDock)
 			drawerCurX, drawerCurY, drawerCurVis, geom.Drawer = RenderDrawer(screen, geom.DrawerRect, pal, vm)
 		}
-		renderStatusBar(screen, st, geom, pal, km)
+		renderStatusBar(screen, st, &geom, pal, km)
 	}
 
 	if st.ConfigDiagnostic != "" {
@@ -1247,11 +1296,12 @@ func buildDrawerViewModel(st *state.AppState, mobile bool, dock PanelDockEdge) D
 	}
 }
 
-func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, pal config.Palette, km *config.Keymap) {
+func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry, pal config.Palette, km *config.Keymap) {
 	area := geom.StatusBarRect
 	if area.Empty() {
 		return
 	}
+	geom.StatusNotifRect = layout.Rect{}
 	bg := pal.PanelBg
 	var lb lineBuf
 	lb.reset(area.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
@@ -1328,16 +1378,31 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	lb.drawText(col, mw, modeText, tcell.StyleDefault.Background(modeBg).Foreground(modeFg).Bold(true))
 	col += mw + 1
 
+	// High-visibility broadcast warning badge whenever active tab is syncing input across >=2 visible panes.
+	if tab := st.CurrentTab(); tab != nil && tab.Broadcast && !tab.Zoomed && len(geom.Panes) > 1 {
+		syncText := fmt.Sprintf(" SYNC (%d) ", len(geom.Panes))
+		if narrow {
+			syncText = fmt.Sprintf(" ⇄%d ", len(geom.Panes))
+		}
+		sw := runewidth.StringWidth(syncText)
+		if col+sw < area.W {
+			lb.drawText(col, sw, syncText, tcell.StyleDefault.Background(pal.Yellow).Foreground(pal.AccentFg).Bold(true))
+			col += sw + 1
+		}
+	}
+
 	// Contextual hint bar (and focused agent OSC 7501 status message when present).
 	var hint string
 	var statusBanner string
+	var notifBanner string
 	statusCol := pal.Overlay1
+	notifCol := pal.Yellow
 	switch st.Mode {
 	case state.ModePrefix:
 		if narrow {
-			hint = "a new · w spaces · f files · d diff · Z zen · / search · ? help"
+			hint = "a new · w spaces · i alerts · b sync · f/d code · Z zen · ? help"
 		} else {
-			hint = "a launch · w spaces · f files · d diff · v/- split · h/j/k/l focus · c tab · g goto · [ copy · / search · z/Z zoom/zen · s settings · ? help · q detach"
+			hint = "a launch · w spaces · i alerts · b sync · f files · d diff · v/- split · h/j/k/l focus · c tab · g goto · [ copy · / search · z/Z zoom/zen · ? help"
 		}
 	case state.ModeDrawer:
 		if narrow {
@@ -1346,10 +1411,18 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			hint = "↑↓/jk move · enter open · 1/2 files/diff · tab pane · / filter · s stage · [/] hunk · @ ref · e edit · esc back · q close"
 		}
 	case state.ModeNavigate:
-		if narrow {
-			hint = "↑↓ · tab · g/s/f · enter · esc"
+		if st.NavigateSection == 1 {
+			if narrow {
+				hint = "↑↓ · y/n/r · c ^C · p peek · enter"
+			} else {
+				hint = "↑↓/jk move · tab spaces · y/n approve · r reply · c ^C · p peek · g/s/f · enter open · esc back · q close"
+			}
 		} else {
-			hint = "↑↓/jk move · tab section · g group · s/S sort · f filter · enter open · esc back · q close"
+			if narrow {
+				hint = "↑↓ · tab herd · n/r/d · enter · esc"
+			} else {
+				hint = "↑↓/jk move · tab herd · n new · r rename · d close · enter open · esc back · q close"
+			}
 		}
 	case state.ModeResize:
 		if narrow {
@@ -1378,18 +1451,32 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 				_, statusCol = StatusDotForWordStyled(word, false, "dots", pal)
 			}
 		}
+		unread := st.UnreadNotificationCount()
+		var latestUnread *state.Notification
+		for i := range st.Notifications {
+			if !st.Notifications[i].Read {
+				latestUnread = &st.Notifications[i]
+				break
+			}
+		}
+		if latestUnread != nil {
+			if latestUnread.Status == "blocked" || latestUnread.Status == "error" {
+				notifCol = pal.Red
+			}
+			if narrow {
+				notifBanner = fmt.Sprintf("● %d alerts", unread)
+			} else if unread > 1 {
+				notifBanner = fmt.Sprintf("● %s (+%d) [%s i]", latestUnread.Summary, unread-1, prefix)
+			} else {
+				notifBanner = fmt.Sprintf("● %s [%s o/i]", latestUnread.Summary, prefix)
+			}
+		}
 		if narrow {
-			if statusBanner == "" && len(st.Notifications) > 0 {
-				hint = "● " + st.Notifications[0].Summary
-			} else if statusBanner == "" {
+			if statusBanner == "" && notifBanner == "" {
 				hint = prefix + " ? · ▤ spaces"
 			}
 		} else {
-			hint = fmt.Sprintf("%s prefix · %s ? help · %s g goto", prefix, prefix, prefix)
-			if statusBanner == "" && len(st.Notifications) > 0 {
-				n := st.Notifications[0]
-				hint = fmt.Sprintf("● %s (%s o to jump) · %s", n.Summary, prefix, hint)
-			}
+			hint = fmt.Sprintf("%s prefix · %s ? help · %s i alerts · %s g goto", prefix, prefix, prefix, prefix)
 		}
 	}
 
@@ -1427,6 +1514,23 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	}
 	rw := runewidth.StringWidth(connLabel)
 	avail := area.W - col - rw - 1
+	if notifBanner != "" && avail > 0 {
+		maxNotif := avail
+		if !narrow && maxNotif > 56 {
+			maxNotif = 56
+		}
+		nText := truncateRunewidth(notifBanner, maxNotif)
+		nw := runewidth.StringWidth(nText)
+		geom.StatusNotifRect = layout.Rect{X: area.X + col, Y: area.Y, W: nw, H: 1}
+		lb.drawText(col, nw, nText, tcell.StyleDefault.Background(bg).Foreground(notifCol).Bold(true))
+		col += nw
+		avail -= nw
+		if !narrow && (statusBanner != "" || hint != "") && avail > 3 {
+			lb.drawText(col, 3, " · ", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+			col += 3
+			avail -= 3
+		}
+	}
 	if statusBanner != "" && avail > 0 {
 		maxBanner := avail
 		if !narrow && maxBanner > 64 {

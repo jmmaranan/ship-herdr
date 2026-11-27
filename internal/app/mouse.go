@@ -148,6 +148,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		a.state.SidebarActiveTab = 1
 		focusSidebar(1)
 		a.recomputeAndSync(ctx)
+		a.refreshSelectedHerdPeek(ctx, false)
 		return
 	}
 
@@ -174,6 +175,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	// 2b. Sidebar divider drag (resize workspaces / agents split) also focuses HERD.
 	if a.geom.SidebarDividerRect.Contains(x, y) {
 		focusSidebar(1)
+		a.refreshSelectedHerdPeek(ctx, false)
 		a.drag = mouseDragState{kind: dragSidebarDivider}
 		return
 	}
@@ -232,8 +234,17 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 				a.state.MobileInboxOpen = false
 			} else {
 				focusSidebar(1)
+				a.refreshPeekForAddr(ctx, e.TerminalAddr, false)
 			}
 			a.recomputeAndSync(ctx)
+			return
+		}
+	}
+
+	// 5a. Clickable Option D triage chips inside the HERD Agent Peek card.
+	for _, b := range a.geom.SidebarPeekButtons {
+		if b.Rect.Contains(x, y) {
+			a.handleHerdPeekButton(ctx, b.ID)
 			return
 		}
 	}
@@ -242,16 +253,26 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	if !a.geom.SidebarRect.Empty() && a.geom.SidebarRect.Contains(x, y) {
 		wasNav := a.state.Mode == state.ModeNavigate
 		switch {
-		case a.geom.SidebarAgentRect.Contains(x, y) || a.geom.SidebarAgentHeaderRect.Contains(x, y):
+		case a.geom.SidebarAgentRect.Contains(x, y) || a.geom.SidebarAgentHeaderRect.Contains(x, y) || a.geom.SidebarPeekRect.Contains(x, y):
 			focusSidebar(1)
+			a.refreshSelectedHerdPeek(ctx, false)
 		case a.state.SidebarPanelMode == "tabbed":
 			focusSidebar(a.state.SidebarActiveTab)
+			if a.state.NavigateSection == 1 {
+				a.refreshSelectedHerdPeek(ctx, false)
+			}
 		default:
 			focusSidebar(0)
 		}
 		if !wasNav {
 			a.recomputeAndSync(ctx)
 		}
+		return
+	}
+
+	// 5c. Status-bar unread notification banner -> open Alert Inbox modal.
+	if !a.geom.StatusNotifRect.Empty() && a.geom.StatusNotifRect.Contains(x, y) {
+		a.openNotificationsModal(ctx)
 		return
 	}
 
@@ -794,6 +815,8 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			maxIdx = len(m.LauncherItems) - 1
 		case state.ModalPalette:
 			maxIdx = len(m.PaletteItems) - 1
+		case state.ModalNotifications:
+			maxIdx = len(a.state.FilteredNotifications(m.NotifFilter, m.Query)) - 1
 		}
 		if maxIdx >= 0 {
 			m.Selected += delta
@@ -890,6 +913,8 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			if m.PendingSpec != "" {
 				a.applyCapturedKeybind(m, m.PendingSpec, true)
 			}
+		case "notif:all", "notif:unread", "notif:blocked", "notif:jump", "notif:yes", "notif:no", "notif:reply", "notif:dismiss", "notif:clear":
+			a.handleNotificationsModalAction(ctx, m, b.ID)
 		}
 		return
 	}
@@ -929,6 +954,13 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 				a.startKeybindCapture(m)
 			} else {
 				m.Selected = hit.Index
+			}
+		case state.ModalNotifications:
+			if m.Selected == hit.Index {
+				a.handleNotificationsModalAction(ctx, m, "notif:jump")
+			} else {
+				m.Selected = hit.Index
+				a.refreshSelectedNotificationPeek(ctx, m)
 			}
 		}
 		return

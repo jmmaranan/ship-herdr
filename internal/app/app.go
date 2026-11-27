@@ -118,6 +118,7 @@ type App struct {
 	windowFocused   bool
 	installedAgents map[string]map[string]bool
 	lastAlertAt     map[string]time.Time
+	peekInFlight    map[string]bool
 	alertFn         func(mode string, bell bool, screen tcell.Screen, title, body string)
 	openURLFn       func(rawURL string) error
 	ctrlServer      *control.Server
@@ -172,6 +173,7 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 	st.SidebarSortBy = cfg.SidebarSortBy
 	st.SidebarSortDir = cfg.SidebarSortDir
 	st.SidebarAttentionOnly = cfg.SidebarAttentionOnly
+	st.SidebarPeekEnabled = cfg.SidebarPeek
 	st.Drawer.PanelMode = cfg.DrawerPanelMode
 	st.Drawer.Width = cfg.DrawerWidth
 	st.Drawer.Height = cfg.DrawerHeight
@@ -208,6 +210,7 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		windowFocused:   true,
 		installedAgents: make(map[string]map[string]bool),
 		lastAlertAt:     make(map[string]time.Time),
+		peekInFlight:    make(map[string]bool),
 		alertFn:         ui.SendHostAlert,
 		openURLFn:       defaultOpenURL,
 		actions:         make(chan func(), 512),
@@ -1148,9 +1151,11 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		a.state.TouchTerminalActivity(n.Terminal, uint64(time.Now().UnixMilli()))
 
 		newState := ""
+		statusKind := ""
 		msg := ""
 		if d.Status != nil {
 			newState = d.Status.State
+			statusKind = d.Status.Kind
 			msg = d.Status.Message
 		}
 		isSubAgent := t.Parent != nil && *t.Parent != ""
@@ -1164,13 +1169,15 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 				seq := a.state.NextStatusSeq()
 				pane.LastStatusChangeSeq = seq
 				visible := a.isTerminalVisible(n.Terminal)
-				if !visible {
+				if !visible || !a.windowFocused {
 					summary := fmt.Sprintf("%s: %s", t.DisplayName(), newState)
 					if msg != "" {
 						summary += " — " + msg
 					}
-					a.state.PushNotification(loc, newState, summary)
-					a.state.SetToast(summary, newState == "error", time.Duration(a.cfg.ToastDurationMs)*time.Millisecond)
+					a.state.PushRichNotification(buildRichNotification(a.state, loc, newState, statusKind, msg, summary))
+					if !visible {
+						a.state.SetToast(summary, newState == "error", time.Duration(a.cfg.ToastDurationMs)*time.Millisecond)
+					}
 				} else if a.windowFocused {
 					pane.SeenSeq = seq
 				}
@@ -1182,6 +1189,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 					a.emitHostAlert(n.Terminal, t.DisplayName(), body)
 				}
 			}
+		}
+		if a.currentPeekTargetAddr() == n.Terminal {
+			a.refreshPeekForAddr(ctx, n.Terminal, true)
 		}
 		a.syncSeenLabels()
 
@@ -1211,13 +1221,16 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 				if !hasSeen || d.Turn > seenTurn {
 					pane.LastStatusChangeSeq = a.state.NextStatusSeq()
 					summary := fmt.Sprintf("%s: done", t.DisplayName())
+					a.state.PushRichNotification(buildRichNotification(a.state, loc, "done", "", "", summary))
 					if !visible {
-						a.state.PushNotification(loc, "done", summary)
 						a.state.SetToast(summary, false, time.Duration(a.cfg.ToastDurationMs)*time.Millisecond)
 					}
 					a.emitHostAlert(n.Terminal, t.DisplayName(), "done")
 				}
 			}
+		}
+		if a.currentPeekTargetAddr() == n.Terminal {
+			a.refreshPeekForAddr(ctx, n.Terminal, true)
 		}
 
 	case "title":
@@ -1987,6 +2000,12 @@ func (a *App) bracketPasteToPane(paneID layout.PaneID, text string) {
 	if text == "" {
 		return
 	}
+	payload := append([]byte("\x1b[200~"), []byte(text)...)
+	payload = append(payload, []byte("\x1b[201~")...)
+	if tab := a.state.CurrentTab(); tab != nil && tab.Broadcast && !tab.Zoomed && len(a.geom.Panes) > 1 {
+		a.sendToVisibleTabPanes(payload)
+		return
+	}
 	a.runtimesMu.RLock()
 	rt := a.runtimes[paneID]
 	a.runtimesMu.RUnlock()
@@ -1997,8 +2016,6 @@ func (a *App) bracketPasteToPane(paneID layout.PaneID, text string) {
 		rt.vt.ScrollToBottom()
 		rt.vt.ClearSelection()
 	}
-	payload := append([]byte("\x1b[200~"), []byte(text)...)
-	payload = append(payload, []byte("\x1b[201~")...)
 	_ = rt.stream.SendInput(payload)
 }
 
@@ -2212,6 +2229,7 @@ func (a *App) reloadConfig() {
 	a.state.SidebarSortBy = cfg.SidebarSortBy
 	a.state.SidebarSortDir = cfg.SidebarSortDir
 	a.state.SidebarAttentionOnly = cfg.SidebarAttentionOnly
+	a.state.SidebarPeekEnabled = cfg.SidebarPeek
 	a.state.TabBarVisible = cfg.ShowTabBar
 	a.state.StatusBarVisible = cfg.ShowStatusBar
 	if len(diags) > 0 {
@@ -2223,13 +2241,48 @@ func (a *App) reloadConfig() {
 	}
 }
 
+func (a *App) sendToVisibleTabPanes(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	uiChanged := false
+	tab := a.state.CurrentTab()
+	a.runtimesMu.RLock()
+	for _, pr := range a.geom.Panes {
+		rt := a.runtimes[pr.ID]
+		if rt == nil || rt.stream == nil {
+			continue
+		}
+		if rt.vt != nil {
+			if rt.vt.ScrollToBottom() {
+				uiChanged = true
+			}
+			if rt.vt.ClearSelection() {
+				uiChanged = true
+			}
+		}
+		_ = rt.stream.SendInput(data)
+		if tab != nil {
+			if p := tab.Panes[pr.ID]; p != nil && p.TerminalAddr != "" {
+				a.state.MarkTerminalNotificationsRead(p.TerminalAddr)
+			}
+		}
+	}
+	a.runtimesMu.RUnlock()
+	a.state.MarkFocusedSeen()
+	return uiChanged
+}
+
 func (a *App) sendToFocused(data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
-	_, _, pane := a.state.FocusedPane()
+	_, tab, pane := a.state.FocusedPane()
 	if pane == nil {
 		return false
+	}
+	if tab != nil && tab.Broadcast && !tab.Zoomed && len(a.geom.Panes) > 1 {
+		return a.sendToVisibleTabPanes(data)
 	}
 	a.runtimesMu.RLock()
 	rt := a.runtimes[pane.ID]
@@ -2247,6 +2300,7 @@ func (a *App) sendToFocused(data []byte) bool {
 		}
 	}
 	a.state.MarkFocusedSeen()
+	a.state.MarkTerminalNotificationsRead(pane.TerminalAddr)
 	_ = rt.stream.SendInput(data)
 	return uiChanged
 }

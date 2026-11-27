@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
@@ -49,6 +50,8 @@ func RenderModal(
 		return renderLauncherModal(screen, full, st, m, cfg, pal)
 	case state.ModalPalette:
 		return renderPaletteModal(screen, full, m, pal)
+	case state.ModalNotifications:
+		return renderNotificationsModal(screen, full, st, m, cfg, pal)
 	}
 	return 0, 0, false, ModalGeometry{}
 }
@@ -523,6 +526,7 @@ func BuildSettingsRows(cfg config.Config) []SettingsRow {
 		{"sidebar_sort_by", "Sidebar sort", cfg.SidebarSortBy},
 		{"sidebar_sort_dir", "Sort order", cfg.SidebarSortDir},
 		{"sidebar_attention_only", "Attention filter", boolStr(cfg.SidebarAttentionOnly)},
+		{"sidebar_peek", "Agent peek preview", boolStr(cfg.SidebarPeek)},
 		{"show_tab_bar", "Tab bar", boolStr(cfg.ShowTabBar)},
 		{"show_status_bar", "Status bar", boolStr(cfg.ShowStatusBar)},
 		{"mouse", "Mouse support", boolStr(cfg.Mouse)},
@@ -1252,6 +1256,301 @@ func renderPaletteModal(
 		}
 	}
 	return curX, inner.Y, true, mg
+}
+
+func formatRelativeAge(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+}
+
+func renderNotificationsModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	m *state.ModalState,
+	cfg config.Config,
+	pal config.Palette,
+) (int, int, bool, ModalGeometry) {
+	unread := st.UnreadNotificationCount()
+	title := "Alert Inbox"
+	if unread > 0 {
+		title = fmt.Sprintf("Alert Inbox (%d unread)", unread)
+	}
+	box := centeredRect(full, 84, 26)
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter jump  y/n approve  r reply  d dismiss  C clear  esc close", "↑↓ · enter · y/n/r · d · esc"), pal)
+	if inner.Empty() {
+		return 0, 0, false, mg
+	}
+	bg := pal.PanelBg
+	compact := inner.W < 52
+
+	// Row 0: filter chips (All / Unread / Blocked) + optional inline search query.
+	x := inner.X + 1
+	maxX := inner.X + inner.W - 1
+	filters := []struct {
+		id    string
+		key   string
+		label string
+	}{
+		{"notif:all", "", "All"},
+		{"notif:unread", "unread", fmt.Sprintf("Unread(%d)", unread)},
+		{"notif:blocked", "blocked", "Blocked"},
+	}
+	for _, f := range filters {
+		tone := ChipIdle
+		if strings.EqualFold(m.NotifFilter, f.key) {
+			tone = ChipPrimary
+		}
+		cw := drawModalHotkeyChip(screen, x, inner.Y, maxX, HotkeyChip{Label: f.label, HotkeyIdx: -1, Tone: tone, Compact: compact}, pal, f.id, &mg)
+		if cw > 0 {
+			x += cw + 1
+		}
+	}
+	curX, curY, curVis := 0, 0, false
+	if maxX-x >= 10 {
+		if m.PromptMode || m.Query != "" {
+			drawText(screen, x+1, inner.Y, 3, "› ", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+			qStart := x + 3
+			qMax := maxX - qStart
+			if qMax > 0 {
+				drawText(screen, qStart, inner.Y, qMax, m.Query, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+				if m.PromptMode {
+					curX = qStart + runewidth.StringWidth(m.Query)
+					if curX >= maxX {
+						curX = maxX - 1
+					}
+					curY = inner.Y
+					curVis = true
+				}
+			}
+		} else {
+			drawText(screen, x+1, inner.Y, maxX-x-1, "/ filter", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		}
+	}
+
+	if inner.H < 3 {
+		return curX, curY, curVis, mg
+	}
+	// Row 1: hairline separator.
+	for sx := inner.X; sx < inner.X+inner.W; sx++ {
+		screen.SetContent(sx, inner.Y+1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+	}
+
+	items := st.FilteredNotifications(m.NotifFilter, m.Query)
+	sel := m.Selected
+	if sel < 0 {
+		sel = 0
+	}
+	if len(items) > 0 && sel >= len(items) {
+		sel = len(items) - 1
+	}
+
+	// Reserve bottom action chip row + optional 4-row peek box when enough height exists.
+	footerH := 1
+	peekH := 0
+	if len(items) > 0 && inner.H >= 11 {
+		peekH = 4
+	}
+	listY := inner.Y + 2
+	listH := inner.H - 2 - footerH - peekH
+	if listH < 1 {
+		listH = 1
+		peekH = 0
+	}
+
+	if len(items) == 0 {
+		msg := "No notifications yet"
+		if m.NotifFilter == "unread" {
+			msg = "All caught up — no unread alerts"
+		} else if m.NotifFilter == "blocked" {
+			msg = "No blocked agents"
+		} else if m.Query != "" {
+			msg = "No matching notifications"
+		}
+		drawText(screen, inner.X+2, listY, inner.W-4, msg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+	} else {
+		scroll := 0
+		if sel >= listH {
+			scroll = sel - listH + 1
+		}
+		now := time.Now()
+		iconStyle := programs.IconStyle(cfg.IconStyle)
+		for row := 0; row < listH && scroll+row < len(items); row++ {
+			idx := scroll + row
+			n := items[idx]
+			y := listY + row
+			rowBg := bg
+			rowFg := pal.Subtext0
+			if idx == sel {
+				rowBg = pal.SelectionBg
+				rowFg = pal.Text
+			} else if !n.Read {
+				rowFg = pal.Text
+			}
+			fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(rowBg).Foreground(rowFg))
+			mg.Rows = append(mg.Rows, HitRow{
+				Index: idx,
+				Rect:  layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1},
+			})
+
+			rx := inner.X
+			if idx == sel {
+				screen.SetContent(rx, y, '▎', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+			} else if !n.Read {
+				screen.SetContent(rx, y, '▎', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+			}
+			rx += 2
+
+			dot, dotCol := StatusDotForWordStyled(n.Status, !n.Read, cfg.StatusIndicators, pal)
+			screen.SetContent(rx, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+			rx += 2
+
+			if n.HasProgram {
+				if icon := n.Program.Icon(iconStyle); icon != 0 && rx+2 < maxX {
+					ic := n.Program.Color
+					if ic == tcell.ColorDefault {
+						ic = pal.Overlay1
+					}
+					screen.SetContent(rx, y, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(ic))
+					rx += 2
+				}
+			}
+
+			age := formatRelativeAge(now.Sub(n.CreatedAt))
+			ageW := runewidth.StringWidth(age)
+			avail := (maxX - ageW - 1) - rx
+			if avail > 0 {
+				label := n.TerminalName
+				if label == "" {
+					label = n.Target.TerminalAddr
+				}
+				if n.WorkspaceName != "" && !compact {
+					label += " · " + n.WorkspaceName
+				}
+				detail := n.Message
+				if detail == "" {
+					detail = n.Status
+				}
+				if detail != "" {
+					label += " — " + detail
+				}
+				stLbl := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
+				if idx == sel || !n.Read {
+					stLbl = stLbl.Bold(true)
+				}
+				drawText(screen, rx, y, avail, label, stLbl)
+			}
+			if ageW > 0 && maxX-ageW >= rx {
+				drawText(screen, maxX-ageW, y, ageW, age, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+			}
+		}
+	}
+
+	// Live agent peek preview strip for the highlighted notification.
+	var selNotif *state.Notification
+	if len(items) > 0 && sel >= 0 && sel < len(items) {
+		selNotif = &items[sel]
+	}
+	if peekH > 0 && selNotif != nil {
+		py := listY + listH
+		for sx := inner.X; sx < inner.X+inner.W; sx++ {
+			screen.SetContent(sx, py, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+		}
+		hdr := fmt.Sprintf(" Preview · %s (%s) ", selNotif.TerminalName, selNotif.Status)
+		drawText(screen, inner.X+2, py, inner.W-4, hdr, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+
+		snap := st.PeekCache[selNotif.Target.TerminalAddr]
+		var previewLines []string
+		if selNotif.Message != "" {
+			previewLines = append(previewLines, "▸ "+selNotif.Message)
+		}
+		maxLines := peekH - 1
+		rem := maxLines - len(previewLines)
+		if rem > 0 {
+			switch {
+			case snap != nil && len(snap.Lines) > 0:
+				src := snap.Lines
+				if len(src) > rem {
+					src = src[len(src)-rem:]
+				}
+				previewLines = append(previewLines, src...)
+			case snap != nil && snap.Loading:
+				previewLines = append(previewLines, "loading terminal preview…")
+			default:
+				previewLines = append(previewLines, "no preview output yet")
+			}
+		}
+		for i := 0; i < maxLines && i < len(previewLines); i++ {
+			stLine := tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0)
+			if i == 0 && selNotif.Message != "" {
+				stLine = tcell.StyleDefault.Background(bg).Foreground(pal.Yellow).Bold(true)
+			}
+			drawText(screen, inner.X+2, py+1+i, inner.W-4, previewLines[i], stLine)
+		}
+	}
+
+	// Bottom action chips.
+	btnY := inner.Y + inner.H - 1
+	bx := inner.X + 1
+	if selNotif != nil {
+		// Check live status of the terminal in case it changed since notification arrived.
+		liveStatus := selNotif.Status
+		if w, _, _, _ := st.TerminalStatus(selNotif.Target.TerminalAddr); w != "" {
+			liveStatus = w
+		}
+		chips := []struct {
+			id   string
+			chip HotkeyChip
+		}{
+			{"notif:jump", HotkeyChip{Label: "Jump", HotkeyIdx: -1, Tone: ChipPrimary, Compact: compact}},
+		}
+		if liveStatus == "blocked" {
+			chips = append(chips,
+				struct {
+					id   string
+					chip HotkeyChip
+				}{"notif:yes", HotkeyChip{Label: "Yes", HotkeyIdx: 0, Tone: ChipSuccess, Compact: compact}},
+				struct {
+					id   string
+					chip HotkeyChip
+				}{"notif:no", HotkeyChip{Label: "No", HotkeyIdx: 0, Tone: ChipDanger, Compact: compact}},
+			)
+		}
+		chips = append(chips,
+			struct {
+				id   string
+				chip HotkeyChip
+			}{"notif:reply", HotkeyChip{Label: "Reply", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
+			struct {
+				id   string
+				chip HotkeyChip
+			}{"notif:dismiss", HotkeyChip{Label: "Dismiss", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}},
+		)
+		for _, c := range chips {
+			if cw := drawModalHotkeyChip(screen, bx, btnY, maxX, c.chip, pal, c.id, &mg); cw > 0 {
+				bx += cw + 1
+			}
+		}
+	}
+	if len(st.Notifications) > 0 {
+		clearChip := HotkeyChip{Label: "Clear", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}
+		cw := clearChip.Width()
+		if maxX-cw >= bx {
+			drawModalHotkeyChip(screen, maxX-cw, btnY, maxX, clearChip, pal, "notif:clear", &mg)
+		}
+	}
+	return curX, curY, curVis, mg
 }
 
 // RenderToast draws a floating toast banner in the top-right of the terminal area.

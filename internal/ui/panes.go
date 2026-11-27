@@ -364,10 +364,14 @@ func renderPaneHeader(
 	pal config.Palette,
 	now time.Time,
 ) {
+	broadcasting := tab.Broadcast && !tab.Zoomed && len(geom.Panes) > 1
 	paneFocused := pr.IsFocused && st.Mode != state.ModeNavigate && st.Mode != state.ModeDrawer
 	bg := pal.SurfaceDim
 	fg := pal.Subtext0
 	if paneFocused {
+		bg = pal.ActiveRowBg
+		fg = pal.Text
+	} else if broadcasting {
 		bg = pal.ActiveRowBg
 		fg = pal.Text
 	} else if pr.IsFocused {
@@ -400,8 +404,14 @@ func renderPaneHeader(
 		}
 	}
 
-	// Focus bar indicator.
-	if paneFocused {
+	// Focus / broadcast bar indicator.
+	if broadcasting {
+		barCol := pal.Yellow
+		if paneFocused {
+			barCol = pal.Focus
+		}
+		lb.setRune(col, '▎', tcell.StyleDefault.Background(bg).Foreground(barCol))
+	} else if paneFocused {
 		lb.setRune(col, '▎', tcell.StyleDefault.Background(bg).Foreground(pal.Focus))
 	} else if pr.IsFocused {
 		lb.setRune(col, '▎', tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
@@ -451,6 +461,9 @@ func renderPaneHeader(
 		} else {
 			title += " [ZOOM]"
 		}
+	}
+	if broadcasting {
+		title += " [SYNC]"
 	}
 
 	// Right-aligned address + status label (+ truncated OSC 7501 msg when space allows).

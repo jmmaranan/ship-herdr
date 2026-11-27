@@ -2890,3 +2890,345 @@ func TestTerminalLinksMultiClickSelectionAndScrollbackSearch(t *testing.T) {
 		t.Fatalf("App.Run did not exit on detach")
 	}
 }
+
+func TestAgentTriagePeekQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
+	hcPath, err := exec.LookPath("hc")
+	if err != nil {
+		t.Skip("hc binary not installed on PATH")
+	}
+
+	tmpDir := t.TempDir()
+	session := fmt.Sprintf("shtri%d", os.Getpid())
+	sockPath := filepath.Join(tmpDir, "s.sock")
+	ctrlSock := filepath.Join(tmpDir, "c.sock")
+	env := []string{
+		"HC_SESSION=" + session,
+		"HC_SOCKET=" + sockPath,
+		"XDG_STATE_HOME=" + filepath.Join(tmpDir, "state"),
+		"XDG_CONFIG_HOME=" + filepath.Join(tmpDir, "config"),
+		"XDG_RUNTIME_DIR=" + filepath.Join(tmpDir, "run"),
+	}
+	for _, d := range []string{"state", "config", "run"} {
+		_ = os.MkdirAll(filepath.Join(tmpDir, d), 0o700)
+	}
+	t.Cleanup(func() {
+		sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer scancel()
+		cmd := exec.CommandContext(sctx, hcPath, "server", "stop")
+		cmd.Env = append(os.Environ(), env...)
+		_ = cmd.Run()
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+
+	client, err := hc.Connect(ctx, hc.ConnectOptions{
+		Session:  session,
+		HCBinary: hcPath,
+		ExtraEnv: env,
+	})
+	if err != nil {
+		t.Fatalf("hc.Connect: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	sim.SetSize(120, 34)
+
+	a := New(sim, client, Options{
+		Session:       session,
+		InitialCwd:    tmpDir,
+		ConfigPath:    filepath.Join(tmpDir, "config.toml"),
+		ControlSocket: ctrlSock,
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+	})
+	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- a.Run(ctx) }()
+
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		dl := time.Now().Add(8 * time.Second)
+		for time.Now().Before(dl) {
+			if cond() {
+				return
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+	readState := func(fn func(st *state.AppState) bool) bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- fn(a.state) })
+		return <-ch
+	}
+
+	waitFor("initial workspace mounted", func() bool {
+		return readState(func(st *state.AppState) bool {
+			_, _, p := st.FocusedPane()
+			return p != nil && p.TerminalAddr != ""
+		})
+	})
+
+	// 1. Create a second workspace with a shell running a prompt marker, then switch back to workspace 1.
+	ws2Dir := filepath.Join(tmpDir, "bg-agent")
+	_ = os.MkdirAll(ws2Dir, 0o755)
+	var bgAddr string
+	{
+		var out, errBuf bytes.Buffer
+		opts := cli.GlobalOptions{ControlSocket: ctrlSock}
+		if code := cli.Run(ctx, []string{"ws", "new", ws2Dir, "--name", "bg-agent"}, opts, &out, &errBuf); code != 0 {
+			t.Fatalf("ship ws new failed (%d): %s", code, errBuf.String())
+		}
+	}
+	waitFor("workspace 2 mounted", func() bool {
+		return readState(func(st *state.AppState) bool {
+			if len(st.Workspaces) < 2 || st.ActiveWorkspace != 1 {
+				return false
+			}
+			_, _, p := st.FocusedPane()
+			if p == nil || p.TerminalAddr == "" {
+				return false
+			}
+			bgAddr = p.TerminalAddr
+			return true
+		})
+	})
+	// Prime bgAddr with visible output so Peek preview has deterministic text, then switch back to workspace 0.
+	if err := client.SendTerminal(ctx, bgAddr, "echo PEEK_PROMPT_LINE", true); err != nil {
+		t.Fatalf("SendTerminal prime: %v", err)
+	}
+	waitFor("bg shell printed PEEK_PROMPT_LINE", func() bool {
+		res, err := client.ReadTerminal(ctx, bgAddr, 8)
+		return err == nil && strings.Contains(res.Text, "PEEK_PROMPT_LINE")
+	})
+
+	a.post(func() {
+		a.state.SwitchWorkspace(0)
+		// Simulate an OSC 7501 blocked status event on background terminal bgAddr (workspace 1).
+		if tRec := a.state.Terminals[bgAddr]; tRec != nil {
+			tRec.Status = &hc.Status{State: "blocked", Kind: "permission", Message: "Allow tool run?"}
+		}
+		if loc, _, ok := a.state.FindPaneByTerminal(bgAddr); ok {
+			a.state.PushRichNotification(buildRichNotification(a.state, loc, "blocked", "permission", "Allow tool run?", "bg-agent: blocked — Allow tool run?"))
+		}
+		a.recomputeAndSync(ctx)
+		a.markDirty()
+	})
+	waitFor("back on workspace 0 with 1 unread notification", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.ActiveWorkspace == 0 && st.UnreadNotificationCount() == 1
+		})
+	})
+
+	// 2. Open Alert Inbox via ctrl+b i -> verify live peek loads PEEK_PROMPT_LINE -> Quick Reply ('r') sends without switching workspace!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'i', tcell.ModNone)
+	waitFor("Alert Inbox modal opened and peeked PEEK_PROMPT_LINE", func() bool {
+		return readState(func(st *state.AppState) bool {
+			if st.Modal == nil || st.Modal.Kind != state.ModalNotifications {
+				return false
+			}
+			snap := st.PeekCache[bgAddr]
+			if snap == nil {
+				return false
+			}
+			return strings.Contains(strings.Join(snap.Lines, "\n"), "PEEK_PROMPT_LINE")
+		})
+	})
+	sim.InjectKey(tcell.KeyRune, 'r', tcell.ModNone)
+	waitFor("Quick Reply input modal opened targeting bgAddr", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Modal != nil && st.Modal.Kind == state.ModalInput &&
+				st.Modal.InputAction == state.InputSendToTerminal && st.Modal.TargetAddr == bgAddr
+		})
+	})
+	for _, r := range "echo QUICK_REPLY_OK" {
+		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	waitFor("bgAddr received QUICK_REPLY_OK while staying on workspace 0", func() bool {
+		if !readState(func(st *state.AppState) bool { return st.ActiveWorkspace == 0 && st.UnreadNotificationCount() == 0 }) {
+			return false
+		}
+		res, err := client.ReadTerminal(ctx, bgAddr, 12)
+		return err == nil && strings.Contains(res.Text, "QUICK_REPLY_OK")
+	})
+
+	// 3. Focus HERD (ctrl+b w -> section 1) on blocked bgAddr -> verify Peek card renders and pressing 'y' sends y+Enter!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
+	waitFor("focused Spaces panel", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNavigate })
+	})
+	a.post(func() {
+		a.state.NavigateSection = 1
+		rows, _ := a.state.SidebarLowerRows()
+		for i, r := range rows {
+			if r.Kind == state.SidebarRowEntry && r.Entry.TerminalAddr == bgAddr {
+				a.state.SelectedAgentRow = i
+				break
+			}
+		}
+		a.refreshSelectedHerdPeek(ctx, false)
+		a.recomputeAndSync(ctx)
+		a.markDirty()
+	})
+	waitFor("HERD Peek card geometry ready with peek:yes chip", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			if a.geom.SidebarPeekRect.Empty() {
+				ch <- false
+				return
+			}
+			for _, b := range a.geom.SidebarPeekButtons {
+				if b.ID == "peek:yes" {
+					ch <- true
+					return
+				}
+			}
+			ch <- false
+		})
+		return <-ch
+	})
+	// Prime a read command in bgAddr to capture quick-approve 'y' + Enter cleanly.
+	if err := client.SendTerminal(ctx, bgAddr, "read ans && echo GOT_ANS=$ans", true); err != nil {
+		t.Fatalf("SendTerminal read: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	sim.InjectKey(tcell.KeyRune, 'y', tcell.ModNone)
+	waitFor("quick approve 'y' delivered to blocked bgAddr without switching workspace", func() bool {
+		if !readState(func(st *state.AppState) bool { return st.ActiveWorkspace == 0 }) {
+			return false
+		}
+		res, err := client.ReadTerminal(ctx, bgAddr, 12)
+		return err == nil && strings.Contains(res.Text, "GOT_ANS=y")
+	})
+	// Exit Navigate mode to terminal.
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	waitFor("returned to normal mode", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNormal })
+	})
+
+	// 4. Broadcast / Sync Panes (ctrl+b b): split workspace 0 tab -> enable broadcast -> type command -> BOTH panes receive it!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'v', tcell.ModNone)
+	var p1Addr, p2Addr string
+	waitFor("2 split panes attached in workspace 0", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			tab := a.state.CurrentTab()
+			if tab == nil || tab.Layout == nil || len(a.geom.Panes) != 2 {
+				ch <- false
+				return
+			}
+			a.runtimesMu.RLock()
+			defer a.runtimesMu.RUnlock()
+			var addrs []string
+			for _, pr := range a.geom.Panes {
+				rt := a.runtimes[pr.ID]
+				if rt == nil || rt.stream == nil || rt.attaching {
+					ch <- false
+					return
+				}
+				addrs = append(addrs, rt.addr)
+			}
+			p1Addr, p2Addr = addrs[0], addrs[1]
+			ch <- p1Addr != "" && p2Addr != "" && p1Addr != p2Addr
+		})
+		return <-ch
+	})
+
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'b', tcell.ModNone)
+	waitFor("ctrl+b b enabled Broadcast on 2-pane tab", func() bool {
+		return readState(func(st *state.AppState) bool {
+			tab := st.CurrentTab()
+			return tab != nil && tab.Broadcast
+		})
+	})
+	for _, r := range "echo BCAST_SYNC_42" {
+		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	waitFor("both split panes received BCAST_SYNC_42", func() bool {
+		r1, e1 := client.ReadTerminal(ctx, p1Addr, 8)
+		r2, e2 := client.ReadTerminal(ctx, p2Addr, 8)
+		return e1 == nil && e2 == nil &&
+			strings.Contains(r1.Text, "BCAST_SYNC_42") &&
+			strings.Contains(r2.Text, "BCAST_SYNC_42")
+	})
+
+	// Zoom safety guardrail: while zoomed, input must ONLY reach the visible focused pane (never the hidden pane!).
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'z', tcell.ModNone)
+	var focusedAddr, hiddenAddr string
+	waitFor("tab zoomed to 1 visible pane", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			tab := a.state.CurrentTab()
+			_, _, fp := a.state.FocusedPane()
+			if tab == nil || !tab.Zoomed || len(a.geom.Panes) != 1 || fp == nil {
+				ch <- false
+				return
+			}
+			focusedAddr = fp.TerminalAddr
+			if focusedAddr == p1Addr {
+				hiddenAddr = p2Addr
+			} else {
+				hiddenAddr = p1Addr
+			}
+			ch <- true
+		})
+		return <-ch
+	})
+	for _, r := range "echo ZOOM_SAFE_99" {
+		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	waitFor("visible zoomed pane received ZOOM_SAFE_99", func() bool {
+		r, err := client.ReadTerminal(ctx, focusedAddr, 8)
+		return err == nil && strings.Contains(r.Text, "ZOOM_SAFE_99")
+	})
+	time.Sleep(150 * time.Millisecond)
+	if rHidden, err := client.ReadTerminal(ctx, hiddenAddr, 8); err == nil && strings.Contains(rHidden.Text, "ZOOM_SAFE_99") {
+		t.Fatalf("broadcast leaked ZOOM_SAFE_99 into hidden zoomed pane %s!", hiddenAddr)
+	}
+
+	// CLI `ship broadcast off` & `ship do ui.notifications --action list`.
+	{
+		var out, errBuf bytes.Buffer
+		opts := cli.GlobalOptions{ControlSocket: ctrlSock}
+		if code := cli.Run(ctx, []string{"broadcast", "off"}, opts, &out, &errBuf); code != 0 {
+			t.Fatalf("ship broadcast off failed (%d): %s", code, errBuf.String())
+		}
+		if !readState(func(st *state.AppState) bool { return !st.CurrentTab().Broadcast }) {
+			t.Fatalf("expected ship broadcast off to disable Broadcast")
+		}
+		out.Reset()
+		errBuf.Reset()
+		if code := cli.Run(ctx, []string{"do", "ui.notifications", "--action", "list"}, opts, &out, &errBuf); code != 0 {
+			t.Fatalf("ship do ui.notifications failed (%d): %s", code, errBuf.String())
+		}
+		if !strings.Contains(out.String(), "bg-agent") {
+			t.Fatalf("expected ui.notifications list to include bg-agent alert: %s", out.String())
+		}
+	}
+
+	// Clean detach.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("App.Run did not exit on detach")
+	}
+}

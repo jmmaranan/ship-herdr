@@ -107,6 +107,7 @@ func (a *App) buildStatusSnapshot() control.StatusSnapshot {
 		WindowFocused:  a.windowFocused,
 		WorkspaceCount: len(a.state.Workspaces),
 		Notifications:  len(a.state.Notifications),
+		UnreadAlerts:   a.state.UnreadNotificationCount(),
 	}
 	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
 		snap.Modal = modalString(a.state.Modal.Kind)
@@ -119,6 +120,7 @@ func (a *App) buildStatusSnapshot() control.StatusSnapshot {
 	if tab != nil {
 		snap.ActiveTab = a.state.TabDisplayName(tab)
 		snap.Zoomed = tab.Zoomed
+		snap.Broadcast = tab.Broadcast
 	}
 	if pane != nil {
 		snap.FocusedPane = fmt.Sprintf("p%d", pane.ID)
@@ -179,6 +181,8 @@ func modalString(k state.ModalKind) string {
 		return "launcher"
 	case state.ModalPalette:
 		return "palette"
+	case state.ModalNotifications:
+		return "notifications"
 	default:
 		return ""
 	}
@@ -383,6 +387,34 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			a.syncWhereLabels()
 		}
 		return control.Response{OK: true, Data: map[string]any{"moved": moved}}
+
+	case "tab.broadcast":
+		tab := a.state.CurrentTab()
+		if tab == nil || tab.Layout == nil {
+			return control.Response{OK: false, Error: "no active tab"}
+		}
+		mode := strings.ToLower(strings.TrimSpace(argString(args, "mode")))
+		switch mode {
+		case "", "toggle":
+			a.toggleTabBroadcast(ctx)
+		case "on", "true":
+			if tab.Layout.PaneCount() <= 1 {
+				return control.Response{OK: false, Error: "split panes first to enable broadcast"}
+			}
+			if tab.Zoomed {
+				return control.Response{OK: false, Error: "unzoom tab before enabling broadcast"}
+			}
+			tab.Broadcast = true
+			a.state.StateDirty = true
+			a.recomputeAndSync(ctx)
+		case "off", "false":
+			tab.Broadcast = false
+			a.state.StateDirty = true
+			a.recomputeAndSync(ctx)
+		default:
+			return control.Response{OK: false, Error: fmt.Sprintf("invalid broadcast mode %q (want on|off|toggle)", mode)}
+		}
+		return control.Response{OK: true, Data: map[string]any{"broadcast": tab.Broadcast, "panes": tab.Layout.PaneCount()}}
 
 	case "pane.split":
 		return a.ctrlPaneSplit(ctx, args, resolvePane)
@@ -789,6 +821,53 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		}
 		a.state.SetToast(msg, isErr, time.Duration(ms)*time.Millisecond)
 		return control.Response{OK: true, Data: map[string]any{"message": msg, "error": isErr, "ms": ms}}
+
+	case "ui.notifications":
+		action := strings.ToLower(strings.TrimSpace(argString(args, "action")))
+		filter := strings.ToLower(strings.TrimSpace(argString(args, "filter")))
+		if filter == "all" {
+			filter = ""
+		}
+		switch action {
+		case "", "list":
+			list := a.state.FilteredNotifications(filter, "")
+			type notifItem struct {
+				ID        uint64 `json:"id"`
+				Terminal  string `json:"terminal"`
+				Name      string `json:"name"`
+				Workspace string `json:"workspace,omitempty"`
+				Status    string `json:"status"`
+				Message   string `json:"message,omitempty"`
+				Summary   string `json:"summary"`
+				Read      bool   `json:"read"`
+			}
+			out := make([]notifItem, 0, len(list))
+			for _, n := range list {
+				out = append(out, notifItem{
+					ID:        n.ID,
+					Terminal:  n.Target.TerminalAddr,
+					Name:      n.TerminalName,
+					Workspace: n.WorkspaceName,
+					Status:    n.Status,
+					Message:   n.Message,
+					Summary:   n.Summary,
+					Read:      n.Read,
+				})
+			}
+			return control.Response{OK: true, Data: map[string]any{
+				"total":         len(a.state.Notifications),
+				"unread":        a.state.UnreadNotificationCount(),
+				"notifications": out,
+			}}
+		case "open":
+			a.openNotificationsModal(ctx)
+			return control.Response{OK: true, Data: map[string]any{"opened": true, "unread": a.state.UnreadNotificationCount()}}
+		case "clear":
+			a.state.ClearNotifications()
+			return control.Response{OK: true, Data: map[string]any{"cleared": true}}
+		default:
+			return control.Response{OK: false, Error: fmt.Sprintf("invalid ui.notifications action %q (want list|open|clear)", action)}
+		}
 
 	default:
 		return control.Response{OK: false, Error: fmt.Sprintf("unknown command %q (run `ship commands` for available commands)", req.Command)}

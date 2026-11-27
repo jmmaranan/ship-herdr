@@ -31,6 +31,7 @@ type Config struct {
 	SidebarSortBy        string     `toml:"sidebar_sort_by"`        // "attention", "updated", "name"
 	SidebarSortDir       string     `toml:"sidebar_sort_dir"`       // "desc", "asc"
 	SidebarAttentionOnly bool       `toml:"sidebar_attention_only"` // filter to active/attention entries
+	SidebarPeek          bool       `toml:"sidebar_peek"`           // live Agent Peek preview card in focused HERD
 	DrawerPanelMode      string     `toml:"drawer_panel_mode"`      // "split", "tabbed"
 	DrawerWidth          int        `toml:"drawer_width"`
 	DrawerHeight         int        `toml:"drawer_height"`
@@ -61,6 +62,7 @@ type KeysConfig struct {
 	Detach                 []string              `toml:"detach"`
 	ReloadConfig           []string              `toml:"reload_config"`
 	OpenNotificationTarget []string              `toml:"open_notification_target"`
+	OpenNotifications      []string              `toml:"open_notifications"`
 	WorkspacePicker        []string              `toml:"workspace_picker"`
 	Goto                   []string              `toml:"goto"`
 	NewWorkspace           []string              `toml:"new_workspace"`
@@ -97,6 +99,7 @@ type KeysConfig struct {
 	LastPane               []string              `toml:"last_pane"`
 	Zoom                   []string              `toml:"zoom"`
 	ZenMode                []string              `toml:"zen_mode"`
+	ToggleBroadcast        []string              `toml:"toggle_broadcast"`
 	ResizeMode             []string              `toml:"resize_mode"`
 	ResizePaneLeft         []string              `toml:"resize_pane_left"`
 	ResizePaneDown         []string              `toml:"resize_pane_down"`
@@ -149,6 +152,7 @@ func Default() Config {
 		SidebarSortBy:        "attention",
 		SidebarSortDir:       "desc",
 		SidebarAttentionOnly: false,
+		SidebarPeek:          true,
 		DrawerPanelMode:      "split",
 		DrawerWidth:          48,
 		DrawerHeight:         14,

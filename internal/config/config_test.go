@@ -150,6 +150,7 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	cfg.SidebarSortBy = "updated"
 	cfg.SidebarSortDir = "asc"
 	cfg.SidebarAttentionOnly = true
+	cfg.SidebarPeek = false
 	cfg.PanelOrientation = "vertical"
 	cfg.PanelSwapped = true
 	cfg.SidebarPanelMode = "tabbed"
@@ -165,7 +166,7 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	if loaded.Theme != "tokyo_night" || loaded.FocusColor != "#ff5533" || loaded.ThemeFocus["nord"] != "#e07456" ||
 		loaded.LayoutMode != "mobile" || loaded.SidebarWidth != 34 ||
 		loaded.SidebarGroupBy != "agent" || loaded.SidebarSortBy != "updated" ||
-		loaded.SidebarSortDir != "asc" || !loaded.SidebarAttentionOnly || loaded.DrawerWidth != 60 ||
+		loaded.SidebarSortDir != "asc" || !loaded.SidebarAttentionOnly || loaded.SidebarPeek || loaded.DrawerWidth != 60 ||
 		loaded.PanelOrientation != "vertical" || !loaded.PanelSwapped ||
 		loaded.SidebarPanelMode != "tabbed" || loaded.DrawerPanelMode != "tabbed" {
 		t.Fatalf("round-trip mismatch: %+v", loaded)
@@ -173,8 +174,11 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'w', tcell.ModNone)); !ok || b.Action != ActionWorkspacePicker {
 		t.Fatalf("expected prefix+w -> ActionWorkspacePicker, got %+v ok=%v", b, ok)
 	}
-	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'b', tcell.ModNone)); ok {
-		t.Fatalf("expected prefix+b to be unbound by default (merged into prefix+w), got %+v", b)
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'b', tcell.ModNone)); !ok || b.Action != ActionToggleBroadcast {
+		t.Fatalf("expected prefix+b -> ActionToggleBroadcast, got %+v ok=%v", b, ok)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'i', tcell.ModNone)); !ok || b.Action != ActionOpenNotifications {
+		t.Fatalf("expected prefix+i -> ActionOpenNotifications, got %+v ok=%v", b, ok)
 	}
 	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'Z', tcell.ModShift)); !ok || b.Action != ActionZenMode {
 		t.Fatalf("expected prefix+shift+z -> ActionZenMode, got %+v ok=%v", b, ok)

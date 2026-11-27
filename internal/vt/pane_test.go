@@ -172,3 +172,20 @@ func TestEncodeKeyWithModeShiftCtrlAltEnterAndTab(t *testing.T) {
 		}
 	}
 }
+
+func TestPaneVTTailLines(t *testing.T) {
+	p := NewPaneVT(40, 5, 100)
+	defer p.Close()
+	p.Write([]byte("line-1\r\nline-2\r\nline-3\r\nline-4\r\nline-5\r\nline-6\r\n\r\n"))
+
+	got := p.TailLines(3)
+	want := []string{"line-4", "line-5", "line-6"}
+	if len(got) != len(want) {
+		t.Fatalf("TailLines(3) = %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("TailLines(3)[%d] = %q, want %q (all=%q)", i, got[i], want[i], got)
+		}
+	}
+}

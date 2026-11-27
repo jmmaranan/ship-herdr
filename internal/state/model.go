@@ -59,6 +59,7 @@ type Tab struct {
 	Layout      *layout.TileLayout
 	Panes       map[layout.PaneID]*Pane
 	Zoomed      bool
+	Broadcast   bool // sync keyboard/paste input to all visible split panes in this tab
 }
 
 // Workspace groups tabs under a project directory (or remote machine).
@@ -151,12 +152,30 @@ type Toast struct {
 	ExpiresAt time.Time
 }
 
-// Notification records an agent transition (done / blocked / error) for quick jump (`prefix+o`).
+// Notification records an agent transition (done / blocked / error) for quick jump (`prefix+o`)
+// and persistent in-session triage history (`prefix+i`).
 type Notification struct {
-	Target    PaneLocation
-	Summary   string
-	Status    string
-	CreatedAt time.Time
+	ID            uint64
+	Target        PaneLocation
+	TerminalName  string
+	WorkspaceName string
+	Program       programs.Info
+	HasProgram    bool
+	Summary       string
+	Status        string
+	StatusKind    string
+	Message       string
+	CreatedAt     time.Time
+	Read          bool
+}
+
+// PeekSnapshot caches recent plain-text terminal output lines for the HERD / Alert Peek preview card.
+type PeekSnapshot struct {
+	Addr      string
+	Lines     []string
+	Loading   bool
+	Error     string
+	FetchedAt time.Time
 }
 
 // CopyModeState tracks vim-style cursor, selection, and search inside a pane's scrollback+screen.
@@ -193,6 +212,7 @@ const (
 	ModalTemplates
 	ModalLauncher
 	ModalPalette
+	ModalNotifications
 )
 
 // InputAction identifies what a text input modal applies to on Enter.
@@ -288,6 +308,7 @@ type ModalState struct {
 	PendingSpec     string // candidate spec awaiting conflict override confirmation
 	ConflictSummary string // colliding action label(s)
 	KeysDirty       bool   // unsaved keybinding changes exist
+	NotifFilter     string // "", "unread", "blocked" (for ModalNotifications)
 	Extra           string // secondary field (e.g. machine name or selected launcher key)
 }
 
@@ -361,7 +382,9 @@ type AppState struct {
 	SidebarSortBy          string // "attention", "updated", "name"
 	SidebarSortDir         string // "desc", "asc"
 	SidebarAttentionOnly   bool
+	SidebarPeekEnabled     bool // show live Agent Peek card at bottom of focused HERD list
 	SidebarCollapsedGroups map[string]bool
+	PeekCache              map[string]*PeekSnapshot
 	SidebarWSScroll        int
 	SidebarAgentScroll     int
 	NavigateSection        int // 0 = workspaces, 1 = agents/terminals
@@ -395,6 +418,7 @@ type AppState struct {
 
 	statusSeq uint64
 	idCounter uint64
+	notifSeq  uint64
 }
 
 // NewAppState creates an initialized empty AppState with sensible defaults.
@@ -419,7 +443,9 @@ func NewAppState() *AppState {
 		SidebarGroupBy:         "type",
 		SidebarSortBy:          "attention",
 		SidebarSortDir:         "desc",
+		SidebarPeekEnabled:     true,
 		SidebarCollapsedGroups: make(map[string]bool),
+		PeekCache:              make(map[string]*PeekSnapshot),
 		LastActivityMs:         make(map[string]uint64),
 		TabBarVisible:          true,
 		StatusBarVisible:       true,

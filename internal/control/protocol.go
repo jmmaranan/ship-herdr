@@ -138,11 +138,13 @@ type StatusSnapshot struct {
 	ActiveTab       string `json:"active_tab,omitempty"`
 	ActiveTabIndex  int    `json:"active_tab_index,omitempty"`
 	Zoomed          bool   `json:"zoomed,omitempty"`
+	Broadcast       bool   `json:"broadcast,omitempty"`
 	FocusedPane     string `json:"focused_pane,omitempty"`
 	FocusedTerminal string `json:"focused_terminal,omitempty"`
 	FocusedProgram  string `json:"focused_program,omitempty"`
 	FocusedStatus   string `json:"focused_status,omitempty"`
 	Notifications   int    `json:"notifications"`
+	UnreadAlerts    int    `json:"unread_alerts,omitempty"`
 }
 
 // CommandArg documents one argument accepted by a `ship do` command.
@@ -249,6 +251,11 @@ func BuiltinCommands() []CommandSpec {
 			Name:        "tab.move",
 			Description: "Move the active tab left (by < 0) or right (by > 0)",
 			Args:        []CommandArg{{Name: "by", Type: "int", Required: true, Description: "Delta (-1 left, +1 right)"}},
+		},
+		{
+			Name:        "tab.broadcast",
+			Description: "Toggle or set per-tab Broadcast / Sync Panes input across all visible splits",
+			Args:        []CommandArg{{Name: "mode", Type: "string", Description: "toggle (default), on, or off"}},
 		},
 		{
 			Name:        "pane.split",
@@ -373,6 +380,14 @@ func BuiltinCommands() []CommandSpec {
 				{Name: "message", Type: "string", Required: true, Description: "Toast message text"},
 				{Name: "error", Type: "bool", Description: "Render with error highlight (default: false)"},
 				{Name: "ms", Type: "int", Description: "Duration in milliseconds (default: config toast_duration_ms)"},
+			},
+		},
+		{
+			Name:        "ui.notifications",
+			Description: "Inspect, open, or clear the in-session Alert Inbox notification history",
+			Args: []CommandArg{
+				{Name: "action", Type: "string", Description: "list (default), open, or clear"},
+				{Name: "filter", Type: "string", Description: "all (default), unread, or blocked (when action=list)"},
 			},
 		},
 	}

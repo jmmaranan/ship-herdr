@@ -2,6 +2,7 @@ package state
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/herdrdev/ship-herdr/internal/hc"
@@ -688,5 +689,68 @@ func TestSidebarGroupingSortingAndAttentionFilter(t *testing.T) {
 		if gotBy != want[0] || gotDir != want[1] {
 			t.Fatalf("CycleSidebarSort step %d: got (%q, %q), want (%q, %q)", i+1, gotBy, gotDir, want[0], want[1])
 		}
+	}
+}
+
+func TestNotificationHistoryDedupeReadFilterAndDismiss(t *testing.T) {
+	st := NewAppState()
+	n1, n2 := "claude", "codex"
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", Name: &n1, Argv: []string{"claude"}, State: "running"}
+	st.Terminals["t2"] = &hc.Terminal{Address: "t2", Name: &n2, Argv: []string{"codex"}, State: "running"}
+	_, _, p1 := st.AddWorkspace("api", "/tmp/api", "", "t1")
+	_, _, p2 := st.AddWorkspace("web", "/tmp/web", "", "t2")
+	st.SwitchWorkspace(0)
+
+	loc1 := PaneLocation{WorkspaceIdx: 0, TabIdx: 0, PaneID: p1.ID, TerminalAddr: "t1"}
+	loc2 := PaneLocation{WorkspaceIdx: 1, TabIdx: 0, PaneID: p2.ID, TerminalAddr: "t2"}
+
+	st.PushRichNotification(Notification{Target: loc2, Status: "blocked", Message: "Allow bash?", Summary: "codex: blocked — Allow bash?"})
+	// Consecutive duplicate refreshes head instead of adding a duplicate row.
+	st.PushRichNotification(Notification{Target: loc2, Status: "blocked", Message: "Allow bash?", Summary: "codex: blocked — Allow bash?"})
+	if len(st.Notifications) != 1 {
+		t.Fatalf("expected consecutive duplicate to dedupe to 1, got %d", len(st.Notifications))
+	}
+	st.PushRichNotification(Notification{Target: loc1, Status: "done", Summary: "claude: done"})
+	if got := st.UnreadNotificationCount(); got != 2 {
+		t.Fatalf("UnreadNotificationCount = %d, want 2", got)
+	}
+
+	// Filters: all=2, unread=2, blocked=1, query="bash"=1.
+	if got := len(st.FilteredNotifications("", "")); got != 2 {
+		t.Fatalf("all filter = %d, want 2", got)
+	}
+	if got := len(st.FilteredNotifications("blocked", "")); got != 1 || st.FilteredNotifications("blocked", "")[0].Target.TerminalAddr != "t2" {
+		t.Fatalf("blocked filter mismatch: %+v", st.FilteredNotifications("blocked", ""))
+	}
+	if got := len(st.FilteredNotifications("", "bash")); got != 1 {
+		t.Fatalf("query filter = %d, want 1", got)
+	}
+
+	// OpenLatestNotification focuses newest unread (t1) and marks it read WITHOUT erasing history.
+	if !st.OpenLatestNotification() {
+		t.Fatalf("expected OpenLatestNotification to succeed")
+	}
+	if len(st.Notifications) != 2 || st.UnreadNotificationCount() != 1 {
+		t.Fatalf("expected 2 history items with 1 unread after OpenLatestNotification, got len=%d unread=%d",
+			len(st.Notifications), st.UnreadNotificationCount())
+	}
+	if got := len(st.FilteredNotifications("unread", "")); got != 1 || st.FilteredNotifications("unread", "")[0].Target.TerminalAddr != "t2" {
+		t.Fatalf("expected t2 to remain unread, got %+v", st.FilteredNotifications("unread", ""))
+	}
+
+	// Dismiss single entry and verify cap at 50 + ClearNotifications.
+	dismissID := st.Notifications[0].ID
+	if !st.DismissNotification(dismissID) || len(st.Notifications) != 1 {
+		t.Fatalf("DismissNotification failed, len=%d", len(st.Notifications))
+	}
+	for i := 0; i < 60; i++ {
+		st.PushNotification(loc2, "done", fmt.Sprintf("done #%d", i))
+	}
+	if len(st.Notifications) != 50 {
+		t.Fatalf("expected history cap 50, got %d", len(st.Notifications))
+	}
+	st.ClearNotifications()
+	if len(st.Notifications) != 0 {
+		t.Fatalf("expected ClearNotifications to empty history, got %d", len(st.Notifications))
 	}
 }

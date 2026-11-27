@@ -1058,3 +1058,105 @@ func TestRenderCopyModeHighlightsMatchCountAndOSC8Underline(t *testing.T) {
 		t.Fatalf("expected Copy Mode match counter [2/3] in rendered badge:\n%s", txt)
 	}
 }
+
+func TestRenderSidebarPeekCardBroadcastAndNotificationsModal(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 34)
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.CoreVersion = "0.1.22"
+	n1, n2 := "claude", "shell"
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1",
+		Name:    &n1,
+		Argv:    []string{"claude"},
+		State:   "running",
+		Status:  &hc.Status{State: "blocked", Kind: "permission", Message: "Allow bash: git status?"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2",
+		Name:    &n2,
+		Argv:    []string{"bash"},
+		State:   "running",
+	}
+	_, tab, p1 := st.AddWorkspace("demo", "/tmp/demo", "", "t1")
+	p2 := st.SplitFocusedPane(layout.SplitVertical, "t2")
+	if p1 == nil || p2 == nil {
+		t.Fatalf("failed to create 2 split panes")
+	}
+	tab.Broadcast = true
+	st.PeekCache["t1"] = &state.PeekSnapshot{
+		Addr:  "t1",
+		Lines: []string{"Running tool check...", "Allow bash: git status? [y/n]"},
+	}
+
+	// 1. Focused in HERD on blocked agent t1 -> SidebarPeekRect + Yes/No/Reply/Open chips + Broadcast SYNC (2) & [SYNC]!
+	st.Mode = state.ModeNavigate
+	st.NavigateSection = 1
+	rows, _ := st.SidebarLowerRows()
+	for i, r := range rows {
+		if r.Kind == state.SidebarRowEntry && r.Entry.TerminalAddr == "t1" {
+			st.SelectedAgentRow = i
+			break
+		}
+	}
+	g := Render(sim, st, nil, cfg, pal, km, time.Now())
+	if g.SidebarPeekRect.Empty() {
+		t.Fatalf("expected non-empty SidebarPeekRect when focused in HERD on an agent")
+	}
+	btnIDs := make(map[string]bool)
+	for _, b := range g.SidebarPeekButtons {
+		btnIDs[b.ID] = true
+	}
+	for _, want := range []string{"peek:yes", "peek:no", "peek:reply"} {
+		if !btnIDs[want] {
+			t.Fatalf("expected peek button %q in SidebarPeekButtons=%+v", want, g.SidebarPeekButtons)
+		}
+	}
+	txt := screenText(sim)
+	if !strings.Contains(txt, "SYNC (2)") || !strings.Contains(txt, "[SYNC]") || !strings.Contains(txt, "⇄") {
+		t.Fatalf("expected broadcast SYNC (2), [SYNC], and ⇄ indicators in screen:\n%s", txt)
+	}
+	if !strings.Contains(txt, "Allow bash") {
+		t.Fatalf("expected live Agent Peek content in rendered HERD card:\n%s", txt)
+	}
+
+	// 2. Alert Inbox modal (ModalNotifications) renders filter chips, rows, peek strip, and triage action chips.
+	st.Mode = state.ModeNormal
+	st.PushRichNotification(state.Notification{
+		Target:        state.PaneLocation{WorkspaceIdx: 0, TabIdx: 0, PaneID: p1.ID, TerminalAddr: "t1"},
+		TerminalName:  "claude",
+		WorkspaceName: "demo",
+		Status:        "blocked",
+		StatusKind:    "permission",
+		Message:       "Allow bash: git status?",
+		Summary:       "claude: blocked — Allow bash: git status?",
+	})
+	st.Modal = &state.ModalState{Kind: state.ModalNotifications, Title: "Alert Inbox"}
+	gMod := Render(sim, st, nil, cfg, pal, km, time.Now())
+	if len(gMod.Modal.Rows) != 1 {
+		t.Fatalf("expected 1 clickable notification row, got %d", len(gMod.Modal.Rows))
+	}
+	modBtns := make(map[string]bool)
+	for _, b := range gMod.Modal.Buttons {
+		modBtns[b.ID] = true
+	}
+	for _, want := range []string{"notif:all", "notif:unread", "notif:blocked", "notif:jump", "notif:yes", "notif:no", "notif:reply", "notif:dismiss", "notif:clear"} {
+		if !modBtns[want] {
+			t.Fatalf("expected modal button %q in %+v", want, gMod.Modal.Buttons)
+		}
+	}
+	modTxt := screenText(sim)
+	if !strings.Contains(modTxt, "Alert Inbox (1 unread)") || !strings.Contains(modTxt, "Preview · claude") {
+		t.Fatalf("expected Alert Inbox title and live preview strip:\n%s", modTxt)
+	}
+}
