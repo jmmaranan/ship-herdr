@@ -213,9 +213,14 @@ func TestDrawerDesktopStackedFilesAndFilter(t *testing.T) {
 	}
 
 	txt := screenText(sim)
-	for _, want := range []string{"[Files]", "[Changes (2)]", "/ drawer", "[.dot]", "drawer.go", "2.0 KB", "[trunc]", "package ui", "const n = 42"} {
+	for _, want := range []string{"Files", "Changes (2)", "/ drawer", ".dot", "drawer.go", "2.0 KB", "[trunc]", "package ui", "const n = 42"} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("rendered stacked files drawer missing %q\n%s", want, txt)
+		}
+	}
+	for _, legacy := range []string{"[Files]", "[Changes (2)]", "[.dot]", "[✕]", "[Edit]", "[@Ref]"} {
+		if strings.Contains(txt, legacy) {
+			t.Errorf("expected bracket-free Option D soft chips, still found %q\n%s", legacy, txt)
 		}
 	}
 
@@ -351,12 +356,12 @@ func TestDrawerChangesTabDiffAndNonRepo(t *testing.T) {
 
 	txt := screenText(sim)
 	for _, want := range []string{
-		"[Changes (4)]",
+		"Changes (4)",
 		"feat/drawers",
 		"+2",
 		"-1",
-		"[Unstaged]",
-		"[Staged]",
+		"Unstaged",
+		"Staged",
 		"+14",
 		"-3",
 		"old.go → new.go",
@@ -368,6 +373,16 @@ func TestDrawerChangesTabDiffAndNonRepo(t *testing.T) {
 	} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("Changes tab render missing %q\n%s", want, txt)
+		}
+	}
+	// Verify Option D hotkey-accented Stage chip: 'S' uses pal.Green bold on pal.Surface0, 't' uses pal.Text on pal.Surface0.
+	if stgBtn, ok := findButton(geom, "stage"); ok {
+		_, _, sStyle, _ := sim.GetContent(stgBtn.Rect.X+1, stgBtn.Rect.Y)
+		sFg, sBg, _ := sStyle.Decompose()
+		_, _, tStyle, _ := sim.GetContent(stgBtn.Rect.X+2, stgBtn.Rect.Y)
+		tFg, tBg, _ := tStyle.Decompose()
+		if sBg != pal.Surface0 || tBg != pal.Surface0 || sFg != pal.Green || tFg != pal.Text {
+			t.Fatalf("Stage hotkey chip mismatch: 'S'=(fg:%v bg:%v) 't'=(fg:%v bg:%v), want S=Green/Surface0 t=Text/Surface0", sFg, sBg, tFg, tBg)
 		}
 	}
 

@@ -493,9 +493,7 @@ func renderPaneHeader(
 	}
 	if cycleW > 0 && cycleBadge != "" {
 		cx := geom.PaneCycleRect.X - pr.Rect.X
-		badgeStyle := tcell.StyleDefault.Background(pal.Surface1).Foreground(pal.Accent).Bold(true)
-		lb.fillRange(cx, cycleW, " ", badgeStyle)
-		lb.drawText(cx, cycleW, cycleBadge, badgeStyle)
+		drawHotkeyChipInto(&lb, cx, HotkeyChip{Label: strings.TrimSpace(cycleBadge), HotkeyIdx: -1, Tone: ChipActive}, pal)
 	}
 	lb.flush(screen, pr.Rect.X, pr.Rect.Y)
 	_ = pvt

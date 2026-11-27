@@ -120,10 +120,10 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 	}
 	closeReserve := 0
 	if r.W >= 16 {
-		closeRect := layout.Rect{X: x1 - 3, Y: y0, W: 3, H: 1}
-		drawText(screen, closeRect.X, closeRect.Y, closeRect.W, " ✕ ", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
-		mg.Buttons = append(mg.Buttons, ModalButtonHit{ID: "close", Rect: closeRect})
-		closeReserve = 4
+		closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
+		if cw := drawModalHotkeyChip(screen, x1-closeChip.Width(), y0, x1, closeChip, pal, "close", &mg); cw > 0 {
+			closeReserve = cw + 1
+		}
 	}
 	if title != "" {
 		t := " " + title + " "
@@ -137,24 +137,6 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 		drawText(screen, x0+2, y1, r.W-4, f, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 	}
 	return layout.Rect{X: x0 + 1, Y: y0 + 1, W: r.W - 2, H: r.H - 2}, mg
-}
-
-func drawModalChip(screen tcell.Screen, x, y, maxX int, label string, bg, fg tcell.Color, bold bool, id string, mg *ModalGeometry) int {
-	text := " " + label + " "
-	w := runewidth.StringWidth(text)
-	if w <= 0 || x+w > maxX {
-		return 0
-	}
-	st := tcell.StyleDefault.Background(bg).Foreground(fg)
-	if bold {
-		st = st.Bold(true)
-	}
-	drawText(screen, x, y, w, text, st)
-	mg.Buttons = append(mg.Buttons, ModalButtonHit{
-		ID:   id,
-		Rect: layout.Rect{X: x, Y: y, W: w, H: 1},
-	})
-	return w
 }
 
 func renderNavigatorModal(
@@ -459,9 +441,9 @@ func renderHelpModal(
 				msg := fmt.Sprintf(" %s conflicts with %s", m.PendingSpec, m.ConflictSummary)
 				drawText(screen, inner.X, barY, btnStart-inner.X-1, msg, tcell.StyleDefault.Background(barBg).Foreground(pal.Yellow).Bold(true))
 				bx := btnStart
-				bx += drawModalChip(screen, bx, barY, maxX, "Override", pal.Red, pal.AccentFg, true, "override", &mg)
+				bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Override", HotkeyIdx: 0, Tone: ChipDangerFill}, pal, "override", &mg)
 				bx++
-				drawModalChip(screen, bx, barY, maxX, "Cancel", pal.Surface1, pal.Text, false, "cancel", &mg)
+				drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle}, pal, "cancel", &mg)
 			} else {
 				barBg := pal.Surface0
 				fillRect(screen, layout.Rect{X: inner.X, Y: barY, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(barBg))
@@ -471,41 +453,39 @@ func renderHelpModal(
 				} else if m.CaptureDirect {
 					modeTag = "direct"
 				}
-				cancelW := runewidth.StringWidth(" Cancel ")
+				cancelW := (HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle}).Width()
 				directW := 0
 				if m.CaptureField != "prefix" && inner.W >= 44 {
-					directW = runewidth.StringWidth(" Direct ") + 1
+					directW = (HotkeyChip{Label: "Direct", HotkeyIdx: 0, Tone: ChipIdle}).Width() + 1
 				}
 				btnStart := maxX - cancelW - directW - 1
 				prompt := fmt.Sprintf(" Press key for %s (%s)…", m.CaptureLabel, modeTag)
 				drawText(screen, inner.X, barY, maxInt(4, btnStart-inner.X-1), prompt, tcell.StyleDefault.Background(barBg).Foreground(pal.Accent).Bold(true))
 				bx := btnStart
 				if directW > 0 {
-					dBg, dFg := pal.Surface1, pal.Subtext0
+					dTone := ChipIdle
 					if m.CaptureDirect {
-						dBg, dFg = pal.Accent, pal.AccentFg
+						dTone = ChipPrimary
 					}
-					bx += drawModalChip(screen, bx, barY, maxX, "Direct", dBg, dFg, m.CaptureDirect, "toggle_direct", &mg)
+					bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Direct", HotkeyIdx: 0, Tone: dTone}, pal, "toggle_direct", &mg)
 					bx++
 				}
-				drawModalChip(screen, bx, barY, maxX, "Cancel", pal.Surface1, pal.Text, false, "cancel", &mg)
+				drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle}, pal, "cancel", &mg)
 			}
 			return 0, 0, false, mg
 		}
 
-		// Standard action chips: [Rebind] [Reset] [Save]
+		// Standard action chips: Rebind, Reset, Save / Save*
 		bx := inner.X + 1
-		bx += drawModalChip(screen, bx, barY, maxX, "Rebind", pal.Accent, pal.AccentFg, true, "rebind", &mg)
+		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Rebind", HotkeyIdx: 0, Tone: ChipPrimary}, pal, "rebind", &mg)
 		bx++
-		bx += drawModalChip(screen, bx, barY, maxX, "Reset", pal.Surface0, pal.Text, false, "reset", &mg)
+		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Reset", HotkeyIdx: 0, Tone: ChipIdle}, pal, "reset", &mg)
 		bx++
-		saveLbl := "Save"
-		saveBg, saveFg := pal.Surface0, pal.Green
+		saveChip := HotkeyChip{Label: "Save", HotkeyIdx: 0, Tone: ChipSuccess}
 		if m.KeysDirty {
-			saveLbl = "Save*"
-			saveBg, saveFg = pal.Green, pal.AccentFg
+			saveChip = HotkeyChip{Label: "Save*", HotkeyIdx: 0, Tone: ChipSuccessFill}
 		}
-		drawModalChip(screen, bx, barY, maxX, saveLbl, saveBg, saveFg, true, "save", &mg)
+		drawModalHotkeyChip(screen, bx, barY, maxX, saveChip, pal, "save", &mg)
 	}
 	return curX, inner.Y, true, mg
 }
@@ -659,15 +639,15 @@ func renderInputModal(
 	}
 	if inner.H >= 5 {
 		btnY := inner.Y + inner.H - 1
-		cancelW := runewidth.StringWidth(" Cancel ")
-		okW := runewidth.StringWidth(" OK ")
-		bx := inner.X + inner.W - cancelW - okW - 2
+		okChip := HotkeyChip{Label: "OK", HotkeyIdx: 0, Tone: ChipPrimary}
+		cancelChip := HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle}
+		bx := inner.X + inner.W - cancelChip.Width() - okChip.Width() - 2
 		if bx < inner.X+1 {
 			bx = inner.X + 1
 		}
-		bx += drawModalChip(screen, bx, btnY, inner.X+inner.W, "OK", pal.Accent, pal.AccentFg, true, "ok", &mg)
+		bx += drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, okChip, pal, "ok", &mg)
 		bx++
-		drawModalChip(screen, bx, btnY, inner.X+inner.W, "Cancel", pal.Surface0, pal.Text, false, "cancel", &mg)
+		drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, cancelChip, pal, "cancel", &mg)
 	}
 	return curX, fieldY, true, mg
 }
@@ -701,15 +681,15 @@ func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalSta
 	}
 	if inner.H >= 3 {
 		btnY := inner.Y + inner.H - 1
-		cancelW := runewidth.StringWidth(" Cancel ")
-		confirmW := runewidth.StringWidth(" Confirm ")
-		bx := inner.X + inner.W - cancelW - confirmW - 2
+		confirmChip := HotkeyChip{Label: "Confirm", HotkeyIdx: 0, Tone: ChipDangerFill}
+		cancelChip := HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle}
+		bx := inner.X + inner.W - cancelChip.Width() - confirmChip.Width() - 2
 		if bx < inner.X+1 {
 			bx = inner.X + 1
 		}
-		bx += drawModalChip(screen, bx, btnY, inner.X+inner.W, "Confirm", pal.Red, pal.AccentFg, true, "confirm", &mg)
+		bx += drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, confirmChip, pal, "confirm", &mg)
 		bx++
-		drawModalChip(screen, bx, btnY, inner.X+inner.W, "Cancel", pal.Surface0, pal.Text, false, "cancel", &mg)
+		drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, cancelChip, pal, "cancel", &mg)
 	}
 	return mg
 }
@@ -865,20 +845,20 @@ func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppSta
 		}
 		maxX := inner.X + inner.W
 		bx := inner.X + 1
-		bx += drawModalChip(screen, bx, barY, maxX, "Open", pal.Accent, pal.AccentFg, true, "open", &mg)
+		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Open", HotkeyIdx: 0, Tone: ChipPrimary}, pal, "open", &mg)
 		bx++
-		bx += drawModalChip(screen, bx, barY, maxX, "Add", pal.Surface0, pal.Text, false, "add", &mg)
+		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Add", HotkeyIdx: 0, Tone: ChipIdle}, pal, "add", &mg)
 		if sel > 0 {
 			bx++
-			reconnLbl := "Reconnect"
-			remLbl := "Remove"
+			reconnChip := HotkeyChip{Label: "Reconnect", HotkeyIdx: 2, Tone: ChipWarn}
+			remChip := HotkeyChip{Label: "Delete", HotkeyIdx: 0, Tone: ChipDanger}
 			if inner.W < 46 {
-				reconnLbl = "Conn"
-				remLbl = "Del"
+				reconnChip = HotkeyChip{Label: "Conn", HotkeyIdx: 0, Tone: ChipWarn}
+				remChip = HotkeyChip{Label: "Del", HotkeyIdx: 0, Tone: ChipDanger}
 			}
-			bx += drawModalChip(screen, bx, barY, maxX, reconnLbl, pal.Surface0, pal.Yellow, false, "reconnect", &mg)
+			bx += drawModalHotkeyChip(screen, bx, barY, maxX, reconnChip, pal, "reconnect", &mg)
 			bx++
-			drawModalChip(screen, bx, barY, maxX, remLbl, pal.Surface0, pal.Red, false, "remove", &mg)
+			drawModalHotkeyChip(screen, bx, barY, maxX, remChip, pal, "remove", &mg)
 		}
 	}
 	return mg
@@ -1000,29 +980,30 @@ func renderLauncherModal(
 			target = "tab"
 		}
 		vLbl, hLbl := "Split V", "Split H"
+		vKey, hKey := 6, 6
 		if inner.W < 42 {
 			vLbl, hLbl = "V", "H"
+			vKey, hKey = 0, 0
 		}
 		bx := inner.X + 1
 		maxX := inner.X + inner.W
-		drawTarget := func(lbl, val string) {
-			cBg, cFg := pal.Surface0, pal.Subtext0
-			active := target == val
-			if active {
-				cBg, cFg = pal.Accent, pal.AccentFg
+		drawTarget := func(lbl, val string, keyIdx int) {
+			tone := ChipIdle
+			if target == val {
+				tone = ChipPrimary
 			}
-			if w := drawModalChip(screen, bx, chipY, maxX, lbl, cBg, cFg, active, "target:"+val, &mg); w > 0 {
+			if w := drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{Label: lbl, HotkeyIdx: keyIdx, Tone: tone}, pal, "target:"+val, &mg); w > 0 {
 				bx += w + 1
 			}
 		}
-		drawTarget("Tab", "tab")
-		drawTarget(vLbl, "split-v")
-		drawTarget(hLbl, "split-h")
-		pBg, pFg := pal.Surface0, pal.Yellow
+		drawTarget("Tab", "tab", 0)
+		drawTarget(vLbl, "split-v", vKey)
+		drawTarget(hLbl, "split-h", hKey)
+		taskTone := ChipWarn
 		if m.PromptMode {
-			pBg, pFg = pal.Yellow, pal.AccentFg
+			taskTone = ChipWarnFill
 		}
-		drawModalChip(screen, bx, chipY, maxX, "Task", pBg, pFg, m.PromptMode, "prompt", &mg)
+		drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{Label: "Task", HotkeyIdx: 0, Tone: taskTone}, pal, "prompt", &mg)
 	}
 
 	if ruleY < inner.Y+inner.H {

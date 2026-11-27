@@ -117,15 +117,15 @@ func renderMirroredDrawer(
 			y := inner.Y + r
 			lb.reset(rect.W, " ", baseStyle)
 			if r == 0 {
-				// Reserve right-aligned [✕] close button, draw detail action bar in remaining width.
+				// Reserve right-aligned close chip, draw detail action bar in remaining width.
 				barW := inner.W
-				closeLbl := "[✕]"
-				cw := runewidth.StringWidth(closeLbl)
+				closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
+				cw := closeChip.Width()
 				if barW >= cw+6 {
 					cx := colOff + inner.W - cw
 					if addDrawerButton(&geom, "close", rect.X+cx, y, cw, inner) {
 						lb.fillRange(colOff, inner.W, " ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0))
-						lb.drawText(cx, cw, closeLbl, tcell.StyleDefault.Background(headerBg).Foreground(pal.Overlay1).Bold(true))
+						drawHotkeyChipInto(&lb, cx, closeChip, pal)
 						barW = inner.W - cw - 1
 					}
 				}
@@ -211,13 +211,13 @@ func renderMirroredDrawer(
 			// Right side: detail action bar (row 0) + detail body (row >= 1).
 			if r == 0 {
 				barW := detailW
-				closeLbl := "[✕]"
-				cw := runewidth.StringWidth(closeLbl)
+				closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
+				cw := closeChip.Width()
 				if barW >= cw+6 {
 					cx := detailStart + detailW - cw
 					if addDrawerButton(&geom, "close", rect.X+cx, y, cw, detailBounds) {
 						lb.fillRange(detailStart, detailW, " ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0))
-						lb.drawText(cx, cw, closeLbl, tcell.StyleDefault.Background(headerBg).Foreground(pal.Overlay1).Bold(true))
+						drawHotkeyChipInto(&lb, cx, closeChip, pal)
 						barW = detailW - cw - 1
 					}
 				}
@@ -487,45 +487,48 @@ func drawSplitFilesHeaderInto(
 	rightLimit := colStart + width
 
 	if includePanelControls {
-		closeLbl := "[✕]"
-		if cw := runewidth.StringWidth(closeLbl); rightLimit-colStart >= cw {
+		closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
+		if cw := closeChip.Width(); rightLimit-colStart >= cw {
 			cx := rightLimit - cw
 			if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
-				lb.drawText(cx, cw, closeLbl, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+				drawHotkeyChipInto(lb, cx, closeChip, pal)
 				rightLimit = cx - 1
 			}
 		}
-		modeLbl := "⊟"
-		if mw := runewidth.StringWidth(modeLbl); rightLimit-colStart >= mw {
+		modeKeyIdx := -1
+		if vm.PanelFocused {
+			modeKeyIdx = 0
+		}
+		modeChip := HotkeyChip{Label: "⊟", HotkeyIdx: modeKeyIdx, Tone: ChipIdle}
+		if mw := modeChip.Width(); rightLimit-colStart >= mw {
 			mx := rightLimit - mw
 			if addDrawerButton(geom, "mode:toggle", rectX+mx, y, mw, bounds) {
-				lb.drawText(mx, mw, modeLbl, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+				drawHotkeyChipInto(lb, mx, modeChip, pal)
 				rightLimit = mx - 1
 			}
 		}
-		refLbl := "↻"
-		if rw := runewidth.StringWidth(refLbl); rightLimit-colStart >= rw {
+		refChip := HotkeyChip{Label: "↻", HotkeyIdx: -1, Tone: ChipIdle}
+		if vm.Loading {
+			refChip = HotkeyChip{Label: "↻", HotkeyIdx: 0, Tone: ChipWarn}
+		}
+		if rw := refChip.Width(); rightLimit-colStart >= rw {
 			rx := rightLimit - rw
-			refFg := pal.Subtext0
-			if vm.Loading {
-				refFg = pal.Yellow
-			}
 			if addDrawerButton(geom, "refresh", rectX+rx, y, rw, bounds) {
-				lb.drawText(rx, rw, refLbl, tcell.StyleDefault.Background(bg).Foreground(refFg).Bold(true))
+				drawHotkeyChipInto(lb, rx, refChip, pal)
 				rightLimit = rx - 1
 			}
 		}
 	}
 
-	dotLbl := ".dot"
-	if dw := runewidth.StringWidth(dotLbl); rightLimit-colStart >= dw+7 {
+	dotTone := ChipIdle
+	if vm.IncludeHidden {
+		dotTone = ChipActive
+	}
+	dotChip := HotkeyChip{Label: ".dot", HotkeyIdx: 0, Tone: dotTone, Compact: width < 32}
+	if dw := dotChip.Width(); rightLimit-colStart >= dw+7 {
 		dx := rightLimit - dw
 		if addDrawerButton(geom, "hidden", rectX+dx, y, dw, bounds) {
-			st := tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0)
-			if vm.IncludeHidden {
-				st = tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
-			}
-			lb.drawText(dx, dw, dotLbl, st)
+			drawHotkeyChipInto(lb, dx, dotChip, pal)
 			rightLimit = dx - 1
 		}
 	}
@@ -560,31 +563,27 @@ func drawSplitChangesDividerInto(
 	divStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
 	lb.fillRange(colStart, width, "─", divStyle)
 
-	rightLimit := colStart + width - 1
+	rightLimit := colStart + width
 	if vm.Repo.IsRepo {
-		stgLbl := "S"
-		ustgLbl := "U"
-		activeChip := tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
-		inactiveChip := tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0)
-		if rightLimit-colStart >= 2 {
-			sx := rightLimit - 1
-			if addDrawerButton(geom, "diff:staged", rectX+sx, y, 1, bounds) {
-				st := inactiveChip
-				if vm.ShowStaged {
-					st = activeChip
-				}
-				lb.drawText(sx, 1, stgLbl, st)
+		compact := width < 32
+		sChip := HotkeyChip{Label: "S", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
+		uChip := HotkeyChip{Label: "U", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
+		if vm.ShowStaged {
+			sChip.Tone, sChip.HotkeyIdx = ChipActive, 0
+		} else {
+			uChip.Tone, uChip.HotkeyIdx = ChipActive, 0
+		}
+		if sw := sChip.Width(); rightLimit-colStart >= sw+2 {
+			sx := rightLimit - sw
+			if addDrawerButton(geom, "diff:staged", rectX+sx, y, sw, bounds) {
+				drawHotkeyChipInto(lb, sx, sChip, pal)
 				rightLimit = sx - 1
 			}
 		}
-		if rightLimit-colStart >= 2 {
-			ux := rightLimit - 1
-			if addDrawerButton(geom, "diff:unstaged", rectX+ux, y, 1, bounds) {
-				st := inactiveChip
-				if !vm.ShowStaged {
-					st = activeChip
-				}
-				lb.drawText(ux, 1, ustgLbl, st)
+		if uw := uChip.Width(); rightLimit-colStart >= uw+2 {
+			ux := rightLimit - uw
+			if addDrawerButton(geom, "diff:unstaged", rectX+ux, y, uw, bounds) {
+				drawHotkeyChipInto(lb, ux, uChip, pal)
 				rightLimit = ux - 1
 			}
 		}
@@ -625,58 +624,59 @@ func drawSplitChangesHeaderInto(
 	rightLimit := colStart + width
 
 	if includePanelControls {
-		closeLbl := "[✕]"
-		if cw := runewidth.StringWidth(closeLbl); rightLimit-colStart >= cw {
+		closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
+		if cw := closeChip.Width(); rightLimit-colStart >= cw {
 			cx := rightLimit - cw
 			if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
-				lb.drawText(cx, cw, closeLbl, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+				drawHotkeyChipInto(lb, cx, closeChip, pal)
 				rightLimit = cx - 1
 			}
 		}
-		modeLbl := "⊟"
-		if mw := runewidth.StringWidth(modeLbl); rightLimit-colStart >= mw {
+		modeKeyIdx := -1
+		if vm.PanelFocused {
+			modeKeyIdx = 0
+		}
+		modeChip := HotkeyChip{Label: "⊟", HotkeyIdx: modeKeyIdx, Tone: ChipIdle}
+		if mw := modeChip.Width(); rightLimit-colStart >= mw {
 			mx := rightLimit - mw
 			if addDrawerButton(geom, "mode:toggle", rectX+mx, y, mw, bounds) {
-				lb.drawText(mx, mw, modeLbl, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+				drawHotkeyChipInto(lb, mx, modeChip, pal)
 				rightLimit = mx - 1
 			}
 		}
-		refLbl := "↻"
-		if rw := runewidth.StringWidth(refLbl); rightLimit-colStart >= rw {
+		refChip := HotkeyChip{Label: "↻", HotkeyIdx: -1, Tone: ChipIdle}
+		if vm.Loading {
+			refChip = HotkeyChip{Label: "↻", HotkeyIdx: 0, Tone: ChipWarn}
+		}
+		if rw := refChip.Width(); rightLimit-colStart >= rw {
 			rx := rightLimit - rw
-			refFg := pal.Subtext0
-			if vm.Loading {
-				refFg = pal.Yellow
-			}
 			if addDrawerButton(geom, "refresh", rectX+rx, y, rw, bounds) {
-				lb.drawText(rx, rw, refLbl, tcell.StyleDefault.Background(bg).Foreground(refFg).Bold(true))
+				drawHotkeyChipInto(lb, rx, refChip, pal)
 				rightLimit = rx - 1
 			}
 		}
 	}
 
 	if vm.Repo.IsRepo {
-		activeChip := tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
-		inactiveChip := tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0)
-		if rightLimit-colStart >= 2 {
-			sx := rightLimit - 1
-			if addDrawerButton(geom, "diff:staged", rectX+sx, y, 1, bounds) {
-				st := inactiveChip
-				if vm.ShowStaged {
-					st = activeChip
-				}
-				lb.drawText(sx, 1, "S", st)
+		compact := rightLimit-colStart < 24
+		sChip := HotkeyChip{Label: "S", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
+		uChip := HotkeyChip{Label: "U", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
+		if vm.ShowStaged {
+			sChip.Tone, sChip.HotkeyIdx = ChipActive, 0
+		} else {
+			uChip.Tone, uChip.HotkeyIdx = ChipActive, 0
+		}
+		if sw := sChip.Width(); rightLimit-colStart >= sw+2 {
+			sx := rightLimit - sw
+			if addDrawerButton(geom, "diff:staged", rectX+sx, y, sw, bounds) {
+				drawHotkeyChipInto(lb, sx, sChip, pal)
 				rightLimit = sx - 1
 			}
 		}
-		if rightLimit-colStart >= 2 {
-			ux := rightLimit - 1
-			if addDrawerButton(geom, "diff:unstaged", rectX+ux, y, 1, bounds) {
-				st := inactiveChip
-				if !vm.ShowStaged {
-					st = activeChip
-				}
-				lb.drawText(ux, 1, "U", st)
+		if uw := uChip.Width(); rightLimit-colStart >= uw+2 {
+			ux := rightLimit - uw
+			if addDrawerButton(geom, "diff:unstaged", rectX+ux, y, uw, bounds) {
+				drawHotkeyChipInto(lb, ux, uChip, pal)
 				rightLimit = ux - 1
 			}
 		}
@@ -716,18 +716,15 @@ func drawFilesFilterBarInto(
 	rightLimit := colStart + width
 
 	if includeHiddenChip {
-		dotLbl := "[.dot]"
-		if width < 30 {
-			dotLbl = ".dot"
+		dotTone := ChipIdle
+		if vm.IncludeHidden {
+			dotTone = ChipActive
 		}
-		if dw := runewidth.StringWidth(dotLbl); rightLimit-colStart >= dw+4 {
+		dotChip := HotkeyChip{Label: ".dot", HotkeyIdx: 0, Tone: dotTone, Compact: width < 30}
+		if dw := dotChip.Width(); rightLimit-colStart >= dw+4 {
 			dx := rightLimit - dw
 			if addDrawerButton(geom, "hidden", rectX+dx, y, dw, bounds) {
-				st := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Subtext0)
-				if vm.IncludeHidden {
-					st = tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
-				}
-				lb.drawText(dx, dw, dotLbl, st)
+				drawHotkeyChipInto(lb, dx, dotChip, pal)
 				rightLimit = dx - 1
 			}
 		}
@@ -785,32 +782,35 @@ func drawTabbedHeaderInto(
 	rightLimit := colStart + width
 
 	if includeClose {
-		closeLbl := "[✕]"
-		if cw := runewidth.StringWidth(closeLbl); rightLimit-colStart >= cw {
+		closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
+		if cw := closeChip.Width(); rightLimit-colStart >= cw {
 			cx := rightLimit - cw
 			if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
-				lb.drawText(cx, cw, closeLbl, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+				drawHotkeyChipInto(lb, cx, closeChip, pal)
 				rightLimit = cx - 1
 			}
 		}
 	}
-	modeLbl := "◫"
-	if mw := runewidth.StringWidth(modeLbl); rightLimit-colStart >= mw {
+	modeKeyIdx := -1
+	if vm.PanelFocused {
+		modeKeyIdx = 0
+	}
+	modeChip := HotkeyChip{Label: "◫", HotkeyIdx: modeKeyIdx, Tone: ChipIdle}
+	if mw := modeChip.Width(); rightLimit-colStart >= mw {
 		mx := rightLimit - mw
 		if addDrawerButton(geom, "mode:toggle", rectX+mx, y, mw, bounds) {
-			lb.drawText(mx, mw, modeLbl, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+			drawHotkeyChipInto(lb, mx, modeChip, pal)
 			rightLimit = mx - 1
 		}
 	}
-	refLbl := "↻"
-	if rw := runewidth.StringWidth(refLbl); rightLimit-colStart >= rw {
+	refChip := HotkeyChip{Label: "↻", HotkeyIdx: -1, Tone: ChipIdle}
+	if vm.Loading {
+		refChip = HotkeyChip{Label: "↻", HotkeyIdx: 0, Tone: ChipWarn}
+	}
+	if rw := refChip.Width(); rightLimit-colStart >= rw {
 		rx := rightLimit - rw
-		refFg := pal.Subtext0
-		if vm.Loading {
-			refFg = pal.Yellow
-		}
 		if addDrawerButton(geom, "refresh", rectX+rx, y, rw, bounds) {
-			lb.drawText(rx, rw, refLbl, tcell.StyleDefault.Background(bg).Foreground(refFg).Bold(true))
+			drawHotkeyChipInto(lb, rx, refChip, pal)
 			rightLimit = rx - 1
 		}
 	}
@@ -864,33 +864,30 @@ func drawTabbedContextInto(
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
 	if vm.Repo.IsRepo {
-		stgLbl := "[Staged]"
-		ustgLbl := "[Unstaged]"
+		stgLbl := "Staged"
+		ustgLbl := "Unstaged"
 		if width < 38 {
-			stgLbl = "[Stg]"
-			ustgLbl = "[Unstg]"
+			stgLbl = "Stg"
+			ustgLbl = "Unstg"
 		}
-		activeChip := tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
-		inactiveChip := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Subtext0)
-		if sw := runewidth.StringWidth(stgLbl); rightLimit-colStart >= sw {
+		stgChip := HotkeyChip{Label: stgLbl, HotkeyIdx: 0, Tone: ChipIdle}
+		ustgChip := HotkeyChip{Label: ustgLbl, HotkeyIdx: 0, Tone: ChipIdle}
+		if vm.ShowStaged {
+			stgChip.Tone = ChipPrimary
+		} else {
+			ustgChip.Tone = ChipPrimary
+		}
+		if sw := stgChip.Width(); rightLimit-colStart >= sw {
 			sx := rightLimit - sw
 			if addDrawerButton(geom, "diff:staged", rectX+sx, y, sw, bounds) {
-				st := inactiveChip
-				if vm.ShowStaged {
-					st = activeChip
-				}
-				lb.drawText(sx, sw, stgLbl, st)
+				drawHotkeyChipInto(lb, sx, stgChip, pal)
 				rightLimit = sx - 1
 			}
 		}
-		if uw := runewidth.StringWidth(ustgLbl); rightLimit-colStart >= uw {
+		if uw := ustgChip.Width(); rightLimit-colStart >= uw {
 			ux := rightLimit - uw
 			if addDrawerButton(geom, "diff:unstaged", rectX+ux, y, uw, bounds) {
-				st := inactiveChip
-				if !vm.ShowStaged {
-					st = activeChip
-				}
-				lb.drawText(ux, uw, ustgLbl, st)
+				drawHotkeyChipInto(lb, ux, ustgChip, pal)
 				rightLimit = ux - 1
 			}
 		}

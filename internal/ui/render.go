@@ -390,10 +390,7 @@ func paneCycleBadgeText(idx, total, width int) string {
 	if total <= 1 {
 		return ""
 	}
-	if width < 34 {
-		return fmt.Sprintf("[%d/%d]", idx, total)
-	}
-	return fmt.Sprintf(" [%d/%d] ", idx, total)
+	return fmt.Sprintf(" %d/%d ", idx, total)
 }
 
 func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect, dock PanelDockEdge) {
@@ -436,7 +433,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 	if st.SidebarPanelMode == "tabbed" {
 		modeLbl = "◫"
 	}
-	modeW := runewidth.StringWidth(modeLbl)
+	modeW := (HotkeyChip{Label: modeLbl, HotkeyIdx: -1, Tone: ChipIdle}).Width()
 
 	isTabbed := st.SidebarPanelMode == "tabbed"
 	isHorizontalBand := dock == DockTop || dock == DockBottom
@@ -503,11 +500,12 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 	}
 
 	placeHerdBadges := func(rowX, rowY, rowW, rightPad int) int {
-		gLbl, sLbl, fLbl := sidebarDividerBadgeLabels(st)
+		compact := (rowW - rightPad) < 25
+		gChip, sChip, fChip := sidebarHerdChips(st, compact)
 		rx := rowX + rowW - rightPad
-		fw := runewidth.StringWidth(fLbl)
-		sw2 := runewidth.StringWidth(sLbl)
-		gw := runewidth.StringWidth(gLbl)
+		fw := fChip.Width()
+		sw2 := sChip.Width()
+		gw := gChip.Width()
 		if rx-fw >= rowX+1 {
 			rx -= fw
 			g.SidebarFilterRect = layout.Rect{X: rx, Y: rowY, W: fw, H: 1}
@@ -527,7 +525,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 
 	placeRightPanelControls := func(rowX, rowY, rowW int) int {
 		rx := rowX + rowW
-		closeW := runewidth.StringWidth("[✕]")
+		closeW := (HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}).Width()
 		if rx-closeW >= rowX+1 {
 			rx -= closeW
 			g.SidebarCloseRect = layout.Rect{X: rx, Y: rowY, W: closeW, H: 1}
@@ -1151,7 +1149,7 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		lb.drawText(geom.TabScrollRightRect.X-area.X, geom.TabScrollRightRect.W, "▶ ", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
 	}
 	if !geom.NewTabRect.Empty() {
-		lb.drawText(geom.NewTabRect.X-area.X, geom.NewTabRect.W, " + ", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+		drawHotkeyChipInto(&lb, geom.NewTabRect.X-area.X, HotkeyChip{Label: "+", HotkeyIdx: 0, Tone: ChipIdle}, pal)
 	}
 
 	// Persistent Code (Files/Changes) panel toggle button.

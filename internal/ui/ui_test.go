@@ -615,7 +615,7 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 		t.Fatalf("mobile interactive rects missing: cycle=%+v inbox=%+v plus=%+v",
 			mobGeom.PaneCycleRect, mobGeom.InboxButtonRect, mobGeom.NewTabRect)
 	}
-	for _, want := range []string{"▤", "•1", "[1/3]", "PANE-ONE-BODY", "● 8"} {
+	for _, want := range []string{"▤", "•1", "1/3", "PANE-ONE-BODY", "● 8"} {
 		if !strings.Contains(mobTxt, want) {
 			t.Errorf("mobile frame missing %q\nscreen:\n%s", want, mobTxt)
 		}
@@ -971,6 +971,25 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 	}
 	if fg, _ := cellFgBg(gTermF.Drawer.ResizeX, gTermF.DrawerRect.Y+2); fg != palCoral.Surface1 {
 		t.Fatalf("unfocused Code border fg=%v, want Surface1 (%v)", fg, palCoral.Surface1)
+	}
+
+	// Verify Option D control consistency: Spaces, Code, and Modal close chips all render as bracket-free 3-col Surface0 chips.
+	if gTermF.SidebarCloseRect.W != 3 {
+		t.Fatalf("expected 3-col Spaces close chip, got %+v", gTermF.SidebarCloseRect)
+	}
+	if _, bg := cellFgBg(gTermF.SidebarCloseRect.X+1, gTermF.SidebarCloseRect.Y); bg != palCoral.Surface0 {
+		t.Fatalf("expected Spaces close chip Surface0 bg, got %v", bg)
+	}
+	if drwClose, ok := findButton(gTermF.Drawer, "close"); !ok || drwClose.Rect.W != 3 {
+		t.Fatalf("expected 3-col Code close chip, got %+v ok=%v", drwClose, ok)
+	} else if _, bg := cellFgBg(drwClose.Rect.X+1, drwClose.Rect.Y); bg != palCoral.Surface0 {
+		t.Fatalf("expected Code close chip Surface0 bg, got %v", bg)
+	}
+	txtAll := screenText(sim)
+	for _, legacy := range []string{"[✕]", "[+]", "[← Back]"} {
+		if strings.Contains(txtAll, legacy) {
+			t.Fatalf("expected zero ASCII bracket buttons, found %q:\n%s", legacy, txtAll)
+		}
 	}
 }
 

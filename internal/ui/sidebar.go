@@ -40,6 +40,29 @@ func sidebarDividerBadgeLabels(st *state.AppState) (groupLbl, sortLbl, filterLbl
 	return groupLbl, sortLbl, filterLbl
 }
 
+func sidebarHerdChips(st *state.AppState, compact bool) (groupChip, sortChip, filterChip HotkeyChip) {
+	gLbl, sLbl, fLbl := sidebarDividerBadgeLabels(st)
+
+	gTone, gKey := ChipIdle, -1
+	if st.SidebarGroupBy != "none" {
+		gTone, gKey = ChipActive, 0
+	}
+	groupChip = HotkeyChip{Label: gLbl, HotkeyIdx: gKey, Tone: gTone, Compact: compact}
+
+	sTone, sKey := ChipIdle, -1
+	if st.SidebarSortBy != "attention" || st.SidebarSortDir != "desc" {
+		sTone, sKey = ChipActive, 0
+	}
+	sortChip = HotkeyChip{Label: sLbl, HotkeyIdx: sKey, Tone: sTone, Compact: compact}
+
+	fTone := ChipIdle
+	if st.SidebarAttentionOnly {
+		fTone = ChipWarnFill
+	}
+	filterChip = HotkeyChip{Label: fLbl, HotkeyIdx: -1, Tone: fTone, Compact: compact}
+	return groupChip, sortChip, filterChip
+}
+
 // RenderSidebar draws the SPACES / HERD navigation panel (split or tabbed, left/right/top/bottom/mobile).
 func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cfg config.Config, pal config.Palette) {
 	RenderSidebarAt(screen, st, geom, cfg, pal, time.Now())
@@ -153,41 +176,34 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 
 	colOff := contentX - area.X
 
-	drawModeAndClose := func(bgCol tcell.Color) {
+	drawModeAndClose := func(_ tcell.Color) {
 		if !geom.SidebarModeRect.Empty() {
 			lbl := "⊟"
 			if st.SidebarPanelMode == "tabbed" {
 				lbl = "◫"
 			}
-			lb.drawText(geom.SidebarModeRect.X-area.X, geom.SidebarModeRect.W, lbl, tcell.StyleDefault.Background(bgCol).Foreground(pal.Overlay1).Bold(true))
+			keyIdx := -1
+			if panelFocused {
+				keyIdx = 0
+			}
+			drawHotkeyChipInto(&lb, geom.SidebarModeRect.X-area.X, HotkeyChip{Label: lbl, HotkeyIdx: keyIdx, Tone: ChipIdle}, pal)
 		}
 		if !geom.SidebarCloseRect.Empty() {
-			lb.drawText(geom.SidebarCloseRect.X-area.X, geom.SidebarCloseRect.W, "[✕]", tcell.StyleDefault.Background(bgCol).Foreground(pal.Overlay1).Bold(true))
+			drawHotkeyChipInto(&lb, geom.SidebarCloseRect.X-area.X, HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}, pal)
 		}
 	}
 
-	drawHerdBadges := func(bgCol tcell.Color) {
-		gLbl, sLbl, fLbl := sidebarDividerBadgeLabels(st)
+	drawHerdBadges := func(_ tcell.Color) {
+		compact := !geom.SidebarFilterRect.Empty() && geom.SidebarFilterRect.W == 1
+		gChip, sChip, fChip := sidebarHerdChips(st, compact)
 		if !geom.SidebarGroupRect.Empty() {
-			gCol := pal.Overlay1
-			if st.SidebarGroupBy != "none" {
-				gCol = pal.Accent
-			}
-			lb.drawText(geom.SidebarGroupRect.X-area.X, geom.SidebarGroupRect.W, gLbl, tcell.StyleDefault.Background(bgCol).Foreground(gCol).Bold(true))
+			drawHotkeyChipInto(&lb, geom.SidebarGroupRect.X-area.X, gChip, pal)
 		}
 		if !geom.SidebarSortRect.Empty() {
-			sCol := pal.Subtext0
-			if st.SidebarSortBy != "attention" || st.SidebarSortDir != "desc" {
-				sCol = pal.Accent
-			}
-			lb.drawText(geom.SidebarSortRect.X-area.X, geom.SidebarSortRect.W, sLbl, tcell.StyleDefault.Background(bgCol).Foreground(sCol).Bold(true))
+			drawHotkeyChipInto(&lb, geom.SidebarSortRect.X-area.X, sChip, pal)
 		}
 		if !geom.SidebarFilterRect.Empty() {
-			fCol := pal.Overlay0
-			if st.SidebarAttentionOnly {
-				fCol = pal.Yellow
-			}
-			lb.drawText(geom.SidebarFilterRect.X-area.X, geom.SidebarFilterRect.W, fLbl, tcell.StyleDefault.Background(bgCol).Foreground(fCol).Bold(true))
+			drawHotkeyChipInto(&lb, geom.SidebarFilterRect.X-area.X, fChip, pal)
 		}
 	}
 
@@ -219,7 +235,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 				}
 				lb.drawText(wsStart+1, maxInt(1, wsRect.W-5), "SPACES", tcell.StyleDefault.Background(bg).Foreground(spCol).Bold(true))
 				if !geom.NewWSRect.Empty() {
-					lb.drawText(geom.NewWSRect.X-area.X, geom.NewWSRect.W, "[+]", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+					drawHotkeyChipInto(&lb, geom.NewWSRect.X-area.X, HotkeyChip{Label: "+", HotkeyIdx: 0, Tone: ChipIdle}, pal)
 				}
 				// HERD header on right
 				lblPrefix := "HERD"
@@ -305,7 +321,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			lb.drawText(geom.SidebarTabHerdRect.X-area.X, geom.SidebarTabHerdRect.W, hdLbl, ts)
 		}
 		if st.SidebarActiveTab == 0 && !geom.NewWSRect.Empty() {
-			lb.drawText(geom.NewWSRect.X-area.X, geom.NewWSRect.W, "[+]", tcell.StyleDefault.Background(hdrBg).Foreground(pal.Accent).Bold(true))
+			drawHotkeyChipInto(&lb, geom.NewWSRect.X-area.X, HotkeyChip{Label: "+", HotkeyIdx: 0, Tone: ChipIdle}, pal)
 		} else if st.SidebarActiveTab == 1 {
 			drawHerdBadges(hdrBg)
 		}
@@ -379,7 +395,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			lb.drawText(colOff+1, hdrMax, "SPACES", tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
 		}
 		if !geom.NewWSRect.Empty() {
-			lb.drawText(geom.NewWSRect.X-area.X, geom.NewWSRect.W, "[+]", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+			drawHotkeyChipInto(&lb, geom.NewWSRect.X-area.X, HotkeyChip{Label: "+", HotkeyIdx: 0, Tone: ChipIdle}, pal)
 		}
 		drawModeAndClose(bg)
 		flushSidebarRow(wsRect.Y)

@@ -316,82 +316,82 @@ func renderDrawerHeaderRow(
 	y := rect.Y
 	rightLimit := leftCol + innerW // exclusive column in lb
 
-	// Right-aligned [✕] and [↻] buttons.
-	closeLbl := "[✕]"
-	closeW := runewidth.StringWidth(closeLbl)
+	// Right-aligned close and refresh chips.
+	closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
+	closeW := closeChip.Width()
 	if innerW >= closeW {
 		cx := rightLimit - closeW
 		if addDrawerButton(geom, "close", rect.X+cx, y, closeW, bounds) {
-			lb.drawText(cx, closeW, closeLbl, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+			drawHotkeyChipInto(lb, cx, closeChip, pal)
 			rightLimit = cx - 1
 		}
 	}
 
-	refLbl := "[↻]"
-	refFg := pal.Subtext0
+	refChip := HotkeyChip{Label: "↻", HotkeyIdx: -1, Tone: ChipIdle}
 	if vm.Loading {
-		refFg = pal.Yellow
+		refChip = HotkeyChip{Label: "↻", HotkeyIdx: 0, Tone: ChipWarn}
 	}
-	refW := runewidth.StringWidth(refLbl)
+	refW := refChip.Width()
 	if rightLimit-leftCol >= refW+1 {
 		rx := rightLimit - refW
 		if addDrawerButton(geom, "refresh", rect.X+rx, y, refW, bounds) {
-			lb.drawText(rx, refW, refLbl, tcell.StyleDefault.Background(bg).Foreground(refFg))
+			drawHotkeyChipInto(lb, rx, refChip, pal)
 			rightLimit = rx - 1
 		}
 	}
 
-	// Left-aligned [Files] and [Changes (N)] tabs with adaptive compact labels on tiny widths.
+	// Left-aligned Files and Changes (N) tab chips with adaptive compact labels on tiny widths.
 	availTabs := rightLimit - leftCol
 	if availTabs <= 0 {
 		return
 	}
 
-	filesLbl := "[Files]"
-	changesLbl := "[Changes]"
+	filesLbl := "Files"
+	changesLbl := "Changes"
 	if n := len(vm.Repo.Files); n > 0 {
-		changesLbl = fmt.Sprintf("[Changes (%d)]", n)
+		changesLbl = fmt.Sprintf("Changes (%d)", n)
 	}
-	fw := runewidth.StringWidth(filesLbl)
-	cw := runewidth.StringWidth(changesLbl)
+	fw := runewidth.StringWidth(filesLbl) + 2
+	cw := runewidth.StringWidth(changesLbl) + 2
 
 	if fw+1+cw > availTabs {
 		if n := len(vm.Repo.Files); n > 0 {
-			changesLbl = fmt.Sprintf("[Chg(%d)]", n)
+			changesLbl = fmt.Sprintf("Chg(%d)", n)
 		} else {
-			changesLbl = "[Chg]"
+			changesLbl = "Chg"
 		}
-		cw = runewidth.StringWidth(changesLbl)
+		cw = runewidth.StringWidth(changesLbl) + 2
 	}
 	if fw+1+cw > availTabs {
-		filesLbl = "[F]"
-		changesLbl = "[C]"
-		fw = runewidth.StringWidth(filesLbl)
-		cw = runewidth.StringWidth(changesLbl)
+		filesLbl = "F"
+		changesLbl = "C"
+		fw = 3
+		cw = 3
 	}
 
-	activeStyle := tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
-	inactiveStyle := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Subtext0)
-
+	activeTone := ChipPrimary
+	if vm.PanelFocused {
+		activeTone = ChipFocused
+	}
 	col := leftCol
 	if col+fw <= rightLimit {
-		st := inactiveStyle
+		chip := HotkeyChip{Label: filesLbl, HotkeyIdx: 0, Tone: ChipIdle}
 		if vm.Tab == DrawerTabFiles {
-			st = activeStyle
+			chip.Tone = activeTone
 		}
 		if addDrawerButton(geom, "tab:files", rect.X+col, y, fw, bounds) {
-			lb.drawText(col, fw, filesLbl, st)
+			drawHotkeyChipInto(lb, col, chip, pal)
 			col += fw + 1
 		}
 	}
 
 	if col+cw <= rightLimit {
-		st := inactiveStyle
+		chip := HotkeyChip{Label: changesLbl, HotkeyIdx: 0, Tone: ChipIdle}
 		if vm.Tab == DrawerTabChanges {
-			st = activeStyle
+			chip.Tone = activeTone
 		}
 		if addDrawerButton(geom, "tab:changes", rect.X+col, y, cw, bounds) {
-			lb.drawText(col, cw, changesLbl, st)
+			drawHotkeyChipInto(lb, col, chip, pal)
 			col += cw + 1
 		}
 	}
@@ -431,17 +431,17 @@ func renderDrawerContextRow(
 	rightLimit := leftCol + innerW
 
 	if vm.Tab == DrawerTabFiles {
-		// Right-aligned [.dot] hidden-files toggle chip.
-		dotLbl := "[.dot]"
-		dotW := runewidth.StringWidth(dotLbl)
+		// Right-aligned .dot hidden-files toggle chip.
+		dotTone := ChipIdle
+		if vm.IncludeHidden {
+			dotTone = ChipActive
+		}
+		dotChip := HotkeyChip{Label: ".dot", HotkeyIdx: 0, Tone: dotTone}
+		dotW := dotChip.Width()
 		if innerW >= dotW+2 {
 			dx := rightLimit - dotW
 			if addDrawerButton(geom, "hidden", rect.X+dx, y, dotW, bounds) {
-				dotStyle := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Overlay1)
-				if vm.IncludeHidden {
-					dotStyle = tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
-				}
-				lb.drawText(dx, dotW, dotLbl, dotStyle)
+				drawHotkeyChipInto(lb, dx, dotChip, pal)
 				rightLimit = dx - 1
 			}
 		}
@@ -501,39 +501,35 @@ func renderDrawerContextRow(
 		return curX, curY, curVisible
 	}
 
-	// Changes tab context row: branch summary + [Unstaged] / [Staged] toggle chips when Repo.IsRepo.
+	// Changes tab context row: branch summary + Unstaged / Staged toggle chips when Repo.IsRepo.
 	if vm.Repo.IsRepo {
-		stagedLbl := "[Staged]"
-		unstagedLbl := "[Unstaged]"
+		stagedLbl := "Staged"
+		unstagedLbl := "Unstaged"
 		if innerW < 38 {
-			stagedLbl = "[Stg]"
-			unstagedLbl = "[Unstg]"
+			stagedLbl = "Stg"
+			unstagedLbl = "Unstg"
 		}
-		sw := runewidth.StringWidth(stagedLbl)
-		uw := runewidth.StringWidth(unstagedLbl)
-
-		activeChip := tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
-		inactiveChip := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Subtext0)
+		stgChip := HotkeyChip{Label: stagedLbl, HotkeyIdx: 0, Tone: ChipIdle}
+		ustgChip := HotkeyChip{Label: unstagedLbl, HotkeyIdx: 0, Tone: ChipIdle}
+		if vm.ShowStaged {
+			stgChip.Tone = ChipPrimary
+		} else {
+			ustgChip.Tone = ChipPrimary
+		}
+		sw := stgChip.Width()
+		uw := ustgChip.Width()
 
 		if rightLimit-leftCol >= sw {
 			sx := rightLimit - sw
 			if addDrawerButton(geom, "diff:staged", rect.X+sx, y, sw, bounds) {
-				st := inactiveChip
-				if vm.ShowStaged {
-					st = activeChip
-				}
-				lb.drawText(sx, sw, stagedLbl, st)
+				drawHotkeyChipInto(lb, sx, stgChip, pal)
 				rightLimit = sx - 1
 			}
 		}
 		if rightLimit-leftCol >= uw {
 			ux := rightLimit - uw
 			if addDrawerButton(geom, "diff:unstaged", rect.X+ux, y, uw, bounds) {
-				st := inactiveChip
-				if !vm.ShowStaged {
-					st = activeChip
-				}
-				lb.drawText(ux, uw, unstagedLbl, st)
+				drawHotkeyChipInto(lb, ux, ustgChip, pal)
 				rightLimit = ux - 1
 			}
 		}
@@ -1183,9 +1179,8 @@ func digitWidth(n int) int {
 }
 
 type actionChipSpec struct {
-	id    string
-	label string
-	style tcell.Style
+	id   string
+	chip HotkeyChip
 }
 
 func drawDetailActionBarInto(
@@ -1206,41 +1201,42 @@ func drawDetailActionBarInto(
 	leftCol := colStart
 	rightLimit := colStart + width
 
-	// [← Back] button on the left when mobile or in drill-in detail view.
+	// ← Back soft chip on the left when mobile or in drill-in detail view.
 	if vm.Mobile || vm.ShowDetail {
-		backLbl := "[← Back]"
-		if width < 32 {
-			backLbl = "[←]"
+		backLbl := "← Back"
+		if width < 34 {
+			backLbl = "←"
 		}
-		bw := runewidth.StringWidth(backLbl)
+		backChip := HotkeyChip{Label: backLbl, HotkeyIdx: 0, Tone: ChipIdle}
+		bw := backChip.Width()
 		if leftCol+bw <= rightLimit {
 			if addDrawerButton(geom, "back", screenX+(leftCol-colStart), screenY, bw, bounds) {
-				lb.drawText(leftCol, bw, backLbl, tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Accent).Bold(true))
+				drawHotkeyChipInto(lb, leftCol, backChip, pal)
 				leftCol += bw + 1
 			}
 		}
 	}
 
-	chipStyle := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Text)
-	accentChipStyle := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Accent).Bold(true)
+	refChip := HotkeyChip{Label: "@Ref", HotkeyIdx: 0, Tone: ChipIdle}
+	editChip := HotkeyChip{Label: "Edit", HotkeyIdx: 0, Tone: ChipIdle}
 
 	if vm.Tab == DrawerTabFiles {
 		if vm.Preview == nil {
 			return
 		}
-		// Right-aligned buttons: [@Ref] [Edit]
+		// Right-aligned hotkey chips: @Ref, Edit
 		chips := []actionChipSpec{
-			{id: "edit", label: "[Edit]", style: chipStyle},
-			{id: "ref", label: "[@Ref]", style: accentChipStyle},
+			{id: "edit", chip: editChip},
+			{id: "ref", chip: refChip},
 		}
 		for _, ch := range chips {
-			cw := runewidth.StringWidth(ch.label)
+			cw := ch.chip.Width()
 			if rightLimit-leftCol < cw {
 				continue
 			}
 			cx := rightLimit - cw
 			if addDrawerButton(geom, ch.id, screenX+(cx-colStart), screenY, cw, bounds) {
-				lb.drawText(cx, cw, ch.label, ch.style)
+				drawHotkeyChipInto(lb, cx, ch.chip, pal)
 				rightLimit = cx - 1
 			}
 		}
@@ -1287,34 +1283,34 @@ func drawDetailActionBarInto(
 		return
 	}
 
-	// Changes diff action bar: [Stage]/[Unstage], [Prev], [Next], [@Ref], [Edit].
+	// Changes diff action bar: Stage/Unstage, Prev, Next, @Ref, Edit (hotkey-accented soft chips).
 	isStaged := vm.ShowStaged || (vm.Diff != nil && vm.Diff.Staged)
-	stageID, stageLbl := "stage", "[Stage]"
-	stageStyle := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Green).Bold(true)
+	stageID := "stage"
+	stageChip := HotkeyChip{Label: "Stage", HotkeyIdx: 0, Tone: ChipSuccess}
 	if isStaged {
-		stageID, stageLbl = "unstage", "[Unstage]"
-		stageStyle = tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Yellow).Bold(true)
+		stageID = "unstage"
+		stageChip = HotkeyChip{Label: "Unstage", HotkeyIdx: 0, Tone: ChipWarn}
 	}
-	prevLbl, nextLbl := "[Prev]", "[Next]"
-	if width < 52 {
-		prevLbl, nextLbl = "[↑]", "[↓]"
+	prevChip := HotkeyChip{Label: "Prev", HotkeyIdx: 0, Tone: ChipIdle}
+	nextChip := HotkeyChip{Label: "Next", HotkeyIdx: 0, Tone: ChipIdle}
+	if width < 56 {
+		prevChip.Label = "↑"
+		nextChip.Label = "↓"
 	}
-	if width < 38 {
+	if width < 42 {
 		if isStaged {
-			stageLbl = "[-Stg]"
+			stageChip.Label = "-Stg"
 		} else {
-			stageLbl = "[+Stg]"
+			stageChip.Label = "+Stg"
 		}
 	}
 
-	// Place right-to-left in display order (left-to-right: Stage/Unstage, Prev, Next, @Ref, Edit).
-	// Drop lower-priority buttons cleanly if space is extremely narrow.
 	ordered := []actionChipSpec{
-		{id: stageID, label: stageLbl, style: stageStyle},
-		{id: "hunk:prev", label: prevLbl, style: chipStyle},
-		{id: "hunk:next", label: nextLbl, style: chipStyle},
-		{id: "ref", label: "[@Ref]", style: accentChipStyle},
-		{id: "edit", label: "[Edit]", style: chipStyle},
+		{id: stageID, chip: stageChip},
+		{id: "hunk:prev", chip: prevChip},
+		{id: "hunk:next", chip: nextChip},
+		{id: "ref", chip: refChip},
+		{id: "edit", chip: editChip},
 	}
 
 	// Choose maximal subset that fits within (rightLimit - leftCol), preferring Stage/Ref/Edit/Hunks.
@@ -1323,7 +1319,7 @@ func drawDetailActionBarInto(
 	// Draw selected chips right-aligned while preserving left-to-right visual order.
 	totalW := 0
 	for i, ch := range fit {
-		totalW += runewidth.StringWidth(ch.label)
+		totalW += ch.chip.Width()
 		if i > 0 {
 			totalW++
 		}
@@ -1333,12 +1329,12 @@ func drawDetailActionBarInto(
 		cx = leftCol
 	}
 	for _, ch := range fit {
-		cw := runewidth.StringWidth(ch.label)
+		cw := ch.chip.Width()
 		if cx+cw > rightLimit {
 			break
 		}
 		if addDrawerButton(geom, ch.id, screenX+(cx-colStart), screenY, cw, bounds) {
-			lb.drawText(cx, cw, ch.label, ch.style)
+			drawHotkeyChipInto(lb, cx, ch.chip, pal)
 			cx += cw + 1
 		}
 	}
@@ -1362,7 +1358,7 @@ func selectFittingChips(ordered []actionChipSpec, avail int) []actionChipSpec {
 	total := func(list []actionChipSpec) int {
 		w := 0
 		for i, c := range list {
-			w += runewidth.StringWidth(c.label)
+			w += c.chip.Width()
 			if i > 0 {
 				w++
 			}
@@ -1391,7 +1387,7 @@ func selectFittingChips(ordered []actionChipSpec, avail int) []actionChipSpec {
 		}
 	}
 	// Fallback: only first chip if it fits.
-	if len(ordered) > 0 && runewidth.StringWidth(ordered[0].label) <= avail {
+	if len(ordered) > 0 && ordered[0].chip.Width() <= avail {
 		return ordered[:1]
 	}
 	return nil
