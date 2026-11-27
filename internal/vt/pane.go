@@ -703,56 +703,10 @@ func (p *PaneVT) ExtractSelection(r0, c0, r1, c1 int, lineMode bool) string {
 	return strings.Join(out, "\n")
 }
 
-// Search finds the next occurrence of query (case-insensitive) starting from (startRow, startCol).
+// Search finds the next occurrence of query (case-insensitive) starting from (startRow, startCol)
+// in cell-column coordinates (safe with wide runes and single-row wrapping).
 func (p *PaneVT) Search(query string, startRow, startCol int, forward bool) (row, col int, ok bool) {
-	if query == "" {
-		return 0, 0, false
-	}
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	total := p.emu.Height()
-	if !p.emu.IsAltScreen() {
-		total += p.emu.ScrollbackLen()
-	}
-	if total == 0 {
-		return 0, 0, false
-	}
-	lq := strings.ToLower(query)
-
-	if forward {
-		for offset := 0; offset < total; offset++ {
-			r := (startRow + offset) % total
-			line := strings.ToLower(p.lineTextLocked(r))
-			from := 0
-			if offset == 0 && startCol+1 < len(line) {
-				from = startCol + 1
-			} else if offset == 0 && startCol+1 >= len(line) {
-				continue
-			}
-			if idx := strings.Index(line[from:], lq); idx >= 0 {
-				return r, from + idx, true
-			}
-		}
-		return 0, 0, false
-	}
-
-	for offset := 0; offset < total; offset++ {
-		r := (startRow - offset + total) % total
-		line := strings.ToLower(p.lineTextLocked(r))
-		limit := len(line)
-		if offset == 0 {
-			if startCol <= 0 {
-				continue
-			}
-			if startCol < limit {
-				limit = startCol
-			}
-		}
-		if idx := strings.LastIndex(line[:limit], lq); idx >= 0 {
-			return r, idx, true
-		}
-	}
-	return 0, 0, false
+	return p.SearchFrom(query, startRow, startCol, forward, false)
 }
 
 // SetSelection updates the active mouse drag selection.

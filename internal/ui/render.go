@@ -1333,9 +1333,9 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	switch st.Mode {
 	case state.ModePrefix:
 		if narrow {
-			hint = "a new · f files · d diff · b inbox · z zoom · ? help"
+			hint = "a new · f files · d diff · / search · b spaces · ? help"
 		} else {
-			hint = "a launch · f files · d diff · v/- split · h/j/k/l focus · c tab · w nav · g goto · [ copy · z zoom · s settings · ? help · q detach"
+			hint = "a launch · f files · d diff · v/- split · h/j/k/l focus · c tab · w nav · g goto · [ copy · / search · z zoom · s settings · ? help · q detach"
 		}
 	case state.ModeDrawer:
 		if narrow {
@@ -1357,9 +1357,9 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		}
 	case state.ModeCopy:
 		if narrow {
-			hint = "hjkl · v/y · / · esc"
+			hint = "hjkl · v/y · o open · / · esc"
 		} else {
-			hint = "h/j/k/l move · w/b word · 0/^/$ line · g/G top/bottom · ctrl+u/d page · v/V select · y yank · / ? search · n/N next · q/esc exit"
+			hint = "h/j/k/l move · w/b word · 0/^/$ line · g/G top/bottom · v/V select · y yank · o/O open link · / ? search · n/N next · q/esc exit"
 		}
 	default:
 		prefix := "ctrl+b"

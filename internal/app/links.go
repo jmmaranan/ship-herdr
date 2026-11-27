@@ -1,0 +1,212 @@
+package app
+
+import (
+	"context"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/herdrdev/ship-herdr/internal/layout"
+	"github.com/herdrdev/ship-herdr/internal/vt"
+)
+
+func defaultOpenURL(rawURL string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", rawURL)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL)
+	default:
+		opener := "xdg-open"
+		if _, err := exec.LookPath("xdg-open"); err != nil {
+			if _, err2 := exec.LookPath("gio"); err2 == nil {
+				cmd = exec.Command("gio", "open", rawURL)
+			}
+		}
+		if cmd == nil {
+			cmd = exec.Command(opener, rawURL)
+		}
+	}
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+func (a *App) openDetectedLink(ctx context.Context, paneID layout.PaneID, link vt.DetectedLink, preferEditor bool) {
+	switch link.Kind {
+	case vt.LinkFileLine:
+		a.openFileLinkAtLine(ctx, paneID, link.Path, link.Line, preferEditor)
+	case vt.LinkOSC8, vt.LinkURL:
+		target := strings.TrimSpace(link.Target)
+		if target == "" {
+			return
+		}
+		lower := strings.ToLower(target)
+		if strings.HasPrefix(lower, "file://") {
+			u, err := url.Parse(target)
+			if err == nil && u.Path != "" {
+				a.openFileLinkAtLine(ctx, paneID, u.Path, 0, preferEditor)
+				return
+			}
+		}
+		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "mailto:") {
+			a.state.SetToast("Unsupported link scheme: "+target, true, 2500*time.Millisecond)
+			return
+		}
+		opener := a.openURLFn
+		if opener == nil {
+			opener = defaultOpenURL
+		}
+		if err := opener(target); err != nil {
+			a.state.SetToast("Open link failed: "+err.Error(), true, 3*time.Second)
+			return
+		}
+		shown := target
+		if len(shown) > 48 {
+			shown = shown[:45] + "..."
+		}
+		a.state.SetToast("Opened "+shown, false, 2*time.Second)
+	}
+}
+
+func (a *App) resolvePaneFileLink(paneID layout.PaneID, rawPath string) (rootDir, relPath, machine string, ok bool) {
+	rawPath = strings.TrimSpace(rawPath)
+	if rawPath == "" {
+		return "", "", "", false
+	}
+
+	var candidates []string
+	addCand := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		for _, ex := range candidates {
+			if ex == dir {
+				return
+			}
+		}
+		candidates = append(candidates, dir)
+	}
+
+	ws, tab, fp := a.state.FocusedPane()
+	if tab != nil && paneID != 0 {
+		if p := tab.Panes[paneID]; p != nil {
+			fp = p
+		}
+	}
+	if ws != nil {
+		machine = ws.Machine
+	}
+	if fp != nil {
+		if t := a.state.Terminals[fp.TerminalAddr]; t != nil {
+			addCand(t.EffectiveCwd())
+		}
+		addCand(fp.LastKnownCwd)
+	}
+	if a.state.Drawer.Repo.Root != "" && a.state.Drawer.Machine == machine {
+		addCand(a.state.Drawer.Repo.Root)
+	}
+	if a.state.Drawer.RootDir != "" && a.state.Drawer.Machine == machine {
+		addCand(a.state.Drawer.RootDir)
+	}
+	if ws != nil {
+		addCand(ws.Cwd)
+	}
+	if machine == "" {
+		addCand(a.opts.InitialCwd)
+	}
+
+	expandHome := func(p string) string {
+		if machine != "" || !strings.HasPrefix(p, "~/") {
+			return p
+		}
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[2:])
+		}
+		return p
+	}
+
+	for i := range candidates {
+		candidates[i] = expandHome(candidates[i])
+	}
+
+	expanded := expandHome(rawPath)
+
+	// Remote machine: cannot os.Stat locally; resolve cleanly against pane/workspace root.
+	if machine != "" {
+		baseRoot := "."
+		if len(candidates) > 0 {
+			baseRoot = candidates[0]
+		}
+		if strings.HasPrefix(expanded, "/") {
+			cleanAbs := path.Clean(expanded)
+			if strings.HasPrefix(baseRoot, "/") {
+				prefix := strings.TrimSuffix(path.Clean(baseRoot), "/") + "/"
+				if strings.HasPrefix(cleanAbs, prefix) {
+					return path.Clean(baseRoot), strings.TrimPrefix(cleanAbs, prefix), machine, true
+				}
+			}
+			return path.Dir(cleanAbs), path.Base(cleanAbs), machine, true
+		}
+		cleanRel := strings.TrimPrefix(path.Clean(expanded), "./")
+		if cleanRel == "" || cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, "../") {
+			return "", "", "", false
+		}
+		return baseRoot, cleanRel, machine, true
+	}
+
+	// Local machine: verify file existence against absolute path or candidate workspace roots.
+	if filepath.IsAbs(expanded) {
+		cleanAbs := filepath.Clean(expanded)
+		fi, err := os.Stat(cleanAbs)
+		if err != nil || fi.IsDir() {
+			return "", "", "", false
+		}
+		for _, root := range candidates {
+			cleanRoot := filepath.Clean(root)
+			if rel, rerr := filepath.Rel(cleanRoot, cleanAbs); rerr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return cleanRoot, filepath.ToSlash(rel), "", true
+			}
+		}
+		return filepath.Dir(cleanAbs), filepath.Base(cleanAbs), "", true
+	}
+
+	cleanRel := filepath.Clean(filepath.FromSlash(expanded))
+	for _, root := range candidates {
+		cleanRoot := filepath.Clean(root)
+		joined := filepath.Join(cleanRoot, cleanRel)
+		fi, err := os.Stat(joined)
+		if err == nil && !fi.IsDir() {
+			if rel, rerr := filepath.Rel(cleanRoot, joined); rerr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return cleanRoot, filepath.ToSlash(rel), "", true
+			}
+			return filepath.Dir(joined), filepath.Base(joined), "", true
+		}
+	}
+	return "", "", "", false
+}
+
+func (a *App) openFileLinkAtLine(ctx context.Context, paneID layout.PaneID, rawPath string, line int, preferEditor bool) {
+	rootDir, relPath, machine, ok := a.resolvePaneFileLink(paneID, rawPath)
+	if !ok {
+		a.state.SetToast("File not found: "+rawPath, true, 2500*time.Millisecond)
+		return
+	}
+	if preferEditor {
+		a.openPathInEditorTab(ctx, rootDir, relPath, machine, line)
+		return
+	}
+	a.openDrawerFileAtLine(ctx, rootDir, relPath, machine, line)
+}

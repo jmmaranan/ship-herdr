@@ -973,3 +973,69 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 		t.Fatalf("unfocused Code border fg=%v, want Surface1 (%v)", fg, palCoral.Surface1)
 	}
 }
+
+func TestRenderCopyModeHighlightsMatchCountAndOSC8Underline(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(100, 20)
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteFor("catppuccin", "coral")
+
+	st := state.NewAppState()
+	st.SidebarVisible = false
+	st.AddWorkspace("demo", "/tmp/demo", "", "t1")
+	tab := st.CurrentTab()
+	paneID := tab.Layout.Focus
+
+	pvt := vt.NewPaneVT(80, 14, 100)
+	defer pvt.Close()
+	pvt.Write([]byte("foo first foo second\r\n"))
+	pvt.Write([]byte("plain foo third\r\n"))
+	pvt.Write([]byte("\x1b]8;;https://example.com\x1b\\ClickHere\x1b]8;;\x1b\\\r\n"))
+
+	vts := mapVT{paneID: pvt}
+
+	// 1. Normal mode: OSC 8 hyperlink cells render with Underline attribute.
+	gNorm := Render(sim, st, vts, cfg, pal, km, time.Now())
+	if len(gNorm.Panes) != 1 {
+		t.Fatalf("expected 1 pane, got %d", len(gNorm.Panes))
+	}
+	inner := gNorm.Panes[0].Inner
+	_, _, oscStyle, _ := sim.GetContent(inner.X+2, inner.Y+2)
+	_, _, oscAttrs := oscStyle.Decompose()
+	if oscAttrs&tcell.AttrUnderline == 0 {
+		t.Fatalf("expected OSC 8 hyperlink cell to render underlined in normal mode")
+	}
+
+	// 2. Copy Mode with active search: current match uses pal.Focus, other matches use pal.Yellow, badge shows [2/3].
+	st.Mode = state.ModeCopy
+	st.CopyMode = &state.CopyModeState{
+		PaneID:     paneID,
+		CursorRow:  0,
+		CursorCol:  10, // second "foo" on row 0 (cols 10..12)
+		LastSearch: "foo",
+	}
+	gCopy := Render(sim, st, vts, cfg, pal, km, time.Now())
+	copyInner := gCopy.Panes[0].Inner
+	// First match on row 0 (col 1 inside "foo" at 0..2) -> Yellow background.
+	_, _, m1Style, _ := sim.GetContent(copyInner.X+1, copyInner.Y)
+	_, m1Bg, _ := m1Style.Decompose()
+	if m1Bg != pal.Yellow {
+		t.Fatalf("other search match bg=%v, want pal.Yellow (%v)", m1Bg, pal.Yellow)
+	}
+	// Current match on row 0 (col 11 inside "foo" at 10..12) -> Focus background.
+	_, _, m2Style, _ := sim.GetContent(copyInner.X+11, copyInner.Y)
+	_, m2Bg, _ := m2Style.Decompose()
+	if m2Bg != pal.Focus {
+		t.Fatalf("current search match bg=%v, want pal.Focus (%v)", m2Bg, pal.Focus)
+	}
+	txt := screenText(sim)
+	if !strings.Contains(txt, "[2/3]") {
+		t.Fatalf("expected Copy Mode match counter [2/3] in rendered badge:\n%s", txt)
+	}
+}

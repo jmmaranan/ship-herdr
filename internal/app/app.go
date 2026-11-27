@@ -70,16 +70,27 @@ const (
 	dragPaneSelect
 )
 
+type mouseSelectMode int
+
+const (
+	selectChar mouseSelectMode = iota
+	selectWord
+	selectLine
+)
+
 type mouseDragState struct {
-	kind       mouseDragKind
-	splitPath  []bool
-	splitDir   layout.SplitDir
-	splitArea  layout.Rect
-	paneID     layout.PaneID
-	paneInner  layout.Rect
-	startRow   int
-	startCol   int
-	moved      bool
+	kind         mouseDragKind
+	splitPath    []bool
+	splitDir     layout.SplitDir
+	splitArea    layout.Rect
+	paneID       layout.PaneID
+	paneInner    layout.Rect
+	startRow     int
+	startCol     int
+	selectMode   mouseSelectMode
+	wordStartCol int
+	wordEndCol   int
+	moved        bool
 }
 
 // App is the top-level controller bridging tcell, herdr-core, PaneVT, and the UI renderer.
@@ -108,15 +119,21 @@ type App struct {
 	installedAgents map[string]map[string]bool
 	lastAlertAt     map[string]time.Time
 	alertFn         func(mode string, bell bool, screen tcell.Screen, title, body string)
+	openURLFn       func(rawURL string) error
 	ctrlServer      *control.Server
 	ctrlSockPath    string
 
-	actions      chan func()
-	renderWake   chan struct{}
-	dirty        atomic.Bool
-	reconnecting atomic.Bool
+	actions        chan func()
+	renderWake     chan struct{}
+	dirty          atomic.Bool
+	reconnecting   atomic.Bool
 	quit           bool
 	drag           mouseDragState
+	lastClickAt    time.Time
+	lastClickPane  layout.PaneID
+	lastClickRow   int
+	lastClickCol   int
+	lastClickCount int
 	modalMouseDown bool
 	pasteBuf       strings.Builder
 	inPaste      bool
@@ -191,6 +208,7 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		installedAgents: make(map[string]map[string]bool),
 		lastAlertAt:     make(map[string]time.Time),
 		alertFn:         ui.SendHostAlert,
+		openURLFn:       defaultOpenURL,
 		actions:         make(chan func(), 512),
 		renderWake:      make(chan struct{}, 1),
 	}

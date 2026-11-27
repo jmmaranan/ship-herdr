@@ -182,6 +182,9 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'O', tcell.ModShift)); !ok || b.Action != ActionRotatePanels {
 		t.Fatalf("expected prefix+shift+o -> ActionRotatePanels, got %+v ok=%v", b, ok)
 	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, '/', tcell.ModNone)); !ok || b.Action != ActionSearchScrollback {
+		t.Fatalf("expected prefix+/ -> ActionSearchScrollback, got %+v ok=%v", b, ok)
+	}
 }
 
 func TestFormatEventComboRoundTripConflictsAndPaletteDefaults(t *testing.T) {

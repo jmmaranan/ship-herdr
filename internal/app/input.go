@@ -121,7 +121,7 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 	}
 	switch a.state.Mode {
 	case state.ModeCopy:
-		a.handleCopyModeKey(ev)
+		a.handleCopyModeKey(ctx, ev)
 		return true
 	case state.ModeResize:
 		a.handleResizeModeKey(ctx, ev)
@@ -462,6 +462,8 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 		a.toggleDrawerPanelMode(ctx)
 	case config.ActionCopyMode:
 		a.enterCopyMode()
+	case config.ActionSearchScrollback:
+		a.enterCopyModeSearch(false)
 	case config.ActionEditScrollback:
 		a.editScrollback()
 	case config.ActionClearPane:
@@ -813,6 +815,19 @@ func (a *App) enterCopyMode() {
 	a.state.Mode = state.ModeCopy
 }
 
+func (a *App) enterCopyModeSearch(forward bool) {
+	a.enterCopyMode()
+	cm := a.state.CopyMode
+	if cm == nil {
+		return
+	}
+	cm.SearchActive = true
+	cm.SearchForward = forward
+	cm.SearchQuery = ""
+	cm.SearchOrigRow = cm.CursorRow
+	cm.SearchOrigCol = cm.CursorCol
+}
+
 func (a *App) exitCopyMode() {
 	if a.state.CopyMode != nil {
 		if pvt := a.PaneVT(a.state.CopyMode.PaneID); pvt != nil {
@@ -823,7 +838,7 @@ func (a *App) exitCopyMode() {
 	a.state.Mode = state.ModeNormal
 }
 
-func (a *App) handleCopyModeKey(ev *tcell.EventKey) {
+func (a *App) handleCopyModeKey(ctx context.Context, ev *tcell.EventKey) {
 	cm := a.state.CopyMode
 	if cm == nil {
 		a.state.Mode = state.ModeNormal
@@ -840,29 +855,51 @@ func (a *App) handleCopyModeKey(ev *tcell.EventKey) {
 		total = 1
 	}
 
-	// Search prompt sub-mode (/ or ?).
+	// Search prompt sub-mode (/ or ? or prefix+/) with live incremental match jumping.
 	if cm.SearchActive {
+		updateLiveSearch := func() {
+			if cm.SearchQuery == "" {
+				cm.CursorRow = cm.SearchOrigRow
+				cm.CursorCol = cm.SearchOrigCol
+				pvt.EnsureRowVisible(cm.CursorRow)
+				return
+			}
+			if r, c, ok := pvt.SearchFrom(cm.SearchQuery, cm.SearchOrigRow, cm.SearchOrigCol, cm.SearchForward, true); ok {
+				cm.CursorRow, cm.CursorCol = r, c
+				pvt.EnsureRowVisible(cm.CursorRow)
+			}
+		}
 		switch ev.Key() {
 		case tcell.KeyEscape:
 			cm.SearchActive = false
 			cm.SearchQuery = ""
+			cm.CursorRow = cm.SearchOrigRow
+			cm.CursorCol = cm.SearchOrigCol
+			pvt.EnsureRowVisible(cm.CursorRow)
 		case tcell.KeyEnter:
 			cm.SearchActive = false
 			cm.LastSearch = cm.SearchQuery
 			cm.LastForward = cm.SearchForward
-			if r, c, ok := pvt.Search(cm.LastSearch, cm.CursorRow, cm.CursorCol, cm.LastForward); ok {
-				cm.CursorRow, cm.CursorCol = r, c
-				pvt.EnsureRowVisible(cm.CursorRow)
-			} else {
-				a.state.SetToast("Pattern not found: "+cm.LastSearch, false, 2*time.Second)
+			if cm.LastSearch != "" {
+				if r, c, ok := pvt.SearchFrom(cm.LastSearch, cm.SearchOrigRow, cm.SearchOrigCol, cm.LastForward, true); ok {
+					cm.CursorRow, cm.CursorCol = r, c
+					pvt.EnsureRowVisible(cm.CursorRow)
+				} else {
+					a.state.SetToast("Pattern not found: "+cm.LastSearch, false, 2*time.Second)
+				}
 			}
+		case tcell.KeyCtrlU:
+			cm.SearchQuery = ""
+			updateLiveSearch()
 		case tcell.KeyBackspace, tcell.KeyBackspace2:
 			runes := []rune(cm.SearchQuery)
 			if len(runes) > 0 {
 				cm.SearchQuery = string(runes[:len(runes)-1])
+				updateLiveSearch()
 			}
 		case tcell.KeyRune:
 			cm.SearchQuery += string(ev.Rune())
+			updateLiveSearch()
 		}
 		return
 	}
@@ -1056,14 +1093,49 @@ func (a *App) handleCopyModeKey(ev *tcell.EventKey) {
 			}
 		case 'y':
 			yankAndExit()
+		case 'o', 'O':
+			link, ok := pvt.LinkAt(cm.CursorRow, cm.CursorCol)
+			if !ok {
+				// Ergonomic fallback: pick the link on the current row nearest the cursor.
+				rowLinks := pvt.LinksOnRow(cm.CursorRow)
+				if len(rowLinks) > 0 {
+					best := rowLinks[0]
+					bestDist := 1 << 30
+					for _, cand := range rowLinks {
+						d := 0
+						if cm.CursorCol < cand.StartCol {
+							d = cand.StartCol - cm.CursorCol
+						} else if cm.CursorCol > cand.EndCol {
+							d = cm.CursorCol - cand.EndCol
+						}
+						if d < bestDist {
+							bestDist = d
+							best = cand
+						}
+					}
+					link, ok = best, true
+				}
+			}
+			if !ok {
+				a.state.SetToast("No link or file:line on this line", false, 1800*time.Millisecond)
+				return
+			}
+			paneID := cm.PaneID
+			preferEditor := r == 'O'
+			a.exitCopyMode()
+			a.openDetectedLink(ctx, paneID, link, preferEditor)
 		case '/':
 			cm.SearchActive = true
 			cm.SearchForward = true
 			cm.SearchQuery = ""
+			cm.SearchOrigRow = cm.CursorRow
+			cm.SearchOrigCol = cm.CursorCol
 		case '?':
 			cm.SearchActive = true
 			cm.SearchForward = false
 			cm.SearchQuery = ""
+			cm.SearchOrigRow = cm.CursorRow
+			cm.SearchOrigCol = cm.CursorCol
 		case 'n':
 			if cm.LastSearch != "" {
 				if row, col, ok := pvt.Search(cm.LastSearch, cm.CursorRow, cm.CursorCol, cm.LastForward); ok {

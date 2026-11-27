@@ -304,7 +304,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		}
 	}
 
-	// 8. Click inside a pane -> focus & begin text selection drag.
+	// 8. Click inside a pane -> focus, Ctrl/Alt+Click link open, or single/double/triple-click selection.
 	for _, pr := range a.geom.Panes {
 		if pr.Rect.Contains(x, y) {
 			if tab := a.state.CurrentTab(); tab != nil {
@@ -316,15 +316,74 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 			}
 			if pr.Inner.Contains(x, y) {
 				if pvt := a.PaneVT(pr.ID); pvt != nil {
-					pvt.ClearSelection()
 					absRow := pvt.ViewportTopAbsRow() + (y - pr.Inner.Y)
 					col := x - pr.Inner.X
+
+					// Ctrl+Click or Alt+Click opens OSC 8 hyperlinks, URLs, or file:line references.
+					if ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) != 0 {
+						if link, ok := pvt.LinkAt(absRow, col); ok {
+							a.lastClickCount = 0
+							a.openDetectedLink(ctx, pr.ID, link, false)
+							return
+						}
+					}
+
+					now := time.Now()
+					colDiff := col - a.lastClickCol
+					if colDiff < 0 {
+						colDiff = -colDiff
+					}
+					clickCount := 1
+					if a.lastClickPane == pr.ID && a.lastClickRow == absRow && colDiff <= 1 && now.Sub(a.lastClickAt) <= 450*time.Millisecond {
+						clickCount = (a.lastClickCount % 3) + 1
+					}
+					a.lastClickAt = now
+					a.lastClickPane = pr.ID
+					a.lastClickRow = absRow
+					a.lastClickCol = col
+					a.lastClickCount = clickCount
+
+					switch clickCount {
+					case 2:
+						if sc, ec, ok := pvt.WordBoundsAt(absRow, col); ok {
+							pvt.SetSelection(absRow, sc, absRow, ec)
+							a.drag = mouseDragState{
+								kind:         dragPaneSelect,
+								paneID:       pr.ID,
+								paneInner:    pr.Inner,
+								startRow:     absRow,
+								startCol:     sc,
+								selectMode:   selectWord,
+								wordStartCol: sc,
+								wordEndCol:   ec,
+								moved:        true,
+							}
+							return
+						}
+					case 3:
+						if sc, ec, ok := pvt.LineBoundsAt(absRow); ok {
+							pvt.SetSelection(absRow, sc, absRow, ec)
+							a.drag = mouseDragState{
+								kind:       dragPaneSelect,
+								paneID:     pr.ID,
+								paneInner:  pr.Inner,
+								startRow:   absRow,
+								startCol:   sc,
+								selectMode: selectLine,
+								moved:      true,
+							}
+							return
+						}
+					}
+
+					pvt.ClearSelection()
 					a.drag = mouseDragState{
-						kind:      dragPaneSelect,
-						paneID:    pr.ID,
-						paneInner: pr.Inner,
-						startRow:  absRow,
-						startCol:  col,
+						kind:       dragPaneSelect,
+						paneID:     pr.ID,
+						paneInner:  pr.Inner,
+						startRow:   absRow,
+						startCol:   col,
+						selectMode: selectChar,
 					}
 				}
 			}
@@ -520,9 +579,34 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 			row = a.drag.paneInner.H - 1
 		}
 		absRow := pvt.ViewportTopAbsRow() + row
-		if absRow != a.drag.startRow || col != a.drag.startCol {
+		switch a.drag.selectMode {
+		case selectWord:
 			a.drag.moved = true
-			pvt.SetSelection(a.drag.startRow, a.drag.startCol, absRow, col)
+			wsc, wec, ok := pvt.WordBoundsAt(absRow, col)
+			if !ok {
+				wsc, wec = col, col
+			}
+			if absRow < a.drag.startRow || (absRow == a.drag.startRow && wsc < a.drag.wordStartCol) {
+				pvt.SetSelection(absRow, wsc, a.drag.startRow, a.drag.wordEndCol)
+			} else {
+				pvt.SetSelection(a.drag.startRow, a.drag.wordStartCol, absRow, wec)
+			}
+		case selectLine:
+			a.drag.moved = true
+			r0, r1 := a.drag.startRow, absRow
+			if r0 > r1 {
+				r0, r1 = r1, r0
+			}
+			_, endCol, ok := pvt.LineBoundsAt(r1)
+			if !ok {
+				endCol = a.drag.paneInner.W - 1
+			}
+			pvt.SetSelection(r0, 0, r1, endCol)
+		default:
+			if absRow != a.drag.startRow || col != a.drag.startCol {
+				a.drag.moved = true
+				pvt.SetSelection(a.drag.startRow, a.drag.startCol, absRow, col)
+			}
 		}
 	}
 }

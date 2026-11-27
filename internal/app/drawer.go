@@ -471,6 +471,10 @@ func (a *App) ensureSelectedDrawerDetail(ctx context.Context) {
 }
 
 func (a *App) loadDrawerPreview(ctx context.Context, relPath string, openDetail bool) {
+	a.loadDrawerPreviewAtLine(ctx, relPath, openDetail, 0)
+}
+
+func (a *App) loadDrawerPreviewAtLine(ctx context.Context, relPath string, openDetail bool, targetLine int) {
 	d := &a.state.Drawer
 	if relPath == "" || d.RootDir == "" {
 		return
@@ -507,13 +511,137 @@ func (a *App) loadDrawerPreview(ctx context.Context, relPath string, openDetail 
 			cur.PreviewPath = relPath
 			cur.PreviewScroll = 0
 			if len(prev.Lines) > 0 {
-				cur.PreviewCursor = 1
+				cursorLine := 1
+				if targetLine > 0 {
+					cursorLine = targetLine
+					if cursorLine > len(prev.Lines) {
+						cursorLine = len(prev.Lines)
+					}
+				}
+				cur.PreviewCursor = cursorLine
+				if targetLine > 0 {
+					viewH := a.geom.Drawer.DetailRect.H - 1
+					if viewH < 4 {
+						viewH = 12
+					}
+					cur.PreviewScroll = cursorLine - 1 - viewH/3
+					a.clampDrawerDetailScroll()
+				}
 			} else {
 				cur.PreviewCursor = 0
 			}
 			a.markDirty()
 		})
 	}()
+}
+
+// openDrawerFileAtLine opens the Code panel directly onto relPath in rootDir jumped to line.
+func (a *App) openDrawerFileAtLine(ctx context.Context, rootDir, relPath, machine string, line int) {
+	d := &a.state.Drawer
+	if d.ExpandedDirs == nil {
+		d.ExpandedDirs = make(map[string]bool)
+	}
+	if d.PanelMode == "" {
+		if a.cfg.DrawerPanelMode != "" {
+			d.PanelMode = a.cfg.DrawerPanelMode
+		} else {
+			d.PanelMode = "split"
+		}
+	}
+	if d.SplitRatio < 0.15 || d.SplitRatio > 0.85 {
+		d.SplitRatio = a.cfg.DrawerSplitRatio
+		if d.SplitRatio < 0.15 || d.SplitRatio > 0.85 {
+			d.SplitRatio = 0.55
+		}
+	}
+	if d.Width < 28 {
+		if a.cfg.DrawerWidth >= 28 {
+			d.Width = a.cfg.DrawerWidth
+		} else {
+			d.Width = 48
+		}
+	}
+	if d.Height < 6 {
+		if a.cfg.DrawerHeight >= 6 {
+			d.Height = a.cfg.DrawerHeight
+		} else {
+			d.Height = 14
+		}
+	}
+
+	rootChanged := d.RootDir != rootDir || d.Machine != machine
+	needTree := d.FileTree == nil || rootChanged
+	d.Open = true
+	d.Tab = int(ui.DrawerTabFiles)
+	d.ShowDetail = true
+	d.Focus = int(ui.DrawerFocusDetail)
+	d.RootDir = rootDir
+	d.Machine = machine
+	if rootChanged {
+		d.Generation++
+		d.FileTree = nil
+		d.TreeEntries = nil
+		d.FileSelected = 0
+		d.FileScroll = 0
+	}
+	gen := d.Generation
+	includeHidden := d.IncludeHidden
+	a.state.CopyMode = nil
+	a.state.MobileInboxOpen = false
+	a.state.Mode = state.ModeDrawer
+	a.recomputeAndSync(ctx)
+
+	a.loadDrawerPreviewAtLine(ctx, relPath, true, line)
+	if needTree {
+		if ex := a.drawerExecutor(machine); ex != nil {
+			go func() {
+				rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				repo, repoErr := workspace.InspectRepo(rctx, ex, machine, rootDir)
+				paths, truncated, listErr := workspace.ListFiles(rctx, ex, machine, rootDir, workspace.ListOptions{
+					MaxEntries:    workspace.DefaultMaxListEntries,
+					IncludeHidden: includeHidden,
+				})
+				a.post(func() {
+					cur := &a.state.Drawer
+					if cur.Generation != gen {
+						return
+					}
+					if repoErr == nil {
+						cur.Repo = repo
+					}
+					if listErr == nil {
+						cur.FilePaths = paths
+						cur.FilesTruncated = truncated
+						gitStatusMap := make(map[string]string, len(cur.Repo.Files))
+						for _, f := range cur.Repo.Files {
+							if st := f.PrimaryStatus(); st != "" {
+								gitStatusMap[f.Path] = st
+							}
+						}
+						if cur.ExpandedDirs == nil {
+							cur.ExpandedDirs = make(map[string]bool)
+						}
+						cur.FileTree = workspace.BuildTree(paths, gitStatusMap)
+						cur.TreeEntries = workspace.FlattenTree(cur.FileTree, cur.ExpandedDirs, cur.Filter)
+						for i, e := range cur.TreeEntries {
+							if e.RelPath == relPath {
+								cur.FileSelected = i
+								break
+							}
+						}
+						a.clampDrawerSelections()
+					}
+					a.markDirty()
+				})
+			}()
+		}
+	}
+	if line > 0 {
+		a.state.SetToast(fmt.Sprintf("Opened %s:%d", relPath, line), false, 1800*time.Millisecond)
+	} else {
+		a.state.SetToast("Opened "+relPath, false, 1800*time.Millisecond)
+	}
 }
 
 func (a *App) loadDrawerDiff(ctx context.Context, cf workspace.ChangedFile, staged bool) {
@@ -808,6 +936,21 @@ func (a *App) openDrawerInEditor(ctx context.Context) {
 	if ws == nil {
 		return
 	}
+	rootDir := a.state.Drawer.RootDir
+	if a.state.Drawer.Tab == int(ui.DrawerTabChanges) && a.state.Drawer.Repo.Root != "" {
+		rootDir = a.state.Drawer.Repo.Root
+	}
+	if rootDir == "" {
+		rootDir = ws.Cwd
+	}
+	a.openPathInEditorTab(ctx, rootDir, relPath, ws.Machine, line)
+}
+
+func (a *App) openPathInEditorTab(ctx context.Context, rootDir, relPath, machine string, line int) {
+	ws := a.state.CurrentWorkspace()
+	if ws == nil || relPath == "" {
+		return
+	}
 	editor := strings.TrimSpace(a.cfg.Editor)
 	if editor == "" {
 		editor = strings.TrimSpace(os.Getenv("VISUAL"))
@@ -838,21 +981,13 @@ func (a *App) openDrawerInEditor(ctx context.Context) {
 		argv = append(argv, relPath)
 	}
 
-	rootDir := a.state.Drawer.RootDir
-	if a.state.Drawer.Tab == int(ui.DrawerTabChanges) && a.state.Drawer.Repo.Root != "" {
-		rootDir = a.state.Drawer.Repo.Root
-	}
-	if rootDir == "" {
-		rootDir = ws.Cwd
-	}
-
 	if ws.SourceSpaceID == "" {
-		ws.SourceSpaceID = a.state.NewSharedSpaceID(ws.Machine)
+		ws.SourceSpaceID = a.state.NewSharedSpaceID(machine)
 	}
-	tabID := a.state.NewSharedTabID(ws.Machine)
+	tabID := a.state.NewSharedTabID(machine)
 	w, h := a.screen.Size()
 	cols, rows := a.defaultPaneSize(w, h)
-	t, err := a.spawnTerminalFor(ctx, rootDir, ws.Machine, ws.SourceSpaceID, tabID, argv, "", cols, rows)
+	t, err := a.spawnTerminalFor(ctx, rootDir, machine, ws.SourceSpaceID, tabID, argv, "", cols, rows)
 	if err != nil {
 		a.state.SetToast("open editor failed: "+err.Error(), true, 3*time.Second)
 		return

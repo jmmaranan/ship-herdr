@@ -187,14 +187,35 @@ func renderSinglePane(
 		return
 	}
 
-	// Copy mode overrides selection & draws its own cursor.
+	// Copy mode overrides selection, highlights search matches, and previews link under cursor.
 	var cm *state.CopyModeState
+	var activeSearchQuery string
+	var matchRows map[int][]vt.SearchMatch
+	var curLink vt.DetectedLink
+	var hasCurLink bool
 	if st.Mode == state.ModeCopy && st.CopyMode != nil && st.CopyMode.PaneID == pr.ID {
 		cm = st.CopyMode
+		if cm.SearchActive {
+			activeSearchQuery = cm.SearchQuery
+		} else {
+			activeSearchQuery = cm.LastSearch
+		}
+		if activeSearchQuery != "" {
+			topAbs := pvt.ViewportTopAbsRow()
+			matchRows = make(map[int][]vt.SearchMatch, content.H)
+			for vy := 0; vy < content.H; vy++ {
+				if ms := pvt.FindRowMatches(topAbs+vy, activeSearchQuery); len(ms) > 0 {
+					matchRows[topAbs+vy] = ms
+				}
+			}
+		}
+		curLink, hasCurLink = pvt.LinkAt(cm.CursorRow, cm.CursorCol)
 	}
 
 	selStyle := tcell.StyleDefault.Background(pal.SelectionBg).Foreground(pal.Text)
-	cmCursorStyle := tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
+	cmCursorStyle := tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
+	matchStyle := tcell.StyleDefault.Background(pal.Yellow).Foreground(pal.AccentFg)
+	curMatchStyle := tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
 
 	var sbLen, scrollOff, totalLines int
 	var showScrollbar bool
@@ -218,6 +239,10 @@ func renderSinglePane(
 		for vy := 0; vy < content.H; vy++ {
 			absRow := topAbsRow + vy
 			screenY := content.Y + vy
+			var rowMatches []vt.SearchMatch
+			if matchRows != nil {
+				rowMatches = matchRows[absRow]
+			}
 			for vx := 0; vx < vtWidth; vx++ {
 				cell := view.CellAt(vx, vy)
 				str := " "
@@ -234,6 +259,9 @@ func renderSinglePane(
 					}
 					width = cell.Width
 					cellStyle = ConvertStyle(cell.Style)
+					if cell.Link.URL != "" {
+						cellStyle = cellStyle.Underline(true)
+					}
 					if cell.Content != "" {
 						str = cell.Content
 					}
@@ -244,6 +272,14 @@ func renderSinglePane(
 						cellStyle = cmCursorStyle
 					} else if cm.Visual && inCopySelection(cm, absRow, vx) {
 						cellStyle = selStyle
+					} else if m, ok := searchMatchAtCol(rowMatches, vx); ok {
+						if cm.CursorRow == m.AbsRow && cm.CursorCol >= m.StartCol && cm.CursorCol <= m.EndCol {
+							cellStyle = curMatchStyle
+						} else {
+							cellStyle = matchStyle
+						}
+					} else if hasCurLink && absRow == curLink.AbsRow && vx >= curLink.StartCol && vx <= curLink.EndCol {
+						cellStyle = cellStyle.Underline(true).Foreground(pal.Teal)
 					}
 				} else if selActive && inRange(absRow, vx, selR0, selC0, selR1, selC1) {
 					cellStyle = selStyle
@@ -264,18 +300,39 @@ func renderSinglePane(
 
 	// Subtle copy-mode / scroll-offset badge in top-right corner of pane.
 	if cm != nil {
-		badge := fmt.Sprintf(" COPY %d/%d ", cm.CursorRow+1, maxInt(1, totalLines))
-		if cm.VisualLine {
-			badge = " COPY LINE "
-		} else if cm.Visual {
-			badge = " COPY SEL "
+		matchSuffix := ""
+		if activeSearchQuery != "" {
+			curIdx, totalMatches := pvt.SearchMatchIndex(activeSearchQuery, cm.CursorRow, cm.CursorCol, 999)
+			switch {
+			case totalMatches == 0:
+				matchSuffix = " (0)"
+			case curIdx > 0:
+				matchSuffix = fmt.Sprintf(" [%d/%d]", curIdx, totalMatches)
+			default:
+				matchSuffix = fmt.Sprintf(" (%d)", totalMatches)
+			}
 		}
-		if cm.SearchActive {
+		var badge string
+		switch {
+		case cm.SearchActive:
 			dir := "/"
 			if !cm.SearchForward {
 				dir = "?"
 			}
-			badge = fmt.Sprintf(" %s%s ", dir, cm.SearchQuery)
+			badge = fmt.Sprintf(" %s%s%s ", dir, cm.SearchQuery, matchSuffix)
+		case cm.VisualLine:
+			badge = " COPY LINE "
+		case cm.Visual:
+			badge = " COPY SEL "
+		case activeSearchQuery != "":
+			badge = fmt.Sprintf(" COPY %d/%d · /%s%s ", cm.CursorRow+1, maxInt(1, totalLines), truncateRunewidth(activeSearchQuery, 16), matchSuffix)
+		case hasCurLink:
+			badge = fmt.Sprintf(" COPY %d/%d · o:%s ", cm.CursorRow+1, maxInt(1, totalLines), truncateRunewidth(curLink.Target, 24))
+		default:
+			badge = fmt.Sprintf(" COPY %d/%d ", cm.CursorRow+1, maxInt(1, totalLines))
+		}
+		if runewidth.StringWidth(badge) > content.W {
+			badge = truncateRunewidth(badge, content.W)
 		}
 		bw := runewidth.StringWidth(badge)
 		bx := content.X + content.W - bw
@@ -505,6 +562,15 @@ func drawSplitBorders(screen tcell.Screen, borders []layout.SplitBorder, pal con
 		}
 		screen.SetContent(p.x, p.y, ch, nil, style)
 	}
+}
+
+func searchMatchAtCol(matches []vt.SearchMatch, col int) (vt.SearchMatch, bool) {
+	for _, m := range matches {
+		if col >= m.StartCol && col <= m.EndCol {
+			return m, true
+		}
+	}
+	return vt.SearchMatch{}, false
 }
 
 func inCopySelection(cm *state.CopyModeState, row, col int) bool {

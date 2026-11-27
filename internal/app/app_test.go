@@ -18,8 +18,10 @@ import (
 	"github.com/herdrdev/ship-herdr/internal/config"
 	"github.com/herdrdev/ship-herdr/internal/control"
 	"github.com/herdrdev/ship-herdr/internal/hc"
+	"github.com/herdrdev/ship-herdr/internal/layout"
 	"github.com/herdrdev/ship-herdr/internal/state"
 	"github.com/herdrdev/ship-herdr/internal/ui"
+	"github.com/herdrdev/ship-herdr/internal/vt"
 )
 
 func simText(s tcell.SimulationScreen) string {
@@ -2501,6 +2503,267 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 	}
 	waitFor("drawer closed via CLI", func() bool {
 		return readState(func(st *state.AppState) bool { return !st.Drawer.Open })
+	})
+
+	// Clean detach.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("App.Run did not exit on detach")
+	}
+}
+
+func TestTerminalLinksMultiClickSelectionAndScrollbackSearch(t *testing.T) {
+	hcPath, err := exec.LookPath("hc")
+	if err != nil {
+		t.Skip("hc binary not on PATH; skipping live terminal fidelity test")
+	}
+
+	tmpDir, err := os.MkdirTemp("/tmp", "sh-lnk-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
+
+	// Create a real local file so Ctrl+Click on notes.txt:2 opens it in the Code panel at line 2.
+	if err := os.WriteFile(filepath.Join(tmpDir, "notes.txt"), []byte("alpha line\nbeta target line\ngamma line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	session := fmt.Sprintf("shlnk%d", os.Getpid())
+	sockPath := filepath.Join(tmpDir, "s.sock")
+	ctrlSock := filepath.Join(tmpDir, "c.sock")
+	env := []string{
+		"HC_SESSION=" + session,
+		"HC_SOCKET=" + sockPath,
+		"XDG_STATE_HOME=" + filepath.Join(tmpDir, "state"),
+		"XDG_CONFIG_HOME=" + filepath.Join(tmpDir, "config"),
+		"XDG_RUNTIME_DIR=" + filepath.Join(tmpDir, "run"),
+	}
+	for _, d := range []string{"state", "config", "run"} {
+		_ = os.MkdirAll(filepath.Join(tmpDir, d), 0o700)
+	}
+	t.Cleanup(func() {
+		sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer scancel()
+		cmd := exec.CommandContext(sctx, hcPath, "server", "stop")
+		cmd.Env = append(os.Environ(), env...)
+		_ = cmd.Run()
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	client, err := hc.Connect(ctx, hc.ConnectOptions{
+		Session:  session,
+		HCBinary: hcPath,
+		ExtraEnv: env,
+	})
+	if err != nil {
+		t.Fatalf("hc.Connect: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	sim.SetSize(120, 34)
+
+	a := New(sim, client, Options{
+		Session:       session,
+		ControlSocket: ctrlSock,
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+		ConfigPath:    filepath.Join(tmpDir, "config.toml"),
+		InitialCwd:    tmpDir,
+	})
+	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
+	openedURLs := make(chan string, 8)
+	a.openURLFn = func(u string) error {
+		openedURLs <- u
+		return nil
+	}
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- a.Run(ctx) }()
+
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+
+	var paneID layout.PaneID
+	var paneInner layout.Rect
+	var pvt *vt.PaneVT
+	waitFor("initial pane VT attached", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			if len(a.geom.Panes) == 0 {
+				ch <- false
+				return
+			}
+			pr := a.geom.Panes[0]
+			a.runtimesMu.RLock()
+			rt := a.runtimes[pr.ID]
+			ready := rt != nil && rt.vt != nil && rt.stream != nil && !rt.attaching
+			a.runtimesMu.RUnlock()
+			if !ready {
+				ch <- false
+				return
+			}
+			paneID = pr.ID
+			paneInner = pr.Inner
+			pvt = rt.vt
+			ch <- true
+		})
+		return <-ch
+	})
+
+	// Allow initial shell prompt to settle, then feed deterministic terminal rows into the live PaneVT.
+	time.Sleep(150 * time.Millisecond)
+	var baseRow int
+	a.post(func() {
+		pvt.Clear()
+		pvt.Write([]byte("\x1b[2J\x1b[H"))
+		pvt.Write([]byte("needle alpha_token beta\r\n"))
+		pvt.Write([]byte("visit https://example.com/docs for info\r\n"))
+		pvt.Write([]byte("check notes.txt:2 for needle details\r\n"))
+		pvt.Write([]byte("\x1b]8;;https://osc8.example.org/page\x1b\\ClickOSC8\x1b]8;;\x1b\\\r\n"))
+		baseRow = pvt.ViewportTopAbsRow()
+		a.markDirty()
+	})
+	waitFor("pane rendered test rows", func() bool {
+		return strings.Contains(pvt.LineText(baseRow), "alpha_token") && strings.Contains(pvt.LineText(baseRow+3), "ClickOSC8")
+	})
+
+	// 1. Double-click selects exact word ("alpha_token"); triple-click selects full line.
+	wordX := paneInner.X + 9 // inside "alpha_token" on row 0
+	wordY := paneInner.Y
+	sim.InjectMouse(wordX, wordY, tcell.Button1, tcell.ModNone)
+	sim.InjectMouse(wordX, wordY, tcell.ButtonNone, tcell.ModNone)
+	sim.InjectMouse(wordX, wordY, tcell.Button1, tcell.ModNone)
+	sim.InjectMouse(wordX, wordY, tcell.ButtonNone, tcell.ModNone)
+	waitFor("double-click selected alpha_token", func() bool {
+		active, r0, c0, r1, c1 := pvt.SelectionBounds()
+		if !active {
+			return false
+		}
+		return pvt.ExtractSelection(r0, c0, r1, c1, false) == "alpha_token"
+	})
+	// Third click immediately after -> triple-click selects full line!
+	sim.InjectMouse(wordX, wordY, tcell.Button1, tcell.ModNone)
+	sim.InjectMouse(wordX, wordY, tcell.ButtonNone, tcell.ModNone)
+	waitFor("triple-click selected entire row 0", func() bool {
+		active, r0, c0, r1, c1 := pvt.SelectionBounds()
+		if !active {
+			return false
+		}
+		return pvt.ExtractSelection(r0, c0, r1, c1, false) == "needle alpha_token beta"
+	})
+
+	// 2. Ctrl+Click on plain URL and OSC 8 hyperlink opens via openURLFn.
+	sim.InjectMouse(paneInner.X+10, paneInner.Y+1, tcell.Button1, tcell.ModCtrl)
+	sim.InjectMouse(paneInner.X+10, paneInner.Y+1, tcell.ButtonNone, tcell.ModNone)
+	select {
+	case got := <-openedURLs:
+		if got != "https://example.com/docs" {
+			t.Fatalf("Ctrl+Click URL = %q, want https://example.com/docs", got)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatalf("timed out waiting for Ctrl+Click URL open")
+	}
+
+	sim.InjectMouse(paneInner.X+2, paneInner.Y+3, tcell.Button1, tcell.ModCtrl)
+	sim.InjectMouse(paneInner.X+2, paneInner.Y+3, tcell.ButtonNone, tcell.ModNone)
+	select {
+	case got := <-openedURLs:
+		if got != "https://osc8.example.org/page" {
+			t.Fatalf("Ctrl+Click OSC 8 = %q, want https://osc8.example.org/page", got)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatalf("timed out waiting for Ctrl+Click OSC 8 open")
+	}
+
+	// 3. Ctrl+Click on notes.txt:2 opens Code panel directly onto notes.txt at line 2!
+	sim.InjectMouse(paneInner.X+8, paneInner.Y+2, tcell.Button1, tcell.ModCtrl)
+	sim.InjectMouse(paneInner.X+8, paneInner.Y+2, tcell.ButtonNone, tcell.ModNone)
+	waitFor("Ctrl+Click file:line opened Code panel preview at line 2", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			d := a.state.Drawer
+			ch <- a.state.Mode == state.ModeDrawer && d.Open && d.ShowDetail &&
+				d.Preview != nil && d.PreviewPath == "notes.txt" && d.PreviewCursor == 2
+		})
+		return <-ch
+	})
+	// Close drawer cleanly to return to normal mode.
+	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
+	waitFor("drawer closed", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- !a.state.Drawer.Open && a.state.Mode == state.ModeNormal })
+		return <-ch
+	})
+
+	// 4. Direct scrollback search (`ctrl+b /`) enters Copy Mode searching incrementally, confirms, jumps with `n`, and opens link with `o`.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, '/', tcell.ModNone)
+	waitFor("ctrl+b / entered Copy Mode search", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			ch <- a.state.Mode == state.ModeCopy && a.state.CopyMode != nil && a.state.CopyMode.SearchActive
+		})
+		return <-ch
+	})
+	for _, r := range "needle" {
+		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	// Live incremental search from bottom should jump backward onto row baseRow+2's "needle"!
+	waitFor("incremental search jumped to row 2 needle", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			cm := a.state.CopyMode
+			ch <- cm != nil && cm.PaneID == paneID && cm.CursorRow == baseRow+2 && cm.CursorCol == 22
+		})
+		return <-ch
+	})
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	sim.InjectKey(tcell.KeyRune, 'n', tcell.ModNone)
+	waitFor("n jumped to row 0 needle", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			cm := a.state.CopyMode
+			ch <- cm != nil && !cm.SearchActive && cm.CursorRow == baseRow && cm.CursorCol == 0
+		})
+		return <-ch
+	})
+	// Move down 1 line to row 1 ("visit https://example.com/docs for info") and press `o` -> opens URL & exits Copy Mode!
+	sim.InjectKey(tcell.KeyRune, 'j', tcell.ModNone)
+	sim.InjectKey(tcell.KeyRune, 'o', tcell.ModNone)
+	select {
+	case got := <-openedURLs:
+		if got != "https://example.com/docs" {
+			t.Fatalf("Copy Mode o URL = %q, want https://example.com/docs", got)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatalf("timed out waiting for Copy Mode o link open")
+	}
+	waitFor("exited Copy Mode after opening link", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- a.state.Mode == state.ModeNormal && a.state.CopyMode == nil })
+		return <-ch
 	})
 
 	// Clean detach.

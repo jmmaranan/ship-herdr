@@ -70,6 +70,7 @@ const (
 	ActionToggleSidebarPanelMode
 	ActionToggleDrawerPanelMode
 	ActionCopyMode
+	ActionSearchScrollback
 	ActionEditScrollback
 	ActionClearPane
 	ActionOpenMachines
@@ -187,6 +188,7 @@ func DefaultKeyBindings() KeysConfig {
 		SwapPanels:             []string{"prefix+shift+b"},
 		RotatePanels:           []string{"prefix+shift+o"},
 		CopyMode:               []string{"prefix+["},
+		SearchScrollback:       []string{"prefix+/"},
 		EditScrollback:         []string{"prefix+e"},
 		OpenMachines:           []string{"prefix+m"},
 		OpenTemplates:          []string{"prefix+t"},
@@ -306,6 +308,7 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("sidebar_panel_mode", ActionToggleSidebarPanelMode, cfg.SidebarPanelMode, false)
 	addList("drawer_panel_mode", ActionToggleDrawerPanelMode, cfg.DrawerPanelMode, false)
 	addList("copy_mode", ActionCopyMode, cfg.CopyMode, false)
+	addList("search_scrollback", ActionSearchScrollback, cfg.SearchScrollback, false)
 	addList("edit_scrollback", ActionEditScrollback, cfg.EditScrollback, false)
 	addList("clear_pane", ActionClearPane, cfg.ClearPane, false)
 	addList("open_machines", ActionOpenMachines, cfg.OpenMachines, false)
@@ -642,6 +645,7 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionPreviousAgent, Field: "previous_agent", Group: "panes & sidebar", Label: "previous agent"},
 		{Action: ActionNextAgent, Field: "next_agent", Group: "panes & sidebar", Label: "next agent"},
 		{Action: ActionCopyMode, Field: "copy_mode", Group: "panes & sidebar", Label: "vim copy mode"},
+		{Action: ActionSearchScrollback, Field: "search_scrollback", Group: "panes & sidebar", Label: "search scrollback (copy mode)"},
 		{Action: ActionEditScrollback, Field: "edit_scrollback", Group: "panes & sidebar", Label: "open scrollback in $EDITOR"},
 		{Action: ActionClearPane, Field: "clear_pane", Group: "panes & sidebar", Label: "clear focused pane"},
 		{Action: ActionKeepToggle, Field: "keep_toggle", Group: "panes & sidebar", Label: "toggle keep-alive on loss"},
@@ -768,6 +772,8 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.DrawerPanelMode
 	case "copy_mode":
 		return &keys.CopyMode
+	case "search_scrollback":
+		return &keys.SearchScrollback
 	case "edit_scrollback":
 		return &keys.EditScrollback
 	case "clear_pane":

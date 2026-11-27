@@ -162,7 +162,7 @@ type Notification struct {
 // CopyModeState tracks vim-style cursor, selection, and search inside a pane's scrollback+screen.
 type CopyModeState struct {
 	PaneID        layout.PaneID
-	CursorRow     int  // 0 = top of scrollback, ScrollbackLen + y = screen row y
+	CursorRow     int // 0 = top of scrollback, ScrollbackLen + y = screen row y
 	CursorCol     int
 	Visual        bool
 	VisualLine    bool
@@ -171,6 +171,8 @@ type CopyModeState struct {
 	SearchActive  bool
 	SearchForward bool
 	SearchQuery   string
+	SearchOrigRow int
+	SearchOrigCol int
 	LastSearch    string
 	LastForward   bool
 	PendingG      bool

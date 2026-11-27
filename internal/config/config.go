@@ -112,6 +112,7 @@ type KeysConfig struct {
 	SidebarPanelMode       []string              `toml:"sidebar_panel_mode"`
 	DrawerPanelMode        []string              `toml:"drawer_panel_mode"`
 	CopyMode               []string              `toml:"copy_mode"`
+	SearchScrollback       []string              `toml:"search_scrollback"`
 	EditScrollback         []string              `toml:"edit_scrollback"`
 	ClearPane              []string              `toml:"clear_pane"`
 	OpenMachines           []string              `toml:"open_machines"`
