@@ -128,6 +128,7 @@ type App struct {
 	dirty          atomic.Bool
 	reconnecting   atomic.Bool
 	quit           bool
+	prefixPrevMode state.InputMode
 	drag           mouseDragState
 	lastClickAt    time.Time
 	lastClickPane  layout.PaneID
@@ -570,7 +571,8 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 		}
 		cols := maxInt(1, pr.Inner.W)
 		rows := maxInt(1, pr.Inner.H)
-		a.ensureAttached(ctx, pane.ID, pane.TerminalAddr, cols, rows, pr.IsFocused)
+		paneFocused := pr.IsFocused && a.state.Mode != state.ModeNavigate && a.state.Mode != state.ModeDrawer
+		a.ensureAttached(ctx, pane.ID, pane.TerminalAddr, cols, rows, paneFocused)
 	}
 
 	// Update focus on non-visible streams so only the active focused pane holds focus.

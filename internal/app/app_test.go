@@ -1531,35 +1531,48 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 		return readState(func(st *state.AppState) bool { return !st.SidebarCollapsedGroups[hdrKey] })
 	})
 
-	// 3b. Clicking SPACES header focuses Spaces (section 0), clicking HERD divider focuses HERD (section 1),
+	// 3b. Clicking HERD divider focuses HERD (section 1), clicking SPACES header focuses SPACES (section 0),
 	// and clicking the center terminal pane returns focus to ModeNormal!
-	clickRect(func() (int, int) { return a.geom.SidebarWSRect.X + 2, a.geom.SidebarWSRect.Y })
-	waitFor("clicking SPACES header focused ModeNavigate section 0", func() bool {
-		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNavigate && st.NavigateSection == 0 })
-	})
 	clickRect(func() (int, int) { return a.geom.SidebarDividerRect.X + 2, a.geom.SidebarDividerRect.Y })
 	waitFor("clicking HERD divider focused ModeNavigate section 1", func() bool {
 		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNavigate && st.NavigateSection == 1 })
+	})
+	clickRect(func() (int, int) { return a.geom.SidebarWSRect.X + 2, a.geom.SidebarWSRect.Y })
+	waitFor("clicking SPACES header focused ModeNavigate section 0", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNavigate && st.NavigateSection == 0 })
 	})
 	clickRect(func() (int, int) { return a.geom.TerminalArea.X + 4, a.geom.TerminalArea.Y + 2 })
 	waitFor("clicking center terminal returned focus to ModeNormal", func() bool {
 		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNormal })
 	})
 
-	// 4. Navigate mode (`ctrl+b w`): Tab switches to lower section, `S` flips sort dir, Esc exits.
+	// 4. Unified `ctrl+b w` focus-first toggle: focuses Spaces when unfocused, Tab switches to HERD, `S` flips sort dir,
+	// second `ctrl+b w` while focused collapses Spaces, third `ctrl+b w` reopens & focuses Spaces, Esc exits to terminal.
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
-	waitFor("navigate mode entered", func() bool {
-		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNavigate && st.NavigateSection == 0 })
+	waitFor("ctrl+b w focused open Spaces panel instead of collapsing it", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0
+		})
 	})
 	sim.InjectKey(tcell.KeyTab, 0, tcell.ModNone)
 	sim.InjectKey(tcell.KeyRune, 'S', tcell.ModShift)
 	waitFor("navigate Tab switched section and S flipped sort dir", func() bool {
 		return readState(func(st *state.AppState) bool { return st.NavigateSection == 1 && st.SidebarSortDir == "asc" })
 	})
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
+	waitFor("ctrl+b w while focused collapsed Spaces panel", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.SidebarVisible && st.Mode == state.ModeNormal })
+	})
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
+	waitFor("ctrl+b w while closed reopened and focused Spaces panel", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate })
+	})
 	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
-	waitFor("navigate mode exited", func() bool {
-		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNormal })
+	waitFor("navigate mode exited leaving desktop sidebar open", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNormal })
 	})
 
 	// 5. Middle-click on second tab pill closes that tab (ConfirmClose default is false -> closes immediately).
@@ -1791,10 +1804,10 @@ func TestResponsiveMobileInboxDrawerAutoZoomAndResizeTransitions(t *testing.T) {
 		})
 	})
 
-	// 4. `ctrl+b b` toggles mobile Inbox drawer (preserving desktop SidebarVisible=true) and Esc dismisses it.
+	// 4. Unified `ctrl+b w` toggles mobile Inbox drawer (preserving desktop SidebarVisible=true) and Esc dismisses it.
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
-	sim.InjectKey(tcell.KeyRune, 'b', tcell.ModNone)
-	waitFor("ctrl+b b opened mobile Inbox", func() bool {
+	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
+	waitFor("ctrl+b w opened mobile Inbox", func() bool {
 		return readState(func(st *state.AppState) bool { return st.MobileInboxOpen && st.SidebarVisible })
 	})
 	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
@@ -2414,13 +2427,15 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 		return readState(func(st *state.AppState) bool { return !st.Drawer.ShowDetail })
 	})
 
-	// 3b. Verify desktop Spaces toggle button collapses and restores the Spaces panel on click!
-	var spacesBtnPt [2]int
-	waitFor("desktop Spaces toggle button rect", func() bool {
+	// 3b. Focus-first toggle semantics on BOTH Spaces (SPACES/HERD) and Code (FILES/CHANGES):
+	// Currently Code (Changes) is focused (ModeDrawer) and Spaces is open but unfocused.
+	var spacesBtnPt, codeBtnPt [2]int
+	waitFor("desktop Spaces & Code toggle button rects", func() bool {
 		ch := make(chan bool, 1)
 		a.post(func() {
-			if !a.geom.InboxButtonRect.Empty() {
+			if !a.geom.InboxButtonRect.Empty() && !a.geom.DrawerButtonRect.Empty() {
 				spacesBtnPt = [2]int{a.geom.InboxButtonRect.X + 1, a.geom.InboxButtonRect.Y}
+				codeBtnPt = [2]int{a.geom.DrawerButtonRect.X + 1, a.geom.DrawerButtonRect.Y}
 				ch <- true
 				return
 			}
@@ -2428,9 +2443,65 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 		})
 		return <-ch
 	})
+	// Click 1 on Spaces button while Code is focused: focuses Spaces WITHOUT collapsing it!
 	click(spacesBtnPt[0], spacesBtnPt[1])
-	waitFor("clicking Spaces button collapsed desktop sidebar", func() bool {
-		return readState(func(st *state.AppState) bool { return !st.SidebarVisible })
+	waitFor("clicking unfocused Spaces button focused Spaces without collapsing", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate })
+	})
+	// While Spaces is focused, pressing ctrl+b d focuses Code (Changes) WITHOUT closing it!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'd', tcell.ModNone)
+	waitFor("ctrl+b d while Spaces focused switched focus to Code Changes without closing", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == int(ui.DrawerTabChanges)
+		})
+	})
+	// Pressing ctrl+b f while focused on Changes switches to Files (does NOT close); second ctrl+b f closes Code!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'f', tcell.ModNone)
+	waitFor("ctrl+b f switched focus from Changes to Files", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == int(ui.DrawerTabFiles)
+		})
+	})
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'f', tcell.ModNone)
+	waitFor("second ctrl+b f while focused on Files closed Code panel", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.Drawer.Open && st.Mode == state.ModeNormal })
+	})
+	// Re-open Code on Changes via ctrl+b d, then verify Code button focuses when unfocused and closes when focused.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'd', tcell.ModNone)
+	waitFor("ctrl+b d reopened Code panel on Changes", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == int(ui.DrawerTabChanges)
+		})
+	})
+	// Click Spaces button once -> focuses Spaces; click Spaces button a second time -> collapses Spaces!
+	click(spacesBtnPt[0], spacesBtnPt[1])
+	waitFor("Spaces focused before collapsing", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate })
+	})
+	click(spacesBtnPt[0], spacesBtnPt[1])
+	waitFor("clicking focused Spaces button collapsed desktop sidebar", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.SidebarVisible && st.Mode == state.ModeNormal })
+	})
+	// Clicking Code button while ModeNormal (unfocused) focuses Code without closing!
+	waitFor("Code button rect while sidebar collapsed", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			if !a.geom.DrawerButtonRect.Empty() {
+				codeBtnPt = [2]int{a.geom.DrawerButtonRect.X + 1, a.geom.DrawerButtonRect.Y}
+				ch <- true
+				return
+			}
+			ch <- false
+		})
+		return <-ch
+	})
+	click(codeBtnPt[0], codeBtnPt[1])
+	waitFor("clicking unfocused Code button focused Code without closing", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Drawer.Open && st.Mode == state.ModeDrawer })
 	})
 	waitFor("Spaces button still clickable while collapsed", func() bool {
 		ch := make(chan bool, 1)
@@ -2445,8 +2516,8 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 		return <-ch
 	})
 	click(spacesBtnPt[0], spacesBtnPt[1])
-	waitFor("clicking Spaces button restored desktop sidebar", func() bool {
-		return readState(func(st *state.AppState) bool { return st.SidebarVisible })
+	waitFor("clicking collapsed Spaces button restored and focused desktop sidebar", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate })
 	})
 
 	// 3c. Swap (ctrl+b B), Rotate (ctrl+b O), and split/tabbed toggle!

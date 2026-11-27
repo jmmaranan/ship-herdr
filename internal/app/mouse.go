@@ -93,35 +93,9 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		}
 	}
 
-	// 0. Persistent Spaces (SPACES/HERD) panel toggle button (mobile Inbox or desktop sidebar).
+	// 0. Persistent Spaces (SPACES/HERD) panel focus-first toggle button (mobile Inbox or desktop sidebar).
 	if !a.geom.InboxButtonRect.Empty() && a.geom.InboxButtonRect.Contains(x, y) {
-		if a.geom.IsMobile {
-			a.state.MobileInboxOpen = !a.state.MobileInboxOpen
-			if a.state.MobileInboxOpen {
-				a.state.Drawer.Open = false
-				a.state.Drawer.ShowDetail = false
-				a.state.NavigateSection = 0
-				a.state.SelectedWorkspace = a.state.ActiveWorkspace
-				a.state.Mode = state.ModeNavigate
-			} else if a.state.Mode == state.ModeNavigate {
-				a.state.Mode = state.ModeNormal
-			}
-			a.recomputeAndSync(ctx)
-			if a.state.MobileInboxOpen {
-				a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
-			}
-		} else {
-			a.state.SidebarVisible = !a.state.SidebarVisible
-			a.cfg.SidebarVisible = a.state.SidebarVisible
-			a.state.StateDirty = true
-			if a.state.SidebarVisible {
-				a.state.SelectedWorkspace = a.state.ActiveWorkspace
-				focusSidebar(a.state.NavigateSection)
-			} else if a.state.Mode == state.ModeNavigate {
-				a.state.Mode = state.ModeNormal
-			}
-			a.recomputeAndSync(ctx)
-		}
+		a.toggleSpacesPanel(ctx, a.state.Mode == state.ModeNavigate)
 		return
 	}
 
@@ -266,6 +240,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 
 	// 5b. Catch-all click anywhere else inside Spaces (SPACES/HERD headers or empty body): focus that section!
 	if !a.geom.SidebarRect.Empty() && a.geom.SidebarRect.Contains(x, y) {
+		wasNav := a.state.Mode == state.ModeNavigate
 		switch {
 		case a.geom.SidebarAgentRect.Contains(x, y) || a.geom.SidebarAgentHeaderRect.Contains(x, y):
 			focusSidebar(1)
@@ -273,6 +248,9 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 			focusSidebar(a.state.SidebarActiveTab)
 		default:
 			focusSidebar(0)
+		}
+		if !wasNav {
+			a.recomputeAndSync(ctx)
 		}
 		return
 	}
@@ -323,6 +301,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	// Clicking outside Spaces and Code returns keyboard focus to panes while leaving desktop panels docked.
 	if a.state.Mode == state.ModeDrawer || a.state.Mode == state.ModeNavigate {
 		a.state.Mode = state.ModeNormal
+		a.recomputeAndSync(ctx)
 	}
 
 	// 6b. Clickable [1/N] pane-cycle badge in pane header (mobile auto-zoom or desktop zoom).

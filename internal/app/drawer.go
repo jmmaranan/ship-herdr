@@ -117,8 +117,17 @@ func (a *App) rotatePanels(ctx context.Context) {
 }
 
 func (a *App) toggleDrawerPanel(ctx context.Context) {
+	// Focus-first toggle (symmetric with Spaces):
+	// - Closed -> open & focus Code.
+	// - Open & unfocused -> focus Code (do NOT close).
+	// - Open & already focused -> close Code.
 	if a.state.Drawer.Open {
-		a.closeDrawer(ctx)
+		if a.state.Mode == state.ModeDrawer {
+			a.closeDrawer(ctx)
+			return
+		}
+		a.state.Mode = state.ModeDrawer
+		a.recomputeAndSync(ctx)
 		return
 	}
 	a.openDrawerTab(ctx, ui.DrawerTab(a.state.Drawer.Tab), false)
@@ -137,7 +146,7 @@ func (a *App) toggleDrawerPanelMode(ctx context.Context) {
 
 func (a *App) openDrawerTab(ctx context.Context, tab ui.DrawerTab, toggleIfSame bool) {
 	d := &a.state.Drawer
-	if d.Open && d.Tab == int(tab) && !d.ShowDetail && toggleIfSame {
+	if d.Open && d.Tab == int(tab) && toggleIfSame {
 		a.closeDrawer(ctx)
 		return
 	}
@@ -921,8 +930,8 @@ func (a *App) insertDrawerAgentRef(ctx context.Context) {
 	if a.geom.IsMobile {
 		a.state.Drawer.Open = false
 		a.state.Drawer.ShowDetail = false
-		a.recomputeAndSync(ctx)
 	}
+	a.recomputeAndSync(ctx)
 	a.state.SetToast("Inserted "+ref, false, 1800*time.Millisecond)
 }
 
@@ -1046,7 +1055,7 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 
 	// Allow prefix key even while focused in drawer so ctrl+b f/d/q/etc. work seamlessly.
 	if a.keymap.MatchesPrefix(ev) {
-		a.state.Mode = state.ModePrefix
+		a.enterPrefixMode()
 		return
 	}
 
@@ -1090,6 +1099,7 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 		} else {
 			// Return keyboard focus to terminal while keeping desktop panel docked open.
 			a.state.Mode = state.ModeNormal
+			a.recomputeAndSync(ctx)
 		}
 		return
 
@@ -1340,7 +1350,13 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int) bool {
 		return true
 	}
 
+	wasDrawer := a.state.Mode == state.ModeDrawer
 	a.state.Mode = state.ModeDrawer
+	defer func() {
+		if !wasDrawer && a.state.Mode == state.ModeDrawer {
+			a.recomputeAndSync(ctx)
+		}
+	}()
 
 	// 2. Clickable header/context/action buttons (checked BEFORE divider drag so divider chips work!).
 	for _, b := range dg.Buttons {

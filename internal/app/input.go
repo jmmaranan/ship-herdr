@@ -139,7 +139,7 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 
 	// 3. Normal mode: check prefix trigger, then direct bindings, else forward to terminal.
 	if a.keymap.MatchesPrefix(ev) {
-		a.state.Mode = state.ModePrefix
+		a.enterPrefixMode()
 		return true
 	}
 	if b, ok := a.keymap.MatchDirect(ev); ok {
@@ -157,9 +157,19 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 	return a.sendToFocused(vt.EncodeKeyWithMode(ev, kittyFlags, modOther))
 }
 
+func (a *App) enterPrefixMode() {
+	a.prefixPrevMode = a.state.Mode
+	a.state.Mode = state.ModePrefix
+}
+
 func (a *App) handlePrefixKey(ctx context.Context, ev *tcell.EventKey) {
+	prevMode := a.prefixPrevMode
+	a.prefixPrevMode = state.ModeNormal
 	a.state.Mode = state.ModeNormal
 	if ev.Key() == tcell.KeyEscape {
+		if prevMode == state.ModeNavigate || prevMode == state.ModeDrawer {
+			a.state.Mode = prevMode
+		}
 		return
 	}
 	// Double-prefix forwards the literal prefix byte to the focused terminal (tmux/herdr convention).
@@ -168,11 +178,15 @@ func (a *App) handlePrefixKey(ctx context.Context, ev *tcell.EventKey) {
 		return
 	}
 	if b, ok := a.keymap.MatchPrefix(ev); ok {
-		a.executeBinding(ctx, b)
+		a.executeBindingWithPrevMode(ctx, b, prevMode)
 	}
 }
 
 func (a *App) executeBinding(ctx context.Context, b config.Binding) {
+	a.executeBindingWithPrevMode(ctx, b, a.state.Mode)
+}
+
+func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, prevMode state.InputMode) {
 	if b.Custom != nil {
 		a.executeCustomCommand(ctx, *b.Custom)
 		return
@@ -195,19 +209,8 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 		} else {
 			a.state.SetToast("No pending notifications", false, 2*time.Second)
 		}
-	case config.ActionWorkspacePicker:
-		if a.geom.IsMobile {
-			a.state.MobileInboxOpen = true
-			a.state.Drawer.Open = false
-			a.state.Drawer.ShowDetail = false
-		} else {
-			a.state.SidebarVisible = true
-		}
-		a.state.NavigateSection = 0
-		a.state.SelectedWorkspace = a.state.ActiveWorkspace
-		a.state.Mode = state.ModeNavigate
-		a.recomputeAndSync(ctx)
-		a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+	case config.ActionWorkspacePicker, config.ActionToggleSidebar:
+		a.toggleSpacesPanel(ctx, prevMode == state.ModeNavigate)
 	case config.ActionOpenNavigator:
 		a.state.Modal = &state.ModalState{Kind: state.ModalNavigator, Title: "Session Navigator"}
 	case config.ActionNewWorkspace:
@@ -407,27 +410,6 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 		a.resizeDir(ctx, layout.NavUp)
 	case config.ActionResizePaneRight:
 		a.resizeDir(ctx, layout.NavRight)
-	case config.ActionToggleSidebar:
-		if a.geom.IsMobile {
-			a.state.MobileInboxOpen = !a.state.MobileInboxOpen
-			if a.state.MobileInboxOpen {
-				a.state.Drawer.Open = false
-				a.state.Drawer.ShowDetail = false
-				a.state.NavigateSection = 0
-				a.state.SelectedWorkspace = a.state.ActiveWorkspace
-				a.state.Mode = state.ModeNavigate
-			} else if a.state.Mode == state.ModeNavigate {
-				a.state.Mode = state.ModeNormal
-			}
-			a.recomputeAndSync(ctx)
-			if a.state.MobileInboxOpen {
-				a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
-			}
-		} else {
-			a.state.SidebarVisible = !a.state.SidebarVisible
-			a.state.StateDirty = true
-			a.recomputeAndSync(ctx)
-		}
 	case config.ActionCycleSidebarGroup:
 		g := a.state.CycleSidebarGroupBy()
 		a.cfg.SidebarGroupBy = g
@@ -449,9 +431,9 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 			a.state.SetToast("Attention filter: off", false, 1500*time.Millisecond)
 		}
 	case config.ActionToggleFiles:
-		a.openDrawerTab(ctx, ui.DrawerTabFiles, true)
+		a.openDrawerTab(ctx, ui.DrawerTabFiles, prevMode == state.ModeDrawer)
 	case config.ActionToggleChanges:
-		a.openDrawerTab(ctx, ui.DrawerTabChanges, true)
+		a.openDrawerTab(ctx, ui.DrawerTabChanges, prevMode == state.ModeDrawer)
 	case config.ActionSwapPanels:
 		a.swapPanels(ctx)
 	case config.ActionRotatePanels:
@@ -590,6 +572,65 @@ func (a *App) resizeDir(ctx context.Context, dir layout.NavDir) {
 
 // --- Navigate Mode (`prefix+w`) ---
 
+// toggleSpacesPanel implements focus-first toggle for the Spaces/HERD panel (symmetric with Code):
+//   - Closed -> open & focus Spaces/HERD.
+//   - Open & unfocused -> focus Spaces/HERD (without collapsing it).
+//   - Open & already focused -> collapse Spaces/HERD and return focus to the terminal.
+func (a *App) toggleSpacesPanel(ctx context.Context, wasFocused bool) {
+	if a.geom.IsMobile {
+		if !a.state.MobileInboxOpen {
+			a.state.MobileInboxOpen = true
+			a.state.Drawer.Open = false
+			a.state.Drawer.ShowDetail = false
+			a.state.NavigateSection = 0
+			a.state.SelectedWorkspace = a.state.ActiveWorkspace
+			a.state.Mode = state.ModeNavigate
+			a.recomputeAndSync(ctx)
+			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+		} else {
+			a.state.MobileInboxOpen = false
+			if a.state.Mode == state.ModeNavigate {
+				a.state.Mode = state.ModeNormal
+			}
+			a.recomputeAndSync(ctx)
+		}
+		return
+	}
+	if a.state.SidebarVisible && wasFocused {
+		a.state.SidebarVisible = false
+		a.cfg.SidebarVisible = false
+		a.state.StateDirty = true
+		a.state.Mode = state.ModeNormal
+		a.recomputeAndSync(ctx)
+		return
+	}
+	if !a.state.SidebarVisible {
+		a.state.SidebarVisible = true
+		a.cfg.SidebarVisible = true
+		a.state.StateDirty = true
+	}
+	if a.state.NavigateSection != 0 && a.state.NavigateSection != 1 {
+		a.state.NavigateSection = 0
+	}
+	if a.state.SidebarPanelMode == "tabbed" {
+		a.state.SidebarActiveTab = a.state.NavigateSection
+	}
+	a.state.SelectedWorkspace = a.state.ActiveWorkspace
+	a.state.Mode = state.ModeNavigate
+	a.recomputeAndSync(ctx)
+	if a.state.NavigateSection == 0 {
+		a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+	} else {
+		rows := a.geom.SidebarLowerRows
+		if len(rows) == 0 {
+			a.state.SelectedAgentRow = 0
+		} else if a.state.SelectedAgentRow < 0 || a.state.SelectedAgentRow >= len(rows) {
+			a.state.SelectedAgentRow = 0
+		}
+		a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
+	}
+}
+
 func (a *App) ensureWorkspaceVisibleInSidebar(idx int) {
 	wsListH := a.geom.SidebarWSRect.H - 1
 	if wsListH <= 0 || idx < 0 {
@@ -617,7 +658,7 @@ func (a *App) ensureAgentRowVisibleInSidebar(rowIdx int) {
 func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 	// Allow prefix key even while focused in Spaces/HERD so ctrl+b shortcuts always work.
 	if a.keymap.MatchesPrefix(ev) {
-		a.state.Mode = state.ModePrefix
+		a.enterPrefixMode()
 		return
 	}
 
@@ -629,13 +670,41 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 		return rows
 	}
 
+	moveSelection := func(delta int) {
+		if a.state.NavigateSection == 1 {
+			rows := lowerRows()
+			if len(rows) > 0 {
+				a.state.SelectedAgentRow = (a.state.SelectedAgentRow + delta + len(rows)) % len(rows)
+				a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
+			}
+		} else if len(a.state.Workspaces) > 0 {
+			a.state.SelectedWorkspace = (a.state.SelectedWorkspace + delta + len(a.state.Workspaces)) % len(a.state.Workspaces)
+			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+		}
+	}
+
+	setGroupCollapsed := func(collapse bool) {
+		if a.state.NavigateSection != 1 {
+			return
+		}
+		rows := lowerRows()
+		if a.state.SelectedAgentRow < 0 || a.state.SelectedAgentRow >= len(rows) {
+			return
+		}
+		row := rows[a.state.SelectedAgentRow]
+		if row.Kind == state.SidebarRowGroupHeader && row.Collapsed != collapse {
+			a.state.ToggleSidebarGroupCollapse(row.GroupKey)
+			a.recomputeAndSync(ctx)
+		}
+	}
+
 	switch ev.Key() {
 	case tcell.KeyEscape:
 		a.state.Mode = state.ModeNormal
 		if a.state.MobileInboxOpen {
 			a.state.MobileInboxOpen = false
-			a.recomputeAndSync(ctx)
 		}
+		a.recomputeAndSync(ctx)
 	case tcell.KeyTab, tcell.KeyBacktab:
 		a.state.NavigateSection = 1 - a.state.NavigateSection
 		a.state.SidebarActiveTab = a.state.NavigateSection
@@ -654,35 +723,13 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 			a.recomputeAndSync(ctx)
 		}
 	case tcell.KeyUp:
-		if a.state.NavigateSection == 1 {
-			rows := lowerRows()
-			if len(rows) > 0 {
-				a.state.SelectedAgentRow = (a.state.SelectedAgentRow - 1 + len(rows)) % len(rows)
-				a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
-			}
-		} else if len(a.state.Workspaces) > 0 {
-			a.state.SelectedWorkspace = (a.state.SelectedWorkspace - 1 + len(a.state.Workspaces)) % len(a.state.Workspaces)
-			a.state.SwitchWorkspace(a.state.SelectedWorkspace)
-			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
-			a.recomputeAndSync(ctx)
-		}
+		moveSelection(-1)
 	case tcell.KeyDown:
-		if a.state.NavigateSection == 1 {
-			rows := lowerRows()
-			if len(rows) > 0 {
-				a.state.SelectedAgentRow = (a.state.SelectedAgentRow + 1) % len(rows)
-				a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
-			}
-		} else if len(a.state.Workspaces) > 0 {
-			a.state.SelectedWorkspace = (a.state.SelectedWorkspace + 1) % len(a.state.Workspaces)
-			a.state.SwitchWorkspace(a.state.SelectedWorkspace)
-			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
-			a.recomputeAndSync(ctx)
-		}
+		moveSelection(1)
 	case tcell.KeyLeft:
-		a.focusDir(ctx, layout.NavLeft)
+		setGroupCollapsed(true)
 	case tcell.KeyRight:
-		a.focusDir(ctx, layout.NavRight)
+		setGroupCollapsed(false)
 	case tcell.KeyEnter:
 		if a.state.NavigateSection == 1 {
 			rows := lowerRows()
@@ -719,11 +766,15 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 	case tcell.KeyRune:
 		switch ev.Rune() {
 		case 'q':
-			a.state.Mode = state.ModeNormal
-			if a.state.MobileInboxOpen {
+			if a.geom.IsMobile {
 				a.state.MobileInboxOpen = false
-				a.recomputeAndSync(ctx)
+			} else {
+				a.state.SidebarVisible = false
+				a.cfg.SidebarVisible = false
+				a.state.StateDirty = true
 			}
+			a.state.Mode = state.ModeNormal
+			a.recomputeAndSync(ctx)
 		case 'g':
 			a.cfg.SidebarGroupBy = a.state.CycleSidebarGroupBy()
 			a.recomputeAndSync(ctx)
@@ -739,13 +790,13 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 		case 'm':
 			a.toggleSidebarPanelMode(ctx)
 		case 'h':
-			a.focusDir(ctx, layout.NavLeft)
+			setGroupCollapsed(true)
 		case 'j':
-			a.focusDir(ctx, layout.NavDown)
+			moveSelection(1)
 		case 'k':
-			a.focusDir(ctx, layout.NavUp)
+			moveSelection(-1)
 		case 'l':
-			a.focusDir(ctx, layout.NavRight)
+			setGroupCollapsed(false)
 		case 'n':
 			a.state.Mode = state.ModeNormal
 			a.state.MobileInboxOpen = false
@@ -2118,7 +2169,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		}
 		cat := "Action"
 		switch meta.Action {
-		case config.ActionToggleSidebar, config.ActionCycleSidebarGroup, config.ActionCycleSidebarSort, config.ActionToggleSidebarAttention:
+		case config.ActionWorkspacePicker, config.ActionToggleSidebar, config.ActionCycleSidebarGroup, config.ActionCycleSidebarSort, config.ActionToggleSidebarAttention:
 			cat = "Sidebar"
 		}
 		sc := ""

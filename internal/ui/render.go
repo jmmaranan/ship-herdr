@@ -1331,9 +1331,9 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	switch st.Mode {
 	case state.ModePrefix:
 		if narrow {
-			hint = "a new · f files · d diff · / search · b spaces · ? help"
+			hint = "a new · w spaces · f files · d diff · / search · ? help"
 		} else {
-			hint = "a launch · f files · d diff · v/- split · h/j/k/l focus · c tab · w nav · g goto · [ copy · / search · z zoom · s settings · ? help · q detach"
+			hint = "a launch · w spaces · f files · d diff · v/- split · h/j/k/l focus · c tab · g goto · [ copy · / search · z zoom · s settings · ? help · q detach"
 		}
 	case state.ModeDrawer:
 		if narrow {
@@ -1345,7 +1345,7 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		if narrow {
 			hint = "↑↓ · tab · g/s/f · enter · esc"
 		} else {
-			hint = "↑↓ move · tab section · g group · s/S sort · f filter · h/j/k/l panes · enter open · esc back"
+			hint = "↑↓/jk move · tab section · g group · s/S sort · f filter · enter open · esc back · q close"
 		}
 	case state.ModeResize:
 		if narrow {

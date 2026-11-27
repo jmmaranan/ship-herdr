@@ -170,6 +170,12 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 		loaded.SidebarPanelMode != "tabbed" || loaded.DrawerPanelMode != "tabbed" {
 		t.Fatalf("round-trip mismatch: %+v", loaded)
 	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'w', tcell.ModNone)); !ok || b.Action != ActionWorkspacePicker {
+		t.Fatalf("expected prefix+w -> ActionWorkspacePicker, got %+v ok=%v", b, ok)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'b', tcell.ModNone)); ok {
+		t.Fatalf("expected prefix+b to be unbound by default (merged into prefix+w), got %+v", b)
+	}
 	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'f', tcell.ModNone)); !ok || b.Action != ActionToggleFiles {
 		t.Fatalf("expected prefix+f -> ActionToggleFiles, got %+v ok=%v", b, ok)
 	}
