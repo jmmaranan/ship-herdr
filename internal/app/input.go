@@ -213,6 +213,8 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		a.openNotificationsModal(ctx)
 	case config.ActionWorkspacePicker, config.ActionToggleSidebar:
 		a.toggleSpacesPanel(ctx, prevMode == state.ModeNavigate)
+	case config.ActionFocusHerd:
+		a.toggleHerdPanel(ctx, prevMode == state.ModeNavigate)
 	case config.ActionOpenNavigator:
 		a.state.Modal = &state.ModalState{Kind: state.ModalNavigator, Title: "Session Navigator"}
 	case config.ActionNewWorkspace:
@@ -689,14 +691,73 @@ func (a *App) toggleSpacesPanel(ctx context.Context, wasFocused bool) {
 		a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
 	} else {
 		rows := a.geom.SidebarLowerRows
-		if len(rows) == 0 {
-			a.state.SelectedAgentRow = 0
-		} else if a.state.SelectedAgentRow < 0 || a.state.SelectedAgentRow >= len(rows) {
-			a.state.SelectedAgentRow = 0
-		}
+		a.state.SyncSelectedAgentRow(rows)
 		a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
 		a.refreshSelectedHerdPeek(ctx, false)
 	}
+}
+
+// toggleHerdPanel focuses the HERD (agents) section directly (`prefix+shift+a`), or closes the
+// Spaces panel if HERD is already focused (mirroring focus-first toggle semantics of Files/Changes).
+func (a *App) toggleHerdPanel(ctx context.Context, wasFocused bool) {
+	selectInitialAgent := func() {
+		rows := a.geom.SidebarLowerRows
+		if len(rows) == 0 {
+			rows, _ = a.state.SidebarLowerRows()
+		}
+		if a.state.SelectedAgentKey == "" {
+			for i, r := range rows {
+				if r.Kind == state.SidebarRowEntry {
+					a.state.SelectAgentRow(rows, i)
+					return
+				}
+			}
+		}
+		a.state.SyncSelectedAgentRow(rows)
+	}
+	if a.geom.IsMobile {
+		if a.state.MobileInboxOpen && wasFocused && a.state.NavigateSection == 1 {
+			a.state.MobileInboxOpen = false
+			a.state.Mode = state.ModeNormal
+			a.recomputeAndSync(ctx)
+			return
+		}
+		a.state.ZenMode = false
+		a.state.ZenZoomedTabID = ""
+		a.state.MobileInboxOpen = true
+		a.state.Drawer.Open = false
+		a.state.Drawer.ShowDetail = false
+		a.state.NavigateSection = 1
+		a.state.SidebarActiveTab = 1
+		a.state.Mode = state.ModeNavigate
+		a.recomputeAndSync(ctx)
+		selectInitialAgent()
+		a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
+		a.refreshSelectedHerdPeek(ctx, false)
+		return
+	}
+	if a.state.SidebarVisible && wasFocused && a.state.NavigateSection == 1 {
+		a.state.SidebarVisible = false
+		a.cfg.SidebarVisible = false
+		a.state.StateDirty = true
+		a.state.Mode = state.ModeNormal
+		a.recomputeAndSync(ctx)
+		return
+	}
+	if !a.state.SidebarVisible {
+		a.state.ZenMode = false
+		a.state.ZenZoomedTabID = ""
+		a.state.SidebarVisible = true
+		a.cfg.SidebarVisible = true
+		a.state.StateDirty = true
+	}
+	a.state.NavigateSection = 1
+	a.state.SidebarActiveTab = 1
+	a.state.Mode = state.ModeNavigate
+	a.recomputeAndSync(ctx)
+	selectInitialAgent()
+	a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
+	a.refreshSelectedHerdPeek(ctx, false)
 }
 
 func (a *App) ensureWorkspaceVisibleInSidebar(idx int) {
@@ -742,7 +803,9 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 		if a.state.NavigateSection == 1 {
 			rows := lowerRows()
 			if len(rows) > 0 {
-				a.state.SelectedAgentRow = (a.state.SelectedAgentRow + delta + len(rows)) % len(rows)
+				a.state.SyncSelectedAgentRow(rows)
+				next := (a.state.SelectedAgentRow + delta + len(rows)) % len(rows)
+				a.state.SelectAgentRow(rows, next)
 				a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
 				a.refreshSelectedHerdPeek(ctx, false)
 			}
@@ -779,11 +842,7 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 		a.state.SidebarActiveTab = a.state.NavigateSection
 		if a.state.NavigateSection == 1 {
 			rows := lowerRows()
-			if len(rows) == 0 {
-				a.state.SelectedAgentRow = 0
-			} else if a.state.SelectedAgentRow < 0 || a.state.SelectedAgentRow >= len(rows) {
-				a.state.SelectedAgentRow = 0
-			}
+			a.state.SyncSelectedAgentRow(rows)
 			a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
 			a.refreshSelectedHerdPeek(ctx, false)
 		} else {
@@ -1905,6 +1964,15 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 		if val != "" {
 			a.sendQuickReply(ctx, m.TargetAddr, m.Extra, val)
 		}
+	case state.InputSaveRecipe:
+		if val != "" {
+			rec, err := a.CaptureWorkspaceRecipe(val, "")
+			if err != nil {
+				a.state.SetToast("Save recipe failed: "+err.Error(), true, 4*time.Second)
+			} else {
+				a.state.SetToast(fmt.Sprintf("Saved recipe %q (%d tabs)", rec.Name, len(rec.Tabs)), false, 2500*time.Millisecond)
+			}
+		}
 	}
 }
 
@@ -2285,7 +2353,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		}
 		cat := "Action"
 		switch meta.Action {
-		case config.ActionWorkspacePicker, config.ActionToggleSidebar, config.ActionCycleSidebarGroup, config.ActionCycleSidebarSort, config.ActionToggleSidebarAttention:
+		case config.ActionWorkspacePicker, config.ActionFocusHerd, config.ActionToggleSidebar, config.ActionCycleSidebarGroup, config.ActionCycleSidebarSort, config.ActionToggleSidebarAttention:
 			cat = "Sidebar"
 		}
 		sc := ""
@@ -2308,6 +2376,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 	extras := []state.PaletteItem{
 		{ID: "cmd:flip_sort_dir", Category: "Sidebar", Label: "Flip sidebar sort direction (asc/desc)"},
 		{ID: "cmd:drawer_refresh", Category: "Drawer", Label: "Refresh Files & Changes drawer"},
+		{ID: "cmd:save_recipe", Category: "Recipe", Label: "Save current workspace as recipe"},
 		{ID: "cmd:save_config", Category: "Action", Label: "Save config to disk"},
 		{ID: "layout:auto", Category: "Layout", Label: "Layout mode: auto (responsive)", Value: "auto"},
 		{ID: "layout:mobile", Category: "Layout", Label: "Layout mode: mobile (full-screen inbox)", Value: "mobile"},
@@ -2316,6 +2385,22 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 	for _, it := range extras {
 		if matches(it.Category, it.Label, it.Shortcut) {
 			out = append(out, it)
+		}
+	}
+
+	// 2b. Configured workspace layout recipes.
+	for _, r := range a.cfg.Recipes {
+		lbl := "Recipe: " + r.Name
+		if r.Description != "" {
+			lbl += " — " + r.Description
+		}
+		if matches("Recipe", lbl, "") {
+			out = append(out, state.PaletteItem{
+				ID:       "recipe:" + r.Name,
+				Category: "Recipe",
+				Label:    lbl,
+				Value:    r.Name,
+			})
 		}
 	}
 
@@ -2434,6 +2519,29 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 			a.refreshDrawer(ctx, false)
 		}
 		a.state.SetToast("Refreshing Files & Changes…", false, 1500*time.Millisecond)
+	case it.ID == "cmd:save_recipe":
+		defName := ""
+		if ws := a.state.CurrentWorkspace(); ws != nil {
+			defName = ws.Name
+		}
+		a.state.Modal = &state.ModalState{
+			Kind:        state.ModalInput,
+			Title:       "Save Workspace as Recipe",
+			Prompt:      "Recipe name (saved to config.toml):",
+			Query:       defName,
+			InputAction: state.InputSaveRecipe,
+		}
+	case strings.HasPrefix(it.ID, "recipe:"):
+		rec, ok := a.cfg.FindRecipe(it.Value)
+		if !ok {
+			a.state.SetToast("Recipe not found: "+it.Value, true, 3*time.Second)
+			return
+		}
+		if err := a.LaunchRecipe(ctx, rec, "", "", false); err != nil {
+			a.state.SetToast("Recipe failed: "+err.Error(), true, 4*time.Second)
+		} else {
+			a.state.SetToast("Launched recipe "+rec.Name, false, 2*time.Second)
+		}
 	case it.ID == "cmd:save_config":
 		if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
 			a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)

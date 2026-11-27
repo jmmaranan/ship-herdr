@@ -200,6 +200,18 @@ type FilePreview struct {
 	TotalLines int
 }
 
+// GitSummary is a lightweight snapshot of a workspace's git branch, dirty count, and upstream delta.
+type GitSummary struct {
+	IsRepo     bool
+	Branch     string
+	HeadOID    string
+	Detached   bool
+	DirtyCount int
+	Ahead      int
+	Behind     int
+	UpdatedAt  time.Time
+}
+
 // GitRepoInfo summarizes repository metadata and changed files from git status/diff.
 type GitRepoInfo struct {
 	IsRepo   bool
@@ -210,6 +222,31 @@ type GitRepoInfo struct {
 	Ahead    int
 	Behind   int
 	Files    []ChangedFile
+}
+
+// Summary projects a full GitRepoInfo into a lightweight GitSummary.
+func (r GitRepoInfo) Summary() GitSummary {
+	if !r.IsRepo {
+		return GitSummary{IsRepo: false, UpdatedAt: time.Now()}
+	}
+	branch := r.Branch
+	if r.Detached {
+		if len(r.HeadOID) >= 7 {
+			branch = "detached@" + r.HeadOID[:7]
+		} else {
+			branch = "detached"
+		}
+	}
+	return GitSummary{
+		IsRepo:     true,
+		Branch:     branch,
+		HeadOID:    r.HeadOID,
+		Detached:   r.Detached,
+		DirtyCount: len(r.Files),
+		Ahead:      r.Ahead,
+		Behind:     r.Behind,
+		UpdatedAt:  time.Now(),
+	}
 }
 
 // ChangedFile represents a single modified, staged, renamed, conflicted, or untracked path.

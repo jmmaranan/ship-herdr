@@ -864,3 +864,111 @@ func TestRemoteExecutorRoutingNeverTouchesLocalDisk(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectGitSummaryLocalDetachedNonRepoAndRemote(t *testing.T) {
+	ctx := context.Background()
+	ex := LocalExecutor{}
+
+	// 1. Non-git directory returns IsRepo=false without error.
+	nonGit := t.TempDir()
+	ngSum, err := InspectGitSummary(ctx, ex, "", nonGit)
+	if err != nil {
+		t.Fatalf("InspectGitSummary non-git error: %v", err)
+	}
+	if ngSum.IsRepo || ngSum.UpdatedAt.IsZero() {
+		t.Fatalf("unexpected non-git summary: %+v", ngSum)
+	}
+
+	// 2. Real local repo with upstream bare remote: ahead 1, behind 1, dirty 2.
+	bare := t.TempDir()
+	runGit(t, bare, "init", "--bare", "-b", "main")
+	repo := initTempRepo(t)
+	runGit(t, repo, "remote", "add", "origin", bare)
+	writeTestFile(t, repo, "base.txt", []byte("v1\n"))
+	runGit(t, repo, "add", "base.txt")
+	runGit(t, repo, "commit", "-m", "initial")
+	runGit(t, repo, "push", "-u", "origin", "main")
+
+	// Push an upstream commit from a second clone so repo is 1 behind after fetch.
+	peer := t.TempDir()
+	runGit(t, peer, "clone", bare, ".")
+	runGit(t, peer, "checkout", "main")
+	writeTestFile(t, peer, "remote.txt", []byte("from remote\n"))
+	runGit(t, peer, "add", "remote.txt")
+	runGit(t, peer, "commit", "-m", "remote commit")
+	runGit(t, peer, "push", "origin", "main")
+
+	// Make 1 local commit ahead and fetch remote.
+	writeTestFile(t, repo, "local.txt", []byte("local commit\n"))
+	runGit(t, repo, "add", "local.txt")
+	runGit(t, repo, "commit", "-m", "local commit")
+	runGit(t, repo, "fetch", "origin")
+
+	// Create 1 modified tracked file + 1 untracked file.
+	writeTestFile(t, repo, "base.txt", []byte("v2\n"))
+	writeTestFile(t, repo, "scratch.txt", []byte("untracked\n"))
+
+	sum, err := InspectGitSummary(ctx, ex, "", repo)
+	if err != nil {
+		t.Fatalf("InspectGitSummary local repo: %v", err)
+	}
+	if !sum.IsRepo || sum.Branch != "main" || sum.Detached || sum.HeadOID == "" ||
+		sum.DirtyCount != 2 || sum.Ahead != 1 || sum.Behind != 1 || sum.UpdatedAt.IsZero() {
+		t.Fatalf("unexpected local GitSummary: %+v", sum)
+	}
+
+	// 3. Detached HEAD formats branch as detached@<7-char-oid>.
+	runGit(t, repo, "checkout", "--detach", "HEAD")
+	detSum, err := InspectGitSummary(ctx, ex, "", repo)
+	if err != nil {
+		t.Fatalf("InspectGitSummary detached: %v", err)
+	}
+	if !detSum.IsRepo || !detSum.Detached || !strings.HasPrefix(detSum.Branch, "detached@") || len(detSum.Branch) != len("detached@")+7 {
+		t.Fatalf("unexpected detached GitSummary: %+v", detSum)
+	}
+
+	// 4. Remote SSH executor routes exclusively to machine="prod" with bounded timeout.
+	remoteDir := "/remote-only/nonexistent-git-summary"
+	timedOutMode := false
+	mock := &mockExecutor{
+		handler: func(p hc.ExecParams) (hc.ExecResult, error) {
+			if timedOutMode {
+				return hc.ExecResult{TimedOut: true}, nil
+			}
+			out := strings.Join([]string{
+				"# branch.oid 0123456789abcdef0123456789abcdef01234567",
+				"# branch.head release",
+				"# branch.ab +3 -1",
+				"1 .M N... 100644 100644 100644 aaa bbb main.go",
+				"? extra.txt",
+				"",
+			}, "\x00")
+			return execOK([]byte(out)), nil
+		},
+	}
+
+	remSum, err := InspectGitSummary(ctx, mock, "prod", remoteDir)
+	if err != nil {
+		t.Fatalf("InspectGitSummary remote: %v", err)
+	}
+	if !remSum.IsRepo || remSum.Branch != "release" || remSum.DirtyCount != 2 || remSum.Ahead != 3 || remSum.Behind != 1 {
+		t.Fatalf("unexpected remote GitSummary: %+v", remSum)
+	}
+	if len(mock.calls) != 1 {
+		t.Fatalf("expected exactly 1 lightweight git call, got %d", len(mock.calls))
+	}
+	call := mock.calls[0].params
+	if call.On != "prod" || call.Cwd != remoteDir || call.Timeout == nil || *call.Timeout <= 0 {
+		t.Fatalf("unexpected remote exec params: %+v", call)
+	}
+	wantArgv := []string{"git", "status", "--porcelain=v2", "--branch", "-z"}
+	if !reflect.DeepEqual(call.Argv, wantArgv) {
+		t.Fatalf("remote argv = %v, want %v", call.Argv, wantArgv)
+	}
+
+	// Timeout returns context.DeadlineExceeded.
+	timedOutMode = true
+	if _, err := InspectGitSummary(ctx, mock, "prod", remoteDir); err != context.DeadlineExceeded {
+		t.Fatalf("expected context.DeadlineExceeded on remote timeout, got %v", err)
+	}
+}

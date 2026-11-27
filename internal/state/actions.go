@@ -1253,6 +1253,7 @@ func (s *AppState) CycleSidebarGroupBy() string {
 	}
 	s.SidebarAgentScroll = 0
 	s.SelectedAgentRow = 0
+	s.SelectedAgentKey = ""
 	return s.SidebarGroupBy
 }
 
@@ -1286,6 +1287,7 @@ func (s *AppState) CycleSidebarSort() (sortBy, sortDir string) {
 	}
 	s.SidebarAgentScroll = 0
 	s.SelectedAgentRow = 0
+	s.SelectedAgentKey = ""
 	return s.SidebarSortBy, s.SidebarSortDir
 }
 
@@ -1298,6 +1300,7 @@ func (s *AppState) ToggleSidebarSortDir() string {
 	}
 	s.SidebarAgentScroll = 0
 	s.SelectedAgentRow = 0
+	s.SelectedAgentKey = ""
 	return s.SidebarSortDir
 }
 
@@ -1306,7 +1309,61 @@ func (s *AppState) ToggleSidebarAttentionOnly() bool {
 	s.SidebarAttentionOnly = !s.SidebarAttentionOnly
 	s.SidebarAgentScroll = 0
 	s.SelectedAgentRow = 0
+	s.SelectedAgentKey = ""
 	return s.SidebarAttentionOnly
+}
+
+// SidebarRowKey returns a stable identity string for a HERD sidebar row so selection stays
+// anchored to the same agent or group even if rows are inserted, removed, or reordered.
+func SidebarRowKey(row SidebarRow) string {
+	if row.Kind == SidebarRowGroupHeader {
+		return "group:" + row.GroupKey
+	}
+	if row.Entry.TerminalAddr != "" {
+		return "entry:" + row.Entry.TerminalAddr
+	}
+	return ""
+}
+
+// SelectAgentRow updates SelectedAgentRow and anchors SelectedAgentKey to the row at idx.
+func (s *AppState) SelectAgentRow(rows []SidebarRow, idx int) {
+	if len(rows) == 0 {
+		s.SelectedAgentRow = 0
+		s.SelectedAgentKey = ""
+		return
+	}
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(rows) {
+		idx = len(rows) - 1
+	}
+	s.SelectedAgentRow = idx
+	s.SelectedAgentKey = SidebarRowKey(rows[idx])
+}
+
+// SyncSelectedAgentRow keeps SelectedAgentRow pointing at the row matching SelectedAgentKey
+// across list updates/reorders, falling back to clamping when that row no longer exists.
+func (s *AppState) SyncSelectedAgentRow(rows []SidebarRow) {
+	if len(rows) == 0 {
+		s.SelectedAgentRow = 0
+		return
+	}
+	if s.SelectedAgentKey != "" {
+		for i, r := range rows {
+			if SidebarRowKey(r) == s.SelectedAgentKey {
+				s.SelectedAgentRow = i
+				return
+			}
+		}
+	}
+	if s.SelectedAgentRow < 0 {
+		s.SelectedAgentRow = 0
+	}
+	if s.SelectedAgentRow >= len(rows) {
+		s.SelectedAgentRow = len(rows) - 1
+	}
+	s.SelectedAgentKey = SidebarRowKey(rows[s.SelectedAgentRow])
 }
 
 // ToggleSidebarGroupCollapse collapses or expands a sidebar group header.
@@ -1666,16 +1723,18 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 					}
 					return a.weight > b.weight
 				}
-				if a.updatedMs != b.updatedMs {
-					if asc {
-						return a.updatedMs < b.updatedMs
-					}
-					return a.updatedMs > b.updatedMs
-				}
+				// Tie-break stably by structural position (never raw streaming PTY activity),
+				// so multiple simultaneously working agents never leapfrog each other in HERD.
 				if a.entry.WorkspaceIdx != b.entry.WorkspaceIdx {
 					return a.entry.WorkspaceIdx < b.entry.WorkspaceIdx
 				}
-				return a.entry.TabIdx < b.entry.TabIdx
+				if a.entry.TabIdx != b.entry.TabIdx {
+					return a.entry.TabIdx < b.entry.TabIdx
+				}
+				if a.entry.PaneID != b.entry.PaneID {
+					return a.entry.PaneID < b.entry.PaneID
+				}
+				return a.entry.TerminalAddr < b.entry.TerminalAddr
 			}
 		})
 	}
@@ -1812,9 +1871,6 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 						return a.maxWeight < b.maxWeight
 					}
 					return a.maxWeight > b.maxWeight
-				}
-				if a.maxUpd != b.maxUpd {
-					return a.maxUpd > b.maxUpd
 				}
 				return a.title < b.title
 			}

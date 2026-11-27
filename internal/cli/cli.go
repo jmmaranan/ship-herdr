@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/herdrdev/ship-herdr/internal/config"
 	"github.com/herdrdev/ship-herdr/internal/control"
 	"github.com/herdrdev/ship-herdr/internal/hc"
 	"github.com/herdrdev/ship-herdr/internal/programs"
@@ -44,8 +45,9 @@ type GlobalOptions struct {
 func IsSubcommand(arg string) bool {
 	switch arg {
 	case "ls", "status", "tab", "split", "ws", "workspace",
-		"focus", "rename", "close", "zoom", "broadcast", "sidebar", "layout", "files", "changes", "diff", "drawer", "panels", "toast",
-		"pin", "unread", "do", "commands", "help":
+		"focus", "rename", "close", "zoom", "broadcast", "sidebar", "layout",
+		"files", "changes", "diff", "drawer", "panels", "recipe",
+		"toast", "pin", "unread", "do", "commands", "help":
 		return true
 	default:
 		return false
@@ -153,6 +155,8 @@ func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr 
 		return runDrawer(ctx, "", rest, opts, stdout, stderr)
 	case "panels":
 		return runPanels(ctx, rest, opts, stdout, stderr)
+	case "recipe":
+		return runRecipe(ctx, rest, opts, stdout, stderr)
 	case "toast":
 		return runToast(ctx, rest, opts, stdout, stderr)
 	case "pin":
@@ -973,6 +977,163 @@ func runPanels(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 	return execDo(ctx, "ui.panels", cmdArgs, opts, stdout, stderr)
 }
 
+func runRecipe(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship recipe [list | run <name> [--cwd DIR] [--machine M] [--here] | save <name> [--desc TEXT]]")
+		return 0
+	}
+	action := "list"
+	rest := args
+	if len(args) > 0 {
+		action = strings.ToLower(strings.TrimSpace(args[0]))
+		rest = args[1:]
+	}
+
+	switch action {
+	case "list", "ls":
+		if len(rest) > 0 {
+			fmt.Fprintf(stderr, "ship recipe list: unexpected argument %q\n", rest[0])
+			return 2
+		}
+		rep, err := control.Send(ctx, opts.controlSocketPath(), control.Request{
+			Op:             "do",
+			Command:        "ui.recipe",
+			Args:           map[string]any{"action": "list"},
+			CallerTerminal: opts.callerTerminal(),
+		})
+		if err == nil && rep.OK {
+			if opts.wantJSON() {
+				return writeRawJSON(stdout, rep.Data)
+			}
+			formatDoResult(stdout, "ui.recipe", rep.Data)
+			return 0
+		}
+		// Offline fallback: read recipes directly from local config.toml when no TUI is running.
+		cfg, _, _ := config.Load("")
+		recipes := cfg.Recipes
+		if recipes == nil {
+			recipes = []config.RecipeConfig{}
+		}
+		payload := map[string]any{"action": "list", "recipes": recipes}
+		if opts.wantJSON() {
+			return writePrettyJSON(stdout, payload)
+		}
+		raw, _ := json.Marshal(payload)
+		formatDoResult(stdout, "ui.recipe", raw)
+		return 0
+
+	case "run", "launch":
+		var (
+			name, cwd, machine string
+			here               bool
+		)
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch {
+			case a == "--cwd" || a == "--folder":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintf(stderr, "ship recipe run: %s requires a value\n", a)
+					return 2
+				}
+				cwd, i = val, next
+			case strings.HasPrefix(a, "--cwd="):
+				cwd = strings.TrimPrefix(a, "--cwd=")
+			case strings.HasPrefix(a, "--folder="):
+				cwd = strings.TrimPrefix(a, "--folder=")
+			case a == "--machine" || a == "--on":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintf(stderr, "ship recipe run: %s requires a value\n", a)
+					return 2
+				}
+				machine, i = val, next
+			case strings.HasPrefix(a, "--machine="):
+				machine = strings.TrimPrefix(a, "--machine=")
+			case strings.HasPrefix(a, "--on="):
+				machine = strings.TrimPrefix(a, "--on=")
+			case a == "--here":
+				here = true
+			case strings.HasPrefix(a, "--here="):
+				b, err := strconv.ParseBool(strings.TrimPrefix(a, "--here="))
+				if err != nil {
+					fmt.Fprintf(stderr, "ship recipe run: invalid boolean %q\n", a)
+					return 2
+				}
+				here = b
+			case strings.HasPrefix(a, "-"):
+				fmt.Fprintf(stderr, "ship recipe run: unknown flag %q\n", a)
+				return 2
+			default:
+				if name == "" {
+					name = a
+				} else {
+					fmt.Fprintf(stderr, "ship recipe run: unexpected argument %q\n", a)
+					return 2
+				}
+			}
+		}
+		if name == "" {
+			fmt.Fprintln(stderr, "usage: ship recipe run <name> [--cwd DIR] [--machine M] [--here]")
+			return 2
+		}
+		cmdArgs := map[string]any{"action": "run", "name": name, "here": here}
+		if cwd != "" {
+			if machine == "" {
+				cwd = absIfLocal(cwd)
+			}
+			cmdArgs["cwd"] = cwd
+		}
+		if machine != "" {
+			cmdArgs["machine"] = machine
+		}
+		return execDo(ctx, "ui.recipe", cmdArgs, opts, stdout, stderr)
+
+	case "save", "capture":
+		var name, desc string
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch {
+			case a == "--desc" || a == "--description" || a == "-d":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintf(stderr, "ship recipe save: %s requires a value\n", a)
+					return 2
+				}
+				desc, i = val, next
+			case strings.HasPrefix(a, "--desc="):
+				desc = strings.TrimPrefix(a, "--desc=")
+			case strings.HasPrefix(a, "--description="):
+				desc = strings.TrimPrefix(a, "--description=")
+			case strings.HasPrefix(a, "-"):
+				fmt.Fprintf(stderr, "ship recipe save: unknown flag %q\n", a)
+				return 2
+			default:
+				if name == "" {
+					name = a
+				} else {
+					fmt.Fprintf(stderr, "ship recipe save: unexpected argument %q\n", a)
+					return 2
+				}
+			}
+		}
+		if name == "" {
+			fmt.Fprintln(stderr, "usage: ship recipe save <name> [--desc TEXT]")
+			return 2
+		}
+		cmdArgs := map[string]any{"action": "save", "name": name}
+		if desc != "" {
+			cmdArgs["desc"] = desc
+		}
+		return execDo(ctx, "ui.recipe", cmdArgs, opts, stdout, stderr)
+
+	default:
+		fmt.Fprintf(stderr, "ship recipe: unknown subcommand %q (want list|run|save)\n", action)
+		return 2
+	}
+}
+
 func runToast(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
 	if hasHelpFlag(args) {
@@ -1417,6 +1578,8 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 	case "ui.panels":
 		fmt.Fprintf(w, "panels: orientation=%v(vertical=%v) swapped=%v spaces/herd=%v files/changes=%v\n",
 			m["panel_orientation"], m["panel_vertical"], m["panel_swapped"], m["sidebar_panel_mode"], m["drawer_panel_mode"])
+	case "ui.recipe":
+		formatRecipeResult(w, raw)
 	case "ui.toast":
 		fmt.Fprintf(w, "toast: %v\n", m["message"])
 	case "agent.pin":
@@ -1425,6 +1588,59 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 		fmt.Fprintf(w, "%v marked unread\n", m["terminal"])
 	default:
 		writePrettyJSON(w, m)
+	}
+}
+
+func formatRecipeResult(w io.Writer, raw json.RawMessage) {
+	var res struct {
+		Action    string                `json:"action"`
+		Recipe    json.RawMessage       `json:"recipe"`
+		Recipes   []config.RecipeConfig `json:"recipes"`
+		Workspace string                `json:"workspace"`
+		Name      string                `json:"name"`
+		Tabs      int                   `json:"tabs"`
+		Here      bool                  `json:"here"`
+		Saved     bool                  `json:"saved"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		writeRawJSON(w, raw)
+		return
+	}
+	switch res.Action {
+	case "list":
+		if len(res.Recipes) == 0 {
+			fmt.Fprintln(w, "no recipes configured (use `ship recipe save <name>` or add [[recipe]] entries to config.toml)")
+			return
+		}
+		for _, r := range res.Recipes {
+			panes := 0
+			for _, t := range r.Tabs {
+				panes += len(t.Panes)
+			}
+			extra := fmt.Sprintf("(%d tabs, %d panes)", len(r.Tabs), panes)
+			if r.Machine != "" {
+				extra += " @" + r.Machine
+			}
+			if r.Description != "" {
+				fmt.Fprintf(w, "%-18s %s  %s\n", r.Name, r.Description, extra)
+			} else {
+				fmt.Fprintf(w, "%-18s %s\n", r.Name, extra)
+			}
+		}
+	case "run":
+		var rName string
+		_ = json.Unmarshal(res.Recipe, &rName)
+		if res.Here {
+			fmt.Fprintf(w, "recipe %s added %d tab(s) to %s (%s)\n", rName, res.Tabs, res.Name, res.Workspace)
+		} else {
+			fmt.Fprintf(w, "recipe %s launched workspace %s (%s, %d tab(s))\n", rName, res.Name, res.Workspace, res.Tabs)
+		}
+	case "save":
+		var rec config.RecipeConfig
+		_ = json.Unmarshal(res.Recipe, &rec)
+		fmt.Fprintf(w, "saved recipe %s (%d tab(s))\n", rec.Name, len(rec.Tabs))
+	default:
+		writeRawJSON(w, raw)
 	}
 }
 
@@ -1447,6 +1663,7 @@ Usage:
   ship files [open|close|toggle] [--refresh]   Toggle or refresh the Files & Changes panel
   ship changes [open|close|toggle] [--refresh] Open/focus Changes section in the panel
   ship panels [rotate|swap|--orientation ...]  Rotate (horiz/vert), swap sides, or split/tab panels
+  ship recipe [list|run|save] [args...]        List, launch, or capture workspace layout recipes
   ship toast <message> [--error] [--ms N]      Show a floating toast banner in the TUI
   ship pin [target] [--off]                    Pin or unpin an agent (herdr.pinned)
   ship unread [target]                         Mark an agent unread (herdr.seen = turn - 1)

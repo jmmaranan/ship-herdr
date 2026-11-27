@@ -754,3 +754,46 @@ func TestNotificationHistoryDedupeReadFilterAndDismiss(t *testing.T) {
 		t.Fatalf("expected ClearNotifications to empty history, got %d", len(st.Notifications))
 	}
 }
+
+func TestHerdAttentionSortStabilityAndAnchoredSelection(t *testing.T) {
+	st := NewAppState()
+	n1, n2 := "claude", "codex"
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", Name: &n1, Argv: []string{"claude"}, State: "live", Status: &hc.Status{State: "working"}}
+	st.Terminals["t2"] = &hc.Terminal{Address: "t2", Name: &n2, Argv: []string{"codex"}, State: "live", Status: &hc.Status{State: "working"}}
+	st.AddWorkspace("ws1", "/tmp/ws1", "", "t1")
+	st.AddTab(0, "", "t2")
+
+	// 1. Default attention sort: rapid alternating PTY activity on two parallel working agents must NEVER swap their order!
+	st.TouchTerminalActivity("t1", 1000)
+	st.TouchTerminalActivity("t2", 2000)
+	_, entries1 := st.SidebarLowerRows()
+	if len(entries1) != 2 || entries1[0].TerminalAddr != "t1" || entries1[1].TerminalAddr != "t2" {
+		t.Fatalf("expected stable structural order [t1, t2], got %+v", entries1)
+	}
+	st.TouchTerminalActivity("t1", 3000)
+	_, entries2 := st.SidebarLowerRows()
+	if entries2[0].TerminalAddr != "t1" || entries2[1].TerminalAddr != "t2" {
+		t.Fatalf("parallel working agents jittered after TouchTerminalActivity: got [%s, %s]", entries2[0].TerminalAddr, entries2[1].TerminalAddr)
+	}
+	st.TouchTerminalActivity("t2", 4000)
+	_, entries3 := st.SidebarLowerRows()
+	if entries3[0].TerminalAddr != "t1" || entries3[1].TerminalAddr != "t2" {
+		t.Fatalf("parallel working agents jittered on second TouchTerminalActivity: got [%s, %s]", entries3[0].TerminalAddr, entries3[1].TerminalAddr)
+	}
+
+	// 2. Identity-anchored selection: even when rows DO reorder (e.g. updated sort), SyncSelectedAgentRow follows the selected agent!
+	st.SidebarSortBy = "updated"
+	st.SidebarSortDir = "desc"
+	rowsUpd1, _ := st.SidebarLowerRows() // header + t2 (4000) + t1 (3000)
+	st.SelectAgentRow(rowsUpd1, 2)       // select t1
+	if rowsUpd1[st.SelectedAgentRow].Entry.TerminalAddr != "t1" || st.SelectedAgentKey != "entry:t1" {
+		t.Fatalf("expected SelectedAgentKey=entry:t1, got idx=%d key=%q", st.SelectedAgentRow, st.SelectedAgentKey)
+	}
+	// Now t1 gets newer activity and swaps above t2 -> SyncSelectedAgentRow must keep pointing at t1 (row 1)!
+	st.TouchTerminalActivity("t1", 9000)
+	rowsUpd2, _ := st.SidebarLowerRows()
+	st.SyncSelectedAgentRow(rowsUpd2)
+	if got := rowsUpd2[st.SelectedAgentRow].Entry.TerminalAddr; got != "t1" {
+		t.Fatalf("expected anchored selection to follow t1 after reorder, got %q (idx=%d)", got, st.SelectedAgentRow)
+	}
+}

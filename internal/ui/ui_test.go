@@ -1160,3 +1160,122 @@ func TestRenderSidebarPeekCardBroadcastAndNotificationsModal(t *testing.T) {
 		t.Fatalf("expected Alert Inbox title and live preview strip:\n%s", modTxt)
 	}
 }
+
+func TestRenderGitContextBadgesDesktopNarrowMobileAndSidebar(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteByName(cfg.Theme)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.CoreVersion = "0.1.22"
+	st.SidebarWidth = 34
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/api"}
+	st.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Cwd: "/srv/deploy"}
+	st.Terminals["t3"] = &hc.Terminal{Address: "t3", State: "live", Cwd: "/srv/docs"}
+	st.Terminals["t4"] = &hc.Terminal{Address: "t4", State: "live", Cwd: "/srv/docs"}
+
+	ws0, _, _ := st.AddWorkspace("api", "/srv/api", "", "t1")
+	ws1, _, _ := st.AddWorkspace("deploy", "/srv/deploy", "prod", "t2")
+	ws2, _, _ := st.AddWorkspace("docs", "/srv/docs", "", "t3")
+	st.AddTabWithFocus(2, "notes", "t4", false)
+	st.SwitchWorkspace(0)
+
+	st.WorkspaceGit[ws0.ID] = workspace.GitSummary{
+		IsRepo:     true,
+		Branch:     "feat/pillar5",
+		DirtyCount: 3,
+		Ahead:      2,
+		Behind:     1,
+		UpdatedAt:  time.Now(),
+	}
+	st.WorkspaceGit[ws1.ID] = workspace.GitSummary{
+		IsRepo:     true,
+		Branch:     "main",
+		DirtyCount: 4,
+		UpdatedAt:  time.Now(),
+	}
+	st.WorkspaceGit[ws2.ID] = workspace.GitSummary{
+		IsRepo:     true,
+		Branch:     "release",
+		DirtyCount: 1,
+		Ahead:      1,
+		UpdatedAt:  time.Now(),
+	}
+
+	// 1. Wide desktop (145x34): tab bar shows git badge + cwd, Code button shows ±3 fallback, sidebar shows workspace hints.
+	sim.SetSize(145, 34)
+	geom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txt := screenText(sim)
+	lines := strings.Split(txt, "\n")
+	tabLine := lines[geom.TabBarRect.Y]
+
+	for _, want := range []string{"⎇ feat/pillar5", "±3", "↑2", "↓1", "/srv/api", "Code ±3"} {
+		if !strings.Contains(tabLine, want) {
+			t.Errorf("desktop tab bar missing %q:\n%s", want, tabLine)
+		}
+	}
+
+	// Verify SPACES rows preserve workspace names and suffixes while displaying git hints.
+	if len(geom.WorkspaceRows) != 3 {
+		t.Fatalf("expected 3 sidebar workspace rows, got %d", len(geom.WorkspaceRows))
+	}
+	runePrefix := func(s string, n int) string {
+		r := []rune(s)
+		if len(r) > n {
+			r = r[:n]
+		}
+		return string(r)
+	}
+	ws0Row := runePrefix(lines[geom.WorkspaceRows[0].Rect.Y], geom.SidebarRect.W)
+	ws1Row := runePrefix(lines[geom.WorkspaceRows[1].Rect.Y], geom.SidebarRect.W)
+	ws2Row := runePrefix(lines[geom.WorkspaceRows[2].Rect.Y], geom.SidebarRect.W)
+	if !strings.Contains(ws0Row, "api") || !strings.Contains(ws0Row, "±3") {
+		t.Errorf("ws0 sidebar row missing name or dirty count: %q", ws0Row)
+	}
+	if !strings.Contains(ws1Row, "deploy") || !strings.Contains(ws1Row, "@prod") || !strings.Contains(ws1Row, "±4") {
+		t.Errorf("ws1 sidebar row missing name, @prod, or dirty count: %q", ws1Row)
+	}
+	if !strings.Contains(ws2Row, "docs") || !strings.Contains(ws2Row, "2t") || !strings.Contains(ws2Row, "±1") {
+		t.Errorf("ws2 sidebar row missing name, 2t, or dirty count: %q", ws2Row)
+	}
+
+	// 2. Narrow sidebar (width 18): workspace name and @prod remain visible without crowding.
+	st.SidebarWidth = 18
+	geomNarrowSB := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	linesNarrow := strings.Split(screenText(sim), "\n")
+	ws1Narrow := runePrefix(linesNarrow[geomNarrowSB.WorkspaceRows[1].Rect.Y], geomNarrowSB.SidebarRect.W)
+	if !strings.Contains(ws1Narrow, "dep") || !strings.Contains(ws1Narrow, "@prod") {
+		t.Errorf("narrow sidebar row crowded out workspace name or @prod: %q", ws1Narrow)
+	}
+	st.SidebarWidth = 28
+
+	// 3. Tighter desktop width (92x30) with long cwd: drops cwd first so compact git badge still fits cleanly.
+	ws0.Cwd = "/srv/very/deeply/nested/workspace/directory/path/for/testing"
+	sim.SetSize(92, 30)
+	geomTight := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	tightTabLine := strings.Split(screenText(sim), "\n")[geomTight.TabBarRect.Y]
+	if !strings.Contains(tightTabLine, "⎇ feat/pillar5") || !strings.Contains(tightTabLine, "±3") {
+		t.Errorf("tight desktop tab bar should keep git badge when cwd is too long:\n%s", tightTabLine)
+	}
+	if strings.Contains(tightTabLine, "/srv/very/deeply/nested") {
+		t.Errorf("tight desktop tab bar should drop overly long cwd:\n%s", tightTabLine)
+	}
+
+	// 4. Mobile viewport (45x30): keeps mobile tab bar clean (no desktop git badge or cwd, compact Code ±3 button).
+	sim.SetSize(45, 30)
+	geomMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	mobTabLine := strings.Split(screenText(sim), "\n")[geomMob.TabBarRect.Y]
+	if strings.Contains(mobTabLine, "⎇") || strings.Contains(mobTabLine, "feat/pillar5") {
+		t.Errorf("mobile tab bar should omit desktop git badge:\n%s", mobTabLine)
+	}
+	if !strings.Contains(mobTabLine, "±3") {
+		t.Errorf("mobile code toggle should still show compact dirty count ±3:\n%s", mobTabLine)
+	}
+}

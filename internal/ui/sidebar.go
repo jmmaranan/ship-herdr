@@ -550,20 +550,96 @@ func drawSidebarWorkspaceRow(
 		suffix = fmt.Sprintf("%dt", len(ws.Tabs))
 	}
 	sw := runewidth.StringWidth(suffix)
-	avail := endCol - col - sw - 1
+
+	// Right-aligned suffix (@machine or Nt) sits at far right; optional compact git hint
+	// sits to its left only when workspace name keeps comfortable breathing room.
+	rightEdge := endCol - 1
+	if sw > 0 && rightEdge-sw >= col {
+		sufCol := pal.Overlay0
+		if ws.Machine != "" {
+			sufCol = pal.Mauve
+		}
+		lb.drawText(rightEdge-sw, sw, suffix, tcell.StyleDefault.Background(rowBg).Foreground(sufCol))
+		rightEdge -= sw + 1
+	}
+
+	if st.WorkspaceGit != nil {
+		if g, ok := st.WorkspaceGit[ws.ID]; ok && g.IsRepo {
+			minNameW := minInt(runewidth.StringWidth(ws.Name), 8)
+			if minNameW < 4 {
+				minNameW = 4
+			}
+			spare := (rightEdge - col) - minNameW - 1
+			if spare >= 2 {
+				dirtyStr := ""
+				if g.DirtyCount > 0 {
+					dirtyStr = fmt.Sprintf("±%d", g.DirtyCount)
+				}
+				abStr := ""
+				if g.Ahead > 0 {
+					abStr += fmt.Sprintf("↑%d", g.Ahead)
+				}
+				if g.Behind > 0 {
+					abStr += fmt.Sprintf("↓%d", g.Behind)
+				}
+				shortBr := g.Branch
+				if runewidth.StringWidth(shortBr) > 10 {
+					shortBr = truncateRunewidth(shortBr, 10)
+				}
+
+				dw := runewidth.StringWidth(dirtyStr)
+				abw := runewidth.StringWidth(abStr)
+				bw := runewidth.StringWidth(shortBr)
+
+				// Choose the richest git hint that fits comfortably without crowding ws.Name.
+				fullW := bw
+				if dw > 0 {
+					if fullW > 0 {
+						fullW++
+					}
+					fullW += dw
+				}
+				if abw > 0 && fullW+1+abw <= spare {
+					fullW += 1 + abw
+				} else {
+					abStr, abw = "", 0
+				}
+
+				switch {
+				case fullW > 0 && fullW <= spare && bw > 0:
+					x := rightEdge - fullW
+					lb.drawText(x, bw, shortBr, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+					x += bw
+					if dw > 0 {
+						x++
+						lb.drawText(x, dw, dirtyStr, tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow).Bold(true))
+						x += dw
+					}
+					if abw > 0 {
+						x++
+						abCol := pal.Green
+						if g.Ahead == 0 && g.Behind > 0 {
+							abCol = pal.Red
+						}
+						lb.drawText(x, abw, abStr, tcell.StyleDefault.Background(rowBg).Foreground(abCol))
+					}
+					rightEdge -= fullW + 1
+				case dw > 0 && dw <= spare:
+					x := rightEdge - dw
+					lb.drawText(x, dw, dirtyStr, tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow).Bold(true))
+					rightEdge -= dw + 1
+				}
+			}
+		}
+	}
+
+	avail := rightEdge - col
 	if avail > 0 {
 		nameStyle := rowStyle
 		if isActive || isSelected {
 			nameStyle = nameStyle.Bold(true)
 		}
 		lb.drawText(col, avail, ws.Name, nameStyle)
-	}
-	if sw > 0 && endCol-sw-1 >= col {
-		sufCol := pal.Overlay0
-		if ws.Machine != "" {
-			sufCol = pal.Mauve
-		}
-		lb.drawText(endCol-sw-1, sw, suffix, tcell.StyleDefault.Background(rowBg).Foreground(sufCol))
 	}
 }
 

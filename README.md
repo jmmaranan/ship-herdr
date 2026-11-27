@@ -72,7 +72,7 @@ ship commands                  # list all 'ship do' commands offline
 | `ctrl+b space` / `ctrl+b ctrl+p` | Fuzzy Command Palette (actions, themes, layouts, custom commands) |
 | `ctrl+b ?` | Interactive Keybindings & Editor (`Enter` rebind, `Ctrl+R` reset, `Ctrl+S` save) |
 | `ctrl+b g` | Fuzzy session navigator (workspaces, panes, unmounted live terminals) |
-| `ctrl+b w` | Focus / toggle **Spaces & HERD** panel (or mobile Inbox; `Tab` section, `↑↓/jk` select, `Enter` focus/collapse, `g`/`s`/`S`/`f` group/sort/dir/filter, `q` close) |
+| `ctrl+b w` / `ctrl+b A` | Focus / toggle **Spaces** panel (`w`) or jump directly to **HERD** agents (`A`) (`Tab` section, `↑↓/jk` select, `y/n/r/c/p` quick triage & peek, `Enter` open, `q` close) |
 | `ctrl+b s` | Live settings & theme switcher |
 | `ctrl+b v` / `ctrl+b -` | Split vertical / horizontal |
 | `ctrl+b h/j/k/l` or `←/↓/↑/→` | Focus pane left/down/up/right (stays zoomed if zoomed) |

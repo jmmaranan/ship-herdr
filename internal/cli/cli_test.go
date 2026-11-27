@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/herdrdev/ship-herdr/internal/config"
 	"github.com/herdrdev/ship-herdr/internal/control"
 )
 
@@ -203,5 +204,163 @@ func TestCLISubcommandDispatchAgainstMockControlServer(t *testing.T) {
 	if lastReq.Command != "ui.panels" || lastReq.Args["orientation"] != "cycle" ||
 		lastReq.Args["swap"] != "toggle" || lastReq.Args["sidebar_mode"] != "tabbed" || lastReq.Args["drawer_mode"] != "split" {
 		t.Fatalf("unexpected panels request: %+v", lastReq)
+	}
+}
+
+func TestCLIRecipeSubcommandsLiveAndOffline(t *testing.T) {
+	if !IsSubcommand("recipe") {
+		t.Fatalf("expected IsSubcommand(\"recipe\") == true")
+	}
+	foundBuiltin := false
+	for _, spec := range control.BuiltinCommands() {
+		if spec.Name == "ui.recipe" {
+			foundBuiltin = true
+			break
+		}
+	}
+	if !foundBuiltin {
+		t.Fatalf("control.BuiltinCommands() missing ui.recipe")
+	}
+
+	dir, err := os.MkdirTemp("/tmp", "sh-cli-rec-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "c.sock")
+
+	sampleRecipe := config.RecipeConfig{
+		Name:        "fullstack",
+		Description: "Claude + test watcher",
+		Cwd:         "/srv/app",
+		Machine:     "dev-box",
+		Tabs: []config.RecipeTabConfig{
+			{Name: "Code", Panes: []config.RecipePaneConfig{{Agent: "claude"}, {Command: "go test ./...", Split: "vertical"}}},
+		},
+	}
+
+	var lastReq control.Request
+	srv, err := control.Listen(sock, func(_ context.Context, req control.Request) control.Response {
+		lastReq = req
+		if req.Op == "do" && req.Command == "ui.recipe" {
+			switch req.Args["action"] {
+			case "list":
+				return control.Response{OK: true, Data: map[string]any{
+					"action":  "list",
+					"recipes": []config.RecipeConfig{sampleRecipe},
+				}}
+			case "run":
+				return control.Response{OK: true, Data: map[string]any{
+					"action":    "run",
+					"recipe":    req.Args["name"],
+					"workspace": "ws-2",
+					"name":      "fullstack",
+					"tabs":      1,
+					"here":      req.Args["here"],
+				}}
+			case "save":
+				return control.Response{OK: true, Data: map[string]any{
+					"action": "save",
+					"recipe": config.RecipeConfig{
+						Name:        req.Args["name"].(string),
+						Description: "Saved layout",
+						Tabs:        sampleRecipe.Tabs,
+					},
+				}}
+			}
+		}
+		return control.Response{OK: false, Error: "unexpected request"}
+	})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer srv.Close()
+
+	baseOpts := GlobalOptions{ControlSocket: sock, CallerTerminal: "t7"}
+	ttyOpts := baseOpts
+	ttyOpts.StdoutIsTTY = true
+
+	// 1. `ship recipe` (defaults to list) on TTY prints readable table; piped outputs JSON.
+	var out, errBuf bytes.Buffer
+	if code := Run(context.Background(), []string{"recipe"}, ttyOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("recipe list tty failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "ui.recipe" || lastReq.Args["action"] != "list" {
+		t.Fatalf("unexpected recipe list req: %+v", lastReq)
+	}
+	for _, want := range []string{"fullstack", "(1 tabs, 2 panes)", "@dev-box", "Claude + test watcher"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("recipe list tty output missing %q:\n%s", want, out.String())
+		}
+	}
+
+	out.Reset()
+	if code := Run(context.Background(), []string{"recipe", "list"}, baseOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("recipe list piped failed (%d): %s", code, errBuf.String())
+	}
+	var listPayload struct {
+		Action  string                `json:"action"`
+		Recipes []config.RecipeConfig `json:"recipes"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &listPayload); err != nil || len(listPayload.Recipes) != 1 || listPayload.Recipes[0].Name != "fullstack" {
+		t.Fatalf("unexpected recipe list JSON (%v): %s", err, out.String())
+	}
+
+	// 2. `ship recipe run fullstack --cwd /srv/override --machine prod --here`
+	out.Reset()
+	if code := Run(context.Background(), []string{"recipe", "run", "fullstack", "--cwd", "/srv/override", "--machine", "prod", "--here"}, ttyOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("recipe run failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "ui.recipe" || lastReq.Args["action"] != "run" || lastReq.Args["name"] != "fullstack" ||
+		lastReq.Args["cwd"] != "/srv/override" || lastReq.Args["machine"] != "prod" || lastReq.Args["here"] != true {
+		t.Fatalf("unexpected recipe run req: %+v", lastReq)
+	}
+	if !strings.Contains(out.String(), "recipe fullstack added 1 tab(s) to fullstack (ws-2)") {
+		t.Errorf("unexpected recipe run tty output: %q", out.String())
+	}
+
+	// 3. `ship recipe save my-setup --desc "Two panes"`
+	out.Reset()
+	if code := Run(context.Background(), []string{"recipe", "save", "my-setup", "--desc", "Two panes"}, ttyOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("recipe save failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "ui.recipe" || lastReq.Args["action"] != "save" || lastReq.Args["name"] != "my-setup" || lastReq.Args["desc"] != "Two panes" {
+		t.Fatalf("unexpected recipe save req: %+v", lastReq)
+	}
+	if !strings.Contains(out.String(), "saved recipe my-setup") {
+		t.Errorf("unexpected recipe save tty output: %q", out.String())
+	}
+
+	// 4. Usage error cases exit 2.
+	for _, bad := range [][]string{
+		{"recipe", "run"},
+		{"recipe", "save"},
+		{"recipe", "bogus"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := Run(context.Background(), bad, baseOpts, &out, &errBuf); code != 2 {
+			t.Errorf("args %v: got exit %d, want 2 (stderr=%q)", bad, code, errBuf.String())
+		}
+	}
+
+	// 5. Offline fallback: when no control socket answers, `ship recipe list` reads local config.toml.
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	cfg := config.Default()
+	if err := cfg.UpsertRecipe(sampleRecipe); err != nil {
+		t.Fatalf("UpsertRecipe: %v", err)
+	}
+	if err := config.Save("", cfg); err != nil {
+		t.Fatalf("Save offline config: %v", err)
+	}
+	offlineOpts := GlobalOptions{ControlSocket: filepath.Join(dir, "missing.sock"), StdoutIsTTY: true}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run(context.Background(), []string{"recipe", "list"}, offlineOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("offline recipe list failed (%d): %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "fullstack") || !strings.Contains(out.String(), "(1 tabs, 2 panes)") {
+		t.Fatalf("offline recipe list missing saved recipe:\n%s", out.String())
 	}
 }

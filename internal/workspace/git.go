@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/herdrdev/ship-herdr/internal/hc"
 )
@@ -13,6 +14,8 @@ import (
 const (
 	// DefaultDiffMaxBytes is the default byte cap for ReadFileDiff.
 	DefaultDiffMaxBytes = 256 * 1024
+	// DefaultGitSummaryTimeout bounds lightweight git status queries for live UI badges.
+	DefaultGitSummaryTimeout = 3 * time.Second
 )
 
 // ParsePorcelainV2 parses output from `git status --porcelain=v2 --branch -z`
@@ -431,6 +434,55 @@ func parseHunkRange(spec string, prefix byte) (start, count int, err error) {
 		return 0, 0, err
 	}
 	return start, 1, nil
+}
+
+// InspectGitSummary runs a lightweight `git status --porcelain=v2 --branch -z` query
+// with a short bounded timeout to populate tab-bar and sidebar git context badges.
+// Works over both LocalExecutor and remote SSH *hc.Client; returns IsRepo=false, nil outside git repos.
+func InspectGitSummary(ctx context.Context, ex Executor, machine, dir string) (GitSummary, error) {
+	if dir == "" {
+		return GitSummary{IsRepo: false, UpdatedAt: time.Now()}, nil
+	}
+	resolved, err := resolveExecutor(ex, machine)
+	if err != nil {
+		return GitSummary{}, err
+	}
+
+	gctx := ctx
+	var cancel context.CancelFunc
+	timeoutSec := DefaultGitSummaryTimeout.Seconds()
+	if dl, hasDL := ctx.Deadline(); !hasDL || time.Until(dl) > DefaultGitSummaryTimeout {
+		gctx, cancel = context.WithTimeout(ctx, DefaultGitSummaryTimeout)
+		defer cancel()
+	} else if rem := time.Until(dl); rem > 0 {
+		timeoutSec = rem.Seconds()
+	}
+
+	res, err := resolved.Exec(gctx, hc.ExecParams{
+		Argv:    []string{"git", "status", "--porcelain=v2", "--branch", "-z"},
+		On:      machine,
+		Cwd:     dir,
+		Timeout: &timeoutSec,
+	})
+	if err != nil {
+		return GitSummary{}, err
+	}
+	if res.TimedOut {
+		return GitSummary{}, context.DeadlineExceeded
+	}
+	if res.Code == nil || *res.Code != 0 {
+		return GitSummary{IsRepo: false, UpdatedAt: time.Now()}, nil
+	}
+	out, err := decodeExecOutput(res.Stdout)
+	if err != nil {
+		return GitSummary{}, err
+	}
+	info, err := ParsePorcelainV2(string(out))
+	if err != nil {
+		return GitSummary{}, err
+	}
+	info.IsRepo = true
+	return info.Summary(), nil
 }
 
 // InspectRepo inspects the git repository containing dir.

@@ -302,6 +302,7 @@ func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
 
 			if repoErr == nil {
 				cur.Repo = repo
+				a.syncDrawerGitSummary(repo)
 			} else {
 				cur.Repo = workspace.GitRepoInfo{}
 			}

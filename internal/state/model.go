@@ -227,6 +227,7 @@ const (
 	InputAddMachine
 	InputRunCommand
 	InputSendToTerminal
+	InputSaveRecipe
 )
 
 // ConfirmAction identifies what a confirmation dialog performs on confirm.
@@ -363,9 +364,10 @@ type AppState struct {
 	SelectedWorkspace int
 	LastFocused       *PaneLocation
 
-	Terminals map[string]*hc.Terminal
-	Machines  []hc.MachineView
-	Templates []hc.TemplateInfo
+	Terminals    map[string]*hc.Terminal
+	WorkspaceGit map[string]workspace.GitSummary
+	Machines     []hc.MachineView
+	Templates    []hc.TemplateInfo
 
 	LayoutMode             string // "auto", "desktop", "mobile"
 	PanelOrientation       string // "auto", "horizontal", "vertical"
@@ -387,8 +389,9 @@ type AppState struct {
 	PeekCache              map[string]*PeekSnapshot
 	SidebarWSScroll        int
 	SidebarAgentScroll     int
-	NavigateSection        int // 0 = workspaces, 1 = agents/terminals
+	NavigateSection        int    // 0 = workspaces, 1 = agents/terminals
 	SelectedAgentRow       int
+	SelectedAgentKey       string // stable anchor ("entry:<addr>" or "group:<key>") so HERD selection never bounces on reorder
 	LastActivityMs         map[string]uint64
 	TabBarVisible          bool
 	StatusBarVisible       bool
@@ -424,7 +427,8 @@ type AppState struct {
 // NewAppState creates an initialized empty AppState with sensible defaults.
 func NewAppState() *AppState {
 	return &AppState{
-		Terminals:              make(map[string]*hc.Terminal),
+		Terminals:    make(map[string]*hc.Terminal),
+		WorkspaceGit: make(map[string]workspace.GitSummary),
 		LayoutMode:       "auto",
 		PanelOrientation: "auto",
 		Drawer: DrawerState{

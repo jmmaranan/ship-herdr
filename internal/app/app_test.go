@@ -3060,18 +3060,17 @@ func TestAgentTriagePeekQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T
 		return err == nil && strings.Contains(res.Text, "QUICK_REPLY_OK")
 	})
 
-	// 3. Focus HERD (ctrl+b w -> section 1) on blocked bgAddr -> verify Peek card renders and pressing 'y' sends y+Enter!
+	// 3. Focus HERD directly via ctrl+b A -> verifies focus-first HERD toggle + Peek card + quick-approve 'y'!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
-	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
-	waitFor("focused Spaces panel", func() bool {
-		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNavigate })
+	sim.InjectKey(tcell.KeyRune, 'A', tcell.ModShift)
+	waitFor("ctrl+b A focused HERD panel directly", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 1 })
 	})
 	a.post(func() {
-		a.state.NavigateSection = 1
 		rows, _ := a.state.SidebarLowerRows()
 		for i, r := range rows {
 			if r.Kind == state.SidebarRowEntry && r.Entry.TerminalAddr == bgAddr {
-				a.state.SelectedAgentRow = i
+				a.state.SelectAgentRow(rows, i)
 				break
 			}
 		}

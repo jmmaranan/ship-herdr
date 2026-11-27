@@ -374,6 +374,18 @@ func BuiltinCommands() []CommandSpec {
 			},
 		},
 		{
+			Name:        "ui.recipe",
+			Description: "List, run, or save workspace layout recipes",
+			Args: []CommandArg{
+				{Name: "action", Type: "string", Description: "list (default), run, or save"},
+				{Name: "name", Type: "string", Description: "Recipe name (required for run and save)"},
+				{Name: "desc", Type: "string", Description: "Optional recipe description (for save)"},
+				{Name: "cwd", Type: "string", Description: "Working directory override (for run)"},
+				{Name: "machine", Type: "string", Description: "Remote machine override (for run)"},
+				{Name: "here", Type: "bool", Description: "Add recipe tabs to current workspace instead of creating a new one (for run)"},
+			},
+		},
+		{
 			Name:        "ui.toast",
 			Description: "Display a floating toast notification in the running ship TUI",
 			Args: []CommandArg{

@@ -84,12 +84,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 				a.state.SelectedWorkspace = a.state.ActiveWorkspace
 			}
 		} else {
-			if a.state.SelectedAgentRow < 0 {
-				a.state.SelectedAgentRow = 0
-			}
-			if n := len(a.geom.SidebarLowerRows); n > 0 && a.state.SelectedAgentRow >= n {
-				a.state.SelectedAgentRow = n - 1
-			}
+			a.state.SyncSelectedAgentRow(a.geom.SidebarLowerRows)
 		}
 	}
 
@@ -209,7 +204,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	for _, hit := range a.geom.SidebarVisibleRows {
 		if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.geom.SidebarLowerRows) {
 			row := a.geom.SidebarLowerRows[hit.Index]
-			a.state.SelectedAgentRow = hit.Index
+			a.state.SelectAgentRow(a.geom.SidebarLowerRows, hit.Index)
 			if row.Kind == state.SidebarRowGroupHeader {
 				focusSidebar(1)
 				a.state.ToggleSidebarGroupCollapse(row.GroupKey)

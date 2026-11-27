@@ -27,6 +27,7 @@ import (
 	"github.com/herdrdev/ship-herdr/internal/state"
 	"github.com/herdrdev/ship-herdr/internal/ui"
 	"github.com/herdrdev/ship-herdr/internal/vt"
+	"github.com/herdrdev/ship-herdr/internal/workspace"
 )
 
 // Options configures an App instance.
@@ -121,6 +122,8 @@ type App struct {
 	peekInFlight    map[string]bool
 	alertFn         func(mode string, bell bool, screen tcell.Screen, title, body string)
 	openURLFn       func(rawURL string) error
+	gitExecFn       func(machine string) workspace.Executor
+	gitCtx          *gitContextTracker
 	ctrlServer      *control.Server
 	ctrlSockPath    string
 
@@ -331,6 +334,8 @@ func (a *App) Run(ctx context.Context) error {
 	defer spinnerTicker.Stop()
 	persistTicker := time.NewTicker(600 * time.Millisecond)
 	defer persistTicker.Stop()
+	gitTicker := time.NewTicker(10 * time.Second)
+	defer gitTicker.Stop()
 
 	for !a.quit {
 		select {
@@ -389,6 +394,8 @@ func (a *App) Run(ctx context.Context) error {
 				a.lastSaveAt = time.Now()
 				go a.persistDoc(ctx)
 			}
+		case <-gitTicker.C:
+			a.refreshGitContextTick()
 		}
 	}
 
@@ -557,6 +564,7 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 		a.geom = ui.ComputeGeometryWithConfig(w, h, a.state, a.cfg)
 	}
 	a.syncDrawerWorkspace(ctx)
+	a.maybeRefreshActiveGitContext(false)
 	tab := a.state.CurrentTab()
 	if tab == nil {
 		return

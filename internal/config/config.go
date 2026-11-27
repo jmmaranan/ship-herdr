@@ -43,8 +43,9 @@ type Config struct {
 	Mouse             bool       `toml:"mouse"`
 	KeepTerminals     bool       `toml:"keep_terminals"`
 	ToastDurationMs   int        `toml:"toast_duration_ms"`
-	Editor            string     `toml:"editor"`
-	Keys              KeysConfig `toml:"keys"`
+	Editor            string         `toml:"editor"`
+	Keys              KeysConfig     `toml:"keys"`
+	Recipes           []RecipeConfig `toml:"recipe,omitempty"`
 }
 
 type CustomCommandConfig struct {
@@ -64,6 +65,7 @@ type KeysConfig struct {
 	OpenNotificationTarget []string              `toml:"open_notification_target"`
 	OpenNotifications      []string              `toml:"open_notifications"`
 	WorkspacePicker        []string              `toml:"workspace_picker"`
+	FocusHerd              []string              `toml:"focus_herd"`
 	Goto                   []string              `toml:"goto"`
 	NewWorkspace           []string              `toml:"new_workspace"`
 	RenameWorkspace        []string              `toml:"rename_workspace"`
@@ -299,6 +301,26 @@ func Load(path string) (Config, *Keymap, []string) {
 		cfg.SidebarSortDir = strings.ToLower(strings.TrimSpace(cfg.SidebarSortDir))
 	default:
 		cfg.SidebarSortDir = "desc"
+	}
+
+	if len(cfg.Recipes) > 0 {
+		validRecipes := make([]RecipeConfig, 0, len(cfg.Recipes))
+		seenNames := make(map[string]int, len(cfg.Recipes))
+		for i, raw := range cfg.Recipes {
+			if err := raw.Validate(); err != nil {
+				diags = append(diags, fmt.Sprintf("recipe[%d]: %v", i, err))
+				continue
+			}
+			norm := raw.Normalize()
+			key := strings.ToLower(norm.Name)
+			if prevIdx, dup := seenNames[key]; dup {
+				validRecipes[prevIdx] = norm
+				continue
+			}
+			seenNames[key] = len(validRecipes)
+			validRecipes = append(validRecipes, norm)
+		}
+		cfg.Recipes = validRecipes
 	}
 
 	km, kdiags := BuildKeymap(cfg.Keys)

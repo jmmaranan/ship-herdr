@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/herdrdev/ship-herdr/internal/config"
 	"github.com/herdrdev/ship-herdr/internal/control"
 	"github.com/herdrdev/ship-herdr/internal/layout"
 	"github.com/herdrdev/ship-herdr/internal/programs"
@@ -809,6 +810,9 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			"drawer_panel_mode":  a.state.Drawer.PanelMode,
 		}}
 
+	case "ui.recipe":
+		return a.ctrlRecipe(ctx, args)
+
 	case "ui.toast":
 		msg := strings.TrimSpace(argString(args, "message"))
 		if msg == "" {
@@ -871,6 +875,88 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 
 	default:
 		return control.Response{OK: false, Error: fmt.Sprintf("unknown command %q (run `ship commands` for available commands)", req.Command)}
+	}
+}
+
+func (a *App) ctrlRecipe(ctx context.Context, args map[string]any) control.Response {
+	action := strings.ToLower(strings.TrimSpace(argString(args, "action")))
+	if action == "" {
+		action = "list"
+	}
+	switch action {
+	case "list", "ls":
+		recipes := a.cfg.Recipes
+		if recipes == nil {
+			recipes = []config.RecipeConfig{}
+		}
+		return control.Response{OK: true, Data: map[string]any{
+			"action":  "list",
+			"recipes": recipes,
+		}}
+
+	case "run", "launch":
+		name := strings.TrimSpace(argString(args, "name"))
+		if name == "" {
+			return control.Response{OK: false, Error: "ui.recipe run requires --name"}
+		}
+		rec, ok := a.cfg.FindRecipe(name)
+		if !ok {
+			// Reload config from disk in case recipes were edited externally.
+			if freshCfg, _, _ := config.Load(a.opts.ConfigPath); len(freshCfg.Recipes) > 0 {
+				a.cfg.Recipes = freshCfg.Recipes
+				rec, ok = a.cfg.FindRecipe(name)
+			}
+		}
+		if !ok {
+			return control.Response{OK: false, Error: fmt.Sprintf("recipe %q not found", name)}
+		}
+		cwd := strings.TrimSpace(argString(args, "cwd"))
+		if cwd == "" {
+			cwd = strings.TrimSpace(argString(args, "folder"))
+		}
+		machine := strings.TrimSpace(argString(args, "machine"))
+		if machine == "" {
+			machine = strings.TrimSpace(argString(args, "on"))
+		}
+		here := argBool(args, "here", false)
+		if err := a.LaunchRecipe(ctx, rec, cwd, machine, here); err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		wsID, wsName := "", ""
+		if ws := a.state.CurrentWorkspace(); ws != nil {
+			wsID = ws.ID
+			wsName = ws.Name
+		}
+		return control.Response{OK: true, Data: map[string]any{
+			"action":    "run",
+			"recipe":    rec.Name,
+			"workspace": wsID,
+			"name":      wsName,
+			"tabs":      len(rec.Tabs),
+			"here":      here,
+		}}
+
+	case "save", "capture":
+		name := strings.TrimSpace(argString(args, "name"))
+		if name == "" {
+			return control.Response{OK: false, Error: "ui.recipe save requires --name"}
+		}
+		desc := strings.TrimSpace(argString(args, "desc"))
+		if desc == "" {
+			desc = strings.TrimSpace(argString(args, "description"))
+		}
+		rec, err := a.CaptureWorkspaceRecipe(name, desc)
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		return control.Response{OK: true, Data: map[string]any{
+			"action": "save",
+			"saved":  true,
+			"recipe": rec,
+		}}
+
+	default:
+		return control.Response{OK: false, Error: fmt.Sprintf("invalid ui.recipe action %q (want list|run|save)", action)}
 	}
 }
 

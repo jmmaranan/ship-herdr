@@ -12,6 +12,7 @@ import (
 	"github.com/herdrdev/ship-herdr/internal/layout"
 	"github.com/herdrdev/ship-herdr/internal/programs"
 	"github.com/herdrdev/ship-herdr/internal/state"
+	"github.com/herdrdev/ship-herdr/internal/workspace"
 )
 
 // HitRow maps a rendered sidebar row to its index and screen rect.
@@ -429,6 +430,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 
 	// Pre-compute lower rows & entries so tab counts and row hits are always available.
 	rows, entries := st.SidebarLowerRows()
+	st.SyncSelectedAgentRow(rows)
 	g.SidebarLowerRows = rows
 	g.AgentEntries = entries
 
@@ -723,6 +725,13 @@ func spacesToggleButtonParts(st *state.AppState, compact, rightSide bool) (text,
 func codeToggleButtonParts(st *state.AppState, compact, leftSide bool) (label string, dirtyCount int) {
 	if st != nil {
 		dirtyCount = len(st.Drawer.Repo.Files)
+		if dirtyCount == 0 {
+			if ws := st.CurrentWorkspace(); ws != nil && st.WorkspaceGit != nil {
+				if g, ok := st.WorkspaceGit[ws.ID]; ok && g.IsRepo {
+					dirtyCount = g.DirtyCount
+				}
+			}
+		}
 	}
 	if compact {
 		if dirtyCount > 0 {
@@ -1228,18 +1237,111 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		rightLimit = (geom.DrawerButtonRect.X - area.X) - 1
 	}
 
-	// Right-aligned workspace cwd / machine info (omitted on compact/mobile viewports).
+	// Right-aligned git context badge + workspace cwd / machine info (omitted on compact/mobile viewports).
 	if !geom.IsMobile {
-		right := ws.Cwd
+		minCol := (geom.NewTabRect.X - area.X) + geom.NewTabRect.W + 1
+		rCursor := rightLimit
+
+		cwdText := ws.Cwd
 		if ws.Machine != "" {
-			right = ws.Machine + ":" + right
+			if cwdText != "" {
+				cwdText = ws.Machine + ":" + cwdText
+			} else {
+				cwdText = "@" + ws.Machine
+			}
 		}
-		if right != "" {
-			rw := runewidth.StringWidth(right) + 1
-			minCol := (geom.NewTabRect.X - area.X) + geom.NewTabRect.W + 2
-			rCol := rightLimit - rw
-			if rCol > minCol {
-				lb.drawText(rCol, rw, right, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+
+		var gitSummary workspace.GitSummary
+		hasGit := false
+		if st.WorkspaceGit != nil {
+			if g, ok := st.WorkspaceGit[ws.ID]; ok && g.IsRepo && g.Branch != "" {
+				gitSummary = g
+				hasGit = true
+			}
+		}
+
+		type gitSeg struct {
+			text  string
+			style tcell.Style
+		}
+		buildGitSegs := func(maxBrW int, includeAB bool) ([]gitSeg, int) {
+			if !hasGit {
+				return nil, 0
+			}
+			br := gitSummary.Branch
+			if runewidth.StringWidth(br) > maxBrW {
+				br = truncateRunewidth(br, maxBrW)
+			}
+			segs := []gitSeg{
+				{text: "⎇ ", style: tcell.StyleDefault.Background(bg).Foreground(pal.Mauve)},
+				{text: br, style: tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0).Bold(true)},
+			}
+			if gitSummary.DirtyCount > 0 {
+				segs = append(segs, gitSeg{
+					text:  fmt.Sprintf(" ±%d", gitSummary.DirtyCount),
+					style: tcell.StyleDefault.Background(bg).Foreground(pal.Yellow).Bold(true),
+				})
+			}
+			if includeAB && gitSummary.Ahead > 0 {
+				segs = append(segs, gitSeg{
+					text:  fmt.Sprintf(" ↑%d", gitSummary.Ahead),
+					style: tcell.StyleDefault.Background(bg).Foreground(pal.Green),
+				})
+			}
+			if includeAB && gitSummary.Behind > 0 {
+				segs = append(segs, gitSeg{
+					text:  fmt.Sprintf(" ↓%d", gitSummary.Behind),
+					style: tcell.StyleDefault.Background(bg).Foreground(pal.Red),
+				})
+			}
+			totalW := 0
+			for _, seg := range segs {
+				totalW += runewidth.StringWidth(seg.text)
+			}
+			return segs, totalW
+		}
+
+		gitSegs, gitW := buildGitSegs(20, true)
+
+		// Place cwd on the far right if it fits (alongside git badge when present),
+		// falling back to git badge alone when space is tighter.
+		if cwdText != "" {
+			cw := runewidth.StringWidth(cwdText)
+			need := cw + 1
+			if gitW > 0 {
+				need += gitW + 3 // " · " separator
+			}
+			if rCursor-need >= minCol {
+				cCol := rCursor - cw - 1
+				lb.drawText(cCol, cw, cwdText, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+				rCursor = cCol
+				if gitW > 0 {
+					sepCol := rCursor - 3
+					lb.drawText(sepCol, 3, " · ", tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+					rCursor = sepCol
+				}
+			}
+		}
+
+		if hasGit {
+			margin := 0
+			if rCursor == rightLimit {
+				margin = 1 // 1-col trailing margin when git badge sits at right edge
+			}
+			avail := rCursor - margin - minCol
+			if gitW > avail {
+				gitSegs, gitW = buildGitSegs(20, false)
+			}
+			if gitW > avail && avail >= 8 {
+				gitSegs, gitW = buildGitSegs(10, false)
+			}
+			if gitW > 0 && gitW <= avail {
+				x := rCursor - margin - gitW
+				for _, seg := range gitSegs {
+					sw := runewidth.StringWidth(seg.text)
+					lb.drawText(x, sw, seg.text, seg.style)
+					x += sw
+				}
 			}
 		}
 	}
@@ -1400,9 +1502,9 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	switch st.Mode {
 	case state.ModePrefix:
 		if narrow {
-			hint = "a new · w spaces · i alerts · b sync · f/d code · Z zen · ? help"
+			hint = "a new · w spaces · A herd · i alerts · b sync · f/d code · Z zen · ? help"
 		} else {
-			hint = "a launch · w spaces · i alerts · b sync · f files · d diff · v/- split · h/j/k/l focus · c tab · g goto · [ copy · / search · z/Z zoom/zen · ? help"
+			hint = "a launch · w spaces · A herd · i alerts · b sync · f files · d diff · v/- split · h/j/k/l focus · c tab · g goto · [ copy · / search · z/Z zoom/zen · ? help"
 		}
 	case state.ModeDrawer:
 		if narrow {

@@ -21,6 +21,7 @@ const (
 	ActionOpenNotificationTarget
 	ActionOpenNotifications
 	ActionWorkspacePicker
+	ActionFocusHerd
 	ActionOpenNavigator
 	ActionNewWorkspace
 	ActionRenameWorkspace
@@ -157,6 +158,7 @@ func DefaultKeyBindings() KeysConfig {
 		OpenNotificationTarget: []string{"prefix+o"},
 		OpenNotifications:      []string{"prefix+i"},
 		WorkspacePicker:        []string{"prefix+w"},
+		FocusHerd:              []string{"prefix+shift+a"},
 		Goto:                   []string{"prefix+g"},
 		NewWorkspace:           []string{"prefix+shift+n"},
 		RenameWorkspace:        []string{"prefix+shift+w"},
@@ -264,6 +266,7 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("open_notification_target", ActionOpenNotificationTarget, cfg.OpenNotificationTarget, false)
 	addList("open_notifications", ActionOpenNotifications, cfg.OpenNotifications, false)
 	addList("workspace_picker", ActionWorkspacePicker, cfg.WorkspacePicker, false)
+	addList("focus_herd", ActionFocusHerd, cfg.FocusHerd, false)
 	addList("goto", ActionOpenNavigator, cfg.Goto, false)
 	addList("new_workspace", ActionNewWorkspace, cfg.NewWorkspace, false)
 	addList("rename_workspace", ActionRenameWorkspace, cfg.RenameWorkspace, false)
@@ -643,6 +646,7 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionToggleBroadcast, Field: "toggle_broadcast", Group: "panes & sidebar", Label: "toggle broadcast / sync tab panes"},
 		{Action: ActionEnterResizeMode, Field: "resize_mode", Group: "panes & sidebar", Label: "interactive resize mode"},
 		{Action: ActionWorkspacePicker, Field: "workspace_picker", Group: "panes & sidebar", Label: "focus / toggle Spaces & HERD panel"},
+		{Action: ActionFocusHerd, Field: "focus_herd", Group: "panes & sidebar", Label: "focus / toggle HERD (agents) panel"},
 		{Action: ActionCycleSidebarGroup, Field: "sidebar_group", Group: "panes & sidebar", Label: "cycle sidebar grouping"},
 		{Action: ActionCycleSidebarSort, Field: "sidebar_sort", Group: "panes & sidebar", Label: "cycle sidebar sort & order"},
 		{Action: ActionToggleSidebarAttention, Field: "sidebar_attention_filter", Group: "panes & sidebar", Label: "toggle attention-only filter"},
@@ -684,6 +688,8 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.OpenNotifications
 	case "workspace_picker":
 		return &keys.WorkspacePicker
+	case "focus_herd":
+		return &keys.FocusHerd
 	case "goto":
 		return &keys.Goto
 	case "new_workspace":

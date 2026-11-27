@@ -174,6 +174,9 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'w', tcell.ModNone)); !ok || b.Action != ActionWorkspacePicker {
 		t.Fatalf("expected prefix+w -> ActionWorkspacePicker, got %+v ok=%v", b, ok)
 	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'A', tcell.ModShift)); !ok || b.Action != ActionFocusHerd {
+		t.Fatalf("expected prefix+shift+a -> ActionFocusHerd, got %+v ok=%v", b, ok)
+	}
 	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'b', tcell.ModNone)); !ok || b.Action != ActionToggleBroadcast {
 		t.Fatalf("expected prefix+b -> ActionToggleBroadcast, got %+v ok=%v", b, ok)
 	}
