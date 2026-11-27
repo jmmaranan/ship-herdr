@@ -1,7 +1,12 @@
 package programs
 
 import (
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -26,6 +31,7 @@ type Info struct {
 	UnicodeIcon rune        // guaranteed 1-cell-wide Unicode icon
 	NerdIcon    rune        // Nerd Font icon
 	Color       tcell.Color // brand accent color (ColorDefault falls back to theme)
+	Run         []string    // default launch argv for Quick Agent Launcher
 	IsAgent     bool
 	IsShell     bool
 }
@@ -71,31 +77,31 @@ var interpreters = map[string]bool{
 // using strictly single-cell-width Unicode glyphs + Nerd Font counterparts.
 var catalog = []entry{
 	// --- AI Coding Agents ---
-	{info: Info{Key: "claude", Name: "Claude Code", UnicodeIcon: '✻', NerdIcon: '\U000f06a9', Color: rgb(217, 119, 87), IsAgent: true}, match: []string{"claude-code"}},
-	{info: Info{Key: "codex", Name: "Codex", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(16, 163, 127), IsAgent: true}},
-	{info: Info{Key: "gemini", Name: "Gemini", UnicodeIcon: '✦', NerdIcon: '\U000f04ce', Color: rgb(142, 117, 178), IsAgent: true}, match: []string{"gemini-cli"}},
-	{info: Info{Key: "antigravity", Name: "Antigravity", UnicodeIcon: '✧', NerdIcon: '\U000f04ce', Color: rgb(66, 133, 244), IsAgent: true}, match: []string{"agy"}},
-	{info: Info{Key: "opencode", Name: "OpenCode", UnicodeIcon: '◈', NerdIcon: '\U000f06a9', Color: rgb(96, 165, 250), IsAgent: true}},
-	{info: Info{Key: "pi", Name: "Pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(245, 158, 11), IsAgent: true}},
-	{info: Info{Key: "pig", Name: "PiG", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(244, 114, 182), IsAgent: true}},
-	{info: Info{Key: "omp", Name: "oh-my-pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(251, 191, 36), IsAgent: true}, match: []string{"oh-my-pi"}},
-	{info: Info{Key: "cursor", Name: "Cursor", UnicodeIcon: '▸', NerdIcon: '\U000f06a9', Color: rgb(229, 231, 235), IsAgent: true}, match: []string{"agent", "cursor-agent"}},
-	{info: Info{Key: "copilot", Name: "Copilot", UnicodeIcon: '⌘', NerdIcon: '\uf4b8', Color: rgb(167, 139, 250), IsAgent: true}, match: []string{"github-copilot"}},
-	{info: Info{Key: "amp", Name: "Amp", UnicodeIcon: '↯', NerdIcon: '\uf0e7', Color: rgb(251, 191, 36), IsAgent: true}},
-	{info: Info{Key: "grok", Name: "Grok", UnicodeIcon: '✕', NerdIcon: '\U000f06a9', Color: rgb(226, 232, 240), IsAgent: true}, match: []string{"grok-build"}},
-	{info: Info{Key: "goose", Name: "goose", UnicodeIcon: '❖', NerdIcon: '\U000f06a9', Color: rgb(45, 212, 191), IsAgent: true}},
-	{info: Info{Key: "kimi", Name: "Kimi", UnicodeIcon: '☾', NerdIcon: '\U000f06a9', Color: rgb(56, 189, 248), IsAgent: true}, match: []string{"kimi-code", "kimicodecli"}},
-	{info: Info{Key: "kiro", Name: "Kiro", UnicodeIcon: '◆', NerdIcon: '\U000f06a9', Color: rgb(168, 85, 247), IsAgent: true}, match: []string{"kiro-cli"}},
-	{info: Info{Key: "hermes", Name: "Hermes", UnicodeIcon: '⟐', NerdIcon: '\U000f06a9', Color: rgb(250, 204, 21), IsAgent: true}},
-	{info: Info{Key: "dsh-tui", Name: "DeepSeek", UnicodeIcon: '◉', NerdIcon: '\U000f06a9', Color: rgb(77, 107, 254), IsAgent: true}, match: []string{"deepseek"}},
+	{info: Info{Key: "claude", Name: "Claude Code", UnicodeIcon: '✻', NerdIcon: '\U000f06a9', Color: rgb(217, 119, 87), Run: []string{"claude"}, IsAgent: true}, match: []string{"claude-code"}},
+	{info: Info{Key: "codex", Name: "Codex", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(16, 163, 127), Run: []string{"codex", "--no-daemon"}, IsAgent: true}},
+	{info: Info{Key: "gemini", Name: "Gemini", UnicodeIcon: '✦', NerdIcon: '\U000f04ce', Color: rgb(142, 117, 178), Run: []string{"gemini"}, IsAgent: true}, match: []string{"gemini-cli"}},
+	{info: Info{Key: "antigravity", Name: "Antigravity", UnicodeIcon: '✧', NerdIcon: '\U000f04ce', Color: rgb(66, 133, 244), Run: []string{"agy"}, IsAgent: true}, match: []string{"agy"}},
+	{info: Info{Key: "opencode", Name: "OpenCode", UnicodeIcon: '◈', NerdIcon: '\U000f06a9', Color: rgb(96, 165, 250), Run: []string{"opencode"}, IsAgent: true}},
+	{info: Info{Key: "pi", Name: "Pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(245, 158, 11), Run: []string{"pi"}, IsAgent: true}},
+	{info: Info{Key: "pig", Name: "PiG", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(244, 114, 182), Run: []string{"pig"}, IsAgent: true}},
+	{info: Info{Key: "omp", Name: "oh-my-pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(251, 191, 36), Run: []string{"omp"}, IsAgent: true}, match: []string{"oh-my-pi"}},
+	{info: Info{Key: "cursor", Name: "Cursor", UnicodeIcon: '▸', NerdIcon: '\U000f06a9', Color: rgb(229, 231, 235), Run: []string{"agent"}, IsAgent: true}, match: []string{"agent", "cursor-agent"}},
+	{info: Info{Key: "copilot", Name: "Copilot", UnicodeIcon: '⌘', NerdIcon: '\uf4b8', Color: rgb(167, 139, 250), Run: []string{"copilot"}, IsAgent: true}, match: []string{"github-copilot"}},
+	{info: Info{Key: "amp", Name: "Amp", UnicodeIcon: '↯', NerdIcon: '\uf0e7', Color: rgb(251, 191, 36), Run: []string{"amp"}, IsAgent: true}},
+	{info: Info{Key: "grok", Name: "Grok", UnicodeIcon: '✕', NerdIcon: '\U000f06a9', Color: rgb(226, 232, 240), Run: []string{"grok"}, IsAgent: true}, match: []string{"grok-build"}},
+	{info: Info{Key: "goose", Name: "goose", UnicodeIcon: '❖', NerdIcon: '\U000f06a9', Color: rgb(45, 212, 191), Run: []string{"goose"}, IsAgent: true}},
+	{info: Info{Key: "kimi", Name: "Kimi", UnicodeIcon: '☾', NerdIcon: '\U000f06a9', Color: rgb(56, 189, 248), Run: []string{"kimi"}, IsAgent: true}, match: []string{"kimi-code", "kimicodecli"}},
+	{info: Info{Key: "kiro", Name: "Kiro", UnicodeIcon: '◆', NerdIcon: '\U000f06a9', Color: rgb(168, 85, 247), Run: []string{"kiro-cli"}, IsAgent: true}, match: []string{"kiro-cli"}},
+	{info: Info{Key: "hermes", Name: "Hermes", UnicodeIcon: '⟐', NerdIcon: '\U000f06a9', Color: rgb(250, 204, 21), Run: []string{"hermes"}, IsAgent: true}},
+	{info: Info{Key: "dsh-tui", Name: "DeepSeek", UnicodeIcon: '◉', NerdIcon: '\U000f06a9', Color: rgb(77, 107, 254), Run: []string{"dsh-tui"}, IsAgent: true}, match: []string{"deepseek"}},
 	{info: Info{Key: "mastracode", Name: "Mastra Code", UnicodeIcon: '◇', NerdIcon: '\U000f06a9', Color: rgb(129, 140, 248), IsAgent: true}},
-	{info: Info{Key: "qoder", Name: "Qoder", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(52, 211, 153), IsAgent: true}, match: []string{"qodercli"}},
+	{info: Info{Key: "qoder", Name: "Qoder", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(52, 211, 153), Run: []string{"qodercli"}, IsAgent: true}, match: []string{"qodercli"}},
 	{info: Info{Key: "muse", Name: "Muse", UnicodeIcon: '♪', NerdIcon: '\U000f06a9', Color: rgb(244, 114, 182), IsAgent: true}},
-	{info: Info{Key: "crush", Name: "Crush", UnicodeIcon: '♦', NerdIcon: '\U000f06a9', Color: rgb(236, 72, 153), IsAgent: true}},
+	{info: Info{Key: "crush", Name: "Crush", UnicodeIcon: '♦', NerdIcon: '\U000f06a9', Color: rgb(236, 72, 153), Run: []string{"crush"}, IsAgent: true}},
 	{info: Info{Key: "command-code", Name: "Command Code", UnicodeIcon: '⌘', NerdIcon: '\U000f06a9', Color: rgb(56, 189, 248), IsAgent: true}},
 	{info: Info{Key: "prime-agent", Name: "Prime", UnicodeIcon: '▲', NerdIcon: '\U000f06a9', Color: rgb(99, 102, 241), IsAgent: true}},
 	{info: Info{Key: "ollama", Name: "Ollama", UnicodeIcon: '◉', NerdIcon: '\U000f06a9', Color: rgb(226, 232, 240), IsAgent: true}},
-	{info: Info{Key: "aider", Name: "Aider", UnicodeIcon: '❖', NerdIcon: '\U000f06a9', Color: rgb(74, 222, 128), IsAgent: true}},
+	{info: Info{Key: "aider", Name: "Aider", UnicodeIcon: '❖', NerdIcon: '\U000f06a9', Color: rgb(74, 222, 128), Run: []string{"aider"}, IsAgent: true}},
 
 	// --- Editors & Tools ---
 	{info: Info{Key: "nvim", Name: "Neovim", UnicodeIcon: '✎', NerdIcon: '\ue6ae', Color: rgb(87, 161, 67)}},
@@ -347,4 +353,175 @@ func AllCatalog() []Info {
 	}
 	out = append(out, genericAgent, genericShell, genericProg)
 	return out
+}
+
+// ShellInfo returns the generic shell program metadata (used in Quick Agent Launcher).
+func ShellInfo() Info {
+	return genericShell
+}
+
+// LookupByName resolves a template or agent name to its catalog Info (falling back to genericAgent).
+func LookupByName(name string) Info {
+	if info, ok := lookup(name); ok {
+		return info
+	}
+	out := genericAgent
+	if s := strings.TrimSpace(name); s != "" {
+		out.Name = s
+	}
+	return out
+}
+
+var agentsFirstOrder = []string{
+	"claude", "codex", "antigravity", "gemini", "pi", "opencode",
+	"cursor", "copilot", "amp", "aider", "grok", "goose",
+}
+
+func agentOrderRank(key string) int {
+	for i, k := range agentsFirstOrder {
+		if k == key {
+			return i
+		}
+	}
+	return len(agentsFirstOrder)
+}
+
+// StartableAgents returns every agent in the catalog with a default launch command,
+// ordered with the most common agents first (matching herdr-app's new-menu).
+func StartableAgents() []Info {
+	var out []Info
+	for _, e := range catalog {
+		if e.info.IsAgent && len(e.info.Run) > 0 {
+			cp := e.info
+			cp.Run = append([]string(nil), e.info.Run...)
+			out = append(out, cp)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ri, rj := agentOrderRank(out[i].Key), agentOrderRank(out[j].Key)
+		if ri != rj {
+			return ri < rj
+		}
+		return out[i].Key < out[j].Key
+	})
+	return out
+}
+
+// DetectLocalInstalled checks which startable agents are available on local PATH.
+func DetectLocalInstalled(agents []Info) map[string]bool {
+	found := make(map[string]bool, len(agents))
+	for _, a := range agents {
+		if len(a.Run) == 0 || a.Run[0] == "" {
+			continue
+		}
+		if _, err := exec.LookPath(a.Run[0]); err == nil {
+			found[a.Key] = true
+		}
+	}
+	return found
+}
+
+// BuildRemoteDetectScript builds a POSIX shell script to check agent binaries on a remote machine
+// via `hc`'s `machine.exec`.
+func BuildRemoteDetectScript(agents []Info) string {
+	var bins []string
+	seen := make(map[string]bool)
+	for _, a := range agents {
+		if len(a.Run) == 0 || a.Run[0] == "" {
+			continue
+		}
+		b := a.Run[0]
+		if !seen[b] {
+			seen[b] = true
+			bins = append(bins, shellSingleQuote(b))
+		}
+	}
+	if len(bins) == 0 {
+		return "echo herdr-check-complete"
+	}
+	return "for c in " + strings.Join(bins, " ") + "; do command -v \"$c\" >/dev/null 2>&1 && printf 'herdr-has:%s\\n' \"$c\"; done; echo herdr-check-complete"
+}
+
+// ParseRemoteDetectOutput parses stdout from BuildRemoteDetectScript into an agent-key map.
+func ParseRemoteDetectOutput(agents []Info, stdout string) (map[string]bool, bool) {
+	complete := false
+	hasBin := make(map[string]bool)
+	for _, line := range strings.Split(stdout, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "herdr-check-complete" {
+			complete = true
+			continue
+		}
+		if idx := strings.Index(trimmed, "herdr-has:"); idx >= 0 {
+			rest := trimmed[idx+len("herdr-has:"):]
+			fields := strings.Fields(rest)
+			if len(fields) > 0 {
+				hasBin[fields[0]] = true
+			}
+		}
+	}
+	if !complete {
+		return nil, false
+	}
+	found := make(map[string]bool)
+	for _, a := range agents {
+		if len(a.Run) > 0 && hasBin[a.Run[0]] {
+			found[a.Key] = true
+		}
+	}
+	return found, true
+}
+
+// WrapAgentArgv wraps an agent command in an interactive shell so exiting the agent drops into
+// a live shell in the same directory (matching herdr-app's unix_agent_argv), optionally passing
+// an initial task prompt. `resolveArgv` unwraps this wrapper transparently.
+func WrapAgentArgv(argv []string, task, machine string) []string {
+	if len(argv) == 0 {
+		return nil
+	}
+	cmd := make([]string, 0, len(argv)+1)
+	cmd = append(cmd, argv...)
+	if t := strings.TrimSpace(task); t != "" {
+		cmd = append(cmd, t)
+	}
+	if machine != "" {
+		out := []string{"/bin/sh", "-lc", `"$@"; exec "${SHELL:-/bin/sh}" -i`, "/bin/sh"}
+		return append(out, cmd...)
+	}
+	return wrapLocalUnixAgentArgv(os.Getenv("SHELL"), cmd, runtime.GOOS == "darwin")
+}
+
+func wrapLocalUnixAgentArgv(sh string, cmd []string, login bool) []string {
+	sh = strings.TrimSpace(sh)
+	if sh == "" {
+		sh = "/bin/sh"
+	}
+	base := strings.ToLower(filepath.Base(sh))
+	switch base {
+	case "fish":
+		mode := "-ic"
+		script := "command $argv[2..]; exec $argv[1] -i"
+		if login {
+			mode = "-lic"
+			script = "command $argv[2..]; exec $argv[1] -li"
+		}
+		out := []string{sh, mode, script, sh}
+		return append(out, cmd...)
+	case "sh", "bash", "zsh", "dash", "ksh":
+		mode := "-ic"
+		script := `"$@"; exec "$0" -i`
+		if login {
+			mode = "-lic"
+			script = `"$@"; exec "$0" -li`
+		}
+		out := []string{sh, mode, script, sh}
+		return append(out, cmd...)
+	default:
+		out := []string{"/bin/sh", "-c", `"$@"; exec "$0" -i`, sh}
+		return append(out, cmd...)
+	}
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }

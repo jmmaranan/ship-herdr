@@ -22,6 +22,11 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) {
 	case *tcell.EventResize:
 		a.screen.Sync()
 		a.recomputeAndSync(ctx)
+	case *tcell.EventFocus:
+		a.windowFocused = e.Focused
+		if e.Focused {
+			a.syncSeenLabels()
+		}
 	case *tcell.EventPaste:
 		if e.Start() {
 			a.inPaste = true
@@ -30,7 +35,11 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) {
 			a.inPaste = false
 			pasted := a.pasteBuf.String()
 			a.pasteBuf.Reset()
-			a.handlePastedText(pasted)
+			if pasted == "" && (a.state.Modal == nil || a.state.Modal.Kind == state.ModalNone) {
+				a.pasteClipboardImage(ctx, false)
+			} else {
+				a.handlePastedText(pasted)
+			}
 		}
 	case *tcell.EventMouse:
 		if a.cfg.Mouse {
@@ -55,11 +64,24 @@ func (a *App) handlePastedText(text string) {
 	if text == "" {
 		return
 	}
-	if a.state.Modal != nil && (a.state.Modal.Kind == state.ModalInput || a.state.Modal.Kind == state.ModalNavigator || a.state.Modal.Kind == state.ModalHelp) {
+	if a.state.Modal != nil {
 		clean := strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", "")
-		a.state.Modal.Query += clean
-		a.state.Modal.Selected = 0
-		return
+		switch a.state.Modal.Kind {
+		case state.ModalInput, state.ModalNavigator, state.ModalHelp:
+			a.state.Modal.Query += clean
+			a.state.Modal.Selected = 0
+			return
+		case state.ModalLauncher:
+			if a.state.Modal.PromptMode {
+				a.state.Modal.TaskPrompt += clean
+			} else {
+				a.state.Modal.Query += clean
+				a.state.Modal.LauncherItems = a.state.BuildLauncherItems(a.installedAgentsForCurrentWorkspace(), a.state.Modal.Query)
+				a.state.Modal.Selected = 0
+				a.state.Modal.Scroll = 0
+			}
+			return
+		}
 	}
 	// Bracketed paste to focused terminal.
 	payload := append([]byte("\x1b[200~"), []byte(text)...)
@@ -99,7 +121,13 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) {
 		a.executeBinding(ctx, b)
 		return
 	}
-	a.sendToFocused(vt.EncodeKey(ev))
+	var kittyFlags, modOther uint8
+	if _, _, pane := a.state.FocusedPane(); pane != nil {
+		if pvt := a.PaneVT(pane.ID); pvt != nil {
+			kittyFlags, modOther = pvt.KeyboardState()
+		}
+	}
+	a.sendToFocused(vt.EncodeKeyWithMode(ev, kittyFlags, modOther))
 }
 
 func (a *App) handlePrefixKey(ctx context.Context, ev *tcell.EventKey) {
@@ -368,6 +396,10 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 			}
 		}
 		a.state.Modal = &state.ModalState{Kind: state.ModalTemplates, Title: "Templates"}
+	case config.ActionOpenLauncher:
+		a.openLauncher(ctx)
+	case config.ActionPasteImage:
+		a.pasteClipboardImage(ctx, true)
 	case config.ActionRunCommand:
 		a.state.Modal = &state.ModalState{
 			Kind:        state.ModalInput,
@@ -874,6 +906,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleMachinesModalKey(ctx, m, ev)
 	case state.ModalTemplates:
 		a.handleTemplatesModalKey(ctx, m, ev)
+	case state.ModalLauncher:
+		a.handleLauncherModalKey(ctx, m, ev)
 	}
 }
 
@@ -994,6 +1028,20 @@ func (a *App) handleSettingsModalKey(ctx context.Context, m *state.ModalState, e
 			} else {
 				a.cfg.StatusIndicators = "symbols"
 			}
+		case "animate_spinner":
+			a.cfg.AnimateSpinner = !a.cfg.AnimateSpinner
+		case "notifications":
+			modes := []string{"auto", "osc", "desktop", "off"}
+			cur := 0
+			for i, mode := range modes {
+				if mode == a.cfg.Notifications {
+					cur = i
+					break
+				}
+			}
+			a.cfg.Notifications = modes[(cur+delta+len(modes))%len(modes)]
+		case "bell_on_alert":
+			a.cfg.BellOnAlert = !a.cfg.BellOnAlert
 		case "sidebar_visible":
 			a.cfg.SidebarVisible = !a.cfg.SidebarVisible
 			a.state.SidebarVisible = a.cfg.SidebarVisible
@@ -1300,5 +1348,139 @@ func (a *App) handleTemplatesModalKey(ctx context.Context, m *state.ModalState, 
 				m.Selected--
 			}
 		}
+	}
+}
+
+func (a *App) handleLauncherModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	items := m.LauncherItems
+	if len(items) == 0 && m.Query == "" {
+		items = a.state.BuildLauncherItems(a.installedAgentsForCurrentWorkspace(), "")
+		m.LauncherItems = items
+	}
+	selectedItem := func() (state.LauncherItem, bool) {
+		if len(items) == 0 {
+			return state.LauncherItem{}, false
+		}
+		idx := m.Selected
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(items) {
+			idx = len(items) - 1
+		}
+		return items[idx], true
+	}
+
+	if m.PromptMode {
+		switch ev.Key() {
+		case tcell.KeyEscape, tcell.KeyTab, tcell.KeyBacktab:
+			m.PromptMode = false
+		case tcell.KeyBackspace, tcell.KeyBackspace2:
+			runes := []rune(m.TaskPrompt)
+			if len(runes) > 0 {
+				m.TaskPrompt = string(runes[:len(runes)-1])
+			}
+		case tcell.KeyCtrlU:
+			m.TaskPrompt = ""
+		case tcell.KeyEnter:
+			if it, ok := selectedItem(); ok {
+				prompt := m.TaskPrompt
+				a.state.Modal = nil
+				a.launchItem(ctx, it, "tab", prompt)
+			}
+		case tcell.KeyCtrlV:
+			if it, ok := selectedItem(); ok {
+				prompt := m.TaskPrompt
+				a.state.Modal = nil
+				a.launchItem(ctx, it, "split-v", prompt)
+			}
+		case tcell.KeyCtrlS:
+			if it, ok := selectedItem(); ok {
+				prompt := m.TaskPrompt
+				a.state.Modal = nil
+				a.launchItem(ctx, it, "split-h", prompt)
+			}
+		case tcell.KeyRune:
+			m.TaskPrompt += string(ev.Rune())
+		}
+		return
+	}
+
+	rebuild := func() {
+		m.LauncherItems = a.state.BuildLauncherItems(a.installedAgentsForCurrentWorkspace(), m.Query)
+		m.Selected = 0
+		m.Scroll = 0
+	}
+
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = nil
+	case tcell.KeyUp, tcell.KeyCtrlP:
+		if m.Selected > 0 {
+			m.Selected--
+		}
+	case tcell.KeyDown, tcell.KeyCtrlN:
+		if m.Selected+1 < len(items) {
+			m.Selected++
+		}
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		runes := []rune(m.Query)
+		if len(runes) > 0 {
+			m.Query = string(runes[:len(runes)-1])
+			rebuild()
+		}
+	case tcell.KeyCtrlU:
+		if m.Query != "" {
+			m.Query = ""
+			rebuild()
+		}
+	case tcell.KeyTab:
+		if it, ok := selectedItem(); ok && it.Installed && it.Kind != "shell" {
+			m.PromptMode = true
+			m.Extra = it.Name
+			m.TaskPrompt = ""
+		}
+	case tcell.KeyEnter:
+		if it, ok := selectedItem(); ok {
+			if !it.Installed {
+				a.state.SetToast(it.Name+" is not installed", true, 3*time.Second)
+				return
+			}
+			a.state.Modal = nil
+			a.launchItem(ctx, it, "tab", "")
+		} else {
+			a.state.Modal = nil
+		}
+	case tcell.KeyCtrlV:
+		if it, ok := selectedItem(); ok {
+			if !it.Installed {
+				a.state.SetToast(it.Name+" is not installed", true, 3*time.Second)
+				return
+			}
+			a.state.Modal = nil
+			a.launchItem(ctx, it, "split-v", "")
+		}
+	case tcell.KeyCtrlS:
+		if it, ok := selectedItem(); ok {
+			if !it.Installed {
+				a.state.SetToast(it.Name+" is not installed", true, 3*time.Second)
+				return
+			}
+			a.state.Modal = nil
+			a.launchItem(ctx, it, "split-h", "")
+		}
+	case tcell.KeyRune:
+		r := ev.Rune()
+		if m.Query == "" && r >= '1' && r <= '9' {
+			for _, it := range items {
+				if it.Hotkey == r && it.Installed {
+					a.state.Modal = nil
+					a.launchItem(ctx, it, "tab", "")
+					return
+				}
+			}
+		}
+		m.Query += string(r)
+		rebuild()
 	}
 }

@@ -14,6 +14,9 @@ type Config struct {
 	Theme             string     `toml:"theme"`
 	IconStyle         string     `toml:"icon_style"`        // "unicode", "nerd", "off"
 	StatusIndicators  string     `toml:"status_indicators"` // "dots", "symbols"
+	AnimateSpinner    bool       `toml:"animate_spinner"`
+	Notifications     string     `toml:"notifications"` // "auto", "osc", "desktop", "off"
+	BellOnAlert       bool       `toml:"bell_on_alert"`
 	SidebarVisible    bool       `toml:"sidebar_visible"`
 	SidebarWidth      int        `toml:"sidebar_width"`
 	SidebarSplitRatio float64    `toml:"sidebar_split_ratio"`
@@ -88,6 +91,8 @@ type KeysConfig struct {
 	ClearPane              []string              `toml:"clear_pane"`
 	OpenMachines           []string              `toml:"open_machines"`
 	OpenTemplates          []string              `toml:"open_templates"`
+	OpenLauncher           []string              `toml:"open_launcher"`
+	PasteImage             []string              `toml:"paste_image"`
 	RunCommand             []string              `toml:"run_command"`
 	KeepToggle             []string              `toml:"keep_toggle"`
 	TogglePinAgent         []string              `toml:"toggle_pin_agent"`
@@ -101,6 +106,9 @@ func Default() Config {
 		Theme:             "catppuccin",
 		IconStyle:         "unicode",
 		StatusIndicators:  "dots",
+		AnimateSpinner:    true,
+		Notifications:     "auto",
+		BellOnAlert:       false,
 		SidebarVisible:    true,
 		SidebarWidth:      28,
 		SidebarSplitRatio: 0.45,
@@ -165,6 +173,12 @@ func Load(path string) (Config, *Keymap, []string) {
 	}
 	if cfg.ToastDurationMs <= 0 {
 		cfg.ToastDurationMs = 3000
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Notifications)) {
+	case "auto", "osc", "desktop", "off":
+		cfg.Notifications = strings.ToLower(strings.TrimSpace(cfg.Notifications))
+	default:
+		cfg.Notifications = "auto"
 	}
 
 	km, kdiags := BuildKeymap(cfg.Keys)

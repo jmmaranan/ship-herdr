@@ -159,6 +159,7 @@ const (
 	ModalNewWorkspace
 	ModalMachines
 	ModalTemplates
+	ModalLauncher
 )
 
 // InputAction identifies what a text input modal applies to on Enter.
@@ -202,6 +203,19 @@ type NavigatorItem struct {
 	MachineName  string
 }
 
+// LauncherItem represents a launchable shell, detected coding agent, or hc template
+// inside the Quick Agent Launcher (`prefix+a` or tab-bar `+`).
+type LauncherItem struct {
+	Kind        string // "shell", "agent", "template"
+	Key         string
+	Name        string
+	Description string
+	Program     programs.Info
+	Argv        []string
+	Installed   bool
+	Hotkey      rune // '1'..'9' for installed coding agents
+}
+
 // ModalState stores UI state for the currently open modal overlay.
 type ModalState struct {
 	Kind           ModalKind
@@ -219,7 +233,10 @@ type ModalState struct {
 	TargetPane     layout.PaneID
 	TargetAddr     string
 	Items          []NavigatorItem
-	Extra          string // secondary field (e.g. machine name or template task)
+	LauncherItems  []LauncherItem
+	PromptMode     bool
+	TaskPrompt     string
+	Extra          string // secondary field (e.g. machine name or selected launcher key)
 }
 
 // AppState is the pure, UI-independent state of ship-herdr.

@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +22,7 @@ import (
 	"github.com/herdrdev/ship-herdr/internal/config"
 	"github.com/herdrdev/ship-herdr/internal/hc"
 	"github.com/herdrdev/ship-herdr/internal/layout"
+	"github.com/herdrdev/ship-herdr/internal/programs"
 	"github.com/herdrdev/ship-herdr/internal/state"
 	"github.com/herdrdev/ship-herdr/internal/ui"
 	"github.com/herdrdev/ship-herdr/internal/vt"
@@ -87,11 +91,15 @@ type App struct {
 	runtimes   map[layout.PaneID]*paneRuntime
 
 	// Shared label sync & live adoption tracking (UI loop goroutine only).
-	herdrAppDocs map[string]json.RawMessage
-	lookedTurn   map[string]uint64
-	writtenSeen  map[string]uint64
-	writtenWhere map[string]string
-	closingAddrs map[string]bool
+	herdrAppDocs    map[string]json.RawMessage
+	lookedTurn      map[string]uint64
+	writtenSeen     map[string]uint64
+	writtenWhere    map[string]string
+	closingAddrs    map[string]bool
+	windowFocused   bool
+	installedAgents map[string]map[string]bool
+	lastAlertAt     map[string]time.Time
+	alertFn         func(mode string, bell bool, screen tcell.Screen, title, body string)
 
 	actions      chan func()
 	dirty        atomic.Bool
@@ -129,20 +137,24 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 	}
 
 	return &App{
-		opts:         opts,
-		screen:       screen,
-		client:       client,
-		state:        st,
-		cfg:          cfg,
-		keymap:       km,
-		palette:      config.PaletteByName(cfg.Theme),
-		runtimes:     make(map[layout.PaneID]*paneRuntime),
-		herdrAppDocs: make(map[string]json.RawMessage),
-		lookedTurn:   make(map[string]uint64),
-		writtenSeen:  make(map[string]uint64),
-		writtenWhere: make(map[string]string),
-		closingAddrs: make(map[string]bool),
-		actions:      make(chan func(), 512),
+		opts:            opts,
+		screen:          screen,
+		client:          client,
+		state:           st,
+		cfg:             cfg,
+		keymap:          km,
+		palette:         config.PaletteByName(cfg.Theme),
+		runtimes:        make(map[layout.PaneID]*paneRuntime),
+		herdrAppDocs:    make(map[string]json.RawMessage),
+		lookedTurn:      make(map[string]uint64),
+		writtenSeen:     make(map[string]uint64),
+		writtenWhere:    make(map[string]string),
+		closingAddrs:    make(map[string]bool),
+		windowFocused:   true,
+		installedAgents: make(map[string]map[string]bool),
+		lastAlertAt:     make(map[string]time.Time),
+		alertFn:         ui.SendHostAlert,
+		actions:         make(chan func(), 512),
 	}
 }
 
@@ -188,6 +200,7 @@ func (a *App) Run(ctx context.Context) error {
 		a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
 	}
 	a.screen.EnablePaste()
+	a.screen.EnableFocus()
 
 	if err := a.bootstrap(ctx); err != nil {
 		return err
@@ -212,6 +225,8 @@ func (a *App) Run(ctx context.Context) error {
 
 	renderTicker := time.NewTicker(16 * time.Millisecond)
 	defer renderTicker.Stop()
+	spinnerTicker := time.NewTicker(100 * time.Millisecond)
+	defer spinnerTicker.Stop()
 	persistTicker := time.NewTicker(600 * time.Millisecond)
 	defer persistTicker.Stop()
 
@@ -232,6 +247,10 @@ func (a *App) Run(ctx context.Context) error {
 		case <-renderTicker.C:
 			if a.dirty.Swap(false) {
 				a.renderNow()
+			}
+		case <-spinnerTicker.C:
+			if a.cfg.AnimateSpinner && a.state.HasWorkingTerminal() {
+				a.markDirty()
 			}
 		case <-persistTicker.C:
 			if a.state.StateDirty && time.Since(a.lastSaveAt) >= 500*time.Millisecond {
@@ -915,6 +934,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		delete(a.writtenSeen, n.Terminal)
 		delete(a.writtenWhere, n.Terminal)
 		delete(a.closingAddrs, n.Terminal)
+		delete(a.lastAlertAt, n.Terminal)
 
 	case "status":
 		var d struct {
@@ -953,15 +973,23 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			if loc, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok {
 				seq := a.state.NextStatusSeq()
 				pane.LastStatusChangeSeq = seq
-				if !a.isTerminalVisible(n.Terminal) {
+				visible := a.isTerminalVisible(n.Terminal)
+				if !visible {
 					summary := fmt.Sprintf("%s: %s", t.DisplayName(), newState)
 					if msg != "" {
 						summary += " — " + msg
 					}
 					a.state.PushNotification(loc, newState, summary)
 					a.state.SetToast(summary, newState == "error", time.Duration(a.cfg.ToastDurationMs)*time.Millisecond)
-				} else {
+				} else if a.windowFocused {
 					pane.SeenSeq = seq
+				}
+				if !visible || !a.windowFocused {
+					body := newState
+					if msg != "" {
+						body += " — " + msg
+					}
+					a.emitHostAlert(n.Terminal, t.DisplayName(), body)
 				}
 			}
 		}
@@ -979,11 +1007,12 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		}
 		prevTurn := t.Turn
 		t.Turn = d.Turn
-		if a.isTerminalVisible(n.Terminal) {
+		visible := a.isTerminalVisible(n.Terminal)
+		if a.windowFocused && visible {
 			a.syncSeenLabels()
 			return
 		}
-		// Unfocused mounted non-sub-agent finished a new turn -> push done notification.
+		// Unfocused pane or unfocused host window finished a new turn -> notify + host alert.
 		isSubAgent := t.Parent != nil && *t.Parent != ""
 		if !isSubAgent && d.Turn > prevTurn {
 			if loc, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok {
@@ -991,8 +1020,11 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 				if !hasSeen || d.Turn > seenTurn {
 					pane.LastStatusChangeSeq = a.state.NextStatusSeq()
 					summary := fmt.Sprintf("%s: done", t.DisplayName())
-					a.state.PushNotification(loc, "done", summary)
-					a.state.SetToast(summary, false, time.Duration(a.cfg.ToastDurationMs)*time.Millisecond)
+					if !visible {
+						a.state.PushNotification(loc, "done", summary)
+						a.state.SetToast(summary, false, time.Duration(a.cfg.ToastDurationMs)*time.Millisecond)
+					}
+					a.emitHostAlert(n.Terminal, t.DisplayName(), "done")
 				}
 			}
 		}
@@ -1126,7 +1158,7 @@ func (a *App) isTerminalVisible(addr string) bool {
 // continuously visible, only raising it or populating when missing) per herdr-app/docs/labels.md.
 func (a *App) syncSeenLabels() {
 	c := a.currentClient()
-	if c == nil || !a.state.CoreConnected {
+	if c == nil || !a.state.CoreConnected || !a.windowFocused {
 		return
 	}
 	tab := a.state.CurrentTab()
@@ -1531,6 +1563,10 @@ func (a *App) createWorkspace(ctx context.Context, path, machine string) {
 }
 
 func (a *App) createTab(ctx context.Context) {
+	a.createTabWithArgv(ctx, nil, "")
+}
+
+func (a *App) createTabWithArgv(ctx context.Context, argv []string, line string) {
 	ws := a.state.CurrentWorkspace()
 	if ws == nil {
 		a.createWorkspace(ctx, a.opts.InitialCwd, "")
@@ -1542,7 +1578,7 @@ func (a *App) createTab(ctx context.Context) {
 	tabID := a.state.NewSharedTabID(ws.Machine)
 	w, h := a.screen.Size()
 	cols, rows := a.defaultPaneSize(w, h)
-	t, err := a.spawnTerminalFor(ctx, ws.Cwd, ws.Machine, ws.SourceSpaceID, tabID, nil, "", cols, rows)
+	t, err := a.spawnTerminalFor(ctx, ws.Cwd, ws.Machine, ws.SourceSpaceID, tabID, argv, line, cols, rows)
 	if err != nil {
 		a.state.SetToast("new tab failed: "+err.Error(), true, 4*time.Second)
 		return
@@ -1553,6 +1589,221 @@ func (a *App) createTab(ctx context.Context) {
 	}
 	a.recomputeAndSync(ctx)
 	a.syncWhereLabels()
+}
+
+func (a *App) emitHostAlert(addr, title, body string) {
+	if a.cfg.Notifications == "off" && !a.cfg.BellOnAlert {
+		return
+	}
+	now := time.Now()
+	if last, ok := a.lastAlertAt[addr]; ok && now.Sub(last) < 2*time.Second {
+		return
+	}
+	a.lastAlertAt[addr] = now
+	fn := a.alertFn
+	if fn == nil {
+		fn = ui.SendHostAlert
+	}
+	mode := a.cfg.Notifications
+	bell := a.cfg.BellOnAlert
+	screen := a.screen
+	go fn(mode, bell, screen, title, body)
+}
+
+func (a *App) installedAgentsForCurrentWorkspace() map[string]bool {
+	machine := ""
+	if ws := a.state.CurrentWorkspace(); ws != nil {
+		machine = ws.Machine
+	}
+	if m, ok := a.installedAgents[machine]; ok {
+		return m
+	}
+	if machine == "" {
+		found := programs.DetectLocalInstalled(programs.StartableAgents())
+		a.installedAgents[""] = found
+		return found
+	}
+	return nil
+}
+
+func (a *App) openLauncher(ctx context.Context) {
+	machine := ""
+	if ws := a.state.CurrentWorkspace(); ws != nil {
+		machine = ws.Machine
+	}
+	if len(a.state.Templates) == 0 {
+		if c := a.currentClient(); c != nil {
+			tctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			if tpls, err := c.ListTemplates(tctx); err == nil {
+				a.state.Templates = tpls
+			}
+			cancel()
+		}
+	}
+	installed := a.installedAgentsForCurrentWorkspace()
+	if machine != "" && installed == nil {
+		if c := a.currentClient(); c != nil {
+			agents := programs.StartableAgents()
+			script := programs.BuildRemoteDetectScript(agents)
+			mName := machine
+			go func() {
+				ectx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				res, err := c.Exec(ectx, hc.ExecParams{On: mName, Line: script})
+				if err != nil {
+					return
+				}
+				found, ok := programs.ParseRemoteDetectOutput(agents, res.Stdout)
+				if !ok {
+					return
+				}
+				a.post(func() {
+					a.installedAgents[mName] = found
+					if a.state.Modal != nil && a.state.Modal.Kind == state.ModalLauncher {
+						if ws := a.state.CurrentWorkspace(); ws != nil && ws.Machine == mName {
+							a.state.Modal.LauncherItems = a.state.BuildLauncherItems(found, a.state.Modal.Query)
+							a.markDirty()
+						}
+					}
+				})
+			}()
+		}
+	}
+	a.state.Modal = &state.ModalState{
+		Kind:          state.ModalLauncher,
+		Title:         "Launch Agent / Terminal",
+		LauncherItems: a.state.BuildLauncherItems(installed, ""),
+	}
+}
+
+func (a *App) launchItem(ctx context.Context, item state.LauncherItem, target string, taskPrompt string) {
+	if !item.Installed {
+		a.state.SetToast(item.Name+" is not installed", true, 3*time.Second)
+		return
+	}
+	machine := ""
+	if ws := a.state.CurrentWorkspace(); ws != nil {
+		machine = ws.Machine
+	}
+	var argv []string
+	switch item.Kind {
+	case "shell":
+		argv = nil
+	case "template":
+		argv = []string{item.Name}
+		if t := strings.TrimSpace(taskPrompt); t != "" {
+			argv = append(argv, t)
+		}
+	case "agent":
+		argv = programs.WrapAgentArgv(item.Argv, taskPrompt, machine)
+	}
+	switch target {
+	case "split-v":
+		a.splitFocused(ctx, layout.SplitVertical, argv, "")
+	case "split-h":
+		a.splitFocused(ctx, layout.SplitHorizontal, argv, "")
+	default:
+		a.createTabWithArgv(ctx, argv, "")
+	}
+}
+
+func (a *App) pasteClipboardImage(ctx context.Context, explicit bool) {
+	ws, _, pane := a.state.FocusedPane()
+	if pane == nil {
+		return
+	}
+	paneID := pane.ID
+	machine := ""
+	if ws != nil {
+		machine = ws.Machine
+	}
+	c := a.currentClient()
+
+	go func() {
+		rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		img, err := ui.ReadClipboardImage(rctx)
+		if err != nil {
+			if explicit {
+				a.post(func() {
+					a.state.SetToast("No image in clipboard", false, 2*time.Second)
+					a.markDirty()
+				})
+			}
+			return
+		}
+		if machine == "" {
+			path, serr := ui.SaveClipboardImage(img)
+			a.post(func() {
+				if serr != nil {
+					a.state.SetToast("Image paste failed: "+serr.Error(), true, 3*time.Second)
+				} else {
+					a.bracketPasteToPane(paneID, path)
+					a.state.SetToast("Pasted image: "+filepath.Base(path), false, 2*time.Second)
+				}
+				a.markDirty()
+			})
+			return
+		}
+
+		if c == nil {
+			a.post(func() {
+				a.state.SetToast("Not connected to herdr-core", true, 3*time.Second)
+				a.markDirty()
+			})
+			return
+		}
+		b64 := base64.StdEncoding.EncodeToString(img.Bytes)
+		if len(b64) > 1<<20 {
+			a.post(func() {
+				a.state.SetToast("Image too large for remote SSH paste (>750 KB)", true, 3*time.Second)
+				a.markDirty()
+			})
+			return
+		}
+		var rnd [4]byte
+		_, _ = rand.Read(rnd[:])
+		ext := img.Ext
+		if ext == "" {
+			ext = "png"
+		}
+		name := fmt.Sprintf("clip-%s-%s.%s", time.Now().Format("20060102-150405"), hex.EncodeToString(rnd[:]), ext)
+		remotePath := "/tmp/ship-herdr-images/" + name
+		script := fmt.Sprintf("mkdir -p /tmp/ship-herdr-images && chmod 700 /tmp/ship-herdr-images && base64 -d <<'SHIP_IMG_EOF' > %s && chmod 600 %s\n%s\nSHIP_IMG_EOF", remotePath, remotePath, b64)
+		ectx, ecancel := context.WithTimeout(context.Background(), 10*time.Second)
+		res, eerr := c.Exec(ectx, hc.ExecParams{On: machine, Line: script})
+		ecancel()
+		a.post(func() {
+			if eerr != nil {
+				a.state.SetToast("Remote image paste failed: "+eerr.Error(), true, 3*time.Second)
+			} else if res.Code != nil && *res.Code != 0 {
+				a.state.SetToast(fmt.Sprintf("Remote image paste exited %d", *res.Code), true, 3*time.Second)
+			} else {
+				a.bracketPasteToPane(paneID, remotePath)
+				a.state.SetToast("Pasted remote image: "+name, false, 2*time.Second)
+			}
+			a.markDirty()
+		})
+	}()
+}
+
+func (a *App) bracketPasteToPane(paneID layout.PaneID, text string) {
+	if text == "" {
+		return
+	}
+	a.runtimesMu.RLock()
+	rt := a.runtimes[paneID]
+	a.runtimesMu.RUnlock()
+	if rt == nil || rt.stream == nil {
+		return
+	}
+	if rt.vt != nil {
+		rt.vt.ScrollToBottom()
+		rt.vt.ClearSelection()
+	}
+	payload := append([]byte("\x1b[200~"), []byte(text)...)
+	payload = append(payload, []byte("\x1b[201~")...)
+	_ = rt.stream.SendInput(payload)
 }
 
 func (a *App) splitFocused(ctx context.Context, dir layout.SplitDir, argv []string, line string) {
@@ -1732,6 +1983,7 @@ func (a *App) editScrollback() {
 		a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
 	}
 	a.screen.EnablePaste()
+	a.screen.EnableFocus()
 	a.screen.Sync()
 }
 

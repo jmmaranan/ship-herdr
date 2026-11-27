@@ -77,3 +77,98 @@ func TestEncodeKey(t *testing.T) {
 		}
 	}
 }
+
+func TestKittyKeyboardStackModifyOtherKeysAndQueryReply(t *testing.T) {
+	p := NewPaneVT(80, 24, 100)
+	defer p.Close()
+
+	replies := make(chan string, 8)
+	p.DrainReplies(func(b []byte) {
+		replies <- string(b)
+	})
+
+	// Push flags=1 across split chunks to verify carry buffering.
+	p.Write([]byte("\x1b[>1"))
+	p.Write([]byte("u"))
+	if kf, mok := p.KeyboardState(); kf != 1 || mok != 0 {
+		t.Fatalf("after push 1: got (%d, %d), want (1, 0)", kf, mok)
+	}
+
+	// Query CSI ? u must reply with CSI ? 1 u.
+	p.Write([]byte("\x1b[?u"))
+	select {
+	case got := <-replies:
+		if got != "\x1b[?1u" {
+			t.Fatalf("kitty query reply = %q, want %q", got, "\x1b[?1u")
+		}
+	default:
+		t.Fatalf("expected immediate kitty query reply")
+	}
+
+	// Push 9 on main, switch to alt screen (separate stack), push 3, return to main.
+	p.Write([]byte("\x1b[>9u"))
+	if kf, _ := p.KeyboardState(); kf != 9 {
+		t.Fatalf("after push 9: got %d, want 9", kf)
+	}
+	p.Write([]byte("\x1b[?1049h"))
+	if kf, _ := p.KeyboardState(); kf != 0 {
+		t.Fatalf("fresh alt screen stack should be 0, got %d", kf)
+	}
+	p.Write([]byte("\x1b[>3u"))
+	if kf, _ := p.KeyboardState(); kf != 3 {
+		t.Fatalf("alt screen push 3: got %d, want 3", kf)
+	}
+	p.Write([]byte("\x1b[?1049l"))
+	if kf, _ := p.KeyboardState(); kf != 9 {
+		t.Fatalf("leaving alt screen should restore main stack 9, got %d", kf)
+	}
+
+	// Pop 1 -> back to 1; set/or/andnot via CSI = flags;mode u.
+	p.Write([]byte("\x1b[<1u"))
+	if kf, _ := p.KeyboardState(); kf != 1 {
+		t.Fatalf("after pop 1: got %d, want 1", kf)
+	}
+	p.Write([]byte("\x1b[=5;1u\x1b[=2;2u\x1b[=1;3u"))
+	if kf, _ := p.KeyboardState(); kf != 6 {
+		t.Fatalf("after set/or/clear: got %d, want 6", kf)
+	}
+
+	// XTerm modifyOtherKeys tracking.
+	p.Write([]byte("\x1b[>4;2m"))
+	if _, mok := p.KeyboardState(); mok != 2 {
+		t.Fatalf("after modifyOtherKeys=2: got %d, want 2", mok)
+	}
+	p.Write([]byte("\x1b[>4;0m"))
+	if _, mok := p.KeyboardState(); mok != 0 {
+		t.Fatalf("after modifyOtherKeys=0: got %d, want 0", mok)
+	}
+}
+
+func TestEncodeKeyWithModeShiftCtrlAltEnterAndTab(t *testing.T) {
+	cases := []struct {
+		name       string
+		ev         *tcell.EventKey
+		kittyFlags uint8
+		modOther   uint8
+		want       string
+	}{
+		{"kitty shift+enter", tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModShift), 1, 0, "\x1b[13;2u"},
+		{"kitty ctrl+enter", tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModCtrl), 1, 0, "\x1b[13;5u"},
+		{"kitty alt+enter", tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModAlt), 1, 0, "\x1b[13;3u"},
+		{"kitty plain enter", tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), 1, 0, "\r"},
+		{"kitty shift+tab", tcell.NewEventKey(tcell.KeyBacktab, 0, tcell.ModNone), 1, 0, "\x1b[9;2u"},
+		{"kitty alt+backspace", tcell.NewEventKey(tcell.KeyBackspace2, 0, tcell.ModAlt), 1, 0, "\x1b[127;3u"},
+		{"kitty escape", tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone), 1, 0, "\x1b[27u"},
+		{"mok2 shift+enter", tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModShift), 0, 2, "\x1b[27;2;13~"},
+		{"mok2 ctrl+enter", tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModCtrl), 0, 2, "\x1b[27;5;13~"},
+		{"legacy shift+enter", tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModShift), 0, 0, "\x1b[27;2;13~"},
+		{"legacy ctrl+enter", tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModCtrl), 0, 0, "\x1b[27;5;13~"},
+		{"legacy alt+enter", tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModAlt), 0, 0, "\x1b\r"},
+		{"legacy shift+tab", tcell.NewEventKey(tcell.KeyBacktab, 0, tcell.ModNone), 0, 0, "\x1b[Z"},
+	}
+	for _, tc := range cases {
+		if got := string(EncodeKeyWithMode(tc.ev, tc.kittyFlags, tc.modOther)); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

@@ -64,6 +64,8 @@ const (
 	ActionClearPane
 	ActionOpenMachines
 	ActionOpenTemplates
+	ActionOpenLauncher
+	ActionPasteImage
 	ActionRunCommand
 	ActionKeepToggle
 	ActionTogglePinAgent
@@ -149,6 +151,8 @@ func DefaultKeyBindings() KeysConfig {
 		EditScrollback:         []string{"prefix+e"},
 		OpenMachines:           []string{"prefix+m"},
 		OpenTemplates:          []string{"prefix+t"},
+		OpenLauncher:           []string{"prefix+a"},
+		PasteImage:             []string{"prefix+shift+v"},
 		RunCommand:             []string{"prefix+:"},
 		KeepToggle:             []string{"prefix+shift+k"},
 		TogglePinAgent:         []string{"prefix+*"},
@@ -257,6 +261,8 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("clear_pane", ActionClearPane, cfg.ClearPane, false)
 	addList("open_machines", ActionOpenMachines, cfg.OpenMachines, false)
 	addList("open_templates", ActionOpenTemplates, cfg.OpenTemplates, false)
+	addList("open_launcher", ActionOpenLauncher, cfg.OpenLauncher, false)
+	addList("paste_image", ActionPasteImage, cfg.PasteImage, false)
 	addList("run_command", ActionRunCommand, cfg.RunCommand, false)
 	addList("keep_toggle", ActionKeepToggle, cfg.KeepToggle, false)
 	addList("toggle_pin_agent", ActionTogglePinAgent, cfg.TogglePinAgent, false)
@@ -540,7 +546,9 @@ func (km *Keymap) HelpGroups() []HelpGroup {
 				{lbl(ActionReloadConfig), "reload config"},
 				{lbl(ActionOpenNotificationTarget), "jump to latest notification"},
 				{lbl(ActionOpenMachines), "machines (local & SSH)"},
+				{lbl(ActionOpenLauncher), "quick agent launcher (agents, shell, templates)"},
 				{lbl(ActionOpenTemplates), "launch agent template"},
+				{lbl(ActionPasteImage), "paste clipboard image path into focused pane"},
 				{lbl(ActionRunCommand), "run custom command in new pane"},
 			},
 		},

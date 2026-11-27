@@ -612,6 +612,118 @@ func (s *AppState) TerminalStatus(addr string) (word, kind, msg string, progress
 	return word, kind, msg, progress
 }
 
+// HasWorkingTerminal reports whether any live terminal currently has OSC 7501 state == "working".
+// Used to drive the 100ms animated spinner ticker with zero idle CPU usage.
+func (s *AppState) HasWorkingTerminal() bool {
+	for _, t := range s.Terminals {
+		if t != nil && t.IsLive() && !t.IsLost() && t.Status != nil && t.Status.State == "working" {
+			return true
+		}
+	}
+	return false
+}
+
+// BuildLauncherItems returns the ordered, filtered entries for the Quick Agent Launcher
+// (Terminal shell, installed coding agents with 1..9 hotkeys, hc templates, and uninstalled hints).
+func (s *AppState) BuildLauncherItems(installed map[string]bool, query string) []LauncherItem {
+	q := strings.ToLower(strings.TrimSpace(query))
+	matches := func(name, key, desc, kind string) bool {
+		if q == "" {
+			return true
+		}
+		hay := strings.ToLower(name + " " + key + " " + desc + " " + kind)
+		for _, tok := range strings.Fields(q) {
+			if !strings.Contains(hay, tok) {
+				return false
+			}
+		}
+		return true
+	}
+
+	var items []LauncherItem
+	// 1. Plain shell at top (parity with herdr-app's + menu).
+	shellInfo := programs.ShellInfo()
+	if matches("Terminal", "shell", "interactive shell", "shell") {
+		items = append(items, LauncherItem{
+			Kind:        "shell",
+			Key:         "shell",
+			Name:        "Terminal",
+			Description: "interactive shell",
+			Program:     shellInfo,
+			Installed:   true,
+		})
+	}
+
+	// 2. Installed coding agents (assigned 1..9 quick hotkeys).
+	agents := programs.StartableAgents()
+	var uninstalled []programs.Info
+	hotkeyNum := 0
+	for _, a := range agents {
+		if installed != nil && !installed[a.Key] {
+			uninstalled = append(uninstalled, a)
+			continue
+		}
+		var hk rune
+		if hotkeyNum < 9 {
+			hk = rune('1' + hotkeyNum)
+			hotkeyNum++
+		}
+		cmdHint := strings.Join(a.Run, " ")
+		if matches(a.Name, a.Key, cmdHint, "agent") {
+			items = append(items, LauncherItem{
+				Kind:        "agent",
+				Key:         a.Key,
+				Name:        a.Name,
+				Description: cmdHint,
+				Program:     a,
+				Argv:        append([]string(nil), a.Run...),
+				Installed:   true,
+				Hotkey:      hk,
+			})
+		}
+	}
+
+	// 3. Configured herdr-core templates.
+	for _, tpl := range s.Templates {
+		desc := tpl.Description
+		if desc == "" {
+			desc = tpl.Command
+		}
+		if matches(tpl.Name, tpl.Name, desc, "template") {
+			items = append(items, LauncherItem{
+				Kind:        "template",
+				Key:         "tpl:" + tpl.Name,
+				Name:        tpl.Name,
+				Description: desc,
+				Program:     programs.LookupByName(tpl.Name),
+				Argv:        []string{tpl.Name},
+				Installed:   true,
+			})
+		}
+	}
+
+	// 4. Uninstalled agents (show up to 2 when unfiltered, like herdr-app, or all matches when searching).
+	uninstalledShown := 0
+	for _, a := range uninstalled {
+		if q == "" && uninstalledShown >= 2 {
+			break
+		}
+		if matches(a.Name, a.Key, "not installed", "agent") {
+			items = append(items, LauncherItem{
+				Kind:        "agent",
+				Key:         a.Key,
+				Name:        a.Name,
+				Description: "not installed",
+				Program:     a,
+				Argv:        append([]string(nil), a.Run...),
+				Installed:   false,
+			})
+			uninstalledShown++
+		}
+	}
+	return items
+}
+
 // WorkspaceStatus returns the highest-priority status and unseen flag across all panes in ws.
 func (s *AppState) WorkspaceStatus(ws *Workspace) (bestStatus string, unseen bool) {
 	bestPrio := -1

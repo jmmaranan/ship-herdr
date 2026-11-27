@@ -8,6 +8,9 @@ All terminals live inside `herdr-core`'s persistent holders—detaching or resta
 
 - **Persistent headless backend (`herdr-core`):** Connects over `hc connect` (or direct Unix socket) using `herdr-core`'s multiplexed framed protocol (`hello {framed:true}`, `events.subscribe`, `terminal.attach` with credit flow control and `AUTOMATIC_INPUT`), with automatic exponential-backoff reconnect on core restart or socket drop.
 - **Workspaces, Tabs & BSP Splits:** Create/rename/switch/close workspaces and tabs, vertical/horizontal BSP splits, directional focus (`h/j/k/l`), pane swapping, zoom, resize mode, and `last_pane` jumping. Automatically inherits spaces, tab names, tab ordering, and split layouts from `herdr-app`, live-adopts `herdr.space`/`herdr.tab`-labeled terminals, and syncs `herdr.seen`, `herdr.pinned`, `where`, and `herdr-app` renames bidirectionally.
+- **Quick Agent Launcher (`ctrl+b a` or tab-bar `+`):** Fuzzy launcher listing plain `Terminal`, locally/remotely installed coding agents (`1..9` instant launch), and `hc` templates—launch into a new tab (`Enter`), vertical split (`Ctrl+V`), or horizontal split (`Ctrl+S`), optionally attach an initial task prompt (`Tab`), and drop into an interactive shell automatically when an agent exits.
+- **Agent-Ready Terminal Ergonomics:** Full Kitty keyboard protocol (`CSI u`) and XTerm `modifyOtherKeys` tracking/encoding so `Shift+Enter` newlines, `Ctrl+Enter`, `Alt+Enter`, and `Shift+Tab` work cleanly in Claude Code, Codex, Gemini, OpenCode, and Pi; automatic & explicit (`ctrl+b V`) clipboard image paste for both local and remote SSH panes.
+- **Animated Working Spinner & Focus-Aware Host Alerts:** Smooth Braille spinner for `working` agents (0% idle CPU when no agents are active), plus outer-terminal focus tracking (`tcell` focus events) that pauses `herdr.seen` updates while the terminal window is unfocused and emits desktop/OSC 9/OSC 99 notifications (with tmux passthrough and optional bell) when an unfocused agent finishes, blocks, or errors.
 - **Agent Icons, Sub-Agent Trees & Two-Section Sidebar:** Recognizes 25+ coding agents and tools (Claude Code, Codex, Gemini, OpenCode, Pi, Cursor, Copilot, Amp, Aider, Neovim, shells, etc.) with brand-colored Unicode or Nerd Font icons across the tab bar, Agents sidebar, pane headers, and Session Navigator, paired with nested sub-agent trees (click to split beside parent), pinned agents (`★`), and attention-ranked **OSC 7501** status (`blocked`, `error`, `working` + progress, unseen `done`, `idle`).
 - **Multi-Machine & Templates:** Manage local and SSH remote machines (`prefix+m`) and launch `hc` agent templates (`prefix+t`) directly into panes.
 - **Keyboard & Mouse First-Class:** Full `herdr`-compatible prefix (`ctrl+b`) + direct + custom command keybindings, click-to-focus, split-border & sidebar drag-resize, scrollback wheel, and drag-to-select auto-copy.
@@ -48,6 +51,8 @@ ship --version
 | `ctrl+b z` | Zoom / unzoom pane |
 | `ctrl+b [` | Vim Copy Mode |
 | `ctrl+b e` | Edit focused pane scrollback in `$EDITOR` |
+| `ctrl+b a` | Quick Agent Launcher (also tab-bar `+` click) |
+| `ctrl+b V` | Paste clipboard image as file path (local & SSH) |
 | `ctrl+b c` / `p` / `n` / `1..9` | New / prev / next / jump tab |
 | `ctrl+b N` / `W` / `D` | New / rename / close workspace |
 | `ctrl+b b` | Toggle sidebar |

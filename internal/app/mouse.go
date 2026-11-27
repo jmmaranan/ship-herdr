@@ -101,7 +101,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		}
 	}
 	if a.geom.NewTabRect.Contains(x, y) {
-		a.createTab(ctx)
+		a.openLauncher(ctx)
 		return
 	}
 

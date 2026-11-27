@@ -45,6 +45,8 @@ func RenderModal(
 	case state.ModalTemplates:
 		renderTemplatesModal(screen, full, st, m, pal)
 		return 0, 0, false
+	case state.ModalLauncher:
+		return renderLauncherModal(screen, full, st, m, cfg, pal)
 	}
 	return 0, 0, false
 }
@@ -302,6 +304,9 @@ func BuildSettingsRows(cfg config.Config) []SettingsRow {
 		{"theme", "Theme", cfg.Theme},
 		{"icon_style", "Agent icons", cfg.IconStyle},
 		{"status_indicators", "Status indicators", cfg.StatusIndicators},
+		{"animate_spinner", "Working spinner", boolStr(cfg.AnimateSpinner)},
+		{"notifications", "Desktop alerts", cfg.Notifications},
+		{"bell_on_alert", "Alert bell", boolStr(cfg.BellOnAlert)},
 		{"sidebar_visible", "Sidebar visible", boolStr(cfg.SidebarVisible)},
 		{"sidebar_width", "Sidebar width", fmt.Sprintf("%d cols", cfg.SidebarWidth)},
 		{"show_tab_bar", "Tab bar", boolStr(cfg.ShowTabBar)},
@@ -321,7 +326,7 @@ func renderSettingsModal(
 	cfg config.Config,
 	pal config.Palette,
 ) (int, int, bool) {
-	box := centeredRect(full, 68, 16)
+	box := centeredRect(full, 68, 19)
 	inner := drawBox(screen, box, "Settings", "↑↓ select  ←→/enter change  esc close", pal)
 	if inner.Empty() {
 		return 0, 0, false
@@ -504,6 +509,168 @@ func renderTemplatesModal(screen tcell.Screen, full layout.Rect, st *state.AppSt
 		}
 		drawText(screen, inner.X+25, y, inner.W-26, desc, tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
 	}
+}
+
+func renderLauncherModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	m *state.ModalState,
+	cfg config.Config,
+	pal config.Palette,
+) (int, int, bool) {
+	title := "Launch Agent / Terminal"
+	if ws := st.CurrentWorkspace(); ws != nil && ws.Machine != "" {
+		title += " @" + ws.Machine
+	}
+	footer := "1-9/enter tab  ctrl+v split-v  ctrl+s split-h  tab +prompt  esc close"
+	if m.PromptMode {
+		footer = "enter launch tab  ctrl+v split-v  ctrl+s split-h  tab/esc back"
+	}
+	box := centeredRect(full, 76, 22)
+	inner := drawBox(screen, box, title, footer, pal)
+	if inner.Empty() {
+		return 0, 0, false
+	}
+	bg := pal.PanelBg
+
+	// Top input line: filter query OR optional initial task prompt.
+	var promptPrefix, promptText string
+	if m.PromptMode {
+		promptPrefix = " Task › "
+		promptText = m.TaskPrompt
+	} else {
+		promptPrefix = " › "
+		promptText = m.Query
+	}
+	pw := runewidth.StringWidth(promptPrefix)
+	drawText(screen, inner.X, inner.Y, pw, promptPrefix, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+	if promptText == "" && !m.PromptMode {
+		drawText(screen, inner.X+pw, inner.Y, inner.W-pw-1, "filter agents, templates, or press 1-9…", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+	} else if promptText == "" && m.PromptMode {
+		drawText(screen, inner.X+pw, inner.Y, inner.W-pw-1, "optional initial prompt for "+m.Extra+"…", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+	} else {
+		drawText(screen, inner.X+pw, inner.Y, inner.W-pw-1, promptText, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+	}
+	curX := inner.X + pw + runewidth.StringWidth(promptText)
+	if curX >= inner.X+inner.W {
+		curX = inner.X + inner.W - 1
+	}
+
+	if inner.H > 1 {
+		for x := inner.X; x < inner.X+inner.W; x++ {
+			screen.SetContent(x, inner.Y+1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+		}
+	}
+
+	listY := inner.Y + 2
+	listH := inner.H - 2
+	if listH <= 0 {
+		return curX, inner.Y, true
+	}
+
+	items := m.LauncherItems
+	if len(items) == 0 {
+		drawText(screen, inner.X+2, listY, inner.W-4, "no matching agents or templates", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		return curX, inner.Y, true
+	}
+	sel := m.Selected
+	if sel >= len(items) {
+		sel = len(items) - 1
+	}
+	if sel < 0 {
+		sel = 0
+	}
+	top := m.Scroll
+	if sel < top {
+		top = sel
+	}
+	if sel >= top+listH {
+		top = sel - listH + 1
+	}
+
+	iconStyle := programs.IconStyle(cfg.IconStyle)
+	for row := 0; row < listH && top+row < len(items); row++ {
+		idx := top + row
+		it := items[idx]
+		y := listY + row
+		rowBg := bg
+		if idx == sel {
+			rowBg = pal.SelectionBg
+		}
+		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(rowBg))
+		x := inner.X + 1
+		maxX := inner.X + inner.W - 1
+
+		if idx == sel {
+			screen.SetContent(inner.X, y, '▎', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+		}
+
+		// Program icon.
+		if icon := it.Program.Icon(iconStyle); icon != 0 && x+2 < maxX {
+			ic := it.Program.Color
+			if !it.Installed {
+				ic = pal.Overlay0
+			} else if ic == tcell.ColorDefault {
+				ic = pal.Overlay1
+			}
+			screen.SetContent(x, y, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(ic))
+			x += 2
+		}
+
+		// Kind badge.
+		badge := "agent"
+		badgeCol := pal.Accent
+		switch it.Kind {
+		case "shell":
+			badge = "shell"
+			badgeCol = pal.Green
+		case "template":
+			badge = "tpl  "
+			badgeCol = pal.Mauve
+		}
+		if !it.Installed {
+			badgeCol = pal.Overlay0
+		}
+		drawText(screen, x, y, 6, badge, tcell.StyleDefault.Background(rowBg).Foreground(badgeCol))
+		x += 6
+
+		// Right-aligned hotkey or "not installed" badge.
+		right := ""
+		rightCol := pal.Yellow
+		if !it.Installed {
+			right = "not installed"
+			rightCol = pal.Overlay0
+		} else if it.Hotkey != 0 && !m.PromptMode && m.Query == "" {
+			right = string(it.Hotkey)
+		}
+		rw := runewidth.StringWidth(right)
+
+		// Name + description.
+		nameCol := pal.Text
+		if !it.Installed {
+			nameCol = pal.Overlay0
+		}
+		nameStyle := tcell.StyleDefault.Background(rowBg).Foreground(nameCol)
+		if idx == sel && it.Installed {
+			nameStyle = nameStyle.Bold(true)
+		}
+		avail := maxX - x - rw
+		if rw > 0 {
+			avail -= 2
+		}
+		if avail > 0 {
+			nw := runewidth.StringWidth(it.Name)
+			drawText(screen, x, y, avail, it.Name, nameStyle)
+			if it.Installed && it.Description != "" && nw+2 < avail {
+				drawText(screen, x+nw+2, y, avail-nw-2, it.Description, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+			}
+		}
+		if rw > 0 && maxX-rw >= x {
+			drawText(screen, maxX-rw, y, rw, right, tcell.StyleDefault.Background(rowBg).Foreground(rightCol))
+		}
+	}
+	return curX, inner.Y, true
 }
 
 // RenderToast draws a floating toast banner in the top-right of the terminal area.

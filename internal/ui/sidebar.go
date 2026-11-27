@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
@@ -14,6 +15,11 @@ import (
 // RenderSidebar draws the two-section sidebar: Workspaces on top, draggable divider,
 // and attention-ranked Agents/Terminals (with agent/program icons) on bottom.
 func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cfg config.Config, pal config.Palette) {
+	RenderSidebarAt(screen, st, geom, cfg, pal, time.Now())
+}
+
+// RenderSidebarAt draws the two-section sidebar using now for animated status spinners.
+func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cfg config.Config, pal config.Palette, now time.Time) {
 	area := geom.SidebarRect
 	if area.Empty() {
 		return
@@ -82,9 +88,9 @@ func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, c
 		}
 		x += 2
 
-		// Status dot.
+		// Status dot / spinner.
 		wsStatus, unseen := st.WorkspaceStatus(ws)
-		dot, dotCol := StatusDotForWordStyled(wsStatus, unseen, cfg.StatusIndicators, pal)
+		dot, dotCol := StatusDotForWordAt(wsStatus, unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
 		screen.SetContent(x, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 		x += 2
 
@@ -166,7 +172,7 @@ func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, c
 			x += 2
 		}
 
-		dot, dotCol := StatusDotForWordStyled(entry.Status, entry.Unseen, cfg.StatusIndicators, pal)
+		dot, dotCol := StatusDotForWordAt(entry.Status, entry.Unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
 		if x < maxX {
 			screen.SetContent(x, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 			x += 2

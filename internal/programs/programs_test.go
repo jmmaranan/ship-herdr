@@ -85,3 +85,67 @@ func TestCleanAndTellingTitle(t *testing.T) {
 		t.Fatalf("bare program name should not override base")
 	}
 }
+
+func TestStartableAgentsOrderAndWrapArgv(t *testing.T) {
+	agents := StartableAgents()
+	if len(agents) < 10 {
+		t.Fatalf("expected at least 10 startable agents, got %d", len(agents))
+	}
+	wantPrefix := []string{"claude", "codex", "antigravity", "gemini", "pi", "opencode"}
+	for i, want := range wantPrefix {
+		if agents[i].Key != want {
+			t.Errorf("agents[%d].Key = %q, want %q", i, agents[i].Key, want)
+		}
+		if len(agents[i].Run) == 0 || !agents[i].IsAgent {
+			t.Errorf("agent %q missing Run or IsAgent", agents[i].Key)
+		}
+	}
+
+	// Local wrapper preserves task prompt and unwraps cleanly in Resolve.
+	wrapped := WrapAgentArgv([]string{"claude"}, "fix the race", "")
+	if len(wrapped) < 6 || wrapped[len(wrapped)-1] != "fix the race" {
+		t.Fatalf("unexpected local wrapped argv: %#v", wrapped)
+	}
+	if resolved := Resolve(&hc.Terminal{Argv: wrapped}); resolved.Key != "claude" || !resolved.IsAgent {
+		t.Fatalf("expected Resolve to unwrap local wrapper to claude, got %+v", resolved)
+	}
+
+	// Remote wrapper uses /bin/sh -lc and unwraps cleanly in Resolve.
+	remote := WrapAgentArgv([]string{"codex"}, "", "devbox")
+	if len(remote) < 5 || remote[0] != "/bin/sh" || remote[1] != "-lc" {
+		t.Fatalf("unexpected remote wrapped argv: %#v", remote)
+	}
+	if resolved := Resolve(&hc.Terminal{Argv: remote}); resolved.Key != "codex" || !resolved.IsAgent {
+		t.Fatalf("expected Resolve to unwrap remote wrapper to codex, got %+v", resolved)
+	}
+
+	// Fish wrapper unwraps cleanly too.
+	fish := wrapLocalUnixAgentArgv("/usr/bin/fish", []string{"gemini", "hello"}, false)
+	if len(fish) < 6 || fish[0] != "/usr/bin/fish" || fish[1] != "-ic" {
+		t.Fatalf("unexpected fish wrapped argv: %#v", fish)
+	}
+	if resolved := Resolve(&hc.Terminal{Argv: fish}); resolved.Key != "gemini" || !resolved.IsAgent {
+		t.Fatalf("expected Resolve to unwrap fish wrapper to gemini, got %+v", resolved)
+	}
+}
+
+func TestRemoteDetectScriptAndParseOutput(t *testing.T) {
+	agents := StartableAgents()
+	script := BuildRemoteDetectScript(agents)
+	if len(script) == 0 {
+		t.Fatalf("empty detect script")
+	}
+
+	stdout := "herdr-has:claude\nherdr-has:gemini\nherdr-check-complete\n"
+	found, ok := ParseRemoteDetectOutput(agents, stdout)
+	if !ok {
+		t.Fatalf("expected ParseRemoteDetectOutput ok=true")
+	}
+	if !found["claude"] || !found["gemini"] || found["codex"] {
+		t.Fatalf("unexpected detected set: %#v", found)
+	}
+
+	if _, ok := ParseRemoteDetectOutput(agents, "herdr-has:claude\n"); ok {
+		t.Fatalf("expected incomplete output without marker to return ok=false")
+	}
+}

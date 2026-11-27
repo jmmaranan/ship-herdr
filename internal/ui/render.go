@@ -252,9 +252,9 @@ func Render(
 	w, h := screen.Size()
 	geom := ComputeGeometryWithConfig(w, h, st, cfg)
 
-	RenderSidebar(screen, st, geom, cfg, pal)
-	renderTabBar(screen, st, geom, cfg, pal)
-	RenderPanes(screen, st, vts, geom, cfg, pal)
+	RenderSidebarAt(screen, st, geom, cfg, pal, now)
+	renderTabBar(screen, st, geom, cfg, pal, now)
+	RenderPanesAt(screen, st, vts, geom, cfg, pal, now)
 	renderStatusBar(screen, st, geom, pal, km)
 
 	if st.ConfigDiagnostic != "" {
@@ -309,7 +309,7 @@ func positionPaneCursor(screen tcell.Screen, geom ViewGeometry, vts VTProvider) 
 	screen.HideCursor()
 }
 
-func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cfg config.Config, pal config.Palette) {
+func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cfg config.Config, pal config.Palette, now time.Time) {
 	area := geom.TabBarRect
 	if area.Empty() {
 		return
@@ -360,7 +360,7 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		}
 
 		if (status == "working" || status == "blocked" || status == "error" || status == "done") && x+1 < endX {
-			dot, dotCol := StatusDotForWordStyled(status, unseen, cfg.StatusIndicators, pal)
+			dot, dotCol := StatusDotForWordAt(status, unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
 			if isActive {
 				dotCol = pillFg
 			}
@@ -425,7 +425,7 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	var hint string
 	switch st.Mode {
 	case state.ModePrefix:
-		hint = "v split-v · - split-h · c tab · w nav · g goto · [ copy · z zoom · r resize · m machines · t templates · s settings · ? help · q detach"
+		hint = "a launch · v/- split · c tab · w nav · g goto · [ copy · V paste-img · * pin · u unread · z zoom · m machines · s settings · ? help · q detach"
 	case state.ModeNavigate:
 		hint = "↑↓ workspaces · h/j/k/l panes · tab cycle · 1..9 switch · enter open · esc back"
 	case state.ModeResize:

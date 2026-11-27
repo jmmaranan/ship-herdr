@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"strings"
+	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -82,6 +83,19 @@ func RenderPanes(
 	cfg config.Config,
 	pal config.Palette,
 ) {
+	RenderPanesAt(screen, st, vts, geom, cfg, pal, time.Now())
+}
+
+// RenderPanesAt draws all visible panes and split dividers using now for spinner animation.
+func RenderPanesAt(
+	screen tcell.Screen,
+	st *state.AppState,
+	vts VTProvider,
+	geom ViewGeometry,
+	cfg config.Config,
+	pal config.Palette,
+	now time.Time,
+) {
 	tab := st.CurrentTab()
 	if tab == nil {
 		renderEmptyState(screen, geom.TerminalArea, pal)
@@ -95,7 +109,7 @@ func RenderPanes(
 		if vts != nil {
 			pvt = vts.PaneVT(pr.ID)
 		}
-		renderSinglePane(screen, st, tab, pane, pr, pvt, multiPane, cfg, pal)
+		renderSinglePane(screen, st, tab, pane, pr, pvt, multiPane, cfg, pal, now)
 	}
 
 	// Draw split dividers on top of boundaries.
@@ -141,6 +155,7 @@ func renderSinglePane(
 	multiPane bool,
 	cfg config.Config,
 	pal config.Palette,
+	now time.Time,
 ) {
 	if pr.Rect.Empty() {
 		return
@@ -150,7 +165,7 @@ func renderSinglePane(
 	// Draw compact pane header bar when multi-pane, zoomed, in copy mode, or scrolled back.
 	showHeader := pr.Inner.Y > pr.Rect.Y
 	if showHeader {
-		renderPaneHeader(screen, st, tab, pane, pr, pvt, cfg, pal)
+		renderPaneHeader(screen, st, tab, pane, pr, pvt, cfg, pal, now)
 	}
 
 	if content.Empty() {
@@ -283,6 +298,7 @@ func renderPaneHeader(
 	pvt *vt.PaneVT,
 	cfg config.Config,
 	pal config.Palette,
+	now time.Time,
 ) {
 	bg := pal.SurfaceDim
 	fg := pal.Subtext0
@@ -296,7 +312,8 @@ func renderPaneHeader(
 	if pane == nil {
 		return
 	}
-	dot, dotColor := StatusDotStyled(st, pane.TerminalAddr, cfg.StatusIndicators, pal)
+	word, _, _, progress := st.TerminalStatus(pane.TerminalAddr)
+	dot, dotColor := StatusDotForWordAt(word, false, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
 	x := pr.Rect.X
 	maxX := pr.Rect.X + pr.Rect.W
 
@@ -351,7 +368,6 @@ func renderPaneHeader(
 
 	// Right-aligned address + status label.
 	rightParts := []string{pane.TerminalAddr}
-	word, _, _, progress := st.TerminalStatus(pane.TerminalAddr)
 	if word != "" {
 		if progress != nil {
 			rightParts = append(rightParts, fmt.Sprintf("%s %d%%", word, *progress))
@@ -482,7 +498,24 @@ func StatusDotForWord(word string, unseen bool, pal config.Palette) (rune, tcell
 	return StatusDotForWordStyled(word, unseen, "dots", pal)
 }
 
+var brailleSpinnerFrames = [...]rune{'⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'}
+
+// SpinnerRune returns the active Braille spinner frame for now (100ms per frame).
+func SpinnerRune(now time.Time) rune {
+	idx := (now.UnixMilli() / 100) % int64(len(brailleSpinnerFrames))
+	if idx < 0 {
+		idx = -idx
+	}
+	return brailleSpinnerFrames[idx]
+}
+
 func StatusDotForWordStyled(word string, unseen bool, style string, pal config.Palette) (rune, tcell.Color) {
+	return StatusDotForWordAt(word, unseen, style, false, pal, time.Time{})
+}
+
+// StatusDotForWordAt returns the status glyph and color, using an animated Braille spinner
+// for "working" when animate is true.
+func StatusDotForWordAt(word string, unseen bool, style string, animate bool, pal config.Palette, now time.Time) (rune, tcell.Color) {
 	symbols := strings.EqualFold(style, "symbols")
 	switch word {
 	case "blocked":
@@ -493,6 +526,9 @@ func StatusDotForWordStyled(word string, unseen bool, style string, pal config.P
 	case "error":
 		return '✖', pal.Red
 	case "working":
+		if animate {
+			return SpinnerRune(now), pal.Yellow
+		}
 		if symbols {
 			return '◐', pal.Yellow
 		}

@@ -91,6 +91,7 @@ func TestAppEndToEndWithLiveHerdrCore(t *testing.T) {
 		ConfigPath: filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
 		InitialCwd: tmpDir,
 	})
+	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 
 	runErr := make(chan error, 1)
 	go func() {
@@ -289,6 +290,7 @@ func TestAppInheritsHerdrAppTabNamesAndLiveRenames(t *testing.T) {
 		ConfigPath: filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
 		InitialCwd: tmpDir,
 	})
+	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 
 	runErr := make(chan error, 1)
 	go func() {
@@ -412,6 +414,7 @@ func TestAppInteropLabelsLiveAdoptionSubAgentsAndReconnect(t *testing.T) {
 		ConfigPath: filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
 		InitialCwd: tmpDir,
 	})
+	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 	defer a.CloseClient()
 
 	runErr := make(chan error, 1)
@@ -604,6 +607,7 @@ func TestNoDuplicateAttachOnRapidRecomputeAndTypedEcho(t *testing.T) {
 		ConfigPath: filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
 		InitialCwd: tmpDir,
 	})
+	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 	defer a.CloseClient()
 
 	runErr := make(chan error, 1)
@@ -680,6 +684,246 @@ func TestNoDuplicateAttachOnRapidRecomputeAndTypedEcho(t *testing.T) {
 	}
 
 	// Detach cleanly.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("App.Run did not exit on detach")
+	}
+}
+
+func TestAppLauncherFocusWindowAlertsAndShiftEnterLive(t *testing.T) {
+	hcPath, tmpDir, session, _, env := startIsolatedHC(t, "sh-erg-")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	client, err := hc.Connect(ctx, hc.ConnectOptions{
+		Session:  session,
+		HCBinary: hcPath,
+		ExtraEnv: env,
+	})
+	if err != nil {
+		t.Fatalf("hc.Connect: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 36)
+
+	a := New(sim, client, Options{
+		Session:    session,
+		HCBinary:   hcPath,
+		ExtraEnv:   env,
+		ConfigPath: filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
+		InitialCwd: tmpDir,
+	})
+	defer a.CloseClient()
+
+	type alertEvent struct {
+		mode  string
+		bell  bool
+		title string
+		body  string
+	}
+	alerts := make(chan alertEvent, 8)
+	a.alertFn = func(mode string, bell bool, _ tcell.Screen, title, body string) {
+		alerts <- alertEvent{mode: mode, bell: bell, title: title, body: body}
+	}
+
+	runErr := make(chan error, 1)
+	go func() {
+		runErr <- a.Run(ctx)
+	}()
+
+	readScreen := func() string {
+		ch := make(chan string, 1)
+		a.post(func() { ch <- simText(sim) })
+		select {
+		case s := <-ch:
+			return s
+		case <-time.After(2 * time.Second):
+			return ""
+		}
+	}
+
+	readState := func(fn func(*state.AppState) bool) bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- fn(a.State()) })
+		select {
+		case v := <-ch:
+			return v
+		case <-time.After(2 * time.Second):
+			return false
+		}
+	}
+
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s; screen:\n%s", desc, readScreen())
+	}
+
+	// Wait for initial pane to attach.
+	waitFor("initial pane attached", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			_, _, p := a.state.FocusedPane()
+			if p == nil {
+				ch <- false
+				return
+			}
+			a.runtimesMu.RLock()
+			rt := a.runtimes[p.ID]
+			ok := rt != nil && rt.stream != nil && !rt.attaching
+			a.runtimesMu.RUnlock()
+			ch <- ok
+		})
+		return <-ch
+	})
+
+	// 1. Open Quick Agent Launcher via ctrl+b a, then launch Terminal (row 0) via Enter.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'a', tcell.ModNone)
+	waitFor("launcher modal rendered", func() bool {
+		return strings.Contains(readScreen(), "Launch Agent / Terminal")
+	})
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	waitFor("launcher opened second tab and closed modal", func() bool {
+		return readState(func(st *state.AppState) bool {
+			ws := st.CurrentWorkspace()
+			return st.Modal == nil && ws != nil && len(ws.Tabs) == 2
+		})
+	})
+
+	// 2. Click tab-bar '+' button -> opens Quick Agent Launcher (herdr-app parity), close with Esc.
+	var plusX, plusY int
+	waitFor("tab-bar + geometry ready", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			r := a.geom.NewTabRect
+			if r.W > 0 && r.H > 0 {
+				plusX, plusY = r.X, r.Y
+				ch <- true
+				return
+			}
+			ch <- false
+		})
+		return <-ch
+	})
+	sim.InjectMouse(plusX, plusY, tcell.Button1, tcell.ModNone)
+	sim.InjectMouse(plusX, plusY, tcell.ButtonNone, tcell.ModNone)
+	waitFor("tab-bar + click opens launcher modal", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Modal != nil && st.Modal.Kind == state.ModalLauncher
+		})
+	})
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	waitFor("launcher modal closed on Esc", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal == nil })
+	})
+
+	// Wait for active tab's pane stream to attach.
+	var activeAddr string
+	waitFor("second tab pane attached", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			_, _, p := a.state.FocusedPane()
+			if p == nil {
+				ch <- false
+				return
+			}
+			activeAddr = p.TerminalAddr
+			a.runtimesMu.RLock()
+			rt := a.runtimes[p.ID]
+			ok := rt != nil && rt.stream != nil && !rt.attaching
+			a.runtimesMu.RUnlock()
+			ch <- ok
+		})
+		return <-ch
+	})
+
+	// 3. Window focus tracking: blur terminal window -> OSC 7501 working->done fires host alert AND keeps herdr.seen=0.
+	_ = sim.PostEvent(tcell.NewEventFocus(false))
+	waitFor("window focus state became false", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- !a.windowFocused })
+		return <-ch
+	})
+
+	_ = a.currentClient().SendTerminal(ctx, activeAddr, "printf '\\033]7501;app=claude:state=working\\033\\\\\\033]7501;app=claude:state=done\\033\\\\'\n", true)
+
+	select {
+	case ev := <-alerts:
+		if ev.body != "done" || ev.mode != "auto" || ev.bell {
+			t.Fatalf("unexpected host alert: %+v", ev)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatalf("expected host alert while terminal window unfocused")
+	}
+
+	term, err := a.currentClient().GetTerminal(ctx, activeAddr)
+	if err != nil {
+		t.Fatalf("GetTerminal: %v", err)
+	}
+	if term.Turn < 1 || term.Labels["herdr.seen"] != "0" {
+		t.Fatalf("expected turn>=1 and herdr.seen=0 while unfocused, got turn=%d seen=%q", term.Turn, term.Labels["herdr.seen"])
+	}
+
+	// Refocusing the terminal window automatically marks the visible turn seen!
+	_ = sim.PostEvent(tcell.NewEventFocus(true))
+	waitFor("herdr.seen raised on window refocus", func() bool {
+		cur, err := a.currentClient().GetTerminal(ctx, activeAddr)
+		return err == nil && cur.Turn >= 1 && cur.Labels["herdr.seen"] == fmt.Sprintf("%d", cur.Turn)
+	})
+
+	// 4. End-to-end Kitty keyboard mode: app enables CSI > 1 u in PTY -> ship tracks kittyFlags=1
+	// and encodes Shift+Enter as CSI 13;2 u (\x1b[13;2u).
+	_ = a.currentClient().SendTerminal(ctx, activeAddr, "printf '\\033[>1u'\n", true)
+	waitFor("PaneVT tracked kittyFlags=1 from live PTY output", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			_, _, p := a.state.FocusedPane()
+			if p == nil {
+				ch <- false
+				return
+			}
+			pvt := a.PaneVT(p.ID)
+			if pvt == nil {
+				ch <- false
+				return
+			}
+			kf, _ := pvt.KeyboardState()
+			ch <- kf == 1
+		})
+		return <-ch
+	})
+
+	// Read 7 raw bytes from PTY stdin and print hex so we verify exact CSI 13;2 u wire bytes.
+	_ = a.currentClient().SendTerminal(ctx, activeAddr, "stty raw -echo; head -c 7 | od -An -tx1; stty sane\n", true)
+	time.Sleep(150 * time.Millisecond)
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModShift)
+
+	waitFor("Shift+Enter delivered as CSI 13;2 u to live PTY", func() bool {
+		scr := readScreen()
+		return strings.Contains(scr, "1b 5b 31 33 3b 32 75")
+	})
+
+	// Clean detach via ctrl+b q.
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
 	select {

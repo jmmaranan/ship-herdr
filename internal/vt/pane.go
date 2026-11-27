@@ -2,6 +2,8 @@ package vt
 
 import (
 	"bytes"
+	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -22,6 +24,13 @@ type PaneVT struct {
 	draining     bool
 	replyMu      sync.RWMutex
 	onReply      func([]byte)
+
+	// Kitty keyboard protocol stacks (main & alt screen) and xterm modifyOtherKeys level.
+	kittyMain       []uint8
+	kittyAlt        []uint8
+	kittyInAlt      bool
+	modifyOtherKeys uint8
+	csiCarry        []byte
 
 	// Active mouse drag selection in absolute line coordinates (0..TotalLines-1).
 	SelActive   bool
@@ -111,17 +120,21 @@ func (p *PaneVT) Close() error {
 	return nil
 }
 
-// Write feeds raw PTY/attach output bytes into the emulator, stripping ConPTY win32-input-mode toggles.
+// Write feeds raw PTY/attach output bytes into the emulator, stripping ConPTY win32-input-mode toggles
+// and tracking Kitty keyboard protocol / modifyOtherKeys state transitions.
 func (p *PaneVT) Write(data []byte) {
 	if len(data) == 0 {
 		return
 	}
 	cleaned := stripWin32Input(data)
+	var kittyReplies [][]byte
+
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return
 	}
+	kittyReplies = p.scanKeyboardModesLocked(cleaned)
 	prevSB := p.emu.ScrollbackLen()
 	_, _ = p.emu.Write(cleaned)
 	// Preserve visual viewport when user is scrolled up in scrollback.
@@ -135,6 +148,175 @@ func (p *PaneVT) Write(data []byte) {
 			p.scrollOffset = maxOff
 		}
 	}
+	p.mu.Unlock()
+
+	if len(kittyReplies) > 0 {
+		p.replyMu.RLock()
+		cb := p.onReply
+		p.replyMu.RUnlock()
+		if cb != nil {
+			for _, rep := range kittyReplies {
+				cb(rep)
+			}
+		}
+	}
+}
+
+// KeyboardState returns the active Kitty keyboard protocol flags and xterm modifyOtherKeys level.
+func (p *PaneVT) KeyboardState() (kittyFlags uint8, modifyOtherKeys uint8) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.activeKittyFlagsLocked(), p.modifyOtherKeys
+}
+
+func (p *PaneVT) activeKittyStackPtr() *[]uint8 {
+	if p.kittyInAlt {
+		return &p.kittyAlt
+	}
+	return &p.kittyMain
+}
+
+func (p *PaneVT) activeKittyFlagsLocked() uint8 {
+	st := *p.activeKittyStackPtr()
+	if len(st) == 0 {
+		return 0
+	}
+	return st[len(st)-1]
+}
+
+// scanKeyboardModesLocked scans incoming PTY bytes for Kitty keyboard CSI sequences
+// (`CSI > flags u`, `CSI < count u`, `CSI = flags ; mode u`, `CSI ? u`),
+// xterm `modifyOtherKeys` (`CSI > 4 ; level m`), and alt-screen toggles (`?1049h/l`, `?1047h/l`, `?47h/l`).
+func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
+	buf := data
+	if len(p.csiCarry) > 0 {
+		combined := make([]byte, len(p.csiCarry)+len(data))
+		copy(combined, p.csiCarry)
+		copy(combined[len(p.csiCarry):], data)
+		buf = combined
+		p.csiCarry = nil
+	}
+
+	var replies [][]byte
+	i := 0
+	for i < len(buf) {
+		esc := bytes.IndexByte(buf[i:], 0x1b)
+		if esc < 0 {
+			break
+		}
+		i += esc
+		if i+1 >= len(buf) {
+			p.csiCarry = append([]byte(nil), buf[i:]...)
+			break
+		}
+		if buf[i+1] != '[' {
+			i += 2
+			continue
+		}
+		// Scan CSI parameter + intermediate bytes until final byte 0x40..0x7E.
+		j := i + 2
+		for j < len(buf) && (buf[j] < 0x40 || buf[j] > 0x7e) {
+			if j-i > 48 {
+				break
+			}
+			j++
+		}
+		if j >= len(buf) {
+			if len(buf)-i <= 48 {
+				p.csiCarry = append([]byte(nil), buf[i:]...)
+			}
+			break
+		}
+		final := buf[j]
+		params := string(buf[i+2 : j])
+		i = j + 1
+
+		switch final {
+		case 'u':
+			if rep := p.applyKittyCSILocked(params); rep != nil {
+				replies = append(replies, rep)
+			}
+		case 'm':
+			if strings.HasPrefix(params, ">4") {
+				rest := params[2:]
+				if rest == "" {
+					p.modifyOtherKeys = 0
+				} else if strings.HasPrefix(rest, ";") {
+					if v, err := strconv.Atoi(rest[1:]); err == nil && v >= 0 && v <= 2 {
+						p.modifyOtherKeys = uint8(v)
+					}
+				}
+			}
+		case 'h', 'l':
+			if strings.HasPrefix(params, "?") {
+				for _, tok := range strings.Split(params[1:], ";") {
+					if tok == "1049" || tok == "1047" || tok == "47" {
+						p.kittyInAlt = final == 'h'
+					}
+				}
+			}
+		}
+	}
+	return replies
+}
+
+func (p *PaneVT) applyKittyCSILocked(params string) []byte {
+	if params == "?" {
+		return []byte(fmt.Sprintf("\x1b[?%du", p.activeKittyFlagsLocked()))
+	}
+	stack := p.activeKittyStackPtr()
+	switch {
+	case strings.HasPrefix(params, ">"):
+		flags := uint8(0)
+		if rest := params[1:]; rest != "" {
+			if v, err := strconv.Atoi(rest); err == nil && v >= 0 {
+				flags = uint8(v & 0x1f)
+			}
+		}
+		if len(*stack) >= 32 {
+			*stack = (*stack)[1:]
+		}
+		*stack = append(*stack, flags)
+	case strings.HasPrefix(params, "<"):
+		count := 1
+		if rest := params[1:]; rest != "" {
+			if v, err := strconv.Atoi(rest); err == nil && v > 0 {
+				count = v
+			}
+		}
+		if count >= len(*stack) {
+			*stack = (*stack)[:0]
+		} else {
+			*stack = (*stack)[:len(*stack)-count]
+		}
+	case strings.HasPrefix(params, "="):
+		parts := strings.Split(params[1:], ";")
+		flags := uint8(0)
+		mode := 1
+		if len(parts) >= 1 && parts[0] != "" {
+			if v, err := strconv.Atoi(parts[0]); err == nil && v >= 0 {
+				flags = uint8(v & 0x1f)
+			}
+		}
+		if len(parts) >= 2 && parts[1] != "" {
+			if v, err := strconv.Atoi(parts[1]); err == nil {
+				mode = v
+			}
+		}
+		if len(*stack) == 0 {
+			*stack = append(*stack, 0)
+		}
+		top := &(*stack)[len(*stack)-1]
+		switch mode {
+		case 1:
+			*top = flags
+		case 2:
+			*top |= flags
+		case 3:
+			*top &^= flags
+		}
+	}
+	return nil
 }
 
 var (
@@ -508,8 +690,14 @@ func (p *PaneVT) SelectionBounds() (active bool, r0, c0, r1, c1 int) {
 	return true, r0, c0, r1, c1
 }
 
-// EncodeKey translates a tcell.EventKey into terminal wire bytes suitable for Stream.SendInput.
+// EncodeKey translates a tcell.EventKey into terminal wire bytes using default legacy/extended encoding.
 func EncodeKey(ev *tcell.EventKey) []byte {
+	return EncodeKeyWithMode(ev, 0, 0)
+}
+
+// EncodeKeyWithMode translates a tcell.EventKey into terminal wire bytes honoring the
+// focused pane's active Kitty keyboard protocol flags and xterm modifyOtherKeys mode.
+func EncodeKeyWithMode(ev *tcell.EventKey, kittyFlags, modifyOtherKeys uint8) []byte {
 	if ev == nil {
 		return nil
 	}
@@ -517,6 +705,8 @@ func EncodeKey(ev *tcell.EventKey) []byte {
 	alt := mod&tcell.ModAlt != 0
 	ctrl := mod&tcell.ModCtrl != 0
 	shift := mod&tcell.ModShift != 0
+	kittyDisambiguate := kittyFlags&1 != 0
+	kittyAll := kittyFlags&8 != 0
 
 	csiMod := func() int {
 		m := 1
@@ -532,6 +722,13 @@ func EncodeKey(ev *tcell.EventKey) []byte {
 		return m
 	}
 
+	encodeCSIu := func(codepoint int, m int) []byte {
+		if m <= 1 {
+			return []byte(fmt.Sprintf("\x1b[%du", codepoint))
+		}
+		return []byte(fmt.Sprintf("\x1b[%d;%du", codepoint, m))
+	}
+
 	prefixAlt := func(b []byte) []byte {
 		if !alt || len(b) == 0 {
 			return b
@@ -541,17 +738,63 @@ func EncodeKey(ev *tcell.EventKey) []byte {
 
 	switch ev.Key() {
 	case tcell.KeyEnter:
-		return prefixAlt([]byte{'\r'})
+		m := csiMod()
+		if m > 1 {
+			if kittyFlags > 0 {
+				return encodeCSIu(13, m)
+			}
+			if shift || ctrl {
+				return []byte(fmt.Sprintf("\x1b[27;%d;13~", m))
+			}
+			return prefixAlt([]byte{'\r'})
+		}
+		if kittyAll {
+			return encodeCSIu(13, 1)
+		}
+		return []byte{'\r'}
 	case tcell.KeyTab:
-		return prefixAlt([]byte{'\t'})
+		m := csiMod()
+		if m > 1 {
+			if kittyFlags > 0 {
+				return encodeCSIu(9, m)
+			}
+			if shift {
+				return []byte("\x1b[Z")
+			}
+			if ctrl || modifyOtherKeys > 0 {
+				return []byte(fmt.Sprintf("\x1b[27;%d;9~", m))
+			}
+			return prefixAlt([]byte{'\t'})
+		}
+		if kittyAll {
+			return encodeCSIu(9, 1)
+		}
+		return []byte{'\t'}
 	case tcell.KeyBacktab:
+		if kittyFlags > 0 {
+			m := csiMod()
+			if m <= 1 {
+				m = 2 // Shift
+			}
+			return encodeCSIu(9, m)
+		}
 		return []byte("\x1b[Z")
 	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		m := csiMod()
+		if m > 1 && kittyFlags > 0 {
+			return encodeCSIu(127, m)
+		}
+		if m == 1 && kittyAll {
+			return encodeCSIu(127, 1)
+		}
 		if ctrl {
 			return prefixAlt([]byte{0x08})
 		}
 		return prefixAlt([]byte{0x7f})
 	case tcell.KeyEscape:
+		if kittyDisambiguate || kittyAll {
+			return encodeCSIu(27, csiMod())
+		}
 		return []byte{0x1b}
 	case tcell.KeyUp:
 		return encodeArrow('A', csiMod())
@@ -599,6 +842,13 @@ func EncodeKey(ev *tcell.EventKey) []byte {
 		return encodeTilde(24, csiMod())
 	case tcell.KeyRune:
 		r := ev.Rune()
+		if kittyDisambiguate && (ctrl || alt) {
+			cp := int(r)
+			if r >= 'A' && r <= 'Z' {
+				cp = int(r - 'A' + 'a')
+			}
+			return encodeCSIu(cp, csiMod())
+		}
 		if ctrl {
 			if b, ok := ctrlByte(r); ok {
 				return prefixAlt([]byte{b})
@@ -609,6 +859,32 @@ func EncodeKey(ev *tcell.EventKey) []byte {
 		// Handle tcell.KeyCtrlSpace (64 -> 0x00) .. KeyCtrlUnderscore (95 -> 0x1f).
 		k := ev.Key()
 		if k >= tcell.KeyCtrlSpace && k <= tcell.KeyCtrlUnderscore {
+			if kittyDisambiguate {
+				var cp int
+				switch {
+				case k == tcell.KeyCtrlSpace:
+					cp = 32
+				case k >= tcell.KeyCtrlA && k <= tcell.KeyCtrlZ:
+					cp = int('a' + (k - tcell.KeyCtrlA))
+				case k == tcell.KeyCtrlLeftSq:
+					cp = '['
+				case k == tcell.KeyCtrlBackslash:
+					cp = '\\'
+				case k == tcell.KeyCtrlRightSq:
+					cp = ']'
+				case k == tcell.KeyCtrlCarat:
+					cp = '^'
+				case k == tcell.KeyCtrlUnderscore:
+					cp = '_'
+				}
+				if cp != 0 {
+					m := csiMod()
+					if m <= 1 {
+						m = 5 // Ctrl
+					}
+					return encodeCSIu(cp, m)
+				}
+			}
 			return prefixAlt([]byte{byte(k - tcell.KeyCtrlSpace)})
 		}
 	}
