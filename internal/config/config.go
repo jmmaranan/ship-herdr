@@ -91,6 +91,9 @@ type KeysConfig struct {
 	ResizePaneUp           []string              `toml:"resize_pane_up"`
 	ResizePaneRight        []string              `toml:"resize_pane_right"`
 	ToggleSidebar          []string              `toml:"toggle_sidebar"`
+	SidebarGroup           []string              `toml:"sidebar_group"`
+	SidebarSort            []string              `toml:"sidebar_sort"`
+	SidebarAttentionFilter []string              `toml:"sidebar_attention_filter"`
 	CopyMode               []string              `toml:"copy_mode"`
 	EditScrollback         []string              `toml:"edit_scrollback"`
 	ClearPane              []string              `toml:"clear_pane"`

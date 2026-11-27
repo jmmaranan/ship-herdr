@@ -1482,8 +1482,12 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 		return readState(func(st *state.AppState) bool { return st.SidebarGroupBy == "agent" })
 	})
 	clickRect(func() (int, int) { return a.geom.SidebarSortRect.X, a.geom.SidebarSortRect.Y })
-	waitFor("sort badge cycled to updated", func() bool {
-		return readState(func(st *state.AppState) bool { return st.SidebarSortBy == "updated" })
+	waitFor("sort badge cycled to attention asc", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarSortBy == "attention" && st.SidebarSortDir == "asc" })
+	})
+	clickRect(func() (int, int) { return a.geom.SidebarSortRect.X, a.geom.SidebarSortRect.Y })
+	waitFor("sort badge cycled to updated desc", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarSortBy == "updated" && st.SidebarSortDir == "desc" })
 	})
 	clickRect(func() (int, int) { return a.geom.SidebarFilterRect.X, a.geom.SidebarFilterRect.Y })
 	waitFor("filter badge toggled attention_only=true", func() bool {
@@ -1575,6 +1579,19 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 	if sbRes["sidebar_visible"] != true || sbRes["group"] != "type" || sbRes["sort"] != "name" || sbRes["dir"] != "desc" {
 		t.Fatalf("unexpected sidebar CLI reply: %+v", sbRes)
 	}
+
+	// 7. Direct prefix shortcuts: ctrl+b G (group), ctrl+b S (sort), ctrl+b F (attention filter).
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'G', tcell.ModShift)
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'S', tcell.ModShift)
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'F', tcell.ModShift)
+	waitFor("prefix+shift+G/S/F updated group, sort, and attention filter", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.SidebarGroupBy == "agent" && st.SidebarSortBy == "attention" && st.SidebarSortDir == "desc" && st.SidebarAttentionOnly
+		})
+	})
 
 	// Clean detach.
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)

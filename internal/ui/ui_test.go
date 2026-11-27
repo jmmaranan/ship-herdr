@@ -490,7 +490,18 @@ func TestSidebarScrollingGroupHeadersStatusMsgAndTabOverflow(t *testing.T) {
 		t.Errorf("group_by=agent frame missing CLAUDE CODE header\nscreen:\n%s", txtAg)
 	}
 
-	// Settings modal displays all 4 new sidebar controls.
+	// Verify divider sort badges across the full 6-step asc/desc cycle: att↓ -> att↑ -> upd↓ -> upd↑ -> az↑ -> az↓.
+	stBadge := state.NewAppState()
+	wantBadges := []string{"att↓", "att↑", "upd↓", "upd↑", "az↑", "az↓", "att↓"}
+	for i, want := range wantBadges {
+		_, sLbl, _ := sidebarDividerBadgeLabels(stBadge)
+		if sLbl != want {
+			t.Errorf("sort badge step %d: got %q, want %q", i, sLbl, want)
+		}
+		stBadge.CycleSidebarSort()
+	}
+
+	// Settings modal displays all 5 sidebar/layout controls.
 	sim.SetSize(110, 30)
 	st.Modal = &state.ModalState{Kind: state.ModalSettings}
 	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())

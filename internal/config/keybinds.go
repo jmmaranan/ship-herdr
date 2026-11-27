@@ -59,6 +59,9 @@ const (
 	ActionResizePaneUp
 	ActionResizePaneRight
 	ActionToggleSidebar
+	ActionCycleSidebarGroup
+	ActionCycleSidebarSort
+	ActionToggleSidebarAttention
 	ActionCopyMode
 	ActionEditScrollback
 	ActionClearPane
@@ -147,6 +150,9 @@ func DefaultKeyBindings() KeysConfig {
 		Zoom:                   []string{"prefix+z"},
 		ResizeMode:             []string{"prefix+r"},
 		ToggleSidebar:          []string{"prefix+b"},
+		SidebarGroup:           []string{"prefix+shift+g"},
+		SidebarSort:            []string{"prefix+shift+s"},
+		SidebarAttentionFilter: []string{"prefix+shift+f"},
 		CopyMode:               []string{"prefix+["},
 		EditScrollback:         []string{"prefix+e"},
 		OpenMachines:           []string{"prefix+m"},
@@ -256,6 +262,9 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("resize_pane_up", ActionResizePaneUp, cfg.ResizePaneUp, false)
 	addList("resize_pane_right", ActionResizePaneRight, cfg.ResizePaneRight, false)
 	addList("toggle_sidebar", ActionToggleSidebar, cfg.ToggleSidebar, false)
+	addList("sidebar_group", ActionCycleSidebarGroup, cfg.SidebarGroup, false)
+	addList("sidebar_sort", ActionCycleSidebarSort, cfg.SidebarSort, false)
+	addList("sidebar_attention_filter", ActionToggleSidebarAttention, cfg.SidebarAttentionFilter, false)
 	addList("copy_mode", ActionCopyMode, cfg.CopyMode, false)
 	addList("edit_scrollback", ActionEditScrollback, cfg.EditScrollback, false)
 	addList("clear_pane", ActionClearPane, cfg.ClearPane, false)
@@ -579,7 +588,10 @@ func (km *Keymap) HelpGroups() []HelpGroup {
 				{lbl(ActionCyclePaneNext) + " / " + lbl(ActionCyclePanePrevious), "cycle pane next / prev"},
 				{lbl(ActionZoom), "zoom / unzoom pane"},
 				{lbl(ActionEnterResizeMode), "resize mode (h/j/k/l, esc to exit)"},
-				{lbl(ActionToggleSidebar), "toggle sidebar"},
+				{lbl(ActionToggleSidebar), "toggle sidebar (or mobile inbox)"},
+				{lbl(ActionCycleSidebarGroup), "cycle sidebar grouping (type / agent / none)"},
+				{lbl(ActionCycleSidebarSort), "cycle sidebar sort & order (att / upd / az)"},
+				{lbl(ActionToggleSidebarAttention), "toggle sidebar attention-only filter"},
 				{lbl(ActionCopyMode), "copy mode (vim nav, v/V, y, / ?)"},
 				{lbl(ActionEditScrollback), "open scrollback in $EDITOR"},
 				{lbl(ActionKeepToggle), "toggle keep-alive on loss"},

@@ -30,11 +30,7 @@ func sidebarDividerBadgeLabels(st *state.AppState) (groupLbl, sortLbl, filterLbl
 	case "updated":
 		sortLbl = "upd" + arrow
 	case "name":
-		if st.SidebarSortDir == "desc" {
-			sortLbl = "za↓"
-		} else {
-			sortLbl = "az↑"
-		}
+		sortLbl = "az" + arrow
 	default:
 		sortLbl = "att" + arrow
 	}

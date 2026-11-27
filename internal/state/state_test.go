@@ -671,4 +671,22 @@ func TestSidebarGroupingSortingAndAttentionFilter(t *testing.T) {
 	if len(entriesAtt) != 3 {
 		t.Fatalf("expected 3 entries under attention_only (t3, t1, t6), got %d: %+v", len(entriesAtt), entriesAtt)
 	}
+
+	// 6. CycleSidebarSort visits both directions of each sort type before advancing.
+	st.SidebarSortBy = "attention"
+	st.SidebarSortDir = "desc"
+	wantCycle := [][2]string{
+		{"attention", "asc"},
+		{"updated", "desc"},
+		{"updated", "asc"},
+		{"name", "asc"},
+		{"name", "desc"},
+		{"attention", "desc"},
+	}
+	for i, want := range wantCycle {
+		gotBy, gotDir := st.CycleSidebarSort()
+		if gotBy != want[0] || gotDir != want[1] {
+			t.Fatalf("CycleSidebarSort step %d: got (%q, %q), want (%q, %q)", i+1, gotBy, gotDir, want[0], want[1])
+		}
+	}
 }

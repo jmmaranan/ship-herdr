@@ -1130,19 +1130,33 @@ func (s *AppState) CycleSidebarGroupBy() string {
 	return s.SidebarGroupBy
 }
 
-// CycleSidebarSort cycles sidebar sort mode using each mode's natural default direction:
-// attention (desc) -> updated (desc) -> name (asc) -> attention (desc).
+// CycleSidebarSort cycles sidebar sort mode and direction through both directions
+// of each mode before advancing:
+// attention(desc) -> attention(asc) -> updated(desc) -> updated(asc) -> name(asc) -> name(desc) -> attention(desc).
 func (s *AppState) CycleSidebarSort() (sortBy, sortDir string) {
 	switch s.SidebarSortBy {
 	case "updated":
-		s.SidebarSortBy = "name"
-		s.SidebarSortDir = "asc"
+		if s.SidebarSortDir != "asc" {
+			s.SidebarSortDir = "asc"
+		} else {
+			s.SidebarSortBy = "name"
+			s.SidebarSortDir = "asc"
+		}
 	case "name":
+		if s.SidebarSortDir != "desc" {
+			s.SidebarSortDir = "desc"
+		} else {
+			s.SidebarSortBy = "attention"
+			s.SidebarSortDir = "desc"
+		}
+	default: // "attention"
 		s.SidebarSortBy = "attention"
-		s.SidebarSortDir = "desc"
-	default:
-		s.SidebarSortBy = "updated"
-		s.SidebarSortDir = "desc"
+		if s.SidebarSortDir != "asc" {
+			s.SidebarSortDir = "asc"
+		} else {
+			s.SidebarSortBy = "updated"
+			s.SidebarSortDir = "desc"
+		}
 	}
 	s.SidebarAgentScroll = 0
 	s.SelectedAgentRow = 0
@@ -1527,6 +1541,9 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 					return a.weight > b.weight
 				}
 				if a.updatedMs != b.updatedMs {
+					if asc {
+						return a.updatedMs < b.updatedMs
+					}
 					return a.updatedMs > b.updatedMs
 				}
 				if a.entry.WorkspaceIdx != b.entry.WorkspaceIdx {

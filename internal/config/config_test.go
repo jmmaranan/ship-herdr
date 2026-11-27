@@ -64,6 +64,22 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 		t.Fatalf("expected prefix+shift+k -> SwapPaneUp, got %+v ok=%v", b, ok)
 	}
 
+	// Direct prefix shortcuts for sidebar grouping, sorting, and attention filter.
+	sbCases := []struct {
+		r    rune
+		want Action
+	}{
+		{'G', ActionCycleSidebarGroup},
+		{'S', ActionCycleSidebarSort},
+		{'F', ActionToggleSidebarAttention},
+	}
+	for _, tc := range sbCases {
+		got, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, tc.r, tcell.ModShift))
+		if !ok || got.Action != tc.want {
+			t.Errorf("prefix+shift+%c: got (%+v, %v), want action %v", tc.r, got, ok, tc.want)
+		}
+	}
+
 	// All built-in themes resolve cleanly.
 	for _, name := range BuiltinThemes {
 		pal := PaletteByName(name)

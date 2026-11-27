@@ -407,6 +407,26 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 			a.state.StateDirty = true
 			a.recomputeAndSync(ctx)
 		}
+	case config.ActionCycleSidebarGroup:
+		g := a.state.CycleSidebarGroupBy()
+		a.cfg.SidebarGroupBy = g
+		a.recomputeAndSync(ctx)
+		a.state.SetToast("Sidebar group: "+g, false, 1500*time.Millisecond)
+	case config.ActionCycleSidebarSort:
+		by, dir := a.state.CycleSidebarSort()
+		a.cfg.SidebarSortBy = by
+		a.cfg.SidebarSortDir = dir
+		a.recomputeAndSync(ctx)
+		a.state.SetToast(fmt.Sprintf("Sidebar sort: %s (%s)", by, dir), false, 1500*time.Millisecond)
+	case config.ActionToggleSidebarAttention:
+		on := a.state.ToggleSidebarAttentionOnly()
+		a.cfg.SidebarAttentionOnly = on
+		a.recomputeAndSync(ctx)
+		if on {
+			a.state.SetToast("Attention filter: on", false, 1500*time.Millisecond)
+		} else {
+			a.state.SetToast("Attention filter: off", false, 1500*time.Millisecond)
+		}
 	case config.ActionCopyMode:
 		a.enterCopyMode()
 	case config.ActionEditScrollback:

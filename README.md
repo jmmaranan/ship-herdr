@@ -79,7 +79,8 @@ ship commands                  # list all 'ship do' commands offline
 | `ctrl+b V` | Paste clipboard image as file path (local & SSH) |
 | `ctrl+b c` / `p` / `n` / `1..9` | New / prev / next / jump tab |
 | `ctrl+b N` / `W` / `D` | New / rename / close workspace |
-| `ctrl+b b` | Toggle sidebar |
+| `ctrl+b b` | Toggle sidebar (or full-screen mobile Inbox drawer) |
+| `ctrl+b G` / `S` / `F` | Cycle sidebar grouping (`T`/`A`/`≡`), sort (`att`/`upd`/`az` asc/desc), or attention filter (`!`) |
 | `ctrl+b m` / `t` / `:` | Machines / Templates / Run custom command |
 | `ctrl+b o` | Jump to latest agent notification |
 | `ctrl+b *` / `ctrl+b u` / `ctrl+b ctrl+k` | Pin/unpin agent (`herdr.pinned`) / mark unread / toggle `--keep` |
