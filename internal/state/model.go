@@ -8,6 +8,7 @@ import (
 	"github.com/herdrdev/ship-herdr/internal/hc"
 	"github.com/herdrdev/ship-herdr/internal/layout"
 	"github.com/herdrdev/ship-herdr/internal/programs"
+	"github.com/herdrdev/ship-herdr/internal/workspace"
 )
 
 // InputMode represents the top-level modal input state of the TUI.
@@ -19,6 +20,7 @@ const (
 	ModeNavigate
 	ModeResize
 	ModeCopy
+	ModeDrawer
 )
 
 func (m InputMode) String() string {
@@ -31,6 +33,8 @@ func (m InputMode) String() string {
 		return "RESIZE"
 	case ModeCopy:
 		return "COPY"
+	case ModeDrawer:
+		return "DRAWER"
 	default:
 		return "NORMAL"
 	}
@@ -285,6 +289,50 @@ type ModalState struct {
 	Extra           string // secondary field (e.g. machine name or selected launcher key)
 }
 
+// DrawerState holds the state of the toggleable Files & Changes panel.
+type DrawerState struct {
+	Open       bool
+	PanelMode  string  // "split" (Files + Changes mirrored like Spaces + Herd) or "tabbed"
+	Tab        int     // 0 = Files, 1 = Changes (active section in split mode, active tab in tabbed mode)
+	Focus      int     // 0 = List, 1 = Detail, 2 = Filter
+	Width      int     // desktop horizontal dock width in columns
+	Height     int     // desktop vertical dock height in rows
+	SplitRatio float64 // Files vs Changes split ratio in split mode (0.15..0.85)
+	ShowDetail bool    // drill-in file preview / unified diff detail view
+
+	RootDir    string
+	Machine    string
+	Loading    bool
+	Error      string
+	Generation uint64
+
+	// Files tab state
+	Filter         string
+	IncludeHidden  bool
+	FilesTruncated bool
+	FilePaths      []string
+	FileTree       *workspace.FileNode
+	ExpandedDirs   map[string]bool
+	TreeEntries    []workspace.TreeEntry
+	FileSelected   int
+	FileScroll     int
+	PreviewPath    string
+	Preview        *workspace.FilePreview
+	PreviewScroll  int
+	PreviewCursor  int // 1-based line number (0 = none)
+
+	// Changes tab state
+	Repo           workspace.GitRepoInfo
+	ChangeSelected int
+	ChangeScroll   int
+	ShowStaged     bool
+	DiffPath       string
+	DiffStaged     bool
+	Diff           *workspace.FileDiff
+	DiffScroll     int
+	DiffCursor     int // 0-based index into Diff.Lines (-1 = none)
+}
+
 // AppState is the pure, UI-independent state of ship-herdr.
 type AppState struct {
 	Workspaces        []*Workspace
@@ -297,9 +345,15 @@ type AppState struct {
 	Templates []hc.TemplateInfo
 
 	LayoutMode             string // "auto", "desktop", "mobile"
+	PanelOrientation       string // "auto", "horizontal", "vertical"
+	PanelSwapped           bool   // swap Spaces/Herd <-> Files/Changes (Left<->Right or Top<->Bottom)
 	MobileInboxOpen        bool   // full-screen Inbox / Spaces & Herd drawer in mobile mode
+	Drawer                 DrawerState
 	SidebarVisible         bool
+	SidebarPanelMode       string // "split" or "tabbed"
+	SidebarActiveTab       int    // 0 = SPACES, 1 = HERD (used in tabbed mode)
 	SidebarWidth           int
+	SidebarHeight          int // vertical dock height in rows
 	SidebarSplitRatio      float64
 	SidebarGroupBy         string // "type", "agent", "none"
 	SidebarSortBy          string // "attention", "updated", "name"
@@ -340,9 +394,20 @@ type AppState struct {
 func NewAppState() *AppState {
 	return &AppState{
 		Terminals:              make(map[string]*hc.Terminal),
-		LayoutMode:             "auto",
+		LayoutMode:       "auto",
+		PanelOrientation: "auto",
+		Drawer: DrawerState{
+			PanelMode:    "split",
+			Width:        48,
+			Height:       14,
+			SplitRatio:   0.55,
+			ExpandedDirs: make(map[string]bool),
+			DiffCursor:   -1,
+		},
 		SidebarVisible:         true,
+		SidebarPanelMode:       "split",
 		SidebarWidth:           28,
+		SidebarHeight:          10,
 		SidebarSplitRatio:      0.45,
 		SidebarGroupBy:         "type",
 		SidebarSortBy:          "attention",

@@ -532,7 +532,11 @@ func BuildSettingsRows(cfg config.Config) []SettingsRow {
 		{"notifications", "Desktop alerts", cfg.Notifications},
 		{"bell_on_alert", "Alert bell", boolStr(cfg.BellOnAlert)},
 		{"layout_mode", "Layout mode", cfg.LayoutMode},
-		{"sidebar_visible", "Sidebar visible", boolStr(cfg.SidebarVisible)},
+		{"panel_orientation", "Panel orientation", cfg.PanelOrientation},
+		{"panel_swapped", "Swap panel sides", boolStr(cfg.PanelSwapped)},
+		{"sidebar_panel_mode", "Spaces panel layout", cfg.SidebarPanelMode},
+		{"drawer_panel_mode", "Code panel layout", cfg.DrawerPanelMode},
+		{"sidebar_visible", "Spaces panel visible", boolStr(cfg.SidebarVisible)},
 		{"sidebar_width", "Sidebar width", fmt.Sprintf("%d cols", cfg.SidebarWidth)},
 		{"sidebar_group_by", "Sidebar group", cfg.SidebarGroupBy},
 		{"sidebar_sort_by", "Sidebar sort", cfg.SidebarSortBy},
@@ -556,7 +560,7 @@ func renderSettingsModal(
 	cfg config.Config,
 	pal config.Palette,
 ) (int, int, bool, ModalGeometry) {
-	box := centeredRect(full, 68, 25)
+	box := centeredRect(full, 68, 28)
 	inner, mg := drawBox(screen, box, "Settings", modalFooter(box.W, "↑↓ select  ←→/enter/tap change  esc close", "↑↓ · tap/enter · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false, mg

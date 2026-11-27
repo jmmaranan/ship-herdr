@@ -94,6 +94,12 @@ func (a *App) handlePastedText(text string) bool {
 			return true
 		}
 	}
+	if a.state.Mode == state.ModeDrawer && a.state.Drawer.Focus == int(ui.DrawerFocusFilter) {
+		clean := strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", "")
+		a.state.Drawer.Filter += clean
+		a.rebuildDrawerTreeEntries()
+		return true
+	}
 	// Bracketed paste to focused terminal.
 	payload := append([]byte("\x1b[200~"), []byte(text)...)
 	payload = append(payload, []byte("\x1b[201~")...)
@@ -122,6 +128,9 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		return true
 	case state.ModeNavigate:
 		a.handleNavigateModeKey(ctx, ev)
+		return true
+	case state.ModeDrawer:
+		a.handleDrawerKey(ctx, ev)
 		return true
 	case state.ModePrefix:
 		a.handlePrefixKey(ctx, ev)
@@ -189,6 +198,8 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 	case config.ActionWorkspacePicker:
 		if a.geom.IsMobile {
 			a.state.MobileInboxOpen = true
+			a.state.Drawer.Open = false
+			a.state.Drawer.ShowDetail = false
 		} else {
 			a.state.SidebarVisible = true
 		}
@@ -400,6 +411,8 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 		if a.geom.IsMobile {
 			a.state.MobileInboxOpen = !a.state.MobileInboxOpen
 			if a.state.MobileInboxOpen {
+				a.state.Drawer.Open = false
+				a.state.Drawer.ShowDetail = false
 				a.state.NavigateSection = 0
 				a.state.SelectedWorkspace = a.state.ActiveWorkspace
 				a.state.Mode = state.ModeNavigate
@@ -435,6 +448,18 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 		} else {
 			a.state.SetToast("Attention filter: off", false, 1500*time.Millisecond)
 		}
+	case config.ActionToggleFiles:
+		a.openDrawerTab(ctx, ui.DrawerTabFiles, true)
+	case config.ActionToggleChanges:
+		a.openDrawerTab(ctx, ui.DrawerTabChanges, true)
+	case config.ActionSwapPanels:
+		a.swapPanels(ctx)
+	case config.ActionRotatePanels:
+		a.rotatePanels(ctx)
+	case config.ActionToggleSidebarPanelMode:
+		a.toggleSidebarPanelMode(ctx)
+	case config.ActionToggleDrawerPanelMode:
+		a.toggleDrawerPanelMode(ctx)
 	case config.ActionCopyMode:
 		a.enterCopyMode()
 	case config.ActionEditScrollback:
@@ -605,6 +630,7 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 		}
 	case tcell.KeyTab, tcell.KeyBacktab:
 		a.state.NavigateSection = 1 - a.state.NavigateSection
+		a.state.SidebarActiveTab = a.state.NavigateSection
 		if a.state.NavigateSection == 1 {
 			rows := lowerRows()
 			if len(rows) == 0 {
@@ -615,6 +641,9 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 			a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
 		} else {
 			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+		}
+		if a.state.SidebarPanelMode == "tabbed" {
+			a.recomputeAndSync(ctx)
 		}
 	case tcell.KeyUp:
 		if a.state.NavigateSection == 1 {
@@ -699,6 +728,8 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 		case 'f':
 			a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
 			a.recomputeAndSync(ctx)
+		case 'm':
+			a.toggleSidebarPanelMode(ctx)
 		case 'h':
 			a.focusDir(ctx, layout.NavLeft)
 		case 'j':
@@ -1392,6 +1423,39 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 			a.state.MobileInboxOpen = false
 		}
 		a.recomputeAndSync(ctx)
+	case "panel_orientation":
+		modes := []string{"auto", "horizontal", "vertical"}
+		cur := 0
+		for i, mode := range modes {
+			if mode == a.cfg.PanelOrientation {
+				cur = i
+				break
+			}
+		}
+		next := modes[(cur+delta+len(modes))%len(modes)]
+		a.cfg.PanelOrientation = next
+		a.state.PanelOrientation = next
+		a.recomputeAndSync(ctx)
+	case "panel_swapped":
+		a.cfg.PanelSwapped = !a.cfg.PanelSwapped
+		a.state.PanelSwapped = a.cfg.PanelSwapped
+		a.recomputeAndSync(ctx)
+	case "sidebar_panel_mode":
+		if a.cfg.SidebarPanelMode == "tabbed" {
+			a.cfg.SidebarPanelMode = "split"
+		} else {
+			a.cfg.SidebarPanelMode = "tabbed"
+		}
+		a.state.SidebarPanelMode = a.cfg.SidebarPanelMode
+		a.recomputeAndSync(ctx)
+	case "drawer_panel_mode":
+		if a.cfg.DrawerPanelMode == "tabbed" {
+			a.cfg.DrawerPanelMode = "split"
+		} else {
+			a.cfg.DrawerPanelMode = "tabbed"
+		}
+		a.state.Drawer.PanelMode = a.cfg.DrawerPanelMode
+		a.recomputeAndSync(ctx)
 	case "sidebar_visible":
 		a.cfg.SidebarVisible = !a.cfg.SidebarVisible
 		a.state.SidebarVisible = a.cfg.SidebarVisible
@@ -1973,6 +2037,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 	// 2. Direct sidebar & config helpers.
 	extras := []state.PaletteItem{
 		{ID: "cmd:flip_sort_dir", Category: "Sidebar", Label: "Flip sidebar sort direction (asc/desc)"},
+		{ID: "cmd:drawer_refresh", Category: "Drawer", Label: "Refresh Files & Changes drawer"},
 		{ID: "cmd:save_config", Category: "Action", Label: "Save config to disk"},
 		{ID: "layout:auto", Category: "Layout", Label: "Layout mode: auto (responsive)", Value: "auto"},
 		{ID: "layout:mobile", Category: "Layout", Label: "Layout mode: mobile (full-screen inbox)", Value: "mobile"},
@@ -2059,6 +2124,13 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		a.cfg.SidebarSortDir = dir
 		a.recomputeAndSync(ctx)
 		a.state.SetToast(fmt.Sprintf("Sidebar sort: %s (%s)", a.state.SidebarSortBy, dir), false, 1500*time.Millisecond)
+	case it.ID == "cmd:drawer_refresh":
+		if !a.state.Drawer.Open {
+			a.openDrawerTab(ctx, ui.DrawerTab(a.state.Drawer.Tab), false)
+		} else {
+			a.refreshDrawer(ctx, false)
+		}
+		a.state.SetToast("Refreshing Files & Changes…", false, 1500*time.Millisecond)
 	case it.ID == "cmd:save_config":
 		if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
 			a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)

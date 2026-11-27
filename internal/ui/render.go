@@ -39,28 +39,49 @@ type ModalGeometry struct {
 	Buttons []ModalButtonHit
 }
 
+// PanelDockEdge indicates which outer edge a docked panel sits on.
+type PanelDockEdge int
+
+const (
+	DockNone PanelDockEdge = iota
+	DockLeft
+	DockRight
+	DockTop
+	DockBottom
+)
+
 // ViewGeometry holds every computed region and hit-test target for a frame.
 // Computed purely from (width, height, state) with zero side effects.
 type ViewGeometry struct {
-	Full               layout.Rect
-	IsMobile           bool
-	MobileInboxOpen    bool
-	SidebarRect        layout.Rect
-	SidebarWSRect      layout.Rect
-	SidebarDividerRect layout.Rect
-	SidebarAgentRect   layout.Rect
-	SidebarResizeX     int
-	NewWSRect          layout.Rect
+	Full                   layout.Rect
+	IsMobile               bool
+	PanelVertical          bool
+	PanelSwapped           bool
+	MobileInboxOpen        bool
+	SidebarDock            PanelDockEdge
+	SidebarRect            layout.Rect
+	SidebarWSRect          layout.Rect
+	SidebarDividerRect     layout.Rect
+	SidebarDividerVertical bool
+	SidebarAgentRect       layout.Rect
+	SidebarAgentHeaderRect layout.Rect
+	SidebarResizeX         int
+	SidebarResizeY         int
+	SidebarCloseRect       layout.Rect
+	SidebarModeRect        layout.Rect
+	SidebarTabSpacesRect   layout.Rect
+	SidebarTabHerdRect     layout.Rect
+	NewWSRect              layout.Rect
 
 	MainRect      layout.Rect
 	TabBarRect    layout.Rect
 	TerminalArea  layout.Rect
 	StatusBarRect layout.Rect
 
-	Panes        []layout.PaneRect
-	SplitBorders []layout.SplitBorder
-	PaneIndex    int
-	PaneCount    int
+	Panes         []layout.PaneRect
+	SplitBorders  []layout.SplitBorder
+	PaneIndex     int
+	PaneCount     int
 	PaneCycleRect layout.Rect
 
 	WorkspaceRows        []HitRow
@@ -82,11 +103,17 @@ type ViewGeometry struct {
 	TabHasLeft           bool
 	TabHasRight          bool
 	NewTabRect           layout.Rect
+	DrawerButtonRect     layout.Rect
+	DrawerOpen           bool
+	DrawerDock           PanelDockEdge
+	DrawerRect           layout.Rect
+	Drawer               DrawerGeometry
 	Modal                ModalGeometry
 }
 
 // IsMobileViewport reports whether the viewport should use compact/mobile layout.
 // mode may be "auto" (default), "mobile", or "desktop".
+// Portrait monitors with cols >= 80 stay in desktop mode and auto-rotate panels Top/Bottom.
 func IsMobileViewport(w, h int, mode string) bool {
 	switch mode {
 	case "mobile":
@@ -97,7 +124,20 @@ func IsMobileViewport(w, h int, mode string) bool {
 		if w <= 0 {
 			return false
 		}
-		return w < 80 || (h > w && w < 100)
+		return w < 80
+	}
+}
+
+// IsVerticalPanelOrientation reports whether desktop panel groups should dock Top/Bottom
+// instead of Left/Right. orientation may be "auto" (default), "horizontal", or "vertical".
+func IsVerticalPanelOrientation(w, h int, orientation string) bool {
+	switch orientation {
+	case "vertical":
+		return h >= 16
+	case "horizontal":
+		return false
+	default:
+		return w >= 80 && h > w && h >= 20
 	}
 }
 
@@ -111,6 +151,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 	g := ViewGeometry{
 		Full:           layout.Rect{X: 0, Y: 0, W: w, H: h},
 		SidebarResizeX: -1,
+		SidebarResizeY: -1,
 	}
 	if w <= 0 || h <= 0 || st == nil {
 		return g
@@ -122,41 +163,180 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 	}
 	g.IsMobile = IsMobileViewport(w, h, layoutMode)
 
+	orientation := cfg.PanelOrientation
+	if st.PanelOrientation != "" {
+		orientation = st.PanelOrientation
+	}
+	g.PanelSwapped = st.PanelSwapped
+
 	bodyH := h
 	if st.StatusBarVisible && h >= 2 {
 		bodyH = h - 1
 		g.StatusBarRect = layout.Rect{X: 0, Y: h - 1, W: w, H: 1}
 	}
 
-	mainX := 0
-	mainW := w
-	if !g.IsMobile && st.SidebarVisible && w >= 36 {
-		sw := st.SidebarWidth
-		if sw < 14 {
-			sw = 14
-		}
-		if sw > w/2 {
-			sw = w / 2
-		}
-		g.computeSidebarLayout(st, layout.Rect{X: 0, Y: 0, W: sw, H: bodyH}, true)
-		mainX = sw
-		mainW = w - sw
+	if !g.IsMobile {
+		g.PanelVertical = IsVerticalPanelOrientation(w, bodyH, orientation)
 	}
 
-	g.MainRect = layout.Rect{X: mainX, Y: 0, W: mainW, H: bodyH}
-	termY := 0
-	termH := bodyH
-	if st.TabBarVisible && bodyH >= 3 {
-		g.TabBarRect = layout.Rect{X: mainX, Y: 0, W: mainW, H: 1}
-		termY = 1
-		termH = bodyH - 1
+	mainX, mainY, mainW, mainH := 0, 0, w, bodyH
+
+	if !g.IsMobile {
+		if g.PanelVertical {
+			// Vertical-monitor layout: SPACES/HERD and FILES/CHANGES dock Top/Bottom
+			// so the center terminal keeps full width.
+			wantSidebar := st.SidebarVisible && bodyH >= 14
+			wantDrawer := st.Drawer.Open && bodyH >= 14
+
+			sh := 0
+			if wantSidebar {
+				sh = st.SidebarHeight
+				if sh < 6 {
+					sh = 10
+				}
+				maxSH := bodyH / 3
+				if maxSH < 6 {
+					maxSH = 6
+				}
+				if sh > maxSH {
+					sh = maxSH
+				}
+			}
+			dh := 0
+			if wantDrawer {
+				dh = st.Drawer.Height
+				if dh < 6 {
+					dh = 14
+				}
+				maxDH := bodyH / 2
+				if wantSidebar {
+					maxDH = bodyH - sh - 6
+				}
+				if maxDH < 6 {
+					dh = 0
+					wantDrawer = false
+				} else if dh > maxDH {
+					dh = maxDH
+				}
+			}
+			// Keep at least 6 rows for TabBar + Terminal.
+			if sh+dh > bodyH-6 {
+				if wantDrawer {
+					dh = maxInt(6, bodyH-6-sh)
+				}
+				if sh+dh > bodyH-6 {
+					sh = maxInt(6, bodyH-6-dh)
+				}
+			}
+
+			if !g.PanelSwapped {
+				// Top = SPACES/HERD, Middle = Terminal, Bottom = FILES/CHANGES
+				if wantSidebar && sh > 0 {
+					g.computeSidebarLayout(st, layout.Rect{X: 0, Y: 0, W: w, H: sh}, DockTop)
+					mainY = sh
+					mainH -= sh
+				}
+				if wantDrawer && dh > 0 {
+					g.DrawerOpen = true
+					g.DrawerDock = DockBottom
+					g.DrawerRect = layout.Rect{X: 0, Y: bodyH - dh, W: w, H: dh}
+					mainH -= dh
+				}
+			} else {
+				// Swapped: Top = FILES/CHANGES, Middle = Terminal, Bottom = SPACES/HERD
+				if wantDrawer && dh > 0 {
+					g.DrawerOpen = true
+					g.DrawerDock = DockTop
+					g.DrawerRect = layout.Rect{X: 0, Y: 0, W: w, H: dh}
+					mainY = dh
+					mainH -= dh
+				}
+				if wantSidebar && sh > 0 {
+					g.computeSidebarLayout(st, layout.Rect{X: 0, Y: bodyH - sh, W: w, H: sh}, DockBottom)
+					mainH -= sh
+				}
+			}
+		} else {
+			// Horizontal layout: SPACES/HERD and FILES/CHANGES dock Left/Right full-height.
+			wantSidebar := st.SidebarVisible && w >= 36
+			wantDrawer := st.Drawer.Open && w >= 54
+
+			sw := 0
+			if wantSidebar {
+				sw = st.SidebarWidth
+				if sw < 14 {
+					sw = 14
+				}
+				if sw > w/2 {
+					sw = w / 2
+				}
+			}
+			dw := 0
+			if wantDrawer {
+				dw = st.Drawer.Width
+				if dw < 28 {
+					dw = 48
+				}
+				availForDrawer := w - sw - 24
+				if availForDrawer < 24 {
+					// Keep drawer as overlay inside MainRect when space is extremely tight.
+					dw = 0
+				} else if dw > availForDrawer {
+					dw = availForDrawer
+				}
+			}
+
+			if !g.PanelSwapped {
+				// Left = SPACES/HERD, Center = TabBar + Terminal, Right = FILES/CHANGES
+				if wantSidebar && sw > 0 {
+					g.computeSidebarLayout(st, layout.Rect{X: 0, Y: 0, W: sw, H: bodyH}, DockLeft)
+					mainX = sw
+					mainW -= sw
+				}
+				if wantDrawer && dw > 0 {
+					g.DrawerOpen = true
+					g.DrawerDock = DockRight
+					g.DrawerRect = layout.Rect{X: w - dw, Y: 0, W: dw, H: bodyH}
+					mainW -= dw
+				}
+			} else {
+				// Swapped: Left = FILES/CHANGES, Center = TabBar + Terminal, Right = SPACES/HERD
+				if wantDrawer && dw > 0 {
+					g.DrawerOpen = true
+					g.DrawerDock = DockLeft
+					g.DrawerRect = layout.Rect{X: 0, Y: 0, W: dw, H: bodyH}
+					mainX = dw
+					mainW -= dw
+				}
+				if wantSidebar && sw > 0 {
+					g.computeSidebarLayout(st, layout.Rect{X: w - sw, Y: 0, W: sw, H: bodyH}, DockRight)
+					mainW -= sw
+				}
+			}
+		}
+	}
+
+	g.MainRect = layout.Rect{X: mainX, Y: mainY, W: mainW, H: mainH}
+	termY := mainY
+	termH := mainH
+	if st.TabBarVisible && mainH >= 3 {
+		g.TabBarRect = layout.Rect{X: mainX, Y: mainY, W: mainW, H: 1}
+		termY = mainY + 1
+		termH = mainH - 1
 		g.computeTabBarHits(st, cfg)
 	}
 	g.TerminalArea = layout.Rect{X: mainX, Y: termY, W: mainW, H: termH}
 
 	if g.IsMobile && st.MobileInboxOpen && !g.TerminalArea.Empty() {
 		g.MobileInboxOpen = true
-		g.computeSidebarLayout(st, g.TerminalArea, false)
+		g.computeSidebarLayout(st, g.TerminalArea, DockNone)
+	}
+
+	// Mobile full-screen overlay or tight-desktop overlay fallback for FILES/CHANGES panel.
+	if st.Drawer.Open && !g.DrawerOpen && !g.MobileInboxOpen && !g.TerminalArea.Empty() {
+		g.DrawerOpen = true
+		g.DrawerDock = DockNone
+		g.DrawerRect = g.TerminalArea
 	}
 
 	if tab := st.CurrentTab(); tab != nil && tab.Layout != nil {
@@ -216,135 +396,310 @@ func paneCycleBadgeText(idx, total, width int) string {
 	return fmt.Sprintf(" [%d/%d] ", idx, total)
 }
 
-func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect, resizable bool) {
+func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect, dock PanelDockEdge) {
 	if area.Empty() {
 		return
 	}
 	g.SidebarRect = area
-	if resizable {
-		g.SidebarResizeX = area.X + area.W - 1
-	} else {
-		g.SidebarResizeX = -1
-	}
+	g.SidebarDock = dock
+	g.SidebarResizeX = -1
+	g.SidebarResizeY = -1
+	g.SidebarDividerVertical = false
 
-	contentW := area.W - 1
-	if contentW <= 0 || area.H <= 0 {
+	content := area
+	switch dock {
+	case DockLeft:
+		g.SidebarResizeX = area.X + area.W - 1
+		content.W--
+	case DockRight:
+		g.SidebarResizeX = area.X
+		content.X++
+		content.W--
+	case DockTop:
+		g.SidebarResizeY = area.Y + area.H - 1
+		content.H--
+	case DockBottom:
+		g.SidebarResizeY = area.Y
+		content.Y++
+		content.H--
+	}
+	if content.W <= 0 || content.H <= 0 {
 		return
 	}
-	baseY := area.Y
-	wsH := int(math.Round(float64(area.H) * st.SidebarSplitRatio))
-	if area.H < 6 {
-		wsH = (area.H + 1) / 2
+
+	// Pre-compute lower rows & entries so tab counts and row hits are always available.
+	rows, entries := st.SidebarLowerRows()
+	g.SidebarLowerRows = rows
+	g.AgentEntries = entries
+
+	modeLbl := "⊟"
+	if st.SidebarPanelMode == "tabbed" {
+		modeLbl = "◫"
+	}
+	modeW := runewidth.StringWidth(modeLbl)
+
+	isTabbed := st.SidebarPanelMode == "tabbed"
+	isHorizontalBand := dock == DockTop || dock == DockBottom
+
+	populateWSRows := func(wsRect layout.Rect) {
+		wsListH := wsRect.H - 1
+		if wsListH < 0 {
+			wsListH = 0
+		}
+		maxWSScroll := len(st.Workspaces) - wsListH
+		if maxWSScroll < 0 {
+			maxWSScroll = 0
+		}
+		if st.SidebarWSScroll > maxWSScroll {
+			st.SidebarWSScroll = maxWSScroll
+		}
+		if st.SidebarWSScroll < 0 {
+			st.SidebarWSScroll = 0
+		}
+		g.SidebarWSHasAbove = st.SidebarWSScroll > 0
+		g.SidebarWSHasBelow = st.SidebarWSScroll+wsListH < len(st.Workspaces)
+		for row := 0; row < wsListH && st.SidebarWSScroll+row < len(st.Workspaces); row++ {
+			idx := st.SidebarWSScroll + row
+			y := wsRect.Y + 1 + row
+			g.WorkspaceRows = append(g.WorkspaceRows, HitRow{
+				Index: idx,
+				Rect:  layout.Rect{X: wsRect.X, Y: y, W: wsRect.W, H: 1},
+			})
+		}
+	}
+
+	populateAgentRows := func(agRect layout.Rect) {
+		agH := agRect.H
+		if agH < 0 {
+			agH = 0
+		}
+		maxAgScroll := len(rows) - agH
+		if maxAgScroll < 0 {
+			maxAgScroll = 0
+		}
+		if st.SidebarAgentScroll > maxAgScroll {
+			st.SidebarAgentScroll = maxAgScroll
+		}
+		if st.SidebarAgentScroll < 0 {
+			st.SidebarAgentScroll = 0
+		}
+		g.SidebarAgentHasAbove = st.SidebarAgentScroll > 0
+		g.SidebarAgentHasBelow = st.SidebarAgentScroll+agH < len(rows)
+		for row := 0; row < agH && st.SidebarAgentScroll+row < len(rows); row++ {
+			rowIdx := st.SidebarAgentScroll + row
+			y := agRect.Y + row
+			r := layout.Rect{X: agRect.X, Y: y, W: agRect.W, H: 1}
+			g.SidebarVisibleRows = append(g.SidebarVisibleRows, HitRow{
+				Index: rowIdx,
+				Rect:  r,
+			})
+			if rows[rowIdx].Kind == state.SidebarRowEntry {
+				g.AgentRows = append(g.AgentRows, HitRow{
+					Index: rows[rowIdx].EntryIndex,
+					Rect:  r,
+				})
+			}
+		}
+	}
+
+	placeHerdBadges := func(rowX, rowY, rowW, rightPad int) int {
+		gLbl, sLbl, fLbl := sidebarDividerBadgeLabels(st)
+		rx := rowX + rowW - rightPad
+		fw := runewidth.StringWidth(fLbl)
+		sw2 := runewidth.StringWidth(sLbl)
+		gw := runewidth.StringWidth(gLbl)
+		if rx-fw >= rowX+1 {
+			rx -= fw
+			g.SidebarFilterRect = layout.Rect{X: rx, Y: rowY, W: fw, H: 1}
+			rx--
+		}
+		if rx-sw2 >= rowX+1 {
+			rx -= sw2
+			g.SidebarSortRect = layout.Rect{X: rx, Y: rowY, W: sw2, H: 1}
+			rx--
+		}
+		if rx-gw >= rowX+1 {
+			rx -= gw
+			g.SidebarGroupRect = layout.Rect{X: rx, Y: rowY, W: gw, H: 1}
+		}
+		return rx
+	}
+
+	placeRightPanelControls := func(rowX, rowY, rowW int) int {
+		rx := rowX + rowW
+		closeW := runewidth.StringWidth("[✕]")
+		if rx-closeW >= rowX+1 {
+			rx -= closeW
+			g.SidebarCloseRect = layout.Rect{X: rx, Y: rowY, W: closeW, H: 1}
+			rx--
+		}
+		if rx-modeW >= rowX+1 {
+			rx -= modeW
+			g.SidebarModeRect = layout.Rect{X: rx, Y: rowY, W: modeW, H: 1}
+			rx--
+		}
+		return rx
+	}
+
+	if isTabbed {
+		// Tabbed mode: row 0 has [SPACES] [HERD] on left and fixed-anchor controls + ◫ [✕] on right.
+		hdrY := content.Y
+		rightX := placeRightPanelControls(content.X, hdrY, content.W)
+		if st.SidebarActiveTab == 0 {
+			if rightX-3 >= content.X+1 {
+				rightX -= 3
+				g.NewWSRect = layout.Rect{X: rightX, Y: hdrY, W: 3, H: 1}
+				rightX--
+			}
+		} else {
+			pad := (content.X + content.W) - rightX
+			rightX = placeHerdBadges(content.X, hdrY, content.W, pad) - 1
+		}
+
+		availTabs := rightX - (content.X + 1)
+		spLbl, hdLbl := sidebarTabLabels(availTabs, len(entries))
+		spW := runewidth.StringWidth(spLbl)
+		hdW := runewidth.StringWidth(hdLbl)
+		tx := content.X + 1
+		if spW > 0 && tx+spW <= rightX {
+			g.SidebarTabSpacesRect = layout.Rect{X: tx, Y: hdrY, W: spW, H: 1}
+			tx += spW + 1
+		}
+		if hdW > 0 && tx+hdW <= rightX {
+			g.SidebarTabHerdRect = layout.Rect{X: tx, Y: hdrY, W: hdW, H: 1}
+		}
+
+		if st.SidebarActiveTab == 0 {
+			g.SidebarWSRect = content
+			populateWSRows(g.SidebarWSRect)
+		} else {
+			g.SidebarAgentHeaderRect = layout.Rect{X: content.X, Y: content.Y, W: content.W, H: 1}
+			g.SidebarAgentRect = layout.Rect{X: content.X, Y: content.Y + 1, W: content.W, H: content.H - 1}
+			populateAgentRows(g.SidebarAgentRect)
+		}
+		return
+	}
+
+	if isHorizontalBand && content.W >= 40 {
+		// Vertical-monitor Top/Bottom split band: SPACES on Left | HERD on Right!
+		g.SidebarDividerVertical = true
+		wsW := int(math.Round(float64(content.W) * st.SidebarSplitRatio))
+		if wsW < 18 {
+			wsW = 18
+		}
+		if wsW > content.W-22 {
+			wsW = content.W - 22
+		}
+		g.SidebarWSRect = layout.Rect{X: content.X, Y: content.Y, W: wsW, H: content.H}
+		g.NewWSRect = layout.Rect{X: content.X + wsW - 4, Y: content.Y, W: 3, H: 1}
+		g.SidebarDividerRect = layout.Rect{X: content.X + wsW, Y: content.Y, W: 1, H: content.H}
+
+		agX := content.X + wsW + 1
+		agW := content.W - wsW - 1
+		g.SidebarAgentHeaderRect = layout.Rect{X: agX, Y: content.Y, W: agW, H: 1}
+		g.SidebarAgentRect = layout.Rect{X: agX, Y: content.Y + 1, W: agW, H: content.H - 1}
+
+		rightX := placeRightPanelControls(agX, content.Y, agW)
+		pad := (agX + agW) - rightX
+		placeHerdBadges(agX, content.Y, agW, pad)
+
+		populateWSRows(g.SidebarWSRect)
+		populateAgentRows(g.SidebarAgentRect)
+		return
+	}
+
+	// Classic vertical split (Left, Right, or Mobile): SPACES top, draggable horizontal divider, HERD bottom.
+	baseY := content.Y
+	wsH := int(math.Round(float64(content.H) * st.SidebarSplitRatio))
+	if content.H < 6 {
+		wsH = (content.H + 1) / 2
 	} else {
 		if wsH < 3 {
 			wsH = 3
 		}
-		if wsH > area.H-3 {
-			wsH = area.H - 3
+		if wsH > content.H-3 {
+			wsH = content.H - 3
 		}
 	}
-	g.SidebarWSRect = layout.Rect{X: area.X, Y: baseY, W: contentW, H: wsH}
-	g.NewWSRect = layout.Rect{X: area.X + contentW - 4, Y: baseY, W: 4, H: 1}
-	if area.H >= 6 {
-		g.SidebarDividerRect = layout.Rect{X: area.X, Y: baseY + wsH, W: contentW, H: 1}
-		g.SidebarAgentRect = layout.Rect{X: area.X, Y: baseY + wsH + 1, W: contentW, H: area.H - wsH - 1}
+	g.SidebarWSRect = layout.Rect{X: content.X, Y: baseY, W: content.W, H: wsH}
+	rightX := placeRightPanelControls(content.X, baseY, content.W)
+	if rightX-3 >= content.X+1 {
+		rightX -= 3
+		g.NewWSRect = layout.Rect{X: rightX, Y: baseY, W: 3, H: 1}
+	}
+	if content.H >= 6 {
+		g.SidebarDividerRect = layout.Rect{X: content.X, Y: baseY + wsH, W: content.W, H: 1}
+		g.SidebarAgentRect = layout.Rect{X: content.X, Y: baseY + wsH + 1, W: content.W, H: content.H - wsH - 1}
 	} else {
-		g.SidebarAgentRect = layout.Rect{X: area.X, Y: baseY + wsH, W: contentW, H: area.H - wsH}
+		g.SidebarAgentRect = layout.Rect{X: content.X, Y: baseY + wsH, W: content.W, H: content.H - wsH}
 	}
 
-	// Workspace hit rows (below 1-line SPACES header), honoring SidebarWSScroll.
-	wsListH := g.SidebarWSRect.H - 1
-	if wsListH < 0 {
-		wsListH = 0
-	}
-	maxWSScroll := len(st.Workspaces) - wsListH
-	if maxWSScroll < 0 {
-		maxWSScroll = 0
-	}
-	if st.SidebarWSScroll > maxWSScroll {
-		st.SidebarWSScroll = maxWSScroll
-	}
-	if st.SidebarWSScroll < 0 {
-		st.SidebarWSScroll = 0
-	}
-	g.SidebarWSHasAbove = st.SidebarWSScroll > 0
-	g.SidebarWSHasBelow = st.SidebarWSScroll+wsListH < len(st.Workspaces)
-	for row := 0; row < wsListH && st.SidebarWSScroll+row < len(st.Workspaces); row++ {
-		idx := st.SidebarWSScroll + row
-		y := g.SidebarWSRect.Y + 1 + row
-		g.WorkspaceRows = append(g.WorkspaceRows, HitRow{
-			Index: idx,
-			Rect:  layout.Rect{X: area.X, Y: y, W: contentW, H: 1},
-		})
-	}
-
-	// Sidebar divider interactive badges: [group] [sort] [!]
+	populateWSRows(g.SidebarWSRect)
 	if !g.SidebarDividerRect.Empty() {
-		gLbl, sLbl, fLbl := sidebarDividerBadgeLabels(st)
-		divY := g.SidebarDividerRect.Y
-		rx := area.X + contentW - 1
-		fw := runewidth.StringWidth(fLbl)
-		sw2 := runewidth.StringWidth(sLbl)
-		gw := runewidth.StringWidth(gLbl)
-		if rx-fw >= area.X+1 {
-			rx -= fw
-			g.SidebarFilterRect = layout.Rect{X: rx, Y: divY, W: fw, H: 1}
-			rx--
-		}
-		if rx-sw2 >= area.X+1 {
-			rx -= sw2
-			g.SidebarSortRect = layout.Rect{X: rx, Y: divY, W: sw2, H: 1}
-			rx--
-		}
-		if rx-gw >= area.X+1 {
-			rx -= gw
-			g.SidebarGroupRect = layout.Rect{X: rx, Y: divY, W: gw, H: 1}
-		}
+		placeHerdBadges(g.SidebarDividerRect.X, g.SidebarDividerRect.Y, g.SidebarDividerRect.W, 1)
 	}
-
-	// Lower sidebar rows (group headers + agent/terminal entries), honoring SidebarAgentScroll.
-	rows, entries := st.SidebarLowerRows()
-	g.SidebarLowerRows = rows
-	g.AgentEntries = entries
-	agH := g.SidebarAgentRect.H
-	if agH < 0 {
-		agH = 0
-	}
-	maxAgScroll := len(rows) - agH
-	if maxAgScroll < 0 {
-		maxAgScroll = 0
-	}
-	if st.SidebarAgentScroll > maxAgScroll {
-		st.SidebarAgentScroll = maxAgScroll
-	}
-	if st.SidebarAgentScroll < 0 {
-		st.SidebarAgentScroll = 0
-	}
-	g.SidebarAgentHasAbove = st.SidebarAgentScroll > 0
-	g.SidebarAgentHasBelow = st.SidebarAgentScroll+agH < len(rows)
-	for row := 0; row < agH && st.SidebarAgentScroll+row < len(rows); row++ {
-		rowIdx := st.SidebarAgentScroll + row
-		y := g.SidebarAgentRect.Y + row
-		r := layout.Rect{X: area.X, Y: y, W: contentW, H: 1}
-		g.SidebarVisibleRows = append(g.SidebarVisibleRows, HitRow{
-			Index: rowIdx,
-			Rect:  r,
-		})
-		if rows[rowIdx].Kind == state.SidebarRowEntry {
-			g.AgentRows = append(g.AgentRows, HitRow{
-				Index: rows[rowIdx].EntryIndex,
-				Rect:  r,
-			})
-		}
-	}
+	populateAgentRows(g.SidebarAgentRect)
 }
 
-func mobileInboxButtonParts(st *state.AppState) (text string, attnCount int, attnStatus string) {
-	attnCount, attnStatus = st.AttentionSummary()
-	if attnCount > 0 {
-		return fmt.Sprintf(" ☰•%d ", attnCount), attnCount, attnStatus
+func sidebarTabLabels(avail, herdCount int) (spLbl, hdLbl string) {
+	fullSp := " SPACES "
+	fullHd := fmt.Sprintf(" HERD(%d) ", herdCount)
+	if runewidth.StringWidth(fullSp)+1+runewidth.StringWidth(fullHd) <= avail {
+		return fullSp, fullHd
 	}
-	return " ☰ ", 0, ""
+	medHd := " HERD "
+	if runewidth.StringWidth(fullSp)+1+runewidth.StringWidth(medHd) <= avail {
+		return fullSp, medHd
+	}
+	return " SPC ", " HRD "
+}
+
+func spacesToggleButtonParts(st *state.AppState, compact, rightSide bool) (text, prefix, badge string, attnCount int, attnStatus string) {
+	attnCount, attnStatus = st.AttentionSummary()
+	if compact {
+		if attnCount > 0 {
+			prefix = " ▤"
+			badge = fmt.Sprintf("•%d ", attnCount)
+			return prefix + badge, prefix, badge, attnCount, attnStatus
+		}
+		return " ▤ ", " ▤ ", "", 0, ""
+	}
+	if rightSide {
+		if attnCount > 0 {
+			prefix = " Spaces "
+			badge = fmt.Sprintf("•%d ▤ ", attnCount)
+			return prefix + badge, prefix, badge, attnCount, attnStatus
+		}
+		return " Spaces ▤ ", " Spaces ▤ ", "", 0, ""
+	}
+	if attnCount > 0 {
+		prefix = " ▤ Spaces "
+		badge = fmt.Sprintf("•%d ", attnCount)
+		return prefix + badge, prefix, badge, attnCount, attnStatus
+	}
+	return " ▤ Spaces ", " ▤ Spaces ", "", 0, ""
+}
+
+func codeToggleButtonParts(st *state.AppState, compact, leftSide bool) (label string, dirtyCount int) {
+	if st != nil {
+		dirtyCount = len(st.Drawer.Repo.Files)
+	}
+	if compact {
+		if dirtyCount > 0 {
+			return fmt.Sprintf(" ▤±%d ", dirtyCount), dirtyCount
+		}
+		return " ▤ ", 0
+	}
+	if leftSide {
+		if dirtyCount > 0 {
+			return fmt.Sprintf(" ▤ Code ±%d ", dirtyCount), dirtyCount
+		}
+		return " ▤ Code ", 0
+	}
+	if dirtyCount > 0 {
+		return fmt.Sprintf(" Code ±%d ▤ ", dirtyCount), dirtyCount
+	}
+	return " Code ▤ ", 0
 }
 
 func tabPillParts(st *state.AppState, tab *state.Tab, idx int, cfg config.Config, compact bool, maxNameW int) (prefix string, icon rune, prog programs.Info, name string, status string, unseen bool) {
@@ -412,15 +767,38 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) 
 	}
 	maxX := g.TabBarRect.X + g.TabBarRect.W
 	startX := g.TabBarRect.X
-	if g.IsMobile {
-		inboxText, _, _ := mobileInboxButtonParts(st)
-		iw := runewidth.StringWidth(inboxText)
-		if iw > 0 && startX+iw <= maxX {
-			g.InboxButtonRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: iw, H: 1}
-			startX += iw + 1
+	compactBtns := g.IsMobile || g.TabBarRect.W < 64
+	swappedBtns := !g.IsMobile && g.PanelSwapped
+
+	spacesText, _, _, _, _ := spacesToggleButtonParts(st, compactBtns, swappedBtns)
+	codeText, _ := codeToggleButtonParts(st, compactBtns, swappedBtns)
+	spW := runewidth.StringWidth(spacesText)
+	cdW := runewidth.StringWidth(codeText)
+
+	if swappedBtns {
+		// Swapped desktop: [▤ Code] on left, [Spaces ☰] on right.
+		if cdW > 0 && startX+cdW+8 <= maxX {
+			g.DrawerButtonRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: cdW, H: 1}
+			startX += cdW + 1
+		}
+		if spW > 0 && (maxX-startX) >= spW+8 {
+			sx := maxX - spW
+			g.InboxButtonRect = layout.Rect{X: sx, Y: g.TabBarRect.Y, W: spW, H: 1}
+			maxX = sx - 1
 		}
 	} else {
-		startX++
+		// Standard desktop & mobile: [☰ Spaces] on left, [Code ▤] on right.
+		if spW > 0 && startX+spW+8 <= maxX {
+			g.InboxButtonRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: spW, H: 1}
+			startX += spW + 1
+		} else if !g.IsMobile {
+			startX++
+		}
+		if cdW > 0 && (maxX-startX) >= cdW+8 {
+			dx := maxX - cdW
+			g.DrawerButtonRect = layout.Rect{X: dx, Y: g.TabBarRect.Y, W: cdW, H: 1}
+			maxX = dx - 1
+		}
 	}
 
 	ws := st.CurrentWorkspace()
@@ -558,6 +936,8 @@ func Render(
 	w, h := screen.Size()
 	geom := ComputeGeometryWithConfig(w, h, st, cfg)
 
+	var drawerCurX, drawerCurY int
+	var drawerCurVis bool
 	if geom.MobileInboxOpen {
 		renderTabBar(screen, st, geom, cfg, pal, now)
 		RenderSidebarAt(screen, st, geom, cfg, pal, now)
@@ -565,7 +945,13 @@ func Render(
 	} else {
 		RenderSidebarAt(screen, st, geom, cfg, pal, now)
 		renderTabBar(screen, st, geom, cfg, pal, now)
-		RenderPanesAt(screen, st, vts, geom, cfg, pal, now)
+		if !(geom.DrawerOpen && geom.DrawerRect == geom.TerminalArea) {
+			RenderPanesAt(screen, st, vts, geom, cfg, pal, now)
+		}
+		if geom.DrawerOpen && !geom.DrawerRect.Empty() {
+			vm := buildDrawerViewModel(st, geom.IsMobile, geom.DrawerDock)
+			drawerCurX, drawerCurY, drawerCurVis, geom.Drawer = RenderDrawer(screen, geom.DrawerRect, pal, vm)
+		}
 		renderStatusBar(screen, st, geom, pal, km)
 	}
 
@@ -573,7 +959,11 @@ func Render(
 		renderDiagnostic(screen, geom.TerminalArea, st.ConfigDiagnostic, pal)
 	}
 	if toast := st.ActiveToast(now); toast != nil {
-		RenderToast(screen, geom.TerminalArea, toast, pal)
+		toastArea := geom.TerminalArea
+		if geom.DrawerOpen && geom.DrawerRect == geom.TerminalArea {
+			toastArea = geom.DrawerRect
+		}
+		RenderToast(screen, toastArea, toast, pal)
 	}
 
 	// Render modal overlay on top if active.
@@ -587,7 +977,13 @@ func Render(
 		} else {
 			screen.HideCursor()
 		}
-	} else if geom.MobileInboxOpen || st.Mode == state.ModeCopy || st.Mode == state.ModeNavigate || st.Mode == state.ModeResize {
+	} else if st.Mode == state.ModeDrawer && geom.DrawerOpen {
+		if drawerCurVis {
+			screen.ShowCursor(drawerCurX, drawerCurY)
+		} else {
+			screen.HideCursor()
+		}
+	} else if geom.MobileInboxOpen || (geom.DrawerOpen && geom.DrawerRect == geom.TerminalArea) || st.Mode == state.ModeCopy || st.Mode == state.ModeNavigate || st.Mode == state.ModeResize {
 		screen.HideCursor()
 	} else {
 		positionPaneCursor(screen, geom, vts)
@@ -631,27 +1027,32 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 	var lb lineBuf
 	lb.reset(area.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 
+	compactBtns := geom.IsMobile || area.W < 64
+	swappedBtns := !geom.IsMobile && geom.PanelSwapped
+
 	if !geom.InboxButtonRect.Empty() {
-		inboxText, attnCount, attnStatus := mobileInboxButtonParts(st)
+		inboxText, prefix, badge, attnCount, attnStatus := spacesToggleButtonParts(st, compactBtns, swappedBtns)
 		ix := geom.InboxButtonRect.X - area.X
 		iw := geom.InboxButtonRect.W
-		if geom.MobileInboxOpen {
+		spacesOpen := geom.MobileInboxOpen || (!geom.IsMobile && st.SidebarVisible)
+		if spacesOpen {
 			btnStyle := tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
 			lb.fillRange(ix, iw, " ", btnStyle)
 			lb.drawText(ix, iw, inboxText, btnStyle)
 		} else {
 			btnBg := pal.Surface0
-			baseBtn := tcell.StyleDefault.Background(btnBg).Foreground(pal.Accent).Bold(true)
+			baseBtn := tcell.StyleDefault.Background(btnBg).Foreground(pal.Subtext0)
+			if geom.IsMobile {
+				baseBtn = tcell.StyleDefault.Background(btnBg).Foreground(pal.Accent).Bold(true)
+			}
 			lb.fillRange(ix, iw, " ", baseBtn)
 			if attnCount > 0 {
-				prefix := " ☰"
 				pw := runewidth.StringWidth(prefix)
 				lb.drawText(ix, pw, prefix, tcell.StyleDefault.Background(btnBg).Foreground(pal.Text).Bold(true))
 				dotCol := pal.Yellow
 				if attnStatus == "blocked" || attnStatus == "error" {
 					dotCol = pal.Red
 				}
-				badge := fmt.Sprintf("•%d ", attnCount)
 				lb.drawText(ix+pw, iw-pw, badge, tcell.StyleDefault.Background(btnBg).Foreground(dotCol).Bold(true))
 			} else {
 				lb.drawText(ix, iw, inboxText, baseBtn)
@@ -666,7 +1067,11 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 	}
 	maxNameW := 26
 	if geom.IsMobile {
-		baseAvail := area.W - geom.InboxButtonRect.W - 4
+		rightReserve := 0
+		if !geom.DrawerButtonRect.Empty() {
+			rightReserve += geom.DrawerButtonRect.W + 1
+		}
+		baseAvail := area.W - geom.InboxButtonRect.W - rightReserve - 4
 		maxNameW = 14
 		if baseAvail < 26 {
 			maxNameW = maxInt(8, baseAvail-10)
@@ -726,6 +1131,31 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		lb.drawText(geom.NewTabRect.X-area.X, geom.NewTabRect.W, " + ", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
 	}
 
+	// Persistent Code (Files/Changes) panel toggle button.
+	codeLbl, dirtyCount := codeToggleButtonParts(st, compactBtns, swappedBtns)
+	if !geom.DrawerButtonRect.Empty() {
+		dx := geom.DrawerButtonRect.X - area.X
+		dw := geom.DrawerButtonRect.W
+		stBtn := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Subtext0)
+		if geom.DrawerOpen {
+			stBtn = tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
+		} else if dirtyCount > 0 {
+			stBtn = tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Yellow).Bold(true)
+		}
+		lb.fillRange(dx, dw, " ", stBtn)
+		lb.drawText(dx, dw, codeLbl, stBtn)
+	}
+
+	// Determine right boundary before whichever panel button sits on the right edge.
+	rightLimit := area.W
+	if swappedBtns {
+		if !geom.InboxButtonRect.Empty() {
+			rightLimit = (geom.InboxButtonRect.X - area.X) - 1
+		}
+	} else if !geom.DrawerButtonRect.Empty() {
+		rightLimit = (geom.DrawerButtonRect.X - area.X) - 1
+	}
+
 	// Right-aligned workspace cwd / machine info (omitted on compact/mobile viewports).
 	if !geom.IsMobile {
 		right := ws.Cwd
@@ -735,13 +1165,62 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		if right != "" {
 			rw := runewidth.StringWidth(right) + 1
 			minCol := (geom.NewTabRect.X - area.X) + geom.NewTabRect.W + 2
-			rCol := area.W - rw
+			rCol := rightLimit - rw
 			if rCol > minCol {
 				lb.drawText(rCol, rw, right, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
 			}
 		}
 	}
 	lb.flush(screen, area.X, area.Y)
+}
+
+func buildDrawerViewModel(st *state.AppState, mobile bool, dock PanelDockEdge) DrawerViewModel {
+	if st == nil {
+		return DrawerViewModel{Mobile: mobile, Dock: dock}
+	}
+	wsName := ""
+	if ws := st.CurrentWorkspace(); ws != nil {
+		wsName = ws.Name
+	}
+	d := st.Drawer
+	panelMode := d.PanelMode
+	if panelMode == "" {
+		panelMode = "split"
+	}
+	splitRatio := d.SplitRatio
+	if splitRatio < 0.15 || splitRatio > 0.85 {
+		splitRatio = 0.55
+	}
+	return DrawerViewModel{
+		PanelMode:      panelMode,
+		SplitRatio:     splitRatio,
+		Dock:           dock,
+		Tab:            DrawerTab(d.Tab),
+		Focus:          DrawerFocus(d.Focus),
+		Mobile:         mobile,
+		ShowDetail:     d.ShowDetail,
+		WorkspaceName:  wsName,
+		RootDir:        d.RootDir,
+		Machine:        d.Machine,
+		Loading:        d.Loading,
+		Error:          d.Error,
+		Filter:         d.Filter,
+		IncludeHidden:  d.IncludeHidden,
+		FilesTruncated: d.FilesTruncated,
+		TreeEntries:    d.TreeEntries,
+		FileSelected:   d.FileSelected,
+		FileScroll:     d.FileScroll,
+		Preview:        d.Preview,
+		PreviewScroll:  d.PreviewScroll,
+		PreviewCursor:  d.PreviewCursor,
+		Repo:           d.Repo,
+		ChangeSelected: d.ChangeSelected,
+		ChangeScroll:   d.ChangeScroll,
+		ShowStaged:     d.ShowStaged,
+		Diff:           d.Diff,
+		DiffScroll:     d.DiffScroll,
+		DiffCursor:     d.DiffCursor,
+	}
 }
 
 func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, pal config.Palette, km *config.Keymap) {
@@ -794,6 +1273,22 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		} else {
 			modeText = " COPY "
 		}
+	case state.ModeDrawer:
+		modeBg = pal.Green
+		modeFg = pal.AccentFg
+		if narrow {
+			if st.Drawer.Tab == int(DrawerTabChanges) {
+				modeText = " DIFF "
+			} else {
+				modeText = " FILE "
+			}
+		} else {
+			if st.Drawer.Tab == int(DrawerTabChanges) {
+				modeText = " CHANGES "
+			} else {
+				modeText = " FILES "
+			}
+		}
 	default:
 		if geom.MobileInboxOpen {
 			modeBg = pal.Mauve
@@ -812,9 +1307,15 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	switch st.Mode {
 	case state.ModePrefix:
 		if narrow {
-			hint = "a new · v/- split · b inbox · z zoom · ? help"
+			hint = "a new · f files · d diff · b inbox · z zoom · ? help"
 		} else {
-			hint = "a launch · v/- split · h/j/k/l/←↓↑→ focus · c tab · w nav · g goto · [ copy · V img · * pin · u unread · z zoom · s settings · ? help · q detach"
+			hint = "a launch · f files · d diff · v/- split · h/j/k/l focus · c tab · w nav · g goto · [ copy · z zoom · s settings · ? help · q detach"
+		}
+	case state.ModeDrawer:
+		if narrow {
+			hint = "↑↓ · 1/2 tab · / · s · @ · e · esc"
+		} else {
+			hint = "↑↓/jk move · enter open · 1/2 files/diff · tab pane · / filter · s stage · [/] hunk · @ ref · e edit · esc back · q close"
 		}
 	case state.ModeNavigate:
 		if narrow {
@@ -853,7 +1354,7 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			if statusBanner == "" && len(st.Notifications) > 0 {
 				hint = "● " + st.Notifications[0].Summary
 			} else if statusBanner == "" {
-				hint = prefix + " ? · ☰ inbox"
+				hint = prefix + " ? · ▤ spaces"
 			}
 		} else {
 			hint = fmt.Sprintf("%s prefix · %s ? help · %s g goto", prefix, prefix, prefix)

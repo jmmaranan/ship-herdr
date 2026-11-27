@@ -8,6 +8,7 @@ import (
 	"github.com/mattn/go-runewidth"
 
 	"github.com/herdrdev/ship-herdr/internal/config"
+	"github.com/herdrdev/ship-herdr/internal/layout"
 	"github.com/herdrdev/ship-herdr/internal/programs"
 	"github.com/herdrdev/ship-herdr/internal/state"
 )
@@ -39,13 +40,12 @@ func sidebarDividerBadgeLabels(st *state.AppState) (groupLbl, sortLbl, filterLbl
 	return groupLbl, sortLbl, filterLbl
 }
 
-// RenderSidebar draws the two-section sidebar: Workspaces on top, draggable divider,
-// and attention-ranked / grouped / sortable Agents & Terminals on bottom.
+// RenderSidebar draws the SPACES / HERD navigation panel (split or tabbed, left/right/top/bottom/mobile).
 func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cfg config.Config, pal config.Palette) {
 	RenderSidebarAt(screen, st, geom, cfg, pal, time.Now())
 }
 
-// RenderSidebarAt draws the two-section sidebar using now for animated status spinners.
+// RenderSidebarAt draws the SPACES / HERD panel using now for animated status spinners.
 // Each row is staged in a lineBuf and flushed once so tcell's cell-diff skips unchanged rows.
 func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cfg config.Config, pal config.Palette, now time.Time) {
 	area := geom.SidebarRect
@@ -61,140 +61,346 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	}
 	scrollCueStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
 
-	wsRect := geom.SidebarWSRect
-	agRect := geom.SidebarAgentRect
-	contentW := wsRect.W
-	if contentW <= 0 {
-		for y := area.Y; y < area.Y+area.H; y++ {
-			screen.Put(area.X+area.W-1, y, "│", borderStyle)
+	dock := geom.SidebarDock
+	contentX := area.X
+	contentY := area.Y
+	contentW := area.W
+	contentH := area.H
+	switch dock {
+	case DockLeft:
+		contentW--
+	case DockRight:
+		contentX++
+		contentW--
+	case DockTop:
+		contentH--
+	case DockBottom:
+		contentY++
+		contentH--
+	}
+
+	var lb lineBuf
+
+	// Draw outer horizontal border when docked Top or Bottom (vertical monitor).
+	if dock == DockTop && area.H >= 1 {
+		lb.reset(area.W, "─", borderStyle)
+		if geom.SidebarDividerVertical && !geom.SidebarDividerRect.Empty() {
+			lb.setRune(geom.SidebarDividerRect.X-area.X, '┴', borderStyle)
+		}
+		lb.flush(screen, area.X, area.Y+area.H-1)
+	} else if dock == DockBottom && area.H >= 1 {
+		lb.reset(area.W, "─", borderStyle)
+		if geom.SidebarDividerVertical && !geom.SidebarDividerRect.Empty() {
+			lb.setRune(geom.SidebarDividerRect.X-area.X, '┬', borderStyle)
+		}
+		lb.flush(screen, area.X, area.Y)
+	}
+
+	if contentW <= 0 || contentH <= 0 {
+		if dock == DockLeft || dock == DockRight {
+			bx := area.X + area.W - 1
+			if dock == DockRight {
+				bx = area.X
+			}
+			for y := area.Y; y < area.Y+area.H; y++ {
+				screen.Put(bx, y, "│", borderStyle)
+			}
 		}
 		return
 	}
 
+	wsRect := geom.SidebarWSRect
+	agRect := geom.SidebarAgentRect
 	wsFirstRowY := wsRect.Y + 1
 	wsLastRowY := wsRect.Y + wsRect.H - 1
 	agFirstRowY := agRect.Y
 	agLastRowY := agRect.Y + agRect.H - 1
 
-	var lb lineBuf
 	flushSidebarRow := func(y int) {
-		ch := '│'
-		stBorder := borderStyle
-		if geom.MobileInboxOpen {
-			ch = ' '
-			stBorder = baseStyle
+		switch dock {
+		case DockLeft:
+			ch := '│'
+			stBorder := borderStyle
+			switch {
+			case geom.SidebarWSHasAbove && y == wsFirstRowY && wsRect.H >= 2:
+				ch, stBorder = '▲', scrollCueStyle
+			case geom.SidebarWSHasBelow && y == wsLastRowY && wsRect.H >= 2:
+				ch, stBorder = '▼', scrollCueStyle
+			case geom.SidebarAgentHasAbove && y == agFirstRowY && agRect.H >= 1:
+				ch, stBorder = '▲', scrollCueStyle
+			case geom.SidebarAgentHasBelow && y == agLastRowY && agRect.H >= 1:
+				ch, stBorder = '▼', scrollCueStyle
+			}
+			lb.setRune(area.W-1, ch, stBorder)
+		case DockRight:
+			ch := '│'
+			stBorder := borderStyle
+			switch {
+			case geom.SidebarWSHasAbove && y == wsFirstRowY && wsRect.H >= 2:
+				ch, stBorder = '▲', scrollCueStyle
+			case geom.SidebarWSHasBelow && y == wsLastRowY && wsRect.H >= 2:
+				ch, stBorder = '▼', scrollCueStyle
+			case geom.SidebarAgentHasAbove && y == agFirstRowY && agRect.H >= 1:
+				ch, stBorder = '▲', scrollCueStyle
+			case geom.SidebarAgentHasBelow && y == agLastRowY && agRect.H >= 1:
+				ch, stBorder = '▼', scrollCueStyle
+			}
+			lb.setRune(0, ch, stBorder)
 		}
-		switch {
-		case geom.SidebarWSHasAbove && y == wsFirstRowY && wsRect.H >= 2:
-			ch, stBorder = '▲', scrollCueStyle
-		case geom.SidebarWSHasBelow && y == wsLastRowY && wsRect.H >= 2:
-			ch, stBorder = '▼', scrollCueStyle
-		case geom.SidebarAgentHasAbove && y == agFirstRowY && agRect.H >= 1:
-			ch, stBorder = '▲', scrollCueStyle
-		case geom.SidebarAgentHasBelow && y == agLastRowY && agRect.H >= 1:
-			ch, stBorder = '▼', scrollCueStyle
-		}
-		lb.setRune(area.W-1, ch, stBorder)
 		lb.flush(screen, area.X, y)
 	}
-	drawnRows := make([]bool, area.H)
+
+	colOff := contentX - area.X
+
+	drawModeAndClose := func(bgCol tcell.Color) {
+		if !geom.SidebarModeRect.Empty() {
+			lbl := "⊟"
+			if st.SidebarPanelMode == "tabbed" {
+				lbl = "◫"
+			}
+			lb.drawText(geom.SidebarModeRect.X-area.X, geom.SidebarModeRect.W, lbl, tcell.StyleDefault.Background(bgCol).Foreground(pal.Overlay1).Bold(true))
+		}
+		if !geom.SidebarCloseRect.Empty() {
+			lb.drawText(geom.SidebarCloseRect.X-area.X, geom.SidebarCloseRect.W, "[✕]", tcell.StyleDefault.Background(bgCol).Foreground(pal.Overlay1).Bold(true))
+		}
+	}
+
+	drawHerdBadges := func(bgCol tcell.Color) {
+		gLbl, sLbl, fLbl := sidebarDividerBadgeLabels(st)
+		if !geom.SidebarGroupRect.Empty() {
+			gCol := pal.Overlay1
+			if st.SidebarGroupBy != "none" {
+				gCol = pal.Accent
+			}
+			lb.drawText(geom.SidebarGroupRect.X-area.X, geom.SidebarGroupRect.W, gLbl, tcell.StyleDefault.Background(bgCol).Foreground(gCol).Bold(true))
+		}
+		if !geom.SidebarSortRect.Empty() {
+			sCol := pal.Subtext0
+			if st.SidebarSortBy != "attention" || st.SidebarSortDir != "desc" {
+				sCol = pal.Accent
+			}
+			lb.drawText(geom.SidebarSortRect.X-area.X, geom.SidebarSortRect.W, sLbl, tcell.StyleDefault.Background(bgCol).Foreground(sCol).Bold(true))
+		}
+		if !geom.SidebarFilterRect.Empty() {
+			fCol := pal.Overlay0
+			if st.SidebarAttentionOnly {
+				fCol = pal.Yellow
+			}
+			lb.drawText(geom.SidebarFilterRect.X-area.X, geom.SidebarFilterRect.W, fLbl, tcell.StyleDefault.Background(bgCol).Foreground(fCol).Bold(true))
+		}
+	}
+
+	// --- Case 1: Vertical-monitor horizontal split band (SPACES Left | HERD Right) ---
+	if geom.SidebarDividerVertical && !geom.SidebarDividerRect.Empty() {
+		wsByY := make(map[int]int, len(geom.WorkspaceRows))
+		for _, h := range geom.WorkspaceRows {
+			wsByY[h.Rect.Y] = h.Index
+		}
+		agByY := make(map[int]int, len(geom.SidebarVisibleRows))
+		for _, h := range geom.SidebarVisibleRows {
+			agByY[h.Rect.Y] = h.Index
+		}
+
+		divCol := geom.SidebarDividerRect.X - area.X
+		wsStart := wsRect.X - area.X
+		agStart := agRect.X - area.X
+		agW := geom.SidebarAgentHeaderRect.W
+
+		for row := 0; row < contentH; row++ {
+			y := contentY + row
+			lb.reset(area.W, " ", baseStyle)
+
+			if row == 0 {
+				// SPACES header on left
+				spCol := pal.Overlay1
+				if st.Mode == state.ModeNavigate && st.NavigateSection == 0 {
+					spCol = pal.Accent
+				}
+				lb.drawText(wsStart+1, maxInt(1, wsRect.W-5), "SPACES", tcell.StyleDefault.Background(bg).Foreground(spCol).Bold(true))
+				if !geom.NewWSRect.Empty() {
+					lb.drawText(geom.NewWSRect.X-area.X, geom.NewWSRect.W, "[+]", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+				}
+				// HERD header on right
+				lblPrefix := "HERD"
+				if st.SidebarAttentionOnly {
+					lblPrefix = "ATTN"
+				}
+				hdLbl := fmt.Sprintf("%s (%d)", lblPrefix, len(geom.AgentEntries))
+				hdCol := pal.Overlay1
+				if st.Mode == state.ModeNavigate && st.NavigateSection == 1 {
+					hdCol = pal.Accent
+				}
+				hdMax := agW - 1
+				if !geom.SidebarGroupRect.Empty() {
+					hdMax = (geom.SidebarGroupRect.X - geom.SidebarAgentHeaderRect.X) - 2
+				}
+				if hdMax > 0 {
+					lb.drawText(agStart+1, hdMax, hdLbl, tcell.StyleDefault.Background(bg).Foreground(hdCol).Bold(true))
+				}
+				drawHerdBadges(bg)
+				drawModeAndClose(bg)
+			} else {
+				if idx, ok := wsByY[y]; ok {
+					drawSidebarWorkspaceRow(&lb, wsStart, wsRect.W, idx, st, cfg, pal, now)
+				}
+				if rowIdx, ok := agByY[y]; ok {
+					drawSidebarLowerRow(&lb, agStart, agRect.W, rowIdx, geom, st, cfg, pal, now)
+				} else if row == 1 && len(geom.SidebarLowerRows) == 0 && agRect.W > 2 {
+					emptyMsg := "no live terminals"
+					if st.SidebarAttentionOnly {
+						emptyMsg = "no agents need attention"
+					}
+					lb.drawText(agStart+2, agRect.W-2, emptyMsg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+				}
+			}
+
+			// Vertical split divider with scroll cues.
+			ch := '│'
+			stDiv := borderStyle
+			if row == 1 && geom.SidebarWSHasAbove {
+				ch, stDiv = '▲', scrollCueStyle
+			} else if row == contentH-1 && geom.SidebarWSHasBelow {
+				ch, stDiv = '▼', scrollCueStyle
+			}
+			lb.setRune(divCol, ch, stDiv)
+			flushSidebarRow(y)
+		}
+		return
+	}
+
+	// --- Case 2: Tabbed mode ([SPACES] [HERD] on row 0, full-height active list) ---
+	if st.SidebarPanelMode == "tabbed" {
+		// Header row 0
+		hdrBg := pal.PanelBg
+		lb.reset(area.W, " ", tcell.StyleDefault.Background(hdrBg).Foreground(pal.Subtext0))
+		rightBound := contentX + contentW
+		if !geom.NewWSRect.Empty() && st.SidebarActiveTab == 0 {
+			rightBound = geom.NewWSRect.X - 1
+		} else if !geom.SidebarGroupRect.Empty() && st.SidebarActiveTab == 1 {
+			rightBound = geom.SidebarGroupRect.X - 1
+		} else if !geom.SidebarModeRect.Empty() {
+			rightBound = geom.SidebarModeRect.X - 1
+		}
+		spLbl, hdLbl := sidebarTabLabels(rightBound-(contentX+1), len(geom.AgentEntries))
+		activeTabStyle := tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
+		inactiveTabStyle := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Subtext0)
+		if !geom.SidebarTabSpacesRect.Empty() {
+			ts := inactiveTabStyle
+			if st.SidebarActiveTab == 0 {
+				ts = activeTabStyle
+			}
+			lb.fillRange(geom.SidebarTabSpacesRect.X-area.X, geom.SidebarTabSpacesRect.W, " ", ts)
+			lb.drawText(geom.SidebarTabSpacesRect.X-area.X, geom.SidebarTabSpacesRect.W, spLbl, ts)
+		}
+		if !geom.SidebarTabHerdRect.Empty() {
+			ts := inactiveTabStyle
+			if st.SidebarActiveTab == 1 {
+				ts = activeTabStyle
+			}
+			lb.fillRange(geom.SidebarTabHerdRect.X-area.X, geom.SidebarTabHerdRect.W, " ", ts)
+			lb.drawText(geom.SidebarTabHerdRect.X-area.X, geom.SidebarTabHerdRect.W, hdLbl, ts)
+		}
+		if st.SidebarActiveTab == 0 && !geom.NewWSRect.Empty() {
+			lb.drawText(geom.NewWSRect.X-area.X, geom.NewWSRect.W, "[+]", tcell.StyleDefault.Background(hdrBg).Foreground(pal.Accent).Bold(true))
+		} else if st.SidebarActiveTab == 1 {
+			drawHerdBadges(hdrBg)
+		}
+		drawModeAndClose(hdrBg)
+		flushSidebarRow(contentY)
+
+		drawn := make([]bool, contentH)
+		drawn[0] = true
+
+		if st.SidebarActiveTab == 0 {
+			for _, hit := range geom.WorkspaceRows {
+				lb.reset(area.W, " ", baseStyle)
+				drawSidebarWorkspaceRow(&lb, colOff, contentW, hit.Index, st, cfg, pal, now)
+				flushSidebarRow(hit.Rect.Y)
+				if idx := hit.Rect.Y - contentY; idx >= 0 && idx < len(drawn) {
+					drawn[idx] = true
+				}
+			}
+		} else {
+			for _, hit := range geom.SidebarVisibleRows {
+				lb.reset(area.W, " ", baseStyle)
+				drawSidebarLowerRow(&lb, colOff, contentW, hit.Index, geom, st, cfg, pal, now)
+				flushSidebarRow(hit.Rect.Y)
+				if idx := hit.Rect.Y - contentY; idx >= 0 && idx < len(drawn) {
+					drawn[idx] = true
+				}
+			}
+			if len(geom.SidebarLowerRows) == 0 && contentH >= 2 {
+				lb.reset(area.W, " ", baseStyle)
+				emptyMsg := "no live terminals"
+				if st.SidebarAttentionOnly {
+					emptyMsg = "no agents need attention"
+				}
+				lb.drawText(colOff+2, maxInt(1, contentW-2), emptyMsg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+				flushSidebarRow(contentY + 1)
+				drawn[1] = true
+			}
+		}
+
+		for i, ok := range drawn {
+			if !ok {
+				lb.reset(area.W, " ", baseStyle)
+				flushSidebarRow(contentY + i)
+			}
+		}
+		return
+	}
+
+	// --- Case 3: Classic vertical split (Left, Right, or Mobile): SPACES top, divider, HERD bottom ---
+	drawnRows := make([]bool, contentH)
 	markRow := func(y int) {
-		if idx := y - area.Y; idx >= 0 && idx < len(drawnRows) {
+		if idx := y - contentY; idx >= 0 && idx < len(drawnRows) {
 			drawnRows[idx] = true
 		}
 	}
 
-	// --- Workspaces Header ---
+	// Workspaces header
 	if wsRect.H > 0 {
 		lb.reset(area.W, " ", baseStyle)
 		hdrCol := pal.Overlay1
 		if st.Mode == state.ModeNavigate && st.NavigateSection == 0 {
 			hdrCol = pal.Accent
 		}
-		hdrStyle := tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true)
-		lb.drawText(1, contentW-5, "SPACES", hdrStyle)
-		btnStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
-		lb.drawText(contentW-4, 4, "[+]", btnStyle)
+		hdrMax := contentW - 5
+		if !geom.NewWSRect.Empty() {
+			hdrMax = (geom.NewWSRect.X - contentX) - 2
+		} else if !geom.SidebarModeRect.Empty() {
+			hdrMax = (geom.SidebarModeRect.X - contentX) - 2
+		}
+		if hdrMax > 0 {
+			lb.drawText(colOff+1, hdrMax, "SPACES", tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
+		}
+		if !geom.NewWSRect.Empty() {
+			lb.drawText(geom.NewWSRect.X-area.X, geom.NewWSRect.W, "[+]", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+		}
+		drawModeAndClose(bg)
 		flushSidebarRow(wsRect.Y)
 		markRow(wsRect.Y)
 	}
 
-	// --- Workspaces Rows (scrollable) ---
+	// Workspaces rows
 	for _, hit := range geom.WorkspaceRows {
-		i := hit.Index
-		if i < 0 || i >= len(st.Workspaces) {
-			continue
-		}
-		ws := st.Workspaces[i]
-		isActive := i == st.ActiveWorkspace
-		isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && i == st.SelectedWorkspace
-
-		rowBg := bg
-		rowFg := pal.Subtext0
-		if isSelected {
-			rowBg = pal.SelectionBg
-			rowFg = pal.Text
-		} else if isActive {
-			rowBg = pal.ActiveRowBg
-			rowFg = pal.Text
-		}
-		rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
-		lb.reset(area.W, " ", rowStyle)
-
-		col := 0
-		if isActive {
-			lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
-		}
-		col++
-
-		if i < 9 {
-			lb.drawText(col, 2, fmt.Sprintf("%d", i+1), tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
-		}
-		col += 2
-
-		wsStatus, unseen := st.WorkspaceStatus(ws)
-		dot, dotCol := StatusDotForWordAt(wsStatus, unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
-		lb.setRune(col, dot, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
-		col += 2
-
-		suffix := ""
-		if ws.Machine != "" {
-			suffix = "@" + ws.Machine
-		} else if len(ws.Tabs) > 1 {
-			suffix = fmt.Sprintf("%dt", len(ws.Tabs))
-		}
-		sw := runewidth.StringWidth(suffix)
-		avail := contentW - col - sw - 1
-		if avail > 0 {
-			nameStyle := rowStyle
-			if isActive || isSelected {
-				nameStyle = nameStyle.Bold(true)
-			}
-			lb.drawText(col, avail, ws.Name, nameStyle)
-		}
-		if sw > 0 && contentW-sw-1 >= col {
-			sufCol := pal.Overlay0
-			if ws.Machine != "" {
-				sufCol = pal.Mauve
-			}
-			lb.drawText(contentW-sw-1, sw, suffix, tcell.StyleDefault.Background(rowBg).Foreground(sufCol))
-		}
+		lb.reset(area.W, " ", baseStyle)
+		drawSidebarWorkspaceRow(&lb, colOff, contentW, hit.Index, st, cfg, pal, now)
 		flushSidebarRow(hit.Rect.Y)
 		markRow(hit.Rect.Y)
 	}
 
-	// --- Divider between Workspaces and Agents/Terminals ---
+	// Divider between SPACES and HERD
 	div := geom.SidebarDividerRect
 	if !div.Empty() {
 		divStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
 		lb.reset(area.W, "─", divStyle)
 
-		gLbl, sLbl, fLbl := sidebarDividerBadgeLabels(st)
 		badgeStart := contentW
 		if !geom.SidebarGroupRect.Empty() {
-			badgeStart = geom.SidebarGroupRect.X - 1
+			badgeStart = (geom.SidebarGroupRect.X - contentX) - 1
 		} else if !geom.SidebarSortRect.Empty() {
-			badgeStart = geom.SidebarSortRect.X - 1
+			badgeStart = (geom.SidebarSortRect.X - contentX) - 1
 		}
 
 		lblPrefix := " HERD"
@@ -211,178 +417,242 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			hdrCol = pal.Accent
 		}
 		if lblMax > 0 {
-			lb.drawText(1, lblMax, label, tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
+			lb.drawText(colOff+1, lblMax, label, tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
 		}
-
-		if !geom.SidebarGroupRect.Empty() {
-			gCol := pal.Overlay1
-			if st.SidebarGroupBy != "none" {
-				gCol = pal.Accent
-			}
-			lb.drawText(geom.SidebarGroupRect.X, geom.SidebarGroupRect.W, gLbl, tcell.StyleDefault.Background(bg).Foreground(gCol).Bold(true))
-		}
-		if !geom.SidebarSortRect.Empty() {
-			sCol := pal.Subtext0
-			if st.SidebarSortBy != "attention" || st.SidebarSortDir != "desc" {
-				sCol = pal.Accent
-			}
-			lb.drawText(geom.SidebarSortRect.X, geom.SidebarSortRect.W, sLbl, tcell.StyleDefault.Background(bg).Foreground(sCol).Bold(true))
-		}
-		if !geom.SidebarFilterRect.Empty() {
-			fCol := pal.Overlay0
-			if st.SidebarAttentionOnly {
-				fCol = pal.Yellow
-			}
-			lb.drawText(geom.SidebarFilterRect.X, geom.SidebarFilterRect.W, fLbl, tcell.StyleDefault.Background(bg).Foreground(fCol).Bold(true))
-		}
+		drawHerdBadges(bg)
 		flushSidebarRow(div.Y)
 		markRow(div.Y)
 	}
 
-	// --- Lower Sidebar Rows (group headers + scrollable entries) ---
-	iconStyle := programs.IconStyle(cfg.IconStyle)
+	// Lower HERD rows
 	for _, hit := range geom.SidebarVisibleRows {
-		rowIdx := hit.Index
-		if rowIdx < 0 || rowIdx >= len(geom.SidebarLowerRows) {
-			continue
-		}
-		row := geom.SidebarLowerRows[rowIdx]
-		isNavSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 1 && rowIdx == st.SelectedAgentRow
-
-		if row.Kind == state.SidebarRowGroupHeader {
-			rowBg := bg
-			if isNavSelected {
-				rowBg = pal.SelectionBg
-			}
-			lb.reset(area.W, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
-			col := 1
-			chevron := '▾'
-			if row.Collapsed {
-				chevron = '▸'
-			}
-			lb.setRune(col, chevron, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
-			col += 2
-			if row.HasProgram {
-				if icon := row.GroupProgram.Icon(iconStyle); icon != 0 && col+2 < contentW {
-					ic := row.GroupProgram.Color
-					if ic == tcell.ColorDefault {
-						ic = pal.Accent
-					}
-					lb.setRune(col, icon, tcell.StyleDefault.Background(rowBg).Foreground(ic))
-					col += 2
-				}
-			}
-			hdrText := fmt.Sprintf("%s (%d)", row.GroupTitle, row.GroupCount)
-			hdrCol := pal.Subtext0
-			if isNavSelected {
-				hdrCol = pal.Text
-			}
-			lb.drawText(col, contentW-col-1, hdrText, tcell.StyleDefault.Background(rowBg).Foreground(hdrCol).Bold(true))
-			flushSidebarRow(hit.Rect.Y)
-			markRow(hit.Rect.Y)
-			continue
-		}
-
-		entry := row.Entry
-		rowBg := bg
-		rowFg := pal.Subtext0
-		if isNavSelected {
-			rowBg = pal.SelectionBg
-			rowFg = pal.Text
-		} else if entry.Active {
-			rowBg = pal.ActiveRowBg
-			rowFg = pal.Text
-		}
-		rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
-		lb.reset(area.W, " ", rowStyle)
-
-		col := 0
-		maxCol := contentW
-		if entry.Active {
-			lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
-		}
-		col++
-
-		if entry.IsSubAgent && entry.TreePrefix != "" {
-			pw := runewidth.StringWidth(entry.TreePrefix)
-			if col+pw < maxCol-4 {
-				lb.drawText(col, pw, entry.TreePrefix, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
-				col += pw
-			}
-		}
-
-		if entry.Pinned && col+2 < maxCol {
-			lb.setRune(col, '★', tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow))
-			col += 2
-		}
-
-		dot, dotCol := StatusDotForWordAt(entry.Status, entry.Unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
-		if col < maxCol {
-			lb.setRune(col, dot, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
-			col += 2
-		}
-
-		if icon := entry.Program.Icon(iconStyle); icon != 0 && col+2 < maxCol {
-			iconCol := entry.Program.Color
-			if iconCol == tcell.ColorDefault {
-				iconCol = pal.Overlay1
-			}
-			lb.setRune(col, icon, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
-			col += 2
-		}
-
-		statusTag := entry.Status
-		if entry.Progress != nil && entry.Status == "working" {
-			statusTag = fmt.Sprintf("%d%%", *entry.Progress)
-		}
-		if entry.Unseen && statusTag == "done" {
-			statusTag = "done!"
-		}
-		tw := runewidth.StringWidth(statusTag)
-		avail := maxCol - col - tw - 1
-		if tw > 0 {
-			avail--
-		}
-
-		label := entry.PaneName
-		if !entry.IsSubAgent && entry.Workspace != "" {
-			label = entry.PaneName + " · " + entry.Workspace
-		}
-		if avail > 0 {
-			lblStyle := rowStyle
-			if !entry.Mounted {
-				lblStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1)
-			}
-			if entry.Active || isNavSelected || entry.Status == "blocked" || entry.Unseen {
-				lblStyle = lblStyle.Bold(true)
-			}
-			lb.drawText(col, avail, label, lblStyle)
-		}
-		if tw > 0 && maxCol-tw-1 >= col {
-			lb.drawText(maxCol-tw-1, tw, statusTag, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
-		}
+		lb.reset(area.W, " ", baseStyle)
+		drawSidebarLowerRow(&lb, colOff, contentW, hit.Index, geom, st, cfg, pal, now)
 		flushSidebarRow(hit.Rect.Y)
 		markRow(hit.Rect.Y)
 	}
 
-	// Footer hint if agents section is empty.
 	if len(geom.SidebarLowerRows) == 0 && !agRect.Empty() && agRect.H > 0 {
 		lb.reset(area.W, " ", baseStyle)
 		emptyMsg := "no live terminals"
 		if st.SidebarAttentionOnly {
 			emptyMsg = "no agents need attention"
 		}
-		lb.drawText(2, agRect.W-2, emptyMsg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		lb.drawText(colOff+2, maxInt(1, agRect.W-2), emptyMsg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
 		flushSidebarRow(agRect.Y)
 		markRow(agRect.Y)
 	}
 
-	// Fill any untouched blank rows once.
 	for i, drawn := range drawnRows {
 		if drawn {
 			continue
 		}
 		lb.reset(area.W, " ", baseStyle)
-		flushSidebarRow(area.Y + i)
+		flushSidebarRow(contentY + i)
 	}
 }
+
+func drawSidebarWorkspaceRow(
+	lb *lineBuf,
+	startCol, width, idx int,
+	st *state.AppState,
+	cfg config.Config,
+	pal config.Palette,
+	now time.Time,
+) {
+	if width <= 0 || idx < 0 || idx >= len(st.Workspaces) {
+		return
+	}
+	ws := st.Workspaces[idx]
+	isActive := idx == st.ActiveWorkspace
+	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && idx == st.SelectedWorkspace
+
+	rowBg := pal.SidebarBg
+	rowFg := pal.Subtext0
+	if isSelected {
+		rowBg = pal.SelectionBg
+		rowFg = pal.Text
+	} else if isActive {
+		rowBg = pal.ActiveRowBg
+		rowFg = pal.Text
+	}
+	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
+	lb.fillRange(startCol, width, " ", rowStyle)
+
+	col := startCol
+	endCol := startCol + width
+	if isActive && col < endCol {
+		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+	}
+	col++
+
+	if idx < 9 && col+2 <= endCol {
+		lb.drawText(col, 2, fmt.Sprintf("%d", idx+1), tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+	}
+	col += 2
+
+	wsStatus, unseen := st.WorkspaceStatus(ws)
+	dot, dotCol := StatusDotForWordAt(wsStatus, unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
+	if col < endCol {
+		lb.setRune(col, dot, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+	}
+	col += 2
+
+	suffix := ""
+	if ws.Machine != "" {
+		suffix = "@" + ws.Machine
+	} else if len(ws.Tabs) > 1 {
+		suffix = fmt.Sprintf("%dt", len(ws.Tabs))
+	}
+	sw := runewidth.StringWidth(suffix)
+	avail := endCol - col - sw - 1
+	if avail > 0 {
+		nameStyle := rowStyle
+		if isActive || isSelected {
+			nameStyle = nameStyle.Bold(true)
+		}
+		lb.drawText(col, avail, ws.Name, nameStyle)
+	}
+	if sw > 0 && endCol-sw-1 >= col {
+		sufCol := pal.Overlay0
+		if ws.Machine != "" {
+			sufCol = pal.Mauve
+		}
+		lb.drawText(endCol-sw-1, sw, suffix, tcell.StyleDefault.Background(rowBg).Foreground(sufCol))
+	}
+}
+
+func drawSidebarLowerRow(
+	lb *lineBuf,
+	startCol, width, rowIdx int,
+	geom ViewGeometry,
+	st *state.AppState,
+	cfg config.Config,
+	pal config.Palette,
+	now time.Time,
+) {
+	if width <= 0 || rowIdx < 0 || rowIdx >= len(geom.SidebarLowerRows) {
+		return
+	}
+	row := geom.SidebarLowerRows[rowIdx]
+	isNavSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 1 && rowIdx == st.SelectedAgentRow
+	iconStyle := programs.IconStyle(cfg.IconStyle)
+	endCol := startCol + width
+
+	if row.Kind == state.SidebarRowGroupHeader {
+		rowBg := pal.SidebarBg
+		if isNavSelected {
+			rowBg = pal.SelectionBg
+		}
+		lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+		col := startCol + 1
+		chevron := '▾'
+		if row.Collapsed {
+			chevron = '▸'
+		}
+		if col < endCol {
+			lb.setRune(col, chevron, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+		}
+		col += 2
+		if row.HasProgram {
+			if icon := row.GroupProgram.Icon(iconStyle); icon != 0 && col+2 < endCol {
+				ic := row.GroupProgram.Color
+				if ic == tcell.ColorDefault {
+					ic = pal.Accent
+				}
+				lb.setRune(col, icon, tcell.StyleDefault.Background(rowBg).Foreground(ic))
+				col += 2
+			}
+		}
+		hdrText := fmt.Sprintf("%s (%d)", row.GroupTitle, row.GroupCount)
+		hdrCol := pal.Subtext0
+		if isNavSelected {
+			hdrCol = pal.Text
+		}
+		if endCol-col-1 > 0 {
+			lb.drawText(col, endCol-col-1, hdrText, tcell.StyleDefault.Background(rowBg).Foreground(hdrCol).Bold(true))
+		}
+		return
+	}
+
+	entry := row.Entry
+	rowBg := pal.SidebarBg
+	rowFg := pal.Subtext0
+	if isNavSelected {
+		rowBg = pal.SelectionBg
+		rowFg = pal.Text
+	} else if entry.Active {
+		rowBg = pal.ActiveRowBg
+		rowFg = pal.Text
+	}
+	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
+	lb.fillRange(startCol, width, " ", rowStyle)
+
+	col := startCol
+	if entry.Active && col < endCol {
+		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+	}
+	col++
+
+	if entry.IsSubAgent && entry.TreePrefix != "" {
+		pw := runewidth.StringWidth(entry.TreePrefix)
+		if col+pw < endCol-4 {
+			lb.drawText(col, pw, entry.TreePrefix, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+			col += pw
+		}
+	}
+
+	if entry.Pinned && col+2 < endCol {
+		lb.setRune(col, '★', tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow))
+		col += 2
+	}
+
+	dot, dotCol := StatusDotForWordAt(entry.Status, entry.Unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
+	if col < endCol {
+		lb.setRune(col, dot, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+		col += 2
+	}
+
+	if icon := entry.Program.Icon(iconStyle); icon != 0 && col+2 < endCol {
+		iconCol := entry.Program.Color
+		if iconCol == tcell.ColorDefault {
+			iconCol = pal.Overlay1
+		}
+		lb.setRune(col, icon, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
+		col += 2
+	}
+
+	statusTag := entry.Status
+	if entry.Progress != nil && entry.Status == "working" {
+		statusTag = fmt.Sprintf("%d%%", *entry.Progress)
+	}
+	if entry.Unseen && statusTag == "done" {
+		statusTag = "done!"
+	}
+	tw := runewidth.StringWidth(statusTag)
+	avail := endCol - col - tw - 1
+	if tw > 0 {
+		avail--
+	}
+
+	label := entry.PaneName
+	if !entry.IsSubAgent && entry.Workspace != "" {
+		label = entry.PaneName + " · " + entry.Workspace
+	}
+	if avail > 0 {
+		lblStyle := rowStyle
+		if !entry.Mounted {
+			lblStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1)
+		}
+		if entry.Active || isNavSelected || entry.Status == "blocked" || entry.Unseen {
+			lblStyle = lblStyle.Bold(true)
+		}
+		lb.drawText(col, avail, label, lblStyle)
+	}
+	if tw > 0 && endCol-tw-1 >= col {
+		lb.drawText(endCol-tw-1, tw, statusTag, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+	}
+}
+
+// Unused layout import guard — layout.Rect is used via geom fields.
+var _ layout.Rect

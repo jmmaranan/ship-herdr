@@ -63,6 +63,12 @@ const (
 	ActionCycleSidebarGroup
 	ActionCycleSidebarSort
 	ActionToggleSidebarAttention
+	ActionToggleFiles
+	ActionToggleChanges
+	ActionSwapPanels
+	ActionRotatePanels
+	ActionToggleSidebarPanelMode
+	ActionToggleDrawerPanelMode
 	ActionCopyMode
 	ActionEditScrollback
 	ActionClearPane
@@ -176,6 +182,10 @@ func DefaultKeyBindings() KeysConfig {
 		SidebarGroup:           []string{"prefix+shift+g"},
 		SidebarSort:            []string{"prefix+shift+s"},
 		SidebarAttentionFilter: []string{"prefix+shift+f"},
+		ToggleFiles:            []string{"prefix+f"},
+		ToggleChanges:          []string{"prefix+d"},
+		SwapPanels:             []string{"prefix+shift+b"},
+		RotatePanels:           []string{"prefix+shift+o"},
 		CopyMode:               []string{"prefix+["},
 		EditScrollback:         []string{"prefix+e"},
 		OpenMachines:           []string{"prefix+m"},
@@ -289,6 +299,12 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("sidebar_group", ActionCycleSidebarGroup, cfg.SidebarGroup, false)
 	addList("sidebar_sort", ActionCycleSidebarSort, cfg.SidebarSort, false)
 	addList("sidebar_attention_filter", ActionToggleSidebarAttention, cfg.SidebarAttentionFilter, false)
+	addList("toggle_files", ActionToggleFiles, cfg.ToggleFiles, false)
+	addList("toggle_changes", ActionToggleChanges, cfg.ToggleChanges, false)
+	addList("swap_panels", ActionSwapPanels, cfg.SwapPanels, false)
+	addList("rotate_panels", ActionRotatePanels, cfg.RotatePanels, false)
+	addList("sidebar_panel_mode", ActionToggleSidebarPanelMode, cfg.SidebarPanelMode, false)
+	addList("drawer_panel_mode", ActionToggleDrawerPanelMode, cfg.DrawerPanelMode, false)
 	addList("copy_mode", ActionCopyMode, cfg.CopyMode, false)
 	addList("edit_scrollback", ActionEditScrollback, cfg.EditScrollback, false)
 	addList("clear_pane", ActionClearPane, cfg.ClearPane, false)
@@ -617,6 +633,12 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionCycleSidebarGroup, Field: "sidebar_group", Group: "panes & sidebar", Label: "cycle sidebar grouping"},
 		{Action: ActionCycleSidebarSort, Field: "sidebar_sort", Group: "panes & sidebar", Label: "cycle sidebar sort & order"},
 		{Action: ActionToggleSidebarAttention, Field: "sidebar_attention_filter", Group: "panes & sidebar", Label: "toggle attention-only filter"},
+		{Action: ActionToggleFiles, Field: "toggle_files", Group: "panes & sidebar", Label: "toggle files panel"},
+		{Action: ActionToggleChanges, Field: "toggle_changes", Group: "panes & sidebar", Label: "toggle changes panel"},
+		{Action: ActionSwapPanels, Field: "swap_panels", Group: "panes & sidebar", Label: "swap left/right (or top/bottom) panels"},
+		{Action: ActionRotatePanels, Field: "rotate_panels", Group: "panes & sidebar", Label: "rotate panel orientation (auto/horiz/vert)"},
+		{Action: ActionToggleSidebarPanelMode, Field: "sidebar_panel_mode", Group: "panes & sidebar", Label: "toggle Spaces/Herd split or tabbed"},
+		{Action: ActionToggleDrawerPanelMode, Field: "drawer_panel_mode", Group: "panes & sidebar", Label: "toggle Files/Changes split or tabbed"},
 		{Action: ActionPreviousAgent, Field: "previous_agent", Group: "panes & sidebar", Label: "previous agent"},
 		{Action: ActionNextAgent, Field: "next_agent", Group: "panes & sidebar", Label: "next agent"},
 		{Action: ActionCopyMode, Field: "copy_mode", Group: "panes & sidebar", Label: "vim copy mode"},
@@ -732,6 +754,18 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.SidebarSort
 	case "sidebar_attention_filter":
 		return &keys.SidebarAttentionFilter
+	case "toggle_files":
+		return &keys.ToggleFiles
+	case "toggle_changes":
+		return &keys.ToggleChanges
+	case "swap_panels":
+		return &keys.SwapPanels
+	case "rotate_panels":
+		return &keys.RotatePanels
+	case "sidebar_panel_mode":
+		return &keys.SidebarPanelMode
+	case "drawer_panel_mode":
+		return &keys.DrawerPanelMode
 	case "copy_mode":
 		return &keys.CopyMode
 	case "edit_scrollback":

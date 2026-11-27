@@ -1,0 +1,331 @@
+package workspace
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/herdrdev/ship-herdr/internal/hc"
+)
+
+const (
+	localMaxStdoutBytes = 8 << 20 // 8 MiB, matching herdr-core machine.exec
+	localMaxStderrBytes = 1 << 20 // 1 MiB, matching herdr-core machine.exec
+)
+
+// Executor runs commands locally or on a remote machine via herdr-core's machine.exec contract.
+// ExecResult.Stdout and ExecResult.Stderr are standard base64-encoded bytes (matching *hc.Client.Exec).
+type Executor interface {
+	Exec(ctx context.Context, params hc.ExecParams) (hc.ExecResult, error)
+}
+
+// Compile-time check that *hc.Client directly satisfies Executor.
+var _ Executor = (*hc.Client)(nil)
+
+// LocalExecutor implements Executor using local os/exec, matching herdr-core's machine.exec
+// base64 stdout/stderr and exit-status semantics so local workspaces and tests work without an hc daemon.
+type LocalExecutor struct{}
+
+// Exec runs params locally via os/exec. It refuses remote requests (params.On != "").
+func (LocalExecutor) Exec(ctx context.Context, params hc.ExecParams) (hc.ExecResult, error) {
+	if params.On != "" {
+		return hc.ExecResult{}, fmt.Errorf("local executor cannot run on remote machine %q", params.On)
+	}
+	if len(params.Argv) > 0 && params.Line != "" {
+		return hc.ExecResult{}, errors.New("provide either argv or line, not both")
+	}
+	if len(params.Argv) == 0 && params.Line == "" {
+		return hc.ExecResult{}, errors.New("empty command: provide argv or line")
+	}
+
+	execCtx := ctx
+	var cancel context.CancelFunc
+	if params.Timeout != nil && *params.Timeout > 0 {
+		d := time.Duration(*params.Timeout * float64(time.Second))
+		execCtx, cancel = context.WithTimeout(ctx, d)
+		defer cancel()
+	}
+
+	var cmd *exec.Cmd
+	if len(params.Argv) > 0 {
+		cmd = exec.CommandContext(execCtx, params.Argv[0], params.Argv[1:]...)
+	} else {
+		cmd = exec.CommandContext(execCtx, "/bin/sh", "-c", params.Line)
+	}
+	if params.Cwd != "" {
+		cmd.Dir = params.Cwd
+	}
+	if len(params.Env) > 0 {
+		cmd.Env = mergeEnv(os.Environ(), params.Env)
+	}
+
+	stdout := &limitedBuffer{limit: localMaxStdoutBytes}
+	stderr := &limitedBuffer{limit: localMaxStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+
+	start := time.Now()
+	err := cmd.Run()
+	elapsedMs := uint64(time.Since(start).Milliseconds())
+
+	res := hc.ExecResult{
+		Stdout:    base64.StdEncoding.EncodeToString(stdout.buf.Bytes()),
+		Stderr:    base64.StdEncoding.EncodeToString(stderr.buf.Bytes()),
+		Truncated: stdout.truncated || stderr.truncated,
+		Ms:        elapsedMs,
+	}
+
+	if err == nil {
+		code := int32(0)
+		res.Code = &code
+		return res, nil
+	}
+
+	if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+		res.TimedOut = true
+		return res, nil
+	}
+
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			sig := int32(ws.Signal())
+			res.Signal = &sig
+		} else {
+			code := int32(exitErr.ExitCode())
+			res.Code = &code
+		}
+		return res, nil
+	}
+
+	return res, err
+}
+
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.limit <= 0 {
+		l.truncated = true
+		return len(p), nil
+	}
+	rem := l.limit - l.buf.Len()
+	if rem <= 0 {
+		l.truncated = true
+		return len(p), nil
+	}
+	if len(p) > rem {
+		_, _ = l.buf.Write(p[:rem])
+		l.truncated = true
+		return len(p), nil
+	}
+	_, _ = l.buf.Write(p)
+	return len(p), nil
+}
+
+func mergeEnv(base []string, overrides map[string]string) []string {
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, entry := range base {
+		k, _, ok := strings.Cut(entry, "=")
+		if ok {
+			if _, overridden := overrides[k]; overridden {
+				continue
+			}
+		}
+		out = append(out, entry)
+	}
+	for k, v := range overrides {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+func resolveExecutor(exec Executor, machine string) (Executor, error) {
+	if exec != nil {
+		return exec, nil
+	}
+	if machine != "" {
+		return nil, fmt.Errorf("executor is required for remote machine %q", machine)
+	}
+	return LocalExecutor{}, nil
+}
+
+func decodeExecOutput(encoded string) ([]byte, error) {
+	if encoded == "" {
+		return nil, nil
+	}
+	b, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("decode exec base64 output: %w", err)
+	}
+	return b, nil
+}
+
+// FileNode represents a directory or file in a workspace file tree.
+type FileNode struct {
+	Name      string
+	RelPath   string
+	IsDir     bool
+	GitStatus string
+	Children  []*FileNode
+}
+
+// TreeEntry is a flattened, render-ready row produced by FlattenTree.
+type TreeEntry struct {
+	Name      string
+	RelPath   string
+	Depth     int
+	IsDir     bool
+	Expanded  bool
+	GitStatus string
+}
+
+// FilePreview holds bounded text lines or binary metadata for a workspace file.
+type FilePreview struct {
+	RelPath    string
+	Lines      []string
+	Binary     bool
+	Truncated  bool
+	SizeBytes  int64
+	TotalLines int
+}
+
+// GitRepoInfo summarizes repository metadata and changed files from git status/diff.
+type GitRepoInfo struct {
+	IsRepo   bool
+	Root     string
+	Branch   string
+	HeadOID  string
+	Detached bool
+	Ahead    int
+	Behind   int
+	Files    []ChangedFile
+}
+
+// ChangedFile represents a single modified, staged, renamed, conflicted, or untracked path.
+type ChangedFile struct {
+	Path           string
+	OrigPath       string
+	IndexStatus    string
+	WorktreeStatus string
+	Untracked      bool
+	Staged         bool
+	Unstaged       bool
+	Binary         bool
+	Additions      int
+	Deletions      int
+}
+
+// PrimaryStatus returns a single-character summary badge: M, A, D, R, U, or ?.
+func (f ChangedFile) PrimaryStatus() string {
+	idx := normalizeStatusChar(f.IndexStatus)
+	wt := normalizeStatusChar(f.WorktreeStatus)
+
+	if isConflictStatus(idx, wt) {
+		return "U"
+	}
+	if f.Untracked || idx == "?" || wt == "?" {
+		return "?"
+	}
+	if idx == "R" || wt == "R" || idx == "C" || wt == "C" {
+		return "R"
+	}
+	if wt == "D" || idx == "D" {
+		return "D"
+	}
+	if idx == "A" || wt == "A" {
+		return "A"
+	}
+	if wt == "M" || idx == "M" || wt == "T" || idx == "T" || f.Staged || f.Unstaged {
+		return "M"
+	}
+	return ""
+}
+
+func normalizeStatusChar(s string) string {
+	if s == "" || s == "." || s == " " {
+		return ""
+	}
+	return s
+}
+
+func isConflictStatus(idx, wt string) bool {
+	if idx == "U" || wt == "U" {
+		return true
+	}
+	if idx == "A" && wt == "A" {
+		return true
+	}
+	if idx == "D" && wt == "D" {
+		return true
+	}
+	return false
+}
+
+// DiffLineKind classifies each line in a parsed FileDiff.
+type DiffLineKind int
+
+const (
+	DiffMeta DiffLineKind = iota
+	DiffHunkHeader
+	DiffContext
+	DiffAdd
+	DiffDel
+)
+
+func (k DiffLineKind) String() string {
+	switch k {
+	case DiffMeta:
+		return "meta"
+	case DiffHunkHeader:
+		return "hunk"
+	case DiffContext:
+		return "context"
+	case DiffAdd:
+		return "add"
+	case DiffDel:
+		return "del"
+	default:
+		return "unknown"
+	}
+}
+
+// DiffLine is one line in a parsed unified diff. For DiffContext, DiffAdd, and DiffDel,
+// Text holds the source line without its leading unified-diff marker (' ', '+', '-').
+// For DiffMeta and DiffHunkHeader, Text holds the full raw line.
+type DiffLine struct {
+	Kind    DiffLineKind
+	OldLine int
+	NewLine int
+	Text    string
+}
+
+// DiffHunk locates a parsed @@ hunk header inside FileDiff.Lines.
+type DiffHunk struct {
+	Header   string
+	OldStart int
+	OldCount int
+	NewStart int
+	NewCount int
+	LineIdx  int
+}
+
+// FileDiff holds parsed hunks and annotated lines for a tracked or untracked file.
+type FileDiff struct {
+	Path      string
+	Staged    bool
+	Binary    bool
+	Truncated bool
+	Hunks     []DiffHunk
+	Lines     []DiffLine
+}

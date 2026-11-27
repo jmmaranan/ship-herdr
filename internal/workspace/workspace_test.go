@@ -1,0 +1,866 @@
+package workspace
+
+import (
+	"context"
+	"encoding/base64"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/herdrdev/ship-herdr/internal/hc"
+)
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Ship Test",
+		"GIT_AUTHOR_EMAIL=test@ship.local",
+		"GIT_COMMITTER_NAME=Ship Test",
+		"GIT_COMMITTER_EMAIL=test@ship.local",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+	}
+	return string(out)
+}
+
+func writeTestFile(t *testing.T, root, rel string, content []byte) {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", full, err)
+	}
+	if err := os.WriteFile(full, content, 0o644); err != nil {
+		t.Fatalf("write %s: %v", full, err)
+	}
+}
+
+func initTempRepo(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found on PATH")
+	}
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-b", "main")
+	return dir
+}
+
+func TestLocalExecutorBasics(t *testing.T) {
+	ctx := context.Background()
+	ex := LocalExecutor{}
+
+	// Reject remote machine.
+	if _, err := ex.Exec(ctx, hc.ExecParams{On: "prod", Argv: []string{"echo", "hi"}}); err == nil {
+		t.Fatal("expected error when LocalExecutor called with On != ''")
+	}
+
+	// Argv + Env + Cwd.
+	dir := t.TempDir()
+	res, err := ex.Exec(ctx, hc.ExecParams{
+		Line: "printf '%s|%s' \"$PWD\" \"$SHIP_TEST_VAR\"",
+		Cwd:  dir,
+		Env:  map[string]string{"SHIP_TEST_VAR": "ok123"},
+	})
+	if err != nil {
+		t.Fatalf("Exec line: %v", err)
+	}
+	if res.Code == nil || *res.Code != 0 {
+		t.Fatalf("unexpected code: %v", res.Code)
+	}
+	out, err := decodeExecOutput(res.Stdout)
+	if err != nil {
+		t.Fatalf("decode stdout: %v", err)
+	}
+	if !strings.HasSuffix(string(out), "|ok123") {
+		t.Fatalf("unexpected output %q", string(out))
+	}
+
+	// Non-zero exit is a result, not an error.
+	resFail, err := ex.Exec(ctx, hc.ExecParams{Line: "echo boom >&2; exit 7"})
+	if err != nil {
+		t.Fatalf("expected nil error on non-zero exit, got %v", err)
+	}
+	if resFail.Code == nil || *resFail.Code != 7 {
+		t.Fatalf("expected exit code 7, got %v", resFail.Code)
+	}
+	errBytes, err := decodeExecOutput(resFail.Stderr)
+	if err != nil || strings.TrimSpace(string(errBytes)) != "boom" {
+		t.Fatalf("unexpected stderr: %q err=%v", string(errBytes), err)
+	}
+
+	// Timeout returns TimedOut=true.
+	short := 0.05
+	resTO, err := ex.Exec(ctx, hc.ExecParams{Line: "sleep 2", Timeout: &short})
+	if err != nil {
+		t.Fatalf("expected nil error on timeout, got %v", err)
+	}
+	if !resTO.TimedOut {
+		t.Fatalf("expected TimedOut=true, got %+v", resTO)
+	}
+}
+
+func TestListFilesGitAndNonGit(t *testing.T) {
+	ctx := context.Background()
+	ex := LocalExecutor{}
+
+	// 1. Git repo respecting .gitignore, spaces, hidden option, and MaxEntries.
+	repo := initTempRepo(t)
+	writeTestFile(t, repo, ".gitignore", []byte("ignored.log\nbuild/\n"))
+	writeTestFile(t, repo, ".env", []byte("SECRET=1\n"))
+	writeTestFile(t, repo, "ignored.log", []byte("skip me\n"))
+	writeTestFile(t, repo, "build/out.bin", []byte("skip dir\n"))
+	writeTestFile(t, repo, "src/main.go", []byte("package main\n"))
+	writeTestFile(t, repo, "docs/my notes.md", []byte("# notes\n"))
+	runGit(t, repo, "add", ".gitignore", "src/main.go")
+	runGit(t, repo, "commit", "-m", "initial")
+
+	paths, truncated, err := ListFiles(ctx, ex, "", repo, ListOptions{})
+	if err != nil {
+		t.Fatalf("ListFiles git: %v", err)
+	}
+	if truncated {
+		t.Fatal("did not expect truncation")
+	}
+	slices.Sort(paths)
+	want := []string{"docs/my notes.md", "src/main.go"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Fatalf("ListFiles git = %v, want %v", paths, want)
+	}
+
+	// IncludeHidden=true includes .gitignore and .env, still respects .gitignore.
+	pathsHidden, _, err := ListFiles(ctx, ex, "", repo, ListOptions{IncludeHidden: true})
+	if err != nil {
+		t.Fatalf("ListFiles git hidden: %v", err)
+	}
+	slices.Sort(pathsHidden)
+	wantHidden := []string{".env", ".gitignore", "docs/my notes.md", "src/main.go"}
+	if !reflect.DeepEqual(pathsHidden, wantHidden) {
+		t.Fatalf("ListFiles git hidden = %v, want %v", pathsHidden, wantHidden)
+	}
+
+	// MaxEntries truncation.
+	pathsCap, truncCap, err := ListFiles(ctx, ex, "", repo, ListOptions{MaxEntries: 1})
+	if err != nil {
+		t.Fatalf("ListFiles git capped: %v", err)
+	}
+	if !truncCap || len(pathsCap) != 1 {
+		t.Fatalf("expected truncated=true and len=1, got truncated=%v paths=%v", truncCap, pathsCap)
+	}
+
+	// 2. Non-git directory fallback skips .git and node_modules.
+	nonGit := t.TempDir()
+	writeTestFile(t, nonGit, "a.txt", []byte("a"))
+	writeTestFile(t, nonGit, "sub/b file.txt", []byte("b"))
+	writeTestFile(t, nonGit, ".hidden/secret.txt", []byte("h"))
+	writeTestFile(t, nonGit, "node_modules/pkg/index.js", []byte("nm"))
+	writeTestFile(t, nonGit, ".git/HEAD", []byte("ref: refs/heads/main\n"))
+
+	ngPaths, ngTrunc, err := ListFiles(ctx, ex, "", nonGit, ListOptions{})
+	if err != nil {
+		t.Fatalf("ListFiles non-git: %v", err)
+	}
+	if ngTrunc {
+		t.Fatal("did not expect non-git truncation")
+	}
+	slices.Sort(ngPaths)
+	wantNG := []string{"a.txt", "sub/b file.txt"}
+	if !reflect.DeepEqual(ngPaths, wantNG) {
+		t.Fatalf("ListFiles non-git = %v, want %v", ngPaths, wantNG)
+	}
+
+	ngHidden, _, err := ListFiles(ctx, ex, "", nonGit, ListOptions{IncludeHidden: true})
+	if err != nil {
+		t.Fatalf("ListFiles non-git hidden: %v", err)
+	}
+	slices.Sort(ngHidden)
+	wantNGHidden := []string{".hidden/secret.txt", "a.txt", "sub/b file.txt"}
+	if !reflect.DeepEqual(ngHidden, wantNGHidden) {
+		t.Fatalf("ListFiles non-git hidden = %v, want %v", ngHidden, wantNGHidden)
+	}
+
+	// Verify the POSIX find fallback argv executes cleanly against real `find`.
+	if _, ferr := exec.LookPath("find"); ferr == nil {
+		findAdapter := &mockExecutor{
+			handler: func(p hc.ExecParams) (hc.ExecResult, error) {
+				p.On = ""
+				return ex.Exec(ctx, p)
+			},
+		}
+		gotFind, _, err := listRemoteFindFiles(ctx, findAdapter, "remote-test", nonGit, 100, false)
+		if err != nil {
+			t.Fatalf("listRemoteFindFiles real find (no hidden): %v", err)
+		}
+		slices.Sort(gotFind)
+		if !reflect.DeepEqual(gotFind, wantNG) {
+			t.Fatalf("real find (no hidden) = %v, want %v", gotFind, wantNG)
+		}
+		gotFindHidden, _, err := listRemoteFindFiles(ctx, findAdapter, "remote-test", nonGit, 100, true)
+		if err != nil {
+			t.Fatalf("listRemoteFindFiles real find (hidden): %v", err)
+		}
+		slices.Sort(gotFindHidden)
+		if !reflect.DeepEqual(gotFindHidden, wantNGHidden) {
+			t.Fatalf("real find (hidden) = %v, want %v", gotFindHidden, wantNGHidden)
+		}
+	}
+}
+
+func TestBuildTreeAndFlattenTree(t *testing.T) {
+	paths := []string{
+		"zeta.go",
+		"Alpha.go",
+		"src/ui/render.go",
+		"src/app/main.go",
+		"docs/Guide.md",
+		"src/ui/render.go", // duplicate ignored
+	}
+	gitStatus := map[string]string{
+		"src/ui/render.go": "M",
+		"src/app/main.go":  "?",
+		"docs/Guide.md":    "A",
+	}
+
+	root := BuildTree(paths, gitStatus)
+	if len(root.Children) != 4 {
+		t.Fatalf("expected 4 top-level children, got %d", len(root.Children))
+	}
+	// Deterministic order: dirs first (case-insensitive), then files (case-insensitive).
+	gotTop := []string{
+		root.Children[0].Name,
+		root.Children[1].Name,
+		root.Children[2].Name,
+		root.Children[3].Name,
+	}
+	wantTop := []string{"docs", "src", "Alpha.go", "zeta.go"}
+	if !reflect.DeepEqual(gotTop, wantTop) {
+		t.Fatalf("top-level sort = %v, want %v", gotTop, wantTop)
+	}
+
+	// Dirty propagation: src has both M and ?, M has higher priority than ?.
+	if root.Children[0].GitStatus != "A" {
+		t.Fatalf("docs dir GitStatus = %q, want A", root.Children[0].GitStatus)
+	}
+	if root.Children[1].GitStatus != "M" {
+		t.Fatalf("src dir GitStatus = %q, want M", root.Children[1].GitStatus)
+	}
+
+	// Collapsed by default when expanded is empty.
+	flatCollapsed := FlattenTree(root, nil, "")
+	if len(flatCollapsed) != 4 {
+		t.Fatalf("collapsed FlattenTree len = %d, want 4", len(flatCollapsed))
+	}
+	if flatCollapsed[1].RelPath != "src" || flatCollapsed[1].Expanded {
+		t.Fatalf("expected src collapsed, got %+v", flatCollapsed[1])
+	}
+
+	// Expanded src shows app & ui dirs at depth 1 (still collapsed themselves).
+	flatExpanded := FlattenTree(root, map[string]bool{"src": true}, "")
+	var expPaths []string
+	for _, e := range flatExpanded {
+		expPaths = append(expPaths, e.RelPath)
+	}
+	wantExp := []string{"docs", "src", "src/app", "src/ui", "Alpha.go", "zeta.go"}
+	if !reflect.DeepEqual(expPaths, wantExp) {
+		t.Fatalf("expanded FlattenTree = %v, want %v", expPaths, wantExp)
+	}
+
+	// Multi-token case-insensitive substring + fuzzy filter auto-expands ancestor dirs.
+	flatFiltered := FlattenTree(root, nil, "SRC rndr")
+	var filt []string
+	for _, e := range flatFiltered {
+		filt = append(filt, e.RelPath)
+		if e.IsDir && !e.Expanded {
+			t.Fatalf("expected ancestor dir %q auto-expanded under filter", e.RelPath)
+		}
+	}
+	wantFilt := []string{"src", "src/ui", "src/ui/render.go"}
+	if !reflect.DeepEqual(filt, wantFilt) {
+		t.Fatalf("filtered FlattenTree = %v, want %v", filt, wantFilt)
+	}
+}
+
+func TestReadFilePreviewAndPathValidation(t *testing.T) {
+	ctx := context.Background()
+	ex := LocalExecutor{}
+	dir := t.TempDir()
+
+	// CRLF text file.
+	writeTestFile(t, dir, "notes.txt", []byte("line 1\r\nline 2\r\nline 3\r\n"))
+	prev, err := ReadFilePreview(ctx, ex, "", dir, "notes.txt", 0, 0)
+	if err != nil {
+		t.Fatalf("ReadFilePreview CRLF: %v", err)
+	}
+	if prev.Binary || prev.Truncated || prev.TotalLines != 3 {
+		t.Fatalf("unexpected CRLF preview: %+v", prev)
+	}
+	if !reflect.DeepEqual(prev.Lines, []string{"line 1", "line 2", "line 3"}) {
+		t.Fatalf("CRLF lines = %#v", prev.Lines)
+	}
+
+	// Line truncation.
+	prevLines, err := ReadFilePreview(ctx, ex, "", dir, "notes.txt", 1024, 2)
+	if err != nil {
+		t.Fatalf("ReadFilePreview maxLines: %v", err)
+	}
+	if !prevLines.Truncated || len(prevLines.Lines) != 2 || prevLines.TotalLines != 3 {
+		t.Fatalf("expected line truncation (2 of 3), got %+v", prevLines)
+	}
+
+	// Byte truncation on multi-byte UTF-8 boundary must NOT false-positive as binary.
+	utf8Text := "hello 世界 world\n"
+	writeTestFile(t, dir, "utf8.txt", []byte(utf8Text))
+	// Byte 7 cuts into the 3-byte '世' rune (bytes 6..8).
+	prevUTF8, err := ReadFilePreview(ctx, ex, "", dir, "utf8.txt", 7, 100)
+	if err != nil {
+		t.Fatalf("ReadFilePreview truncated UTF-8: %v", err)
+	}
+	if prevUTF8.Binary || !prevUTF8.Truncated || prevUTF8.SizeBytes != int64(len(utf8Text)) {
+		t.Fatalf("unexpected truncated UTF-8 preview: %+v", prevUTF8)
+	}
+
+	// Binary detection: NUL byte.
+	writeTestFile(t, dir, "bin.dat", []byte{0x89, 'P', 'N', 'G', 0x00, 0x01})
+	prevBin, err := ReadFilePreview(ctx, ex, "", dir, "bin.dat", 0, 0)
+	if err != nil {
+		t.Fatalf("ReadFilePreview binary NUL: %v", err)
+	}
+	if !prevBin.Binary || len(prevBin.Lines) != 0 || prevBin.SizeBytes != 6 {
+		t.Fatalf("expected Binary=true for NUL file, got %+v", prevBin)
+	}
+
+	// Binary detection: invalid UTF-8 without NUL.
+	writeTestFile(t, dir, "badutf8.dat", []byte{0xff, 0xfe, 0xfd})
+	prevBad, err := ReadFilePreview(ctx, ex, "", dir, "badutf8.dat", 0, 0)
+	if err != nil {
+		t.Fatalf("ReadFilePreview invalid UTF-8: %v", err)
+	}
+	if !prevBad.Binary {
+		t.Fatalf("expected Binary=true for invalid UTF-8, got %+v", prevBad)
+	}
+
+	// Path traversal and absolute paths rejected.
+	badPaths := []string{
+		"",
+		".",
+		"..",
+		"../outside.txt",
+		"sub/../../outside.txt",
+		"/etc/passwd",
+		"\\etc\\passwd",
+		"C:/Windows/win.ini",
+		"a\x00b",
+	}
+	for _, bp := range badPaths {
+		if _, err := ReadFilePreview(ctx, ex, "", dir, bp, 0, 0); err == nil {
+			t.Fatalf("expected ReadFilePreview to reject %q", bp)
+		}
+	}
+}
+
+func TestFormatAgentRef(t *testing.T) {
+	tests := []struct {
+		path       string
+		start, end int
+		want       string
+	}{
+		{"internal/workspace/files.go", 0, 0, "@internal/workspace/files.go"},
+		{"./internal\\workspace\\files.go", 42, 0, "@internal/workspace/files.go:42"},
+		{"internal/workspace/files.go", 42, 42, "@internal/workspace/files.go:42"},
+		{"internal/workspace/files.go", 42, 58, "@internal/workspace/files.go:42-58"},
+		{"internal/workspace/files.go", 58, 42, "@internal/workspace/files.go:42-58"},
+		{"docs/my notes.md", 0, 0, `@"docs/my notes.md"`},
+		{"docs/my notes.md", 10, 20, `@"docs/my notes.md":10-20`},
+	}
+	for _, tc := range tests {
+		got := FormatAgentRef(tc.path, tc.start, tc.end)
+		if got != tc.want {
+			t.Errorf("FormatAgentRef(%q, %d, %d) = %q, want %q", tc.path, tc.start, tc.end, got, tc.want)
+		}
+	}
+}
+
+func TestPureGitParsers(t *testing.T) {
+	// Porcelain v2 NUL-delimited with branch headers, ordinary, rename with spaces, unmerged, untracked with spaces.
+	rawPorcelain := strings.Join([]string{
+		"# branch.oid 0123456789abcdef0123456789abcdef01234567",
+		"# branch.head feature/drawers",
+		"# branch.upstream origin/feature/drawers",
+		"# branch.ab +3 -2",
+		"1 M. N... 100644 100644 100644 aaaa bbbb internal/a file.go",
+		"1 .M N... 100644 100644 100644 aaaa bbbb modified.go",
+		"1 D. N... 100644 000000 000000 aaaa 0000 deleted.go",
+		"2 R. N... 100644 100644 100644 aaaa bbbb R100 new dir/renamed file.go",
+		"old dir/orig file.go",
+		"u UU N... 100644 100644 100644 100644 aaaa bbbb cccc conflict file.go",
+		"? untracked with space.txt",
+		"! ignored.tmp",
+		"",
+	}, "\x00")
+
+	info, err := ParsePorcelainV2(rawPorcelain)
+	if err != nil {
+		t.Fatalf("ParsePorcelainV2: %v", err)
+	}
+	if !info.IsRepo || info.Branch != "feature/drawers" || info.Detached {
+		t.Fatalf("unexpected branch info: %+v", info)
+	}
+	if info.HeadOID != "0123456789abcdef0123456789abcdef01234567" || info.Ahead != 3 || info.Behind != 2 {
+		t.Fatalf("unexpected oid/ab: %+v", info)
+	}
+	if len(info.Files) != 6 {
+		t.Fatalf("expected 6 changed files, got %d: %+v", len(info.Files), info.Files)
+	}
+	if info.Files[0].Path != "internal/a file.go" || !info.Files[0].Staged || info.Files[0].PrimaryStatus() != "M" {
+		t.Fatalf("file[0] mismatch: %+v", info.Files[0])
+	}
+	if info.Files[2].PrimaryStatus() != "D" {
+		t.Fatalf("file[2] primary status = %q, want D", info.Files[2].PrimaryStatus())
+	}
+	if info.Files[3].Path != "new dir/renamed file.go" || info.Files[3].OrigPath != "old dir/orig file.go" || info.Files[3].PrimaryStatus() != "R" {
+		t.Fatalf("file[3] rename mismatch: %+v", info.Files[3])
+	}
+	if info.Files[4].Path != "conflict file.go" || info.Files[4].PrimaryStatus() != "U" {
+		t.Fatalf("file[4] conflict mismatch: %+v", info.Files[4])
+	}
+	if info.Files[5].Path != "untracked with space.txt" || !info.Files[5].Untracked || info.Files[5].PrimaryStatus() != "?" {
+		t.Fatalf("file[5] untracked mismatch: %+v", info.Files[5])
+	}
+
+	// Detached & initial headers.
+	detInfo, err := ParsePorcelainV2("# branch.oid (initial)\x00# branch.head (detached)\x00")
+	if err != nil {
+		t.Fatalf("ParsePorcelainV2 detached: %v", err)
+	}
+	if !detInfo.Detached || detInfo.Branch != "" || detInfo.HeadOID != "" {
+		t.Fatalf("unexpected detached/initial info: %+v", detInfo)
+	}
+
+	// ParseNumstat: standard & -z.
+	numStd := ParseNumstat("12\t3\tsrc/a file.go\n-\t-\timg/logo.png\n4\t1\tsrc/{old.go => new.go}\n")
+	if numStd["src/a file.go"] != [3]int{12, 3, 0} {
+		t.Fatalf("numstat normal = %v", numStd["src/a file.go"])
+	}
+	if numStd["img/logo.png"] != [3]int{0, 0, 1} {
+		t.Fatalf("numstat binary = %v", numStd["img/logo.png"])
+	}
+	if numStd["src/new.go"] != [3]int{4, 1, 0} {
+		t.Fatalf("numstat rename = %v", numStd["src/new.go"])
+	}
+	numZ := ParseNumstat("5\t2\t\x00old name.go\x00new name.go\x007\t0\tplain.go\x00")
+	if numZ["new name.go"] != [3]int{5, 2, 0} || numZ["plain.go"] != [3]int{7, 0, 0} {
+		t.Fatalf("numstat -z = %v", numZ)
+	}
+
+	// ParseUnifiedDiff with exact OldLine / NewLine tracking.
+	rawDiff := strings.Join([]string{
+		"diff --git a/foo.go b/foo.go",
+		"index 1111..2222 100644",
+		"--- a/foo.go",
+		"+++ b/foo.go",
+		"@@ -10,4 +10,5 @@ func hello() {",
+		" ctx1",
+		"-oldLine",
+		"+newLine1",
+		"+newLine2",
+		" ctx2",
+		"\\ No newline at end of file",
+		"",
+	}, "\n")
+	fd := ParseUnifiedDiff("foo.go", true, rawDiff)
+	if fd.Path != "foo.go" || !fd.Staged || fd.Binary || len(fd.Hunks) != 1 {
+		t.Fatalf("unexpected FileDiff header: %+v", fd)
+	}
+	h := fd.Hunks[0]
+	if h.OldStart != 10 || h.OldCount != 4 || h.NewStart != 10 || h.NewCount != 5 || h.LineIdx != 4 {
+		t.Fatalf("unexpected hunk: %+v", h)
+	}
+	wantLines := []DiffLine{
+		{Kind: DiffContext, OldLine: 10, NewLine: 10, Text: "ctx1"},
+		{Kind: DiffDel, OldLine: 11, NewLine: 0, Text: "oldLine"},
+		{Kind: DiffAdd, OldLine: 0, NewLine: 11, Text: "newLine1"},
+		{Kind: DiffAdd, OldLine: 0, NewLine: 12, Text: "newLine2"},
+		{Kind: DiffContext, OldLine: 12, NewLine: 13, Text: "ctx2"},
+		{Kind: DiffMeta, OldLine: 0, NewLine: 0, Text: "\\ No newline at end of file"},
+	}
+	gotBody := fd.Lines[h.LineIdx+1:]
+	if !reflect.DeepEqual(gotBody, wantLines) {
+		t.Fatalf("diff body mismatch:\ngot:  %+v\nwant: %+v", gotBody, wantLines)
+	}
+
+	// Binary unified diff & omitted hunk count + deleted "---" inside hunk.
+	binDiff := ParseUnifiedDiff("img.png", false, "diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n")
+	if !binDiff.Binary {
+		t.Fatalf("expected Binary=true for binary unified diff, got %+v", binDiff)
+	}
+	multiRaw := strings.Join([]string{
+		"diff --git a/doc.md b/doc.md",
+		"@@ -1 +1,2 @@",
+		"----",
+		"+===",
+		"+more",
+		"@@ -20,2 +21,2 @@",
+		" keep",
+		"-bye",
+		"+hi",
+		"",
+	}, "\n")
+	multiDiff := ParseUnifiedDiff("doc.md", false, multiRaw)
+	if len(multiDiff.Hunks) != 2 || multiDiff.Hunks[0].OldCount != 1 || multiDiff.Hunks[1].NewStart != 21 {
+		t.Fatalf("unexpected multi-hunk parse: %+v", multiDiff.Hunks)
+	}
+	firstBody := multiDiff.Lines[multiDiff.Hunks[0].LineIdx+1]
+	if firstBody.Kind != DiffDel || firstBody.OldLine != 1 || firstBody.Text != "---" {
+		t.Fatalf("expected deleted '---' line inside hunk, got %+v", firstBody)
+	}
+}
+
+func TestRealGitRepoInspectDiffStageUnstage(t *testing.T) {
+	ctx := context.Background()
+	ex := LocalExecutor{}
+
+	// 0. Non-git directory returns IsRepo=false without error.
+	nonGit := t.TempDir()
+	ngInfo, err := InspectRepo(ctx, ex, "", nonGit)
+	if err != nil {
+		t.Fatalf("InspectRepo non-git error: %v", err)
+	}
+	if ngInfo.IsRepo {
+		t.Fatalf("expected IsRepo=false for non-git dir, got %+v", ngInfo)
+	}
+
+	// 1. Unborn HEAD: StageFile and UnstageFile via git rm --cached fallback.
+	unborn := initTempRepo(t)
+	writeTestFile(t, unborn, "first file.txt", []byte("hello unborn\n"))
+	if err := StageFile(ctx, ex, "", unborn, "first file.txt"); err != nil {
+		t.Fatalf("StageFile unborn: %v", err)
+	}
+	uInfo, err := InspectRepo(ctx, ex, "", unborn)
+	if err != nil {
+		t.Fatalf("InspectRepo unborn staged: %v", err)
+	}
+	if !uInfo.IsRepo || uInfo.HeadOID != "" || uInfo.Branch != "main" {
+		t.Fatalf("unexpected unborn repo info: %+v", uInfo)
+	}
+	if len(uInfo.Files) != 1 || !uInfo.Files[0].Staged || uInfo.Files[0].PrimaryStatus() != "A" {
+		t.Fatalf("expected 1 staged A file on unborn HEAD, got %+v", uInfo.Files)
+	}
+	if err := UnstageFile(ctx, ex, "", unborn, "first file.txt"); err != nil {
+		t.Fatalf("UnstageFile unborn: %v", err)
+	}
+	uInfo2, err := InspectRepo(ctx, ex, "", unborn)
+	if err != nil {
+		t.Fatalf("InspectRepo unborn after unstage: %v", err)
+	}
+	if len(uInfo2.Files) != 1 || !uInfo2.Files[0].Untracked || uInfo2.Files[0].Staged {
+		t.Fatalf("expected untracked file after unborn unstage, got %+v", uInfo2.Files)
+	}
+
+	// 2. Full repo with upstream bare remote (ahead/behind), modified, staged, renamed, deleted, untracked, binary.
+	bare := t.TempDir()
+	runGit(t, bare, "init", "--bare", "-b", "main")
+	repo := initTempRepo(t)
+	runGit(t, repo, "remote", "add", "origin", bare)
+
+	writeTestFile(t, repo, "keep.txt", []byte("a\nb\nc\nd\n"))
+	writeTestFile(t, repo, "rename me.txt", []byte("line1\nline2\n"))
+	writeTestFile(t, repo, "delete me.txt", []byte("bye\n"))
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-m", "base")
+	runGit(t, repo, "push", "-u", "origin", "main")
+
+	// Make 1 local commit ahead of origin/main.
+	writeTestFile(t, repo, "ahead.txt", []byte("ahead\n"))
+	runGit(t, repo, "add", "ahead.txt")
+	runGit(t, repo, "commit", "-m", "local ahead")
+
+	// Create diverse working tree & index changes.
+	writeTestFile(t, repo, "keep.txt", []byte("a\nB_MOD\nc\nd\nextra\n"))
+	runGit(t, repo, "mv", "rename me.txt", "renamed file.txt")
+	runGit(t, repo, "rm", "delete me.txt")
+	writeTestFile(t, repo, "new untracked.txt", []byte("u1\nu2\n"))
+	writeTestFile(t, repo, "untracked.bin", []byte{0x00, 0x01, 0x02, 0xff})
+
+	info, err := InspectRepo(ctx, ex, "", repo)
+	if err != nil {
+		t.Fatalf("InspectRepo full: %v", err)
+	}
+	if !info.IsRepo || info.Branch != "main" || info.HeadOID == "" || info.Ahead != 1 || info.Behind != 0 {
+		t.Fatalf("unexpected repo metadata: %+v", info)
+	}
+
+	byPath := make(map[string]ChangedFile)
+	for _, f := range info.Files {
+		byPath[f.Path] = f
+	}
+
+	keepF, ok := byPath["keep.txt"]
+	if !ok || keepF.PrimaryStatus() != "M" || !keepF.Unstaged || keepF.Additions != 2 || keepF.Deletions != 1 {
+		t.Fatalf("keep.txt status/numstat mismatch: %+v", keepF)
+	}
+	renF, ok := byPath["renamed file.txt"]
+	if !ok || renF.PrimaryStatus() != "R" || renF.OrigPath != "rename me.txt" || !renF.Staged {
+		t.Fatalf("renamed file.txt mismatch: %+v", renF)
+	}
+	delF, ok := byPath["delete me.txt"]
+	if !ok || delF.PrimaryStatus() != "D" || !delF.Staged || delF.Deletions != 1 {
+		t.Fatalf("delete me.txt mismatch: %+v", delF)
+	}
+	untrF, ok := byPath["new untracked.txt"]
+	if !ok || !untrF.Untracked || untrF.PrimaryStatus() != "?" {
+		t.Fatalf("new untracked.txt mismatch: %+v", untrF)
+	}
+
+	// Tracked unstaged diff + maxBytes truncation.
+	keepDiff, err := ReadFileDiff(ctx, ex, "", info.Root, keepF, false, 0)
+	if err != nil {
+		t.Fatalf("ReadFileDiff keep.txt: %v", err)
+	}
+	if len(keepDiff.Hunks) == 0 || keepDiff.Binary {
+		t.Fatalf("expected non-empty text diff for keep.txt: %+v", keepDiff)
+	}
+	truncDiff, err := ReadFileDiff(ctx, ex, "", info.Root, keepF, false, 40)
+	if err != nil || !truncDiff.Truncated {
+		t.Fatalf("expected Truncated=true for small maxBytes, got %+v err=%v", truncDiff, err)
+	}
+	foundAdd, foundDel := false, false
+	for _, ln := range keepDiff.Lines {
+		if ln.Kind == DiffAdd && ln.Text == "B_MOD" && ln.NewLine == 2 {
+			foundAdd = true
+		}
+		if ln.Kind == DiffDel && ln.Text == "b" && ln.OldLine == 2 {
+			foundDel = true
+		}
+	}
+	if !foundAdd || !foundDel {
+		t.Fatalf("expected B_MOD add and b del at line 2, got %+v", keepDiff.Lines)
+	}
+
+	// Untracked synthetic all-DiffAdd diff.
+	untrDiff, err := ReadFileDiff(ctx, ex, "", info.Root, untrF, false, 0)
+	if err != nil {
+		t.Fatalf("ReadFileDiff untracked text: %v", err)
+	}
+	if untrDiff.Binary || len(untrDiff.Hunks) != 1 || untrDiff.Hunks[0].NewCount != 2 {
+		t.Fatalf("unexpected untracked synthetic diff: %+v", untrDiff)
+	}
+	var added []DiffLine
+	for _, ln := range untrDiff.Lines {
+		if ln.Kind == DiffAdd {
+			added = append(added, ln)
+		}
+	}
+	wantAdded := []DiffLine{
+		{Kind: DiffAdd, OldLine: 0, NewLine: 1, Text: "u1"},
+		{Kind: DiffAdd, OldLine: 0, NewLine: 2, Text: "u2"},
+	}
+	if !reflect.DeepEqual(added, wantAdded) {
+		t.Fatalf("untracked diff lines = %+v, want %+v", added, wantAdded)
+	}
+
+	// Untracked binary file -> Binary=true.
+	binF := byPath["untracked.bin"]
+	binDiff, err := ReadFileDiff(ctx, ex, "", info.Root, binF, false, 0)
+	if err != nil {
+		t.Fatalf("ReadFileDiff untracked bin: %v", err)
+	}
+	if !binDiff.Binary {
+		t.Fatalf("expected Binary=true for untracked binary, got %+v", binDiff)
+	}
+
+	// Stage & Unstage on normal HEAD.
+	if err := StageFile(ctx, ex, "", info.Root, "keep.txt"); err != nil {
+		t.Fatalf("StageFile keep.txt: %v", err)
+	}
+	stagedDiff, err := ReadFileDiff(ctx, ex, "", info.Root, keepF, true, 0)
+	if err != nil || len(stagedDiff.Hunks) == 0 {
+		t.Fatalf("expected staged diff after StageFile: diff=%+v err=%v", stagedDiff, err)
+	}
+	if err := UnstageFile(ctx, ex, "", info.Root, "keep.txt"); err != nil {
+		t.Fatalf("UnstageFile keep.txt: %v", err)
+	}
+	stagedDiffAfter, err := ReadFileDiff(ctx, ex, "", info.Root, keepF, true, 0)
+	if err != nil || len(stagedDiffAfter.Hunks) != 0 {
+		t.Fatalf("expected empty staged diff after UnstageFile: diff=%+v err=%v", stagedDiffAfter, err)
+	}
+}
+
+type mockExecCall struct {
+	params hc.ExecParams
+}
+
+type mockExecutor struct {
+	mu      sync.Mutex
+	calls   []mockExecCall
+	handler func(params hc.ExecParams) (hc.ExecResult, error)
+}
+
+func (m *mockExecutor) Exec(_ context.Context, params hc.ExecParams) (hc.ExecResult, error) {
+	m.mu.Lock()
+	m.calls = append(m.calls, mockExecCall{params: params})
+	m.mu.Unlock()
+	return m.handler(params)
+}
+
+func execOK(stdout []byte) hc.ExecResult {
+	code := int32(0)
+	return hc.ExecResult{
+		Code:   &code,
+		Stdout: base64.StdEncoding.EncodeToString(stdout),
+	}
+}
+
+func execFail(code int32, stderr string) hc.ExecResult {
+	return hc.ExecResult{
+		Code:   &code,
+		Stderr: base64.StdEncoding.EncodeToString([]byte(stderr)),
+	}
+}
+
+func TestRemoteExecutorRoutingNeverTouchesLocalDisk(t *testing.T) {
+	ctx := context.Background()
+	// Intentionally non-existent local path: any accidental local os.* call would fail.
+	remoteRoot := "/remote-only/nonexistent-workspace-prod"
+
+	unbornMode := false
+	mock := &mockExecutor{
+		handler: func(p hc.ExecParams) (hc.ExecResult, error) {
+			if p.On != "prod" {
+				t.Errorf("expected On=prod, got %q for argv=%v", p.On, p.Argv)
+			}
+			cmd := strings.Join(p.Argv, " ")
+			switch {
+			case strings.HasPrefix(cmd, "git ls-files "):
+				if unbornMode {
+					return execFail(128, "not a git repository"), nil
+				}
+				return execOK([]byte("src/app.go\x00README.md\x00.secret\x00")), nil
+			case strings.HasPrefix(cmd, "find . "):
+				return execOK([]byte("./alpha.go\n./sub/beta.go\n")), nil
+			case strings.HasPrefix(cmd, "head -c "):
+				target := p.Argv[len(p.Argv)-1]
+				if target == "big.txt" {
+					// Return 11 bytes for maxBytes=10 to trigger truncation + wc -c.
+					return execOK([]byte("0123456789X")), nil
+				}
+				return execOK([]byte("remote line 1\r\nremote line 2\r\n")), nil
+			case strings.HasPrefix(cmd, "wc -c "):
+				return execOK([]byte("4096 big.txt\n")), nil
+			case cmd == "git rev-parse --show-toplevel":
+				return execOK([]byte(remoteRoot + "\n")), nil
+			case cmd == "git status --porcelain=v2 --branch -z":
+				out := strings.Join([]string{
+					"# branch.oid deadbeef",
+					"# branch.head main",
+					"# branch.ab +1 -0",
+					"1 .M N... 100644 100644 100644 111 222 src/app.go",
+					"? fresh.txt",
+					"",
+				}, "\x00")
+				return execOK([]byte(out)), nil
+			case cmd == "git diff --numstat -z":
+				return execOK([]byte("3\t1\tsrc/app.go\x00")), nil
+			case cmd == "git diff --cached --numstat -z":
+				return execOK(nil), nil
+			case strings.HasPrefix(cmd, "git diff --no-color -U3 -- "):
+				diff := "diff --git a/src/app.go b/src/app.go\n@@ -1,2 +1,3 @@\n line1\n-old\n+new1\n+new2\n"
+				return execOK([]byte(diff)), nil
+			case strings.HasPrefix(cmd, "git add -- "):
+				return execOK(nil), nil
+			case strings.HasPrefix(cmd, "git reset HEAD -- "):
+				if unbornMode {
+					return execFail(128, "fatal: ambiguous argument 'HEAD'"), nil
+				}
+				return execOK(nil), nil
+			case cmd == "git rev-parse --verify --quiet HEAD":
+				if unbornMode {
+					return execFail(1, ""), nil
+				}
+				return execOK([]byte("deadbeef\n")), nil
+			case strings.HasPrefix(cmd, "git rm --cached -- "):
+				return execOK(nil), nil
+			default:
+				t.Errorf("unexpected remote command: %v", p.Argv)
+				return execFail(1, "unexpected"), nil
+			}
+		},
+	}
+
+	// 1. Remote ListFiles (git repo).
+	paths, trunc, err := ListFiles(ctx, mock, "prod", remoteRoot, ListOptions{})
+	if err != nil || trunc {
+		t.Fatalf("remote ListFiles git: paths=%v trunc=%v err=%v", paths, trunc, err)
+	}
+	if !reflect.DeepEqual(paths, []string{"src/app.go", "README.md"}) {
+		t.Fatalf("remote ListFiles git = %v", paths)
+	}
+
+	// 2. Remote ListFiles (non-git POSIX find fallback).
+	unbornMode = true
+	findPaths, _, err := ListFiles(ctx, mock, "prod", remoteRoot, ListOptions{})
+	if err != nil || !reflect.DeepEqual(findPaths, []string{"alpha.go", "sub/beta.go"}) {
+		t.Fatalf("remote ListFiles find = %v err=%v", findPaths, err)
+	}
+	unbornMode = false
+
+	// 3. Remote ReadFilePreview (normal + truncated with wc -c).
+	prev, err := ReadFilePreview(ctx, mock, "prod", remoteRoot, "src/app.go", 0, 0)
+	if err != nil || !reflect.DeepEqual(prev.Lines, []string{"remote line 1", "remote line 2"}) {
+		t.Fatalf("remote ReadFilePreview = %+v err=%v", prev, err)
+	}
+	bigPrev, err := ReadFilePreview(ctx, mock, "prod", remoteRoot, "big.txt", 10, 100)
+	if err != nil || !bigPrev.Truncated || bigPrev.SizeBytes != 4096 {
+		t.Fatalf("remote truncated ReadFilePreview = %+v err=%v", bigPrev, err)
+	}
+
+	// 4. Remote InspectRepo & ReadFileDiff (tracked + untracked synthetic).
+	repoInfo, err := InspectRepo(ctx, mock, "prod", remoteRoot)
+	if err != nil || !repoInfo.IsRepo || repoInfo.Root != remoteRoot || len(repoInfo.Files) != 2 {
+		t.Fatalf("remote InspectRepo = %+v err=%v", repoInfo, err)
+	}
+	if repoInfo.Files[0].Additions != 3 || repoInfo.Files[0].Deletions != 1 {
+		t.Fatalf("remote numstat enrichment failed: %+v", repoInfo.Files[0])
+	}
+	trackedDiff, err := ReadFileDiff(ctx, mock, "prod", remoteRoot, repoInfo.Files[0], false, 0)
+	if err != nil || len(trackedDiff.Hunks) != 1 {
+		t.Fatalf("remote ReadFileDiff tracked = %+v err=%v", trackedDiff, err)
+	}
+	untrackedDiff, err := ReadFileDiff(ctx, mock, "prod", remoteRoot, repoInfo.Files[1], false, 0)
+	if err != nil || len(untrackedDiff.Hunks) != 1 || untrackedDiff.Hunks[0].NewCount != 2 {
+		t.Fatalf("remote ReadFileDiff untracked = %+v err=%v", untrackedDiff, err)
+	}
+
+	// 5. Remote StageFile & UnstageFile (normal + unborn HEAD fallback).
+	if err := StageFile(ctx, mock, "prod", remoteRoot, "src/app.go"); err != nil {
+		t.Fatalf("remote StageFile: %v", err)
+	}
+	if err := UnstageFile(ctx, mock, "prod", remoteRoot, "src/app.go"); err != nil {
+		t.Fatalf("remote UnstageFile: %v", err)
+	}
+	unbornMode = true
+	if err := UnstageFile(ctx, mock, "prod", remoteRoot, "src/app.go"); err != nil {
+		t.Fatalf("remote UnstageFile unborn fallback: %v", err)
+	}
+
+	// Verify EVERY call routed through prod with remoteRoot Cwd.
+	if len(mock.calls) == 0 {
+		t.Fatal("expected remote exec calls")
+	}
+	for i, c := range mock.calls {
+		if c.params.On != "prod" {
+			t.Fatalf("call[%d] had On=%q, want prod", i, c.params.On)
+		}
+		if c.params.Cwd != remoteRoot {
+			t.Fatalf("call[%d] had Cwd=%q, want %q", i, c.params.Cwd, remoteRoot)
+		}
+	}
+}

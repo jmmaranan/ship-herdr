@@ -177,4 +177,31 @@ func TestCLISubcommandDispatchAgainstMockControlServer(t *testing.T) {
 	if lastReq.Command != "ui.layout" || lastReq.Args["mode"] != "mobile" {
 		t.Fatalf("unexpected layout request: %+v", lastReq)
 	}
+
+	// `ship files` and `ship changes --refresh --width 60` dispatch ui.drawer.
+	out.Reset()
+	if code := Run(context.Background(), []string{"files"}, baseOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("files failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "ui.drawer" || lastReq.Args["tab"] != "files" || lastReq.Args["mode"] != "toggle" {
+		t.Fatalf("unexpected files request: %+v", lastReq)
+	}
+
+	out.Reset()
+	if code := Run(context.Background(), []string{"changes", "--refresh", "--width", "60"}, baseOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("changes failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "ui.drawer" || lastReq.Args["tab"] != "changes" ||
+		lastReq.Args["refresh"] != true || lastReq.Args["width"] != float64(60) {
+		t.Fatalf("unexpected changes request: %+v", lastReq)
+	}
+
+	out.Reset()
+	if code := Run(context.Background(), []string{"panels", "--rotate", "--swap", "--sidebar-mode", "tabbed", "--drawer-mode", "split"}, baseOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("panels failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "ui.panels" || lastReq.Args["orientation"] != "cycle" ||
+		lastReq.Args["swap"] != "toggle" || lastReq.Args["sidebar_mode"] != "tabbed" || lastReq.Args["drawer_mode"] != "split" {
+		t.Fatalf("unexpected panels request: %+v", lastReq)
+	}
 }

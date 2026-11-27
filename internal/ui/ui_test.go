@@ -15,6 +15,7 @@ import (
 	"github.com/herdrdev/ship-herdr/internal/layout"
 	"github.com/herdrdev/ship-herdr/internal/state"
 	"github.com/herdrdev/ship-herdr/internal/vt"
+	"github.com/herdrdev/ship-herdr/internal/workspace"
 )
 
 type mapVT map[layout.PaneID]*vt.PaneVT
@@ -518,8 +519,11 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 	if IsMobileViewport(120, 40, "auto") {
 		t.Fatalf("120x40 auto should be desktop")
 	}
-	if !IsMobileViewport(45, 30, "auto") || !IsMobileViewport(60, 40, "auto") || !IsMobileViewport(90, 120, "auto") {
-		t.Fatalf("45x30, 60x40, and portrait 90x120 should auto-detect mobile")
+	if !IsMobileViewport(45, 30, "auto") || !IsMobileViewport(60, 40, "auto") || !IsMobileViewport(75, 110, "auto") {
+		t.Fatalf("narrow viewports (<80 cols) should auto-detect mobile")
+	}
+	if IsMobileViewport(90, 120, "auto") || !IsVerticalPanelOrientation(90, 120, "auto") {
+		t.Fatalf("portrait desktop monitor (90x120) should use vertical desktop panels, not mobile")
 	}
 	if !IsMobileViewport(120, 40, "mobile") {
 		t.Fatalf("explicit mobile override should force mobile on 120x40")
@@ -587,9 +591,9 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 	// 2. Desktop (120x40): pinned sidebar + all 3 split panes visible.
 	sim.SetSize(120, 40)
 	deskGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
-	if deskGeom.IsMobile || deskGeom.SidebarRect.Empty() || !deskGeom.InboxButtonRect.Empty() {
-		t.Fatalf("desktop geometry invalid: mobile=%v sidebar=%+v inboxBtn=%+v",
-			deskGeom.IsMobile, deskGeom.SidebarRect, deskGeom.InboxButtonRect)
+	if deskGeom.IsMobile || deskGeom.SidebarRect.Empty() || deskGeom.InboxButtonRect.Empty() || deskGeom.DrawerButtonRect.Empty() {
+		t.Fatalf("desktop geometry invalid: mobile=%v sidebar=%+v spacesBtn=%+v codeBtn=%+v",
+			deskGeom.IsMobile, deskGeom.SidebarRect, deskGeom.InboxButtonRect, deskGeom.DrawerButtonRect)
 	}
 	if len(deskGeom.Panes) != 3 || len(deskGeom.SplitBorders) != 2 {
 		t.Fatalf("desktop expected 3 panes and 2 split borders, got %d / %d", len(deskGeom.Panes), len(deskGeom.SplitBorders))
@@ -611,7 +615,7 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 		t.Fatalf("mobile interactive rects missing: cycle=%+v inbox=%+v plus=%+v",
 			mobGeom.PaneCycleRect, mobGeom.InboxButtonRect, mobGeom.NewTabRect)
 	}
-	for _, want := range []string{"☰", "•1", "[1/3]", "PANE-ONE-BODY", "● 8"} {
+	for _, want := range []string{"▤", "•1", "[1/3]", "PANE-ONE-BODY", "● 8"} {
 		if !strings.Contains(mobTxt, want) {
 			t.Errorf("mobile frame missing %q\nscreen:\n%s", want, mobTxt)
 		}
@@ -772,5 +776,146 @@ func TestModalGeometryHitTargetsKeybindEditorAndPalette(t *testing.T) {
 		if !strings.Contains(screenText(sim), "Command Palette") {
 			t.Errorf("%dx%d palette missing title", sz[0], sz[1])
 		}
+	}
+}
+
+func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteByName(cfg.Theme)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/app"}
+	st.AddWorkspace("app", "/srv/app", "", "t1")
+	st.Drawer.Open = true
+	st.Drawer.Tab = int(DrawerTabFiles)
+	st.Drawer.Width = 48
+	st.Drawer.RootDir = "/srv/app"
+	st.Drawer.TreeEntries = []workspace.TreeEntry{
+		{Name: "main.go", RelPath: "main.go", Depth: 0, GitStatus: "M"},
+	}
+	st.Drawer.Preview = &workspace.FilePreview{
+		RelPath:    "main.go",
+		Lines:      []string{"package main", "func main() {}"},
+		SizeBytes:  28,
+		TotalLines: 2,
+	}
+	st.Drawer.Repo = workspace.GitRepoInfo{
+		IsRepo: true,
+		Branch: "main",
+		Files:  []workspace.ChangedFile{{Path: "main.go", WorktreeStatus: "M", Unstaged: true, Additions: 2, Deletions: 1}},
+	}
+	st.Mode = state.ModeDrawer
+
+	// Desktop 120x36: mirrored FILES+CHANGES split panel full-height on right, single DrawerButtonRect.
+	sim.SetSize(120, 36)
+	g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if !g.DrawerOpen || g.DrawerDock != DockRight || g.DrawerRect.Y != 0 || g.DrawerRect.H != g.SidebarRect.H {
+		t.Fatalf("expected full-height right-docked drawer mirroring sidebar, got dock=%v drw=%+v sb=%+v", g.DrawerDock, g.DrawerRect, g.SidebarRect)
+	}
+	if g.DrawerButtonRect.Empty() {
+		t.Fatalf("expected single tab-bar DrawerButtonRect")
+	}
+	if g.Drawer.FilesListRect.Empty() || g.Drawer.ChangesListRect.Empty() || g.Drawer.DividerRect.Empty() {
+		t.Fatalf("expected mirrored split FILES + CHANGES + divider, got %+v", g.Drawer)
+	}
+	txt := screenText(sim)
+	if !strings.Contains(txt, "FILES") || !strings.Contains(txt, "CHANGES") || !strings.Contains(txt, "main.go") {
+		t.Fatalf("expected mirrored FILES and CHANGES sections in desktop frame:\n%s", txt)
+	}
+
+	// Drill-in detail inside narrow desktop panel shows [← Back] while keeping terminal unobstructed.
+	st.Drawer.ShowDetail = true
+	gDetail := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gDetail.Drawer.DetailRect.Empty() || gDetail.TerminalArea.Empty() {
+		t.Fatalf("expected drill-in detail keeping terminal unobstructed, got detail=%+v term=%+v", gDetail.Drawer.DetailRect, gDetail.TerminalArea)
+	}
+	if _, ok := findButton(gDetail.Drawer, "back"); !ok {
+		t.Fatalf("expected [← Back] button in desktop drill-in detail: %+v", gDetail.Drawer.Buttons)
+	}
+	st.Drawer.ShowDetail = false
+
+	// Swap panel sides: Code (FILES/CHANGES) moves to DockLeft (X=0), Spaces (SPACES/HERD) moves to DockRight,
+	// and their top-bar toggle buttons flip sides to follow their panels!
+	st.PanelSwapped = true
+	gSwap := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gSwap.DrawerDock != DockLeft || gSwap.DrawerRect.X != 0 || gSwap.SidebarDock != DockRight || gSwap.SidebarRect.X <= gSwap.TerminalArea.X {
+		t.Fatalf("expected swapped horizontal docks, got drw=%v(%+v) sb=%v(%+v) term=%+v", gSwap.DrawerDock, gSwap.DrawerRect, gSwap.SidebarDock, gSwap.SidebarRect, gSwap.TerminalArea)
+	}
+	if gSwap.DrawerButtonRect.Empty() || gSwap.InboxButtonRect.Empty() || gSwap.DrawerButtonRect.X >= gSwap.InboxButtonRect.X {
+		t.Fatalf("expected swapped tab-bar buttons (Code left of Spaces), got code=%+v spaces=%+v", gSwap.DrawerButtonRect, gSwap.InboxButtonRect)
+	}
+	st.PanelSwapped = false
+
+	// Portrait vertical monitor (96x110): auto-rotates SPACES/HERD to Top and FILES/CHANGES to Bottom!
+	sim.SetSize(96, 110)
+	gVert := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gVert.IsMobile || !gVert.PanelVertical || gVert.SidebarDock != DockTop || gVert.DrawerDock != DockBottom {
+		t.Fatalf("expected vertical monitor Top/Bottom docking, got mobile=%v vert=%v sb=%v drw=%v", gVert.IsMobile, gVert.PanelVertical, gVert.SidebarDock, gVert.DrawerDock)
+	}
+	if !gVert.SidebarDividerVertical || !gVert.Drawer.DividerVertical {
+		t.Fatalf("expected side-by-side split dividers inside Top/Bottom bands, got sb=%v drw=%v", gVert.SidebarDividerVertical, gVert.Drawer.DividerVertical)
+	}
+	if gVert.TerminalArea.W != 96 {
+		t.Fatalf("expected full-width terminal on vertical monitor, got W=%d", gVert.TerminalArea.W)
+	}
+
+	// Tabbed modes for BOTH SPACES/HERD and FILES/CHANGES — verify upper-right ⊟/◫ & [✕] controls stay pinned at the exact same X!
+	sim.SetSize(120, 36)
+	splitSbModeX := g.SidebarModeRect.X
+	splitSbCloseX := g.SidebarCloseRect.X
+	splitDrwModeBtn, okDrwSplit := findButton(g.Drawer, "mode:toggle")
+	if g.SidebarCloseRect.Empty() || g.SidebarModeRect.Empty() || !okDrwSplit {
+		t.Fatalf("expected [✕] and mode toggle controls in split panels: sbClose=%+v sbMode=%+v drwMode=%v", g.SidebarCloseRect, g.SidebarModeRect, okDrwSplit)
+	}
+	st.SidebarPanelMode = "tabbed"
+	st.Drawer.PanelMode = "tabbed"
+	gTab := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gTab.SidebarTabSpacesRect.Empty() || gTab.SidebarTabHerdRect.Empty() || gTab.SidebarModeRect.Empty() || gTab.SidebarCloseRect.Empty() {
+		t.Fatalf("expected tabbed sidebar headers, got sp=%+v hd=%+v mode=%+v close=%+v", gTab.SidebarTabSpacesRect, gTab.SidebarTabHerdRect, gTab.SidebarModeRect, gTab.SidebarCloseRect)
+	}
+	if gTab.SidebarModeRect.X != splitSbModeX || gTab.SidebarCloseRect.X != splitSbCloseX {
+		t.Fatalf("Spaces upper-right controls shifted between split and tabbed! split=(mode:%d close:%d) tabbed=(mode:%d close:%d)",
+			splitSbModeX, splitSbCloseX, gTab.SidebarModeRect.X, gTab.SidebarCloseRect.X)
+	}
+	if _, ok := findButton(gTab.Drawer, "tab:files"); !ok {
+		t.Fatalf("expected tab:files in tabbed drawer mode: %+v", gTab.Drawer.Buttons)
+	}
+	tabDrwModeBtn, okDrwTab := findButton(gTab.Drawer, "mode:toggle")
+	if !okDrwTab || tabDrwModeBtn.Rect.X != splitDrwModeBtn.Rect.X {
+		t.Fatalf("Code upper-right mode toggle shifted between split (%+v) and tabbed (%+v)", splitDrwModeBtn.Rect, tabDrwModeBtn.Rect)
+	}
+	// Non-git repo in tabbed CHANGES mode should show "Not a git repo" once (not twice) and display RootDir.
+	savedRepo := st.Drawer.Repo
+	st.Drawer.Tab = int(DrawerTabChanges)
+	st.Drawer.Repo = workspace.GitRepoInfo{IsRepo: false}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	nonGitTxt := screenText(sim)
+	if cnt := strings.Count(nonGitTxt, "Not a git repo"); cnt != 1 {
+		t.Fatalf("expected 'Not a git repo' exactly once in tabbed CHANGES view, got %d:\n%s", cnt, nonGitTxt)
+	}
+	if !strings.Contains(nonGitTxt, "/srv/app") {
+		t.Fatalf("expected inspected RootDir '/srv/app' in non-git CHANGES context bar:\n%s", nonGitTxt)
+	}
+	st.Drawer.Repo = savedRepo
+	st.Drawer.Tab = int(DrawerTabFiles)
+	st.SidebarPanelMode = "split"
+	st.Drawer.PanelMode = "split"
+
+	// Mobile 45x28: full-screen overlay covering TerminalArea with single compact DrawerButtonRect.
+	sim.SetSize(45, 28)
+	gMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if !gMob.IsMobile || !gMob.DrawerOpen || gMob.DrawerRect != gMob.TerminalArea {
+		t.Fatalf("expected mobile full-screen drawer overlay, got %+v", gMob)
+	}
+	if gMob.DrawerButtonRect.Empty() {
+		t.Fatalf("expected mobile tab-bar DrawerButtonRect")
 	}
 }

@@ -120,10 +120,17 @@ type StatusSnapshot struct {
 	Reconnecting    bool   `json:"reconnecting,omitempty"`
 	Mode            string `json:"mode"`
 	Modal           string `json:"modal,omitempty"`
-	LayoutMode      string `json:"layout_mode,omitempty"`
-	MobileActive    bool   `json:"mobile_active,omitempty"`
-	MobileInboxOpen bool   `json:"mobile_inbox_open,omitempty"`
-	SidebarVisible  bool   `json:"sidebar_visible"`
+	LayoutMode       string `json:"layout_mode,omitempty"`
+	PanelOrientation string `json:"panel_orientation,omitempty"`
+	PanelVertical    bool   `json:"panel_vertical,omitempty"`
+	PanelSwapped     bool   `json:"panel_swapped,omitempty"`
+	MobileActive     bool   `json:"mobile_active,omitempty"`
+	MobileInboxOpen  bool   `json:"mobile_inbox_open,omitempty"`
+	DrawerOpen       bool   `json:"drawer_open,omitempty"`
+	DrawerTab        string `json:"drawer_tab,omitempty"`
+	DrawerPanelMode  string `json:"drawer_panel_mode,omitempty"`
+	SidebarVisible   bool   `json:"sidebar_visible"`
+	SidebarPanelMode string `json:"sidebar_panel_mode,omitempty"`
 	SidebarWidth    int    `json:"sidebar_width"`
 	WindowFocused   bool   `json:"window_focused"`
 	WorkspaceCount  int    `json:"workspace_count"`
@@ -336,6 +343,27 @@ func BuiltinCommands() []CommandSpec {
 			Description: "Get or set the responsive layout mode (auto, desktop, or mobile)",
 			Args: []CommandArg{
 				{Name: "mode", Type: "string", Description: "auto (default), desktop, or mobile (omit to cycle)"},
+			},
+		},
+		{
+			Name:        "ui.drawer",
+			Description: "Open, close, toggle, or refresh the Files & Changes panel",
+			Args: []CommandArg{
+				{Name: "mode", Type: "string", Description: "toggle (default), show/open/on, or hide/close/off"},
+				{Name: "tab", Type: "string", Description: "Section/tab: files or changes"},
+				{Name: "panel_mode", Type: "string", Description: "Panel layout: split or tabbed"},
+				{Name: "refresh", Type: "bool", Description: "Force reload files and git status"},
+				{Name: "width", Type: "int", Description: "Desktop horizontal dock width in columns (28..120)"},
+			},
+		},
+		{
+			Name:        "ui.panels",
+			Description: "Rotate panel orientation (auto/horizontal/vertical), swap panel sides, or toggle split/tabbed modes",
+			Args: []CommandArg{
+				{Name: "orientation", Type: "string", Description: "auto, horizontal, vertical, or cycle"},
+				{Name: "swap", Type: "string", Description: "true, false, or toggle (swap Left<->Right or Top<->Bottom)"},
+				{Name: "sidebar_mode", Type: "string", Description: "SPACES/HERD panel mode: split, tabbed, or toggle"},
+				{Name: "drawer_mode", Type: "string", Description: "FILES/CHANGES panel mode: split, tabbed, or toggle"},
 			},
 		},
 		{

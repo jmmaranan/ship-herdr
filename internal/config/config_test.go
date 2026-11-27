@@ -100,6 +100,11 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	cfg.SidebarSortBy = "updated"
 	cfg.SidebarSortDir = "asc"
 	cfg.SidebarAttentionOnly = true
+	cfg.PanelOrientation = "vertical"
+	cfg.PanelSwapped = true
+	cfg.SidebarPanelMode = "tabbed"
+	cfg.DrawerPanelMode = "tabbed"
+	cfg.DrawerWidth = 60
 	if err := Save(path, cfg); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -109,8 +114,22 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	}
 	if loaded.Theme != "tokyo_night" || loaded.LayoutMode != "mobile" || loaded.SidebarWidth != 34 ||
 		loaded.SidebarGroupBy != "agent" || loaded.SidebarSortBy != "updated" ||
-		loaded.SidebarSortDir != "asc" || !loaded.SidebarAttentionOnly {
+		loaded.SidebarSortDir != "asc" || !loaded.SidebarAttentionOnly || loaded.DrawerWidth != 60 ||
+		loaded.PanelOrientation != "vertical" || !loaded.PanelSwapped ||
+		loaded.SidebarPanelMode != "tabbed" || loaded.DrawerPanelMode != "tabbed" {
 		t.Fatalf("round-trip mismatch: %+v", loaded)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'f', tcell.ModNone)); !ok || b.Action != ActionToggleFiles {
+		t.Fatalf("expected prefix+f -> ActionToggleFiles, got %+v ok=%v", b, ok)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'd', tcell.ModNone)); !ok || b.Action != ActionToggleChanges {
+		t.Fatalf("expected prefix+d -> ActionToggleChanges, got %+v ok=%v", b, ok)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'B', tcell.ModShift)); !ok || b.Action != ActionSwapPanels {
+		t.Fatalf("expected prefix+shift+b -> ActionSwapPanels, got %+v ok=%v", b, ok)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'O', tcell.ModShift)); !ok || b.Action != ActionRotatePanels {
+		t.Fatalf("expected prefix+shift+o -> ActionRotatePanels, got %+v ok=%v", b, ok)
 	}
 }
 

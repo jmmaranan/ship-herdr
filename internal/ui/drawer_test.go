@@ -1,0 +1,473 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/mattn/go-runewidth"
+
+	"github.com/herdrdev/ship-herdr/internal/config"
+	"github.com/herdrdev/ship-herdr/internal/layout"
+	"github.com/herdrdev/ship-herdr/internal/workspace"
+)
+
+func newDrawerSimScreen(t *testing.T, w, h int) tcell.SimulationScreen {
+	t.Helper()
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim init: %v", err)
+	}
+	t.Cleanup(sim.Fini)
+	sim.SetSize(w, h)
+	return sim
+}
+
+func assertButtonsValid(t *testing.T, geom DrawerGeometry) {
+	t.Helper()
+	b := geom.Rect
+	for i, btn := range geom.Buttons {
+		if btn.Rect.Empty() {
+			t.Fatalf("button %q has empty rect: %+v", btn.ID, btn.Rect)
+		}
+		if btn.Rect.X < b.X || btn.Rect.Y < b.Y ||
+			btn.Rect.X+btn.Rect.W > b.X+b.W || btn.Rect.Y+btn.Rect.H > b.Y+b.H {
+			t.Fatalf("button %q rect %+v escapes drawer bounds %+v", btn.ID, btn.Rect, b)
+		}
+		if geom.ResizeX >= 0 && btn.Rect.X <= geom.ResizeX {
+			t.Fatalf("button %q rect %+v overlaps desktop resize border at x=%d", btn.ID, btn.Rect, geom.ResizeX)
+		}
+		for j := i + 1; j < len(geom.Buttons); j++ {
+			other := geom.Buttons[j]
+			if rectsOverlap(btn.Rect, other.Rect) {
+				t.Fatalf("buttons %q (%+v) and %q (%+v) overlap", btn.ID, btn.Rect, other.ID, other.Rect)
+			}
+		}
+	}
+}
+
+func findButton(geom DrawerGeometry, id string) (ModalButtonHit, bool) {
+	for _, b := range geom.Buttons {
+		if b.ID == id {
+			return b, true
+		}
+	}
+	return ModalButtonHit{}, false
+}
+
+func sampleFilesVM() DrawerViewModel {
+	return DrawerViewModel{
+		Tab:           DrawerTabFiles,
+		Focus:         DrawerFocusList,
+		WorkspaceName: "ship-herdr",
+		RootDir:       "/srv/ship-herdr",
+		IncludeHidden: true,
+		TreeEntries: []workspace.TreeEntry{
+			{Name: "internal", RelPath: "internal", Depth: 0, IsDir: true, Expanded: true, GitStatus: "M"},
+			{Name: "ui", RelPath: "internal/ui", Depth: 1, IsDir: true, Expanded: true, GitStatus: "A"},
+			{Name: "drawer.go", RelPath: "internal/ui/drawer.go", Depth: 2, IsDir: false, GitStatus: "A"},
+			{Name: "README.md", RelPath: "README.md", Depth: 0, IsDir: false, GitStatus: "M"},
+			{Name: "notes.txt", RelPath: "notes.txt", Depth: 0, IsDir: false, GitStatus: "?"},
+		},
+		FileSelected: 2,
+		Preview: &workspace.FilePreview{
+			RelPath:    "internal/ui/drawer.go",
+			SizeBytes:  2048,
+			TotalLines: 4,
+			Truncated:  true,
+			Lines: []string{
+				"package ui",
+				"// RenderDrawer renders the drawer",
+				`func hello() string { return "ok" }`,
+				"const n = 42",
+			},
+		},
+		PreviewCursor: 3,
+		Repo: workspace.GitRepoInfo{
+			IsRepo: true,
+			Branch: "main",
+			Files: []workspace.ChangedFile{
+				{Path: "internal/ui/drawer.go", IndexStatus: "A", Staged: true, Additions: 120},
+				{Path: "README.md", WorktreeStatus: "M", Unstaged: true, Additions: 5, Deletions: 2},
+			},
+		},
+	}
+}
+
+func sampleChangesVM() DrawerViewModel {
+	return DrawerViewModel{
+		Tab:   DrawerTabChanges,
+		Focus: DrawerFocusDetail,
+		Repo: workspace.GitRepoInfo{
+			IsRepo:  true,
+			Root:    "/srv/ship-herdr",
+			Branch:  "feat/drawers",
+			HeadOID: "abcdef1234567890",
+			Ahead:   2,
+			Behind:  1,
+			Files: []workspace.ChangedFile{
+				{Path: "internal/ui/drawer.go", IndexStatus: "M", WorktreeStatus: "M", Staged: true, Unstaged: true, Additions: 14, Deletions: 3},
+				{Path: "new.go", OrigPath: "old.go", IndexStatus: "R", Staged: true, Additions: 4, Deletions: 1},
+				{Path: "logo.png", WorktreeStatus: "M", Unstaged: true, Binary: true},
+				{Path: "scratch.txt", WorktreeStatus: "?", Untracked: true, Unstaged: true},
+			},
+		},
+		ChangeSelected: 0,
+		ShowStaged:     false,
+		Diff: &workspace.FileDiff{
+			Path:   "internal/ui/drawer.go",
+			Staged: false,
+			Hunks: []workspace.DiffHunk{
+				{Header: "@@ -10,3 +10,4 @@ func RenderDrawer() {", OldStart: 10, OldCount: 3, NewStart: 10, NewCount: 4, LineIdx: 2},
+			},
+			Lines: []workspace.DiffLine{
+				{Kind: workspace.DiffMeta, Text: "diff --git a/internal/ui/drawer.go b/internal/ui/drawer.go"},
+				{Kind: workspace.DiffMeta, Text: "--- a/internal/ui/drawer.go"},
+				{Kind: workspace.DiffHunkHeader, Text: "@@ -10,3 +10,4 @@ func RenderDrawer() {"},
+				{Kind: workspace.DiffContext, OldLine: 10, NewLine: 10, Text: "ctx := 1"},
+				{Kind: workspace.DiffDel, OldLine: 11, NewLine: 0, Text: "oldLine()"},
+				{Kind: workspace.DiffAdd, OldLine: 0, NewLine: 11, Text: "newLineA()"},
+				{Kind: workspace.DiffAdd, OldLine: 0, NewLine: 12, Text: "newLineB()"},
+			},
+		},
+		DiffCursor: 5,
+	}
+}
+
+func TestFormatByteSize(t *testing.T) {
+	tests := []struct {
+		in   int64
+		want string
+	}{
+		{-5, "0 B"},
+		{0, "0 B"},
+		{512, "512 B"},
+		{1536, "1.5 KB"},
+		{2 * 1024 * 1024, "2.0 MB"},
+		{3 * 1024 * 1024 * 1024, "3.0 GB"},
+	}
+	for _, tc := range tests {
+		if got := FormatByteSize(tc.in); got != tc.want {
+			t.Errorf("FormatByteSize(%d) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestDrawerIconsAreSingleCell(t *testing.T) {
+	pal := config.PaletteByName("catppuccin")
+	names := []string{"a.go", "a.rs", "a.ts", "a.py", "a.md", "a.json", "a.sh", "plain"}
+	for _, n := range names {
+		r, _ := fileEntryIcon(n, pal)
+		if w := runewidth.RuneWidth(r); w != 1 {
+			t.Errorf("icon %q for %s has width %d, want 1", r, n, w)
+		}
+	}
+	for _, r := range []rune{'⊞', '▾', '▸', '●', '○', '◐', '·'} {
+		if w := runewidth.RuneWidth(r); w != 1 {
+			t.Errorf("symbol %q has width %d, want 1", r, w)
+		}
+	}
+}
+
+func TestDrawerDesktopStackedFilesAndFilter(t *testing.T) {
+	pal := config.PaletteByName("catppuccin")
+	sim := newDrawerSimScreen(t, 48, 34)
+	rect := layout.Rect{X: 0, Y: 0, W: 48, H: 34}
+
+	vm := sampleFilesVM()
+	vm.Focus = DrawerFocusFilter
+	vm.Filter = "drawer"
+
+	curX, curY, curVis, geom := RenderDrawer(sim, rect, pal, vm)
+	sim.Show()
+	assertButtonsValid(t, geom)
+
+	if geom.ResizeX != 0 {
+		t.Fatalf("expected ResizeX=0 on desktop, got %d", geom.ResizeX)
+	}
+	if geom.ListRect.Empty() || geom.DetailRect.Empty() {
+		t.Fatalf("expected stacked ListRect and DetailRect on 48x34, got list=%+v detail=%+v", geom.ListRect, geom.DetailRect)
+	}
+	if geom.DetailRect.Y <= geom.ListRect.Y+geom.ListRect.H {
+		t.Fatalf("expected DetailRect below ListRect with divider, got list=%+v detail=%+v", geom.ListRect, geom.DetailRect)
+	}
+	if !curVis || curY != 1 || curX <= 0 || curX >= rect.W {
+		t.Fatalf("expected visible filter cursor on row 1, got (%d,%d,vis=%v)", curX, curY, curVis)
+	}
+
+	for _, id := range []string{"tab:files", "tab:changes", "refresh", "close", "filter", "hidden", "ref", "edit"} {
+		if _, ok := findButton(geom, id); !ok {
+			t.Errorf("expected button %q in desktop stacked files drawer, got %+v", id, geom.Buttons)
+		}
+	}
+	if len(geom.ListRows) != len(vm.TreeEntries) {
+		t.Fatalf("expected %d ListRows, got %d", len(vm.TreeEntries), len(geom.ListRows))
+	}
+	if len(geom.DetailRows) != len(vm.Preview.Lines) {
+		t.Fatalf("expected %d DetailRows, got %d", len(vm.Preview.Lines), len(geom.DetailRows))
+	}
+	for i, dr := range geom.DetailRows {
+		if dr.Index != i {
+			t.Fatalf("DetailRows[%d].Index = %d, want %d", i, dr.Index, i)
+		}
+	}
+
+	txt := screenText(sim)
+	for _, want := range []string{"[Files]", "[Changes (2)]", "/ drawer", "[.dot]", "drawer.go", "2.0 KB", "[trunc]", "package ui", "const n = 42"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("rendered stacked files drawer missing %q\n%s", want, txt)
+		}
+	}
+
+	// When Preview is nil on docked desktop, ListRect should use full body height and DetailRect is empty.
+	vmNoPrev := sampleFilesVM()
+	vmNoPrev.Preview = nil
+	_, _, _, geomNoPrev := RenderDrawer(sim, rect, pal, vmNoPrev)
+	assertButtonsValid(t, geomNoPrev)
+	if !geomNoPrev.DetailRect.Empty() {
+		t.Fatalf("expected empty DetailRect when Preview==nil on docked desktop, got %+v", geomNoPrev.DetailRect)
+	}
+	if geomNoPrev.ListRect.H != rect.H-3 {
+		t.Fatalf("expected full body ListRect height %d, got %d", rect.H-3, geomNoPrev.ListRect.H)
+	}
+}
+
+func TestDrawerDesktopWideSideBySideAndBinaryPreview(t *testing.T) {
+	pal := config.PaletteByName("tokyo_night")
+	sim := newDrawerSimScreen(t, 90, 34)
+	rect := layout.Rect{X: 0, Y: 0, W: 90, H: 34}
+
+	vm := sampleFilesVM()
+	vm.Preview = &workspace.FilePreview{
+		RelPath:   "assets/icon.png",
+		Binary:    true,
+		SizeBytes: 8192,
+	}
+
+	_, _, curVis, geom := RenderDrawer(sim, rect, pal, vm)
+	sim.Show()
+	assertButtonsValid(t, geom)
+
+	if curVis {
+		t.Fatal("expected cursor hidden when Focus != DrawerFocusFilter")
+	}
+	if geom.ResizeX != 0 {
+		t.Fatalf("expected ResizeX=0 on desktop wide, got %d", geom.ResizeX)
+	}
+	if geom.ListRect.Empty() || geom.DetailRect.Empty() {
+		t.Fatalf("expected side-by-side rects on 90x34, got list=%+v detail=%+v", geom.ListRect, geom.DetailRect)
+	}
+	if geom.ListRect.Y != geom.DetailRect.Y || geom.DetailRect.X <= geom.ListRect.X+geom.ListRect.W {
+		t.Fatalf("expected DetailRect to the right of ListRect, got list=%+v detail=%+v", geom.ListRect, geom.DetailRect)
+	}
+	if geom.ListRect.W < 26 {
+		t.Fatalf("expected ListRect.W >= 26, got %d", geom.ListRect.W)
+	}
+
+	txt := screenText(sim)
+	for _, want := range []string{"Binary file (8.0 KB)", "icon.png", "8.0 KB", "ship-herdr"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("wide binary preview missing %q\n%s", want, txt)
+		}
+	}
+}
+
+func TestDrawerMobileListAndDetailWithBack(t *testing.T) {
+	pal := config.PaletteByName("catppuccin")
+	sim := newDrawerSimScreen(t, 44, 28)
+	rect := layout.Rect{X: 0, Y: 0, W: 44, H: 28}
+
+	// Mobile list view (ShowDetail=false).
+	vmList := sampleFilesVM()
+	vmList.Mobile = true
+	vmList.ShowDetail = false
+	_, _, _, geomList := RenderDrawer(sim, rect, pal, vmList)
+	assertButtonsValid(t, geomList)
+
+	if geomList.ResizeX != -1 {
+		t.Fatalf("expected ResizeX=-1 on mobile, got %d", geomList.ResizeX)
+	}
+	if geomList.ListRect.Empty() || !geomList.DetailRect.Empty() {
+		t.Fatalf("expected list-only mobile view, got list=%+v detail=%+v", geomList.ListRect, geomList.DetailRect)
+	}
+	if _, ok := findButton(geomList, "back"); ok {
+		t.Fatal("did not expect back button in mobile list view")
+	}
+
+	// Mobile detail view (ShowDetail=true) on Files tab.
+	vmDetail := sampleFilesVM()
+	vmDetail.Mobile = true
+	vmDetail.ShowDetail = true
+	_, _, _, geomDetail := RenderDrawer(sim, rect, pal, vmDetail)
+	assertButtonsValid(t, geomDetail)
+
+	if !geomDetail.ListRect.Empty() || geomDetail.DetailRect.Empty() {
+		t.Fatalf("expected detail-only mobile view, got list=%+v detail=%+v", geomDetail.ListRect, geomDetail.DetailRect)
+	}
+	if _, ok := findButton(geomDetail, "back"); !ok {
+		t.Fatalf("expected [← Back] button in mobile files detail view, got %+v", geomDetail.Buttons)
+	}
+	if _, ok := findButton(geomDetail, "ref"); !ok {
+		t.Fatal("expected @Ref button in mobile files detail view")
+	}
+
+	// Mobile detail view (ShowDetail=true) on Changes tab (44 cols fits back + stage/unstage + hunks + ref + edit).
+	vmDiffMobile := sampleChangesVM()
+	vmDiffMobile.Mobile = true
+	vmDiffMobile.ShowDetail = true
+	vmDiffMobile.ShowStaged = true
+	vmDiffMobile.Diff.Staged = true
+	_, _, _, geomDiffMobile := RenderDrawer(sim, rect, pal, vmDiffMobile)
+	assertButtonsValid(t, geomDiffMobile)
+
+	for _, id := range []string{"back", "unstage", "hunk:prev", "hunk:next", "ref", "edit"} {
+		if _, ok := findButton(geomDiffMobile, id); !ok {
+			t.Errorf("expected button %q in 44-col mobile diff detail, got %+v", id, geomDiffMobile.Buttons)
+		}
+	}
+}
+
+func TestDrawerChangesTabDiffAndNonRepo(t *testing.T) {
+	pal := config.PaletteByName("catppuccin")
+	sim := newDrawerSimScreen(t, 90, 34)
+	rect := layout.Rect{X: 0, Y: 0, W: 90, H: 34}
+
+	vm := sampleChangesVM()
+	_, _, _, geom := RenderDrawer(sim, rect, pal, vm)
+	sim.Show()
+	assertButtonsValid(t, geom)
+
+	for _, id := range []string{"tab:files", "tab:changes", "refresh", "close", "diff:unstaged", "diff:staged", "stage", "hunk:prev", "hunk:next", "ref", "edit"} {
+		if _, ok := findButton(geom, id); !ok {
+			t.Errorf("expected button %q in wide Changes tab, got %+v", id, geom.Buttons)
+		}
+	}
+	if len(geom.ListRows) != len(vm.Repo.Files) {
+		t.Fatalf("expected %d change ListRows, got %d", len(vm.Repo.Files), len(geom.ListRows))
+	}
+	if len(geom.DetailRows) != len(vm.Diff.Lines) {
+		t.Fatalf("expected %d diff DetailRows, got %d", len(vm.Diff.Lines), len(geom.DetailRows))
+	}
+
+	txt := screenText(sim)
+	for _, want := range []string{
+		"[Changes (4)]",
+		"feat/drawers",
+		"+2",
+		"-1",
+		"[Unstaged]",
+		"[Staged]",
+		"+14",
+		"-3",
+		"old.go → new.go",
+		"bin",
+		"@@ -10,3 +10,4 @@",
+		"-oldLine()",
+		"+newLineA()",
+		"+newLineB()",
+	} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("Changes tab render missing %q\n%s", want, txt)
+		}
+	}
+
+	// Verify green foreground on DiffAdd line and red foreground on DiffDel line.
+	cells, w, _ := sim.GetContents()
+	var addRowY, delRowY int
+	for _, dr := range geom.DetailRows {
+		switch dr.Index {
+		case 4:
+			delRowY = dr.Rect.Y
+		case 5:
+			addRowY = dr.Rect.Y
+		}
+	}
+	foundGreenAdd := false
+	for x := geom.DetailRect.X; x < geom.DetailRect.X+geom.DetailRect.W; x++ {
+		c := cells[addRowY*w+x]
+		if len(c.Runes) > 0 && c.Runes[0] == '+' {
+			fg, _, _ := c.Style.Decompose()
+			if fg == pal.Green {
+				foundGreenAdd = true
+			}
+		}
+	}
+	if !foundGreenAdd {
+		t.Error("expected '+' on DiffAdd row to be rendered in pal.Green")
+	}
+
+	foundRedDel := false
+	for x := geom.DetailRect.X; x < geom.DetailRect.X+geom.DetailRect.W; x++ {
+		c := cells[delRowY*w+x]
+		if len(c.Runes) > 0 && c.Runes[0] == '-' {
+			fg, _, _ := c.Style.Decompose()
+			if fg == pal.Red {
+				foundRedDel = true
+			}
+		}
+	}
+	if !foundRedDel {
+		t.Error("expected '-' on DiffDel row to be rendered in pal.Red")
+	}
+
+	// Non-repo state: shows "Not a git repo" and hides staged/unstaged toggle chips.
+	vmNonRepo := DrawerViewModel{
+		Tab:  DrawerTabChanges,
+		Repo: workspace.GitRepoInfo{IsRepo: false},
+	}
+	sim.Clear()
+	_, _, _, geomNonRepo := RenderDrawer(sim, rect, pal, vmNonRepo)
+	sim.Show()
+	assertButtonsValid(t, geomNonRepo)
+	if _, ok := findButton(geomNonRepo, "diff:staged"); ok {
+		t.Fatal("did not expect diff:staged chip when Repo.IsRepo == false")
+	}
+	if _, ok := findButton(geomNonRepo, "diff:unstaged"); ok {
+		t.Fatal("did not expect diff:unstaged chip when Repo.IsRepo == false")
+	}
+	if !strings.Contains(screenText(sim), "Not a git repo") {
+		t.Errorf("expected 'Not a git repo' notice, got:\n%s", screenText(sim))
+	}
+}
+
+func TestDrawerTinyAndNarrowBoundsNoPanic(t *testing.T) {
+	pal := config.PaletteByName("catppuccin")
+	sizes := [][2]int{
+		{36, 20},
+		{20, 8},
+		{12, 5},
+		{4, 2},
+		{1, 1},
+		{0, 0},
+	}
+
+	vms := []DrawerViewModel{
+		sampleFilesVM(),
+		sampleChangesVM(),
+		func() DrawerViewModel {
+			v := sampleFilesVM()
+			v.Mobile = true
+			v.ShowDetail = true
+			v.Focus = DrawerFocusFilter
+			v.Filter = "very/long/filter/query/path"
+			return v
+		}(),
+		func() DrawerViewModel {
+			v := sampleChangesVM()
+			v.Mobile = true
+			v.ShowDetail = true
+			return v
+		}(),
+	}
+
+	for _, sz := range sizes {
+		w, h := sz[0], sz[1]
+		simW, simH := maxInt(1, w), maxInt(1, h)
+		sim := newDrawerSimScreen(t, simW, simH)
+		rect := layout.Rect{X: 0, Y: 0, W: w, H: h}
+		for _, vm := range vms {
+			_, _, _, geom := RenderDrawer(sim, rect, pal, vm)
+			assertButtonsValid(t, geom)
+		}
+	}
+}

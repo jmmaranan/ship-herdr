@@ -1,0 +1,1384 @@
+package app
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+
+	"github.com/herdrdev/ship-herdr/internal/state"
+	"github.com/herdrdev/ship-herdr/internal/ui"
+	"github.com/herdrdev/ship-herdr/internal/workspace"
+)
+
+func decodeExecOutput(encoded string) string {
+	if encoded == "" {
+		return ""
+	}
+	if b, err := base64.StdEncoding.DecodeString(encoded); err == nil {
+		return string(b)
+	}
+	return encoded
+}
+
+func (a *App) drawerTarget() (rootDir, machine string) {
+	ws, _, pane := a.state.FocusedPane()
+	if ws != nil {
+		machine = ws.Machine
+	}
+	// Prefer the focused pane's live CWD (so `cd` into a repo or subfolder updates Code live),
+	// falling back to the workspace directory and InitialCwd.
+	if pane != nil {
+		if t := a.state.Terminals[pane.TerminalAddr]; t != nil {
+			rootDir = strings.TrimSpace(t.EffectiveCwd())
+		}
+		if rootDir == "" {
+			rootDir = strings.TrimSpace(pane.LastKnownCwd)
+		}
+	}
+	if rootDir == "" && ws != nil {
+		rootDir = strings.TrimSpace(ws.Cwd)
+	}
+	if rootDir == "" && machine == "" {
+		rootDir = a.opts.InitialCwd
+	}
+	if machine == "" && strings.HasPrefix(rootDir, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			rootDir = filepath.Join(home, rootDir[2:])
+		}
+	}
+	if rootDir == "" && machine != "" {
+		rootDir = "."
+	}
+	return rootDir, machine
+}
+
+func (a *App) drawerExecutor(machine string) workspace.Executor {
+	if machine != "" {
+		return a.currentClient()
+	}
+	return workspace.LocalExecutor{}
+}
+
+func (a *App) toggleSidebarPanelMode(ctx context.Context) {
+	if a.state.SidebarPanelMode == "tabbed" {
+		a.state.SidebarPanelMode = "split"
+	} else {
+		a.state.SidebarPanelMode = "tabbed"
+		a.state.SidebarActiveTab = a.state.NavigateSection
+	}
+	a.cfg.SidebarPanelMode = a.state.SidebarPanelMode
+	a.recomputeAndSync(ctx)
+	a.state.SetToast("Spaces panel: "+a.state.SidebarPanelMode, false, 1500*time.Millisecond)
+}
+
+func (a *App) swapPanels(ctx context.Context) {
+	a.state.PanelSwapped = !a.state.PanelSwapped
+	a.cfg.PanelSwapped = a.state.PanelSwapped
+	a.recomputeAndSync(ctx)
+	if a.geom.PanelVertical {
+		if a.state.PanelSwapped {
+			a.state.SetToast("Panels swapped: Code top · Spaces bottom", false, 1800*time.Millisecond)
+		} else {
+			a.state.SetToast("Panels swapped: Spaces top · Code bottom", false, 1800*time.Millisecond)
+		}
+	} else {
+		if a.state.PanelSwapped {
+			a.state.SetToast("Panels swapped: Code left · Spaces right", false, 1800*time.Millisecond)
+		} else {
+			a.state.SetToast("Panels swapped: Spaces left · Code right", false, 1800*time.Millisecond)
+		}
+	}
+}
+
+func (a *App) rotatePanels(ctx context.Context) {
+	modes := []string{"auto", "vertical", "horizontal"}
+	cur := 0
+	for i, m := range modes {
+		if m == a.state.PanelOrientation {
+			cur = i
+			break
+		}
+	}
+	next := modes[(cur+1)%len(modes)]
+	a.state.PanelOrientation = next
+	a.cfg.PanelOrientation = next
+	a.recomputeAndSync(ctx)
+	active := "horizontal"
+	if a.geom.PanelVertical {
+		active = "vertical (top/bottom)"
+	}
+	a.state.SetToast(fmt.Sprintf("Panel orientation: %s (%s)", next, active), false, 1800*time.Millisecond)
+}
+
+func (a *App) toggleDrawerPanel(ctx context.Context) {
+	if a.state.Drawer.Open {
+		a.closeDrawer(ctx)
+		return
+	}
+	a.openDrawerTab(ctx, ui.DrawerTab(a.state.Drawer.Tab), false)
+}
+
+func (a *App) toggleDrawerPanelMode(ctx context.Context) {
+	if a.state.Drawer.PanelMode == "tabbed" {
+		a.state.Drawer.PanelMode = "split"
+	} else {
+		a.state.Drawer.PanelMode = "tabbed"
+	}
+	a.cfg.DrawerPanelMode = a.state.Drawer.PanelMode
+	a.recomputeAndSync(ctx)
+	a.state.SetToast("Code panel: "+a.state.Drawer.PanelMode, false, 1500*time.Millisecond)
+}
+
+func (a *App) openDrawerTab(ctx context.Context, tab ui.DrawerTab, toggleIfSame bool) {
+	d := &a.state.Drawer
+	if d.Open && d.Tab == int(tab) && !d.ShowDetail && toggleIfSame {
+		a.closeDrawer(ctx)
+		return
+	}
+	if d.ExpandedDirs == nil {
+		d.ExpandedDirs = make(map[string]bool)
+	}
+	if d.PanelMode == "" {
+		if a.cfg.DrawerPanelMode != "" {
+			d.PanelMode = a.cfg.DrawerPanelMode
+		} else {
+			d.PanelMode = "split"
+		}
+	}
+	if d.SplitRatio < 0.15 || d.SplitRatio > 0.85 {
+		d.SplitRatio = a.cfg.DrawerSplitRatio
+		if d.SplitRatio < 0.15 || d.SplitRatio > 0.85 {
+			d.SplitRatio = 0.55
+		}
+	}
+	if d.Width < 28 {
+		if a.cfg.DrawerWidth >= 28 {
+			d.Width = a.cfg.DrawerWidth
+		} else {
+			d.Width = 48
+		}
+	}
+	if d.Height < 6 {
+		if a.cfg.DrawerHeight >= 6 {
+			d.Height = a.cfg.DrawerHeight
+		} else {
+			d.Height = 14
+		}
+	}
+	wasOpen := d.Open
+	tabChanged := d.Tab != int(tab)
+	d.Open = true
+	d.Tab = int(tab)
+	d.Focus = int(ui.DrawerFocusList)
+	if !wasOpen || tabChanged {
+		d.ShowDetail = false
+	}
+	a.state.MobileInboxOpen = false
+	a.state.Mode = state.ModeDrawer
+	a.recomputeAndSync(ctx)
+
+	rootDir, machine := a.drawerTarget()
+	needsRefresh := !wasOpen || d.RootDir != rootDir || d.Machine != machine || (d.FileTree == nil && !d.Repo.IsRepo && !d.Loading)
+	if needsRefresh {
+		a.refreshDrawer(ctx, d.RootDir != rootDir || d.Machine != machine)
+	} else {
+		a.ensureSelectedDrawerDetail(ctx)
+	}
+}
+
+func (a *App) closeDrawer(ctx context.Context) {
+	a.state.Drawer.Open = false
+	a.state.Drawer.ShowDetail = false
+	a.state.Drawer.Focus = int(ui.DrawerFocusList)
+	if a.state.Mode == state.ModeDrawer {
+		a.state.Mode = state.ModeNormal
+	}
+	a.recomputeAndSync(ctx)
+}
+
+func (a *App) syncDrawerWorkspace(ctx context.Context) {
+	if !a.state.Drawer.Open {
+		return
+	}
+	rootDir, machine := a.drawerTarget()
+	if rootDir == "" {
+		return
+	}
+	if a.state.Drawer.RootDir != rootDir || a.state.Drawer.Machine != machine {
+		a.refreshDrawer(ctx, true)
+	}
+}
+
+func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
+	d := &a.state.Drawer
+	rootDir, machine := a.drawerTarget()
+	if rootDir == "" {
+		d.Loading = false
+		d.Error = "no workspace directory"
+		return
+	}
+	ex := a.drawerExecutor(machine)
+	if ex == nil {
+		d.Loading = false
+		d.Error = "not connected to remote machine"
+		return
+	}
+
+	d.Generation++
+	gen := d.Generation
+	d.RootDir = rootDir
+	d.Machine = machine
+	d.Loading = true
+	d.Error = ""
+
+	prevFilePath := ""
+	prevChangePath := ""
+	if resetSelection {
+		d.FileSelected = 0
+		d.FileScroll = 0
+		d.PreviewPath = ""
+		d.Preview = nil
+		d.PreviewScroll = 0
+		d.PreviewCursor = 0
+		d.ChangeSelected = 0
+		d.ChangeScroll = 0
+		d.DiffPath = ""
+		d.Diff = nil
+		d.DiffScroll = 0
+		d.DiffCursor = -1
+		d.ShowDetail = false
+	} else {
+		if d.FileSelected >= 0 && d.FileSelected < len(d.TreeEntries) {
+			prevFilePath = d.TreeEntries[d.FileSelected].RelPath
+		}
+		if d.ChangeSelected >= 0 && d.ChangeSelected < len(d.Repo.Files) {
+			prevChangePath = d.Repo.Files[d.ChangeSelected].Path
+		}
+	}
+	includeHidden := d.IncludeHidden
+
+	go func() {
+		rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		repo, repoErr := workspace.InspectRepo(rctx, ex, machine, rootDir)
+		paths, truncated, listErr := workspace.ListFiles(rctx, ex, machine, rootDir, workspace.ListOptions{
+			MaxEntries:    workspace.DefaultMaxListEntries,
+			IncludeHidden: includeHidden,
+		})
+
+		a.post(func() {
+			cur := &a.state.Drawer
+			if cur.Generation != gen {
+				return
+			}
+			cur.Loading = false
+			if listErr != nil {
+				cur.Error = listErr.Error()
+			} else if repoErr != nil {
+				cur.Error = repoErr.Error()
+			} else {
+				cur.Error = ""
+			}
+
+			if repoErr == nil {
+				cur.Repo = repo
+			} else {
+				cur.Repo = workspace.GitRepoInfo{}
+			}
+			cur.FilePaths = paths
+			cur.FilesTruncated = truncated
+
+			gitStatusMap := make(map[string]string, len(cur.Repo.Files))
+			for _, f := range cur.Repo.Files {
+				if st := f.PrimaryStatus(); st != "" {
+					gitStatusMap[f.Path] = st
+				}
+			}
+			if cur.ExpandedDirs == nil {
+				cur.ExpandedDirs = make(map[string]bool)
+			}
+			cur.FileTree = workspace.BuildTree(paths, gitStatusMap)
+			cur.TreeEntries = workspace.FlattenTree(cur.FileTree, cur.ExpandedDirs, cur.Filter)
+
+			// Preserve selection by path when refreshing in place.
+			if prevFilePath != "" {
+				for i, e := range cur.TreeEntries {
+					if e.RelPath == prevFilePath {
+						cur.FileSelected = i
+						break
+					}
+				}
+			}
+			if prevChangePath != "" {
+				for i, f := range cur.Repo.Files {
+					if f.Path == prevChangePath {
+						cur.ChangeSelected = i
+						break
+					}
+				}
+			}
+			a.clampDrawerSelections()
+			if cur.Open {
+				a.ensureSelectedDrawerDetail(ctx)
+			}
+			a.markDirty()
+		})
+	}()
+}
+
+func (a *App) rebuildDrawerTreeEntries() {
+	d := &a.state.Drawer
+	if d.FileTree == nil {
+		d.TreeEntries = nil
+		d.FileSelected = 0
+		d.FileScroll = 0
+		return
+	}
+	prevPath := ""
+	if d.FileSelected >= 0 && d.FileSelected < len(d.TreeEntries) {
+		prevPath = d.TreeEntries[d.FileSelected].RelPath
+	}
+	d.TreeEntries = workspace.FlattenTree(d.FileTree, d.ExpandedDirs, d.Filter)
+	if prevPath != "" {
+		found := false
+		for i, e := range d.TreeEntries {
+			if e.RelPath == prevPath {
+				d.FileSelected = i
+				found = true
+				break
+			}
+		}
+		if !found {
+			d.FileSelected = 0
+			d.FileScroll = 0
+		}
+	}
+	a.clampDrawerSelections()
+}
+
+func (a *App) clampDrawerSelections() {
+	d := &a.state.Drawer
+	if len(d.TreeEntries) == 0 {
+		d.FileSelected = 0
+		d.FileScroll = 0
+	} else {
+		if d.FileSelected < 0 {
+			d.FileSelected = 0
+		}
+		if d.FileSelected >= len(d.TreeEntries) {
+			d.FileSelected = len(d.TreeEntries) - 1
+		}
+	}
+	if len(d.Repo.Files) == 0 {
+		d.ChangeSelected = 0
+		d.ChangeScroll = 0
+		d.Diff = nil
+		d.DiffPath = ""
+		d.DiffCursor = -1
+	} else {
+		if d.ChangeSelected < 0 {
+			d.ChangeSelected = 0
+		}
+		if d.ChangeSelected >= len(d.Repo.Files) {
+			d.ChangeSelected = len(d.Repo.Files) - 1
+		}
+	}
+	a.ensureDrawerListVisible()
+}
+
+func (a *App) ensureDrawerListVisible() {
+	d := &a.state.Drawer
+	if d.Tab == int(ui.DrawerTabFiles) {
+		listH := a.geom.Drawer.FilesListRect.H
+		if listH <= 0 {
+			listH = a.geom.Drawer.ListRect.H
+		}
+		if listH <= 0 {
+			listH = 10
+		}
+		if d.FileSelected < d.FileScroll {
+			d.FileScroll = d.FileSelected
+		}
+		if d.FileSelected >= d.FileScroll+listH {
+			d.FileScroll = d.FileSelected - listH + 1
+		}
+		maxScroll := len(d.TreeEntries) - listH
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		if d.FileScroll > maxScroll {
+			d.FileScroll = maxScroll
+		}
+		if d.FileScroll < 0 {
+			d.FileScroll = 0
+		}
+	} else {
+		listH := a.geom.Drawer.ChangesListRect.H
+		if listH <= 0 {
+			listH = a.geom.Drawer.ListRect.H
+		}
+		if listH <= 0 {
+			listH = 10
+		}
+		if d.ChangeSelected < d.ChangeScroll {
+			d.ChangeScroll = d.ChangeSelected
+		}
+		if d.ChangeSelected >= d.ChangeScroll+listH {
+			d.ChangeScroll = d.ChangeSelected - listH + 1
+		}
+		maxScroll := len(d.Repo.Files) - listH
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		if d.ChangeScroll > maxScroll {
+			d.ChangeScroll = maxScroll
+		}
+		if d.ChangeScroll < 0 {
+			d.ChangeScroll = 0
+		}
+	}
+}
+
+func (a *App) ensureSelectedDrawerDetail(ctx context.Context) {
+	d := &a.state.Drawer
+	if !d.ShowDetail {
+		return
+	}
+	if d.Tab == int(ui.DrawerTabChanges) {
+		if d.ChangeSelected >= 0 && d.ChangeSelected < len(d.Repo.Files) {
+			cf := d.Repo.Files[d.ChangeSelected]
+			a.loadDrawerDiff(ctx, cf, d.ShowStaged)
+		} else {
+			d.Diff = nil
+			d.DiffPath = ""
+			d.DiffCursor = -1
+		}
+		return
+	}
+	if d.FileSelected >= 0 && d.FileSelected < len(d.TreeEntries) {
+		entry := d.TreeEntries[d.FileSelected]
+		if !entry.IsDir {
+			a.loadDrawerPreview(ctx, entry.RelPath, false)
+		}
+	}
+}
+
+func (a *App) loadDrawerPreview(ctx context.Context, relPath string, openDetail bool) {
+	d := &a.state.Drawer
+	if relPath == "" || d.RootDir == "" {
+		return
+	}
+	ex := a.drawerExecutor(d.Machine)
+	if ex == nil {
+		return
+	}
+	gen := d.Generation
+	rootDir := d.RootDir
+	machine := d.Machine
+	if openDetail {
+		d.ShowDetail = true
+		d.Focus = int(ui.DrawerFocusDetail)
+	}
+
+	go func() {
+		rctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		prev, err := workspace.ReadFilePreview(rctx, ex, machine, rootDir, relPath, workspace.DefaultPreviewMaxBytes, workspace.DefaultPreviewMaxLines)
+		a.post(func() {
+			cur := &a.state.Drawer
+			if cur.Generation != gen {
+				return
+			}
+			if err != nil {
+				cur.Error = err.Error()
+				a.markDirty()
+				return
+			}
+			cur.Error = ""
+			cp := prev
+			cur.Preview = &cp
+			cur.PreviewPath = relPath
+			cur.PreviewScroll = 0
+			if len(prev.Lines) > 0 {
+				cur.PreviewCursor = 1
+			} else {
+				cur.PreviewCursor = 0
+			}
+			a.markDirty()
+		})
+	}()
+}
+
+func (a *App) loadDrawerDiff(ctx context.Context, cf workspace.ChangedFile, staged bool) {
+	d := &a.state.Drawer
+	repoRoot := d.Repo.Root
+	if repoRoot == "" {
+		repoRoot = d.RootDir
+	}
+	if repoRoot == "" || cf.Path == "" {
+		return
+	}
+	ex := a.drawerExecutor(d.Machine)
+	if ex == nil {
+		return
+	}
+	gen := d.Generation
+	machine := d.Machine
+
+	go func() {
+		rctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		diff, err := workspace.ReadFileDiff(rctx, ex, machine, repoRoot, cf, staged, workspace.DefaultDiffMaxBytes)
+		a.post(func() {
+			cur := &a.state.Drawer
+			if cur.Generation != gen {
+				return
+			}
+			if err != nil {
+				cur.Error = err.Error()
+				a.markDirty()
+				return
+			}
+			cur.Error = ""
+			cp := diff
+			cur.Diff = &cp
+			cur.DiffPath = cf.Path
+			cur.DiffStaged = staged
+			cur.DiffScroll = 0
+			if len(diff.Hunks) > 0 {
+				cur.DiffCursor = diff.Hunks[0].LineIdx
+			} else if len(diff.Lines) > 0 {
+				cur.DiffCursor = 0
+			} else {
+				cur.DiffCursor = -1
+			}
+			a.markDirty()
+		})
+	}()
+}
+
+func (a *App) toggleStageSelectedChange(ctx context.Context, forceUnstage *bool) {
+	d := &a.state.Drawer
+	if !d.Repo.IsRepo || d.ChangeSelected < 0 || d.ChangeSelected >= len(d.Repo.Files) {
+		return
+	}
+	cf := d.Repo.Files[d.ChangeSelected]
+	repoRoot := d.Repo.Root
+	if repoRoot == "" {
+		repoRoot = d.RootDir
+	}
+	ex := a.drawerExecutor(d.Machine)
+	if ex == nil {
+		return
+	}
+	unstage := false
+	if forceUnstage != nil {
+		unstage = *forceUnstage
+	} else {
+		unstage = d.ShowStaged || (cf.Staged && !cf.Unstaged)
+	}
+	machine := d.Machine
+	relPath := cf.Path
+
+	go func() {
+		rctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		var err error
+		if unstage {
+			err = workspace.UnstageFile(rctx, ex, machine, repoRoot, relPath)
+		} else {
+			err = workspace.StageFile(rctx, ex, machine, repoRoot, relPath)
+		}
+		a.post(func() {
+			if err != nil {
+				a.state.SetToast("git error: "+err.Error(), true, 3*time.Second)
+			} else if unstage {
+				a.state.SetToast("Unstaged "+relPath, false, 1800*time.Millisecond)
+			} else {
+				a.state.SetToast("Staged "+relPath, false, 1800*time.Millisecond)
+			}
+			a.refreshDrawer(ctx, false)
+			a.markDirty()
+		})
+	}()
+}
+
+func (a *App) jumpDrawerHunk(delta int) {
+	d := &a.state.Drawer
+	if d.Diff == nil || len(d.Diff.Hunks) == 0 {
+		return
+	}
+	hunks := d.Diff.Hunks
+	cur := d.DiffCursor
+	targetIdx := -1
+	if delta > 0 {
+		for _, h := range hunks {
+			if h.LineIdx > cur {
+				targetIdx = h.LineIdx
+				break
+			}
+		}
+		if targetIdx < 0 {
+			targetIdx = hunks[0].LineIdx
+		}
+	} else {
+		for i := len(hunks) - 1; i >= 0; i-- {
+			if hunks[i].LineIdx < cur {
+				targetIdx = hunks[i].LineIdx
+				break
+			}
+		}
+		if targetIdx < 0 {
+			targetIdx = hunks[len(hunks)-1].LineIdx
+		}
+	}
+	d.DiffCursor = targetIdx
+	d.DiffScroll = targetIdx
+	a.clampDrawerDetailScroll()
+}
+
+func (a *App) clampDrawerDetailScroll() {
+	d := &a.state.Drawer
+	viewH := a.geom.Drawer.DetailRect.H - 1
+	if viewH < 1 {
+		viewH = 10
+	}
+	if d.Tab == int(ui.DrawerTabFiles) {
+		if d.Preview == nil {
+			d.PreviewScroll = 0
+			d.PreviewCursor = 0
+			return
+		}
+		n := len(d.Preview.Lines)
+		if n == 0 {
+			d.PreviewScroll = 0
+			d.PreviewCursor = 0
+			return
+		}
+		if d.PreviewCursor < 1 {
+			d.PreviewCursor = 1
+		}
+		if d.PreviewCursor > n {
+			d.PreviewCursor = n
+		}
+		maxScroll := n - viewH
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		if d.PreviewScroll < 0 {
+			d.PreviewScroll = 0
+		}
+		if d.PreviewScroll > maxScroll {
+			d.PreviewScroll = maxScroll
+		}
+	} else {
+		if d.Diff == nil {
+			d.DiffScroll = 0
+			d.DiffCursor = -1
+			return
+		}
+		n := len(d.Diff.Lines)
+		if n == 0 {
+			d.DiffScroll = 0
+			d.DiffCursor = -1
+			return
+		}
+		if d.DiffCursor < 0 {
+			d.DiffCursor = 0
+		}
+		if d.DiffCursor >= n {
+			d.DiffCursor = n - 1
+		}
+		maxScroll := n - viewH
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		if d.DiffScroll < 0 {
+			d.DiffScroll = 0
+		}
+		if d.DiffScroll > maxScroll {
+			d.DiffScroll = maxScroll
+		}
+	}
+}
+
+func (a *App) ensureDrawerDetailCursorVisible() {
+	d := &a.state.Drawer
+	viewH := a.geom.Drawer.DetailRect.H - 1
+	if viewH < 1 {
+		viewH = 10
+	}
+	if d.Tab == int(ui.DrawerTabFiles) && d.Preview != nil && d.PreviewCursor > 0 {
+		row := d.PreviewCursor - 1
+		if row < d.PreviewScroll {
+			d.PreviewScroll = row
+		}
+		if row >= d.PreviewScroll+viewH {
+			d.PreviewScroll = row - viewH + 1
+		}
+	} else if d.Tab == int(ui.DrawerTabChanges) && d.Diff != nil && d.DiffCursor >= 0 {
+		row := d.DiffCursor
+		if row < d.DiffScroll {
+			d.DiffScroll = row
+		}
+		if row >= d.DiffScroll+viewH {
+			d.DiffScroll = row - viewH + 1
+		}
+	}
+	a.clampDrawerDetailScroll()
+}
+
+func (a *App) selectedDrawerFileAndLine() (relPath string, line int, isDir bool) {
+	d := &a.state.Drawer
+	if d.Tab == int(ui.DrawerTabChanges) {
+		if d.ChangeSelected >= 0 && d.ChangeSelected < len(d.Repo.Files) {
+			relPath = d.Repo.Files[d.ChangeSelected].Path
+		} else if d.DiffPath != "" {
+			relPath = d.DiffPath
+		}
+		if d.Diff != nil && d.DiffCursor >= 0 && d.DiffCursor < len(d.Diff.Lines) {
+			dl := d.Diff.Lines[d.DiffCursor]
+			if dl.NewLine > 0 {
+				line = dl.NewLine
+			} else if dl.OldLine > 0 {
+				line = dl.OldLine
+			} else if dl.Kind == workspace.DiffHunkHeader {
+				for _, h := range d.Diff.Hunks {
+					if h.LineIdx == d.DiffCursor && h.NewStart > 0 {
+						line = h.NewStart
+						break
+					}
+				}
+			}
+		}
+		return relPath, line, false
+	}
+	if d.Focus == int(ui.DrawerFocusDetail) && d.PreviewPath != "" {
+		return d.PreviewPath, d.PreviewCursor, false
+	}
+	if d.FileSelected >= 0 && d.FileSelected < len(d.TreeEntries) {
+		e := d.TreeEntries[d.FileSelected]
+		if !e.IsDir && e.RelPath == d.PreviewPath && d.PreviewCursor > 0 && d.Focus == int(ui.DrawerFocusDetail) {
+			return e.RelPath, d.PreviewCursor, false
+		}
+		return e.RelPath, 0, e.IsDir
+	}
+	if d.PreviewPath != "" {
+		return d.PreviewPath, d.PreviewCursor, false
+	}
+	return "", 0, false
+}
+
+func (a *App) insertDrawerAgentRef(ctx context.Context) {
+	relPath, line, _ := a.selectedDrawerFileAndLine()
+	if relPath == "" {
+		a.state.SetToast("No file selected", true, 1800*time.Millisecond)
+		return
+	}
+	_, _, pane := a.state.FocusedPane()
+	if pane == nil {
+		a.state.SetToast("No active terminal pane", true, 1800*time.Millisecond)
+		return
+	}
+	ref := workspace.FormatAgentRef(relPath, line, 0)
+	a.bracketPasteToPane(pane.ID, ref+" ")
+	a.state.Mode = state.ModeNormal
+	if a.geom.IsMobile {
+		a.state.Drawer.Open = false
+		a.state.Drawer.ShowDetail = false
+		a.recomputeAndSync(ctx)
+	}
+	a.state.SetToast("Inserted "+ref, false, 1800*time.Millisecond)
+}
+
+func (a *App) openDrawerInEditor(ctx context.Context) {
+	relPath, line, isDir := a.selectedDrawerFileAndLine()
+	if relPath == "" || isDir {
+		a.state.SetToast("Select a file to open in $EDITOR", true, 1800*time.Millisecond)
+		return
+	}
+	ws := a.state.CurrentWorkspace()
+	if ws == nil {
+		return
+	}
+	editor := strings.TrimSpace(a.cfg.Editor)
+	if editor == "" {
+		editor = strings.TrimSpace(os.Getenv("VISUAL"))
+	}
+	if editor == "" {
+		editor = strings.TrimSpace(os.Getenv("EDITOR"))
+	}
+	if editor == "" {
+		editor = "vi"
+	}
+	parts := strings.Fields(editor)
+	if len(parts) == 0 {
+		parts = []string{"vi"}
+	}
+	base := strings.ToLower(filepath.Base(parts[0]))
+	var argv []string
+	argv = append(argv, parts...)
+	if line > 0 {
+		switch base {
+		case "code", "cursor", "codium":
+			argv = append(argv, "--goto", fmt.Sprintf("%s:%d", relPath, line))
+		case "zed", "subl", "hx", "helix":
+			argv = append(argv, fmt.Sprintf("%s:%d", relPath, line))
+		default:
+			argv = append(argv, fmt.Sprintf("+%d", line), relPath)
+		}
+	} else {
+		argv = append(argv, relPath)
+	}
+
+	rootDir := a.state.Drawer.RootDir
+	if a.state.Drawer.Tab == int(ui.DrawerTabChanges) && a.state.Drawer.Repo.Root != "" {
+		rootDir = a.state.Drawer.Repo.Root
+	}
+	if rootDir == "" {
+		rootDir = ws.Cwd
+	}
+
+	if ws.SourceSpaceID == "" {
+		ws.SourceSpaceID = a.state.NewSharedSpaceID(ws.Machine)
+	}
+	tabID := a.state.NewSharedTabID(ws.Machine)
+	w, h := a.screen.Size()
+	cols, rows := a.defaultPaneSize(w, h)
+	t, err := a.spawnTerminalFor(ctx, rootDir, ws.Machine, ws.SourceSpaceID, tabID, argv, "", cols, rows)
+	if err != nil {
+		a.state.SetToast("open editor failed: "+err.Error(), true, 3*time.Second)
+		return
+	}
+	tabName := filepath.Base(relPath)
+	tab, _ := a.state.AddTabWithFocus(a.state.ActiveWorkspace, tabName, t.Address, true)
+	if tab != nil {
+		tab.SourceTabID = tabID
+	}
+	a.state.Mode = state.ModeNormal
+	if a.geom.IsMobile {
+		a.state.Drawer.Open = false
+		a.state.Drawer.ShowDetail = false
+	}
+	a.recomputeAndSync(ctx)
+	a.syncWhereLabels()
+	a.state.SetToast("Opened "+relPath+" in "+parts[0], false, 1800*time.Millisecond)
+}
+
+func (a *App) activateDrawerListItem(ctx context.Context, fromMouse bool) {
+	d := &a.state.Drawer
+	if d.Tab == int(ui.DrawerTabFiles) {
+		if d.FileSelected < 0 || d.FileSelected >= len(d.TreeEntries) {
+			return
+		}
+		entry := d.TreeEntries[d.FileSelected]
+		if entry.IsDir {
+			if d.ExpandedDirs == nil {
+				d.ExpandedDirs = make(map[string]bool)
+			}
+			d.ExpandedDirs[entry.RelPath] = !d.ExpandedDirs[entry.RelPath]
+			a.rebuildDrawerTreeEntries()
+			return
+		}
+		// Drill into file preview (full-panel on narrow/mobile, auto side-by-side on wide >= 72 cols).
+		a.loadDrawerPreview(ctx, entry.RelPath, true)
+		return
+	}
+
+	// Changes tab: drill into unified diff (full-panel on narrow/mobile, auto side-by-side on wide).
+	if d.ChangeSelected < 0 || d.ChangeSelected >= len(d.Repo.Files) {
+		return
+	}
+	cf := d.Repo.Files[d.ChangeSelected]
+	d.ShowDetail = true
+	d.Focus = int(ui.DrawerFocusDetail)
+	a.loadDrawerDiff(ctx, cf, d.ShowStaged)
+}
+
+func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
+	d := &a.state.Drawer
+	if !d.Open {
+		a.state.Mode = state.ModeNormal
+		return
+	}
+
+	// Allow prefix key even while focused in drawer so ctrl+b f/d/q/etc. work seamlessly.
+	if a.keymap.MatchesPrefix(ev) {
+		a.state.Mode = state.ModePrefix
+		return
+	}
+
+	// Filter input mode on Files tab.
+	if d.Focus == int(ui.DrawerFocusFilter) {
+		switch ev.Key() {
+		case tcell.KeyEscape:
+			if d.Filter != "" {
+				d.Filter = ""
+				a.rebuildDrawerTreeEntries()
+			}
+			d.Focus = int(ui.DrawerFocusList)
+		case tcell.KeyEnter, tcell.KeyDown, tcell.KeyTab:
+			d.Focus = int(ui.DrawerFocusList)
+			a.ensureSelectedDrawerDetail(ctx)
+		case tcell.KeyBackspace, tcell.KeyBackspace2:
+			runes := []rune(d.Filter)
+			if len(runes) > 0 {
+				d.Filter = string(runes[:len(runes)-1])
+				a.rebuildDrawerTreeEntries()
+			}
+		case tcell.KeyCtrlU:
+			if d.Filter != "" {
+				d.Filter = ""
+				a.rebuildDrawerTreeEntries()
+			}
+		case tcell.KeyRune:
+			d.Filter += string(ev.Rune())
+			a.rebuildDrawerTreeEntries()
+		}
+		return
+	}
+
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		if d.ShowDetail {
+			d.ShowDetail = false
+			d.Focus = int(ui.DrawerFocusList)
+		} else if a.geom.IsMobile {
+			a.closeDrawer(ctx)
+		} else {
+			// Return keyboard focus to terminal while keeping desktop panel docked open.
+			a.state.Mode = state.ModeNormal
+		}
+		return
+
+	case tcell.KeyTab, tcell.KeyBacktab:
+		if d.ShowDetail {
+			if !a.geom.IsMobile && !a.geom.Drawer.DetailRect.Empty() && (!a.geom.Drawer.FilesListRect.Empty() || !a.geom.Drawer.ChangesListRect.Empty()) {
+				// Side-by-side detail: toggle focus between List and Detail.
+				if d.Focus == int(ui.DrawerFocusDetail) {
+					d.Focus = int(ui.DrawerFocusList)
+				} else {
+					d.Focus = int(ui.DrawerFocusDetail)
+				}
+			} else {
+				// Narrow/mobile drill-in: Tab returns to list.
+				d.ShowDetail = false
+				d.Focus = int(ui.DrawerFocusList)
+			}
+		} else {
+			// Mirror SPACES <-> HERD Tab switching: flip between FILES and CHANGES!
+			if d.Tab == int(ui.DrawerTabFiles) {
+				d.Tab = int(ui.DrawerTabChanges)
+			} else {
+				d.Tab = int(ui.DrawerTabFiles)
+			}
+			d.Focus = int(ui.DrawerFocusList)
+		}
+		return
+
+	case tcell.KeyUp:
+		a.moveDrawerCursor(ctx, -1)
+		return
+	case tcell.KeyDown:
+		a.moveDrawerCursor(ctx, 1)
+		return
+	case tcell.KeyPgUp, tcell.KeyCtrlU:
+		a.moveDrawerCursor(ctx, -10)
+		return
+	case tcell.KeyPgDn, tcell.KeyCtrlD:
+		a.moveDrawerCursor(ctx, 10)
+		return
+	case tcell.KeyHome:
+		a.moveDrawerCursor(ctx, -1000000)
+		return
+	case tcell.KeyEnd:
+		a.moveDrawerCursor(ctx, 1000000)
+		return
+	case tcell.KeyEnter:
+		if d.Focus == int(ui.DrawerFocusList) {
+			a.activateDrawerListItem(ctx, false)
+		} else {
+			a.insertDrawerAgentRef(ctx)
+		}
+		return
+	case tcell.KeyRight:
+		if d.Focus == int(ui.DrawerFocusList) {
+			a.activateDrawerListItem(ctx, false)
+		}
+		return
+	case tcell.KeyLeft:
+		if d.Focus == int(ui.DrawerFocusDetail) {
+			d.Focus = int(ui.DrawerFocusList)
+			if a.geom.IsMobile {
+				d.ShowDetail = false
+			}
+		} else if d.Tab == int(ui.DrawerTabFiles) && d.FileSelected >= 0 && d.FileSelected < len(d.TreeEntries) {
+			e := d.TreeEntries[d.FileSelected]
+			if e.IsDir && e.Expanded {
+				d.ExpandedDirs[e.RelPath] = false
+				a.rebuildDrawerTreeEntries()
+			} else if idx := strings.LastIndexByte(e.RelPath, '/'); idx > 0 {
+				parent := e.RelPath[:idx]
+				for i, cand := range d.TreeEntries {
+					if cand.RelPath == parent {
+						d.FileSelected = i
+						a.ensureDrawerListVisible()
+						break
+					}
+				}
+			}
+		}
+		return
+	}
+
+	if ev.Key() != tcell.KeyRune {
+		return
+	}
+	switch ev.Rune() {
+	case 'q':
+		a.closeDrawer(ctx)
+	case '1':
+		d.Tab = int(ui.DrawerTabFiles)
+		d.Focus = int(ui.DrawerFocusList)
+		if a.geom.IsMobile {
+			d.ShowDetail = false
+		}
+		a.ensureSelectedDrawerDetail(ctx)
+	case '2':
+		d.Tab = int(ui.DrawerTabChanges)
+		d.Focus = int(ui.DrawerFocusList)
+		if a.geom.IsMobile {
+			d.ShowDetail = false
+		}
+		a.ensureSelectedDrawerDetail(ctx)
+	case 'j':
+		a.moveDrawerCursor(ctx, 1)
+	case 'k':
+		a.moveDrawerCursor(ctx, -1)
+	case 'g':
+		a.moveDrawerCursor(ctx, -1000000)
+	case 'G':
+		a.moveDrawerCursor(ctx, 1000000)
+	case 'l', ' ':
+		if d.Focus == int(ui.DrawerFocusList) {
+			a.activateDrawerListItem(ctx, false)
+		}
+	case 'h':
+		if d.Focus == int(ui.DrawerFocusDetail) {
+			d.Focus = int(ui.DrawerFocusList)
+			if a.geom.IsMobile {
+				d.ShowDetail = false
+			}
+		} else if d.Tab == int(ui.DrawerTabFiles) && d.FileSelected >= 0 && d.FileSelected < len(d.TreeEntries) {
+			e := d.TreeEntries[d.FileSelected]
+			if e.IsDir && e.Expanded {
+				d.ExpandedDirs[e.RelPath] = false
+				a.rebuildDrawerTreeEntries()
+			}
+		}
+	case '/':
+		if d.Tab == int(ui.DrawerTabFiles) {
+			if a.geom.IsMobile {
+				d.ShowDetail = false
+			}
+			d.Focus = int(ui.DrawerFocusFilter)
+		}
+	case '.':
+		if d.Tab == int(ui.DrawerTabFiles) {
+			d.IncludeHidden = !d.IncludeHidden
+			a.refreshDrawer(ctx, false)
+		}
+	case 'r':
+		a.refreshDrawer(ctx, false)
+	case 'm':
+		a.toggleDrawerPanelMode(ctx)
+	case 's':
+		if d.Tab == int(ui.DrawerTabChanges) {
+			a.toggleStageSelectedChange(ctx, nil)
+		}
+	case 'S':
+		if d.Tab == int(ui.DrawerTabChanges) {
+			d.ShowStaged = !d.ShowStaged
+			a.ensureSelectedDrawerDetail(ctx)
+		}
+	case ']':
+		if d.Tab == int(ui.DrawerTabChanges) {
+			a.jumpDrawerHunk(1)
+		}
+	case '[':
+		if d.Tab == int(ui.DrawerTabChanges) {
+			a.jumpDrawerHunk(-1)
+		}
+	case '@':
+		a.insertDrawerAgentRef(ctx)
+	case 'e':
+		a.openDrawerInEditor(ctx)
+	}
+}
+
+func (a *App) moveDrawerCursor(ctx context.Context, delta int) {
+	d := &a.state.Drawer
+	if d.Focus == int(ui.DrawerFocusDetail) {
+		if d.Tab == int(ui.DrawerTabFiles) {
+			if d.Preview == nil || len(d.Preview.Lines) == 0 {
+				return
+			}
+			if d.PreviewCursor <= 0 {
+				d.PreviewCursor = 1
+			} else {
+				d.PreviewCursor += delta
+			}
+			if d.PreviewCursor < 1 {
+				d.PreviewCursor = 1
+			}
+			if d.PreviewCursor > len(d.Preview.Lines) {
+				d.PreviewCursor = len(d.Preview.Lines)
+			}
+			a.ensureDrawerDetailCursorVisible()
+		} else {
+			if d.Diff == nil || len(d.Diff.Lines) == 0 {
+				return
+			}
+			if d.DiffCursor < 0 {
+				d.DiffCursor = 0
+			} else {
+				d.DiffCursor += delta
+			}
+			if d.DiffCursor < 0 {
+				d.DiffCursor = 0
+			}
+			if d.DiffCursor >= len(d.Diff.Lines) {
+				d.DiffCursor = len(d.Diff.Lines) - 1
+			}
+			a.ensureDrawerDetailCursorVisible()
+		}
+		return
+	}
+
+	if d.Tab == int(ui.DrawerTabFiles) {
+		if len(d.TreeEntries) == 0 {
+			return
+		}
+		prev := d.FileSelected
+		d.FileSelected += delta
+		a.clampDrawerSelections()
+		if d.FileSelected != prev && d.ShowDetail && !a.geom.IsMobile {
+			e := d.TreeEntries[d.FileSelected]
+			if !e.IsDir {
+				a.loadDrawerPreview(ctx, e.RelPath, false)
+			}
+		}
+	} else {
+		if len(d.Repo.Files) == 0 {
+			return
+		}
+		prev := d.ChangeSelected
+		d.ChangeSelected += delta
+		a.clampDrawerSelections()
+		if d.ChangeSelected != prev && d.ShowDetail && !a.geom.IsMobile {
+			a.loadDrawerDiff(ctx, d.Repo.Files[d.ChangeSelected], d.ShowStaged)
+		}
+	}
+}
+
+func (a *App) handleDrawerMouse(ctx context.Context, x, y int) bool {
+	if !a.geom.DrawerOpen || !a.geom.Drawer.Rect.Contains(x, y) {
+		return false
+	}
+	dg := a.geom.Drawer
+	d := &a.state.Drawer
+
+	// 1. Desktop outer dock border drag resize (Left/Right width or Top/Bottom height).
+	if dg.ResizeX >= 0 && x == dg.ResizeX && y >= dg.Rect.Y && y < dg.Rect.Y+dg.Rect.H {
+		a.drag = mouseDragState{kind: dragDrawerWidth}
+		return true
+	}
+	if dg.ResizeY >= 0 && y == dg.ResizeY && x >= dg.Rect.X && x < dg.Rect.X+dg.Rect.W {
+		a.drag = mouseDragState{kind: dragDrawerHeight}
+		return true
+	}
+
+	a.state.Mode = state.ModeDrawer
+
+	// 2. Clickable header/context/action buttons (checked BEFORE divider drag so divider chips work!).
+	for _, b := range dg.Buttons {
+		if !b.Rect.Contains(x, y) {
+			continue
+		}
+		switch b.ID {
+		case "tab:files":
+			d.Tab = int(ui.DrawerTabFiles)
+			d.Focus = int(ui.DrawerFocusList)
+			d.ShowDetail = false
+		case "tab:changes":
+			d.Tab = int(ui.DrawerTabChanges)
+			d.Focus = int(ui.DrawerFocusList)
+			d.ShowDetail = false
+		case "mode:toggle":
+			a.toggleDrawerPanelMode(ctx)
+		case "close":
+			a.closeDrawer(ctx)
+		case "refresh":
+			a.refreshDrawer(ctx, false)
+		case "filter":
+			d.Tab = int(ui.DrawerTabFiles)
+			d.Focus = int(ui.DrawerFocusFilter)
+		case "hidden":
+			d.IncludeHidden = !d.IncludeHidden
+			a.refreshDrawer(ctx, false)
+		case "back":
+			d.ShowDetail = false
+			d.Focus = int(ui.DrawerFocusList)
+		case "diff:unstaged":
+			d.Tab = int(ui.DrawerTabChanges)
+			d.ShowStaged = false
+			a.ensureSelectedDrawerDetail(ctx)
+		case "diff:staged":
+			d.Tab = int(ui.DrawerTabChanges)
+			d.ShowStaged = true
+			a.ensureSelectedDrawerDetail(ctx)
+		case "stage":
+			f := false
+			a.toggleStageSelectedChange(ctx, &f)
+		case "unstage":
+			t := true
+			a.toggleStageSelectedChange(ctx, &t)
+		case "hunk:prev":
+			a.jumpDrawerHunk(-1)
+		case "hunk:next":
+			a.jumpDrawerHunk(1)
+		case "ref":
+			a.insertDrawerAgentRef(ctx)
+		case "edit":
+			a.openDrawerInEditor(ctx)
+		}
+		return true
+	}
+
+	// 2b. Draggable split divider between FILES and CHANGES (mirrors SPACES/HERD divider!).
+	if !dg.DividerRect.Empty() && dg.DividerRect.Contains(x, y) {
+		a.drag = mouseDragState{kind: dragDrawerDivider}
+		return true
+	}
+
+	// 3. FILES list rows.
+	for _, hit := range dg.FilesRows {
+		if !hit.Rect.Contains(x, y) {
+			continue
+		}
+		d.Tab = int(ui.DrawerTabFiles)
+		d.Focus = int(ui.DrawerFocusList)
+		if hit.Index >= 0 && hit.Index < len(d.TreeEntries) {
+			d.FileSelected = hit.Index
+			a.activateDrawerListItem(ctx, true)
+		}
+		return true
+	}
+
+	// 4. CHANGES list rows.
+	for _, hit := range dg.ChangesRows {
+		if !hit.Rect.Contains(x, y) {
+			continue
+		}
+		d.Tab = int(ui.DrawerTabChanges)
+		d.Focus = int(ui.DrawerFocusList)
+		if hit.Index >= 0 && hit.Index < len(d.Repo.Files) {
+			d.ChangeSelected = hit.Index
+			a.activateDrawerListItem(ctx, true)
+		}
+		return true
+	}
+
+	// 5. Fallback ListRows (legacy tabbed path).
+	for _, hit := range dg.ListRows {
+		if !hit.Rect.Contains(x, y) {
+			continue
+		}
+		d.Focus = int(ui.DrawerFocusList)
+		if d.Tab == int(ui.DrawerTabFiles) {
+			if hit.Index >= 0 && hit.Index < len(d.TreeEntries) {
+				d.FileSelected = hit.Index
+				a.activateDrawerListItem(ctx, true)
+			}
+		} else {
+			if hit.Index >= 0 && hit.Index < len(d.Repo.Files) {
+				d.ChangeSelected = hit.Index
+				a.activateDrawerListItem(ctx, true)
+			}
+		}
+		return true
+	}
+
+	// 6. Detail row click (select preview/diff line for @file:line or $EDITOR).
+	for _, hit := range dg.DetailRows {
+		if !hit.Rect.Contains(x, y) {
+			continue
+		}
+		d.Focus = int(ui.DrawerFocusDetail)
+		if d.Tab == int(ui.DrawerTabFiles) {
+			d.PreviewCursor = hit.Index + 1
+		} else {
+			d.DiffCursor = hit.Index
+		}
+		return true
+	}
+
+	return true
+}
+
+func (a *App) handleDrawerWheel(x, y int, up bool) bool {
+	if !a.geom.DrawerOpen || !a.geom.Drawer.Rect.Contains(x, y) {
+		return false
+	}
+	dg := a.geom.Drawer
+	d := &a.state.Drawer
+	step := 3
+	if up {
+		step = -3
+	}
+	if !dg.FilesListRect.Empty() && dg.FilesListRect.Contains(x, y) {
+		d.FileScroll += step
+		maxScroll := len(d.TreeEntries) - dg.FilesListRect.H
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		if d.FileScroll < 0 {
+			d.FileScroll = 0
+		}
+		if d.FileScroll > maxScroll {
+			d.FileScroll = maxScroll
+		}
+		return true
+	}
+	if !dg.ChangesListRect.Empty() && dg.ChangesListRect.Contains(x, y) {
+		d.ChangeScroll += step
+		maxScroll := len(d.Repo.Files) - dg.ChangesListRect.H
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		if d.ChangeScroll < 0 {
+			d.ChangeScroll = 0
+		}
+		if d.ChangeScroll > maxScroll {
+			d.ChangeScroll = maxScroll
+		}
+		return true
+	}
+	if !dg.DetailRect.Empty() && dg.DetailRect.Contains(x, y) {
+		if d.Tab == int(ui.DrawerTabFiles) {
+			d.PreviewScroll += step
+		} else {
+			d.DiffScroll += step
+		}
+		a.clampDrawerDetailScroll()
+		return true
+	}
+	return true
+}

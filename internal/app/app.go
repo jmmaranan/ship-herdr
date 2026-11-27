@@ -61,7 +61,11 @@ type mouseDragKind int
 const (
 	dragNone mouseDragKind = iota
 	dragSidebarWidth
+	dragSidebarHeight
 	dragSidebarDivider
+	dragDrawerWidth
+	dragDrawerHeight
+	dragDrawerDivider
 	dragSplitBorder
 	dragPaneSelect
 )
@@ -139,13 +143,21 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 	}
 	st := state.NewAppState()
 	st.LayoutMode = cfg.LayoutMode
+	st.PanelOrientation = cfg.PanelOrientation
+	st.PanelSwapped = cfg.PanelSwapped
 	st.SidebarVisible = cfg.SidebarVisible
+	st.SidebarPanelMode = cfg.SidebarPanelMode
 	st.SidebarWidth = cfg.SidebarWidth
+	st.SidebarHeight = cfg.SidebarHeight
 	st.SidebarSplitRatio = cfg.SidebarSplitRatio
 	st.SidebarGroupBy = cfg.SidebarGroupBy
 	st.SidebarSortBy = cfg.SidebarSortBy
 	st.SidebarSortDir = cfg.SidebarSortDir
 	st.SidebarAttentionOnly = cfg.SidebarAttentionOnly
+	st.Drawer.PanelMode = cfg.DrawerPanelMode
+	st.Drawer.Width = cfg.DrawerWidth
+	st.Drawer.Height = cfg.DrawerHeight
+	st.Drawer.SplitRatio = cfg.DrawerSplitRatio
 	st.TabBarVisible = cfg.ShowTabBar
 	st.StatusBarVisible = cfg.ShowStatusBar
 	if len(diags) > 0 {
@@ -522,6 +534,7 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 		}
 		a.geom = ui.ComputeGeometryWithConfig(w, h, a.state, a.cfg)
 	}
+	a.syncDrawerWorkspace(ctx)
 	tab := a.state.CurrentTab()
 	if tab == nil {
 		return
@@ -1245,6 +1258,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			if fg != nil && fg.Cwd != "" {
 				if _, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok {
 					pane.LastKnownCwd = fg.Cwd
+					if _, _, fp := a.state.FocusedPane(); fp != nil && fp.ID == pane.ID {
+						a.syncDrawerWorkspace(ctx)
+					}
 				}
 			}
 		}
@@ -1813,7 +1829,7 @@ func (a *App) openLauncher(ctx context.Context) {
 				if err != nil {
 					return
 				}
-				found, ok := programs.ParseRemoteDetectOutput(agents, res.Stdout)
+				found, ok := programs.ParseRemoteDetectOutput(agents, decodeExecOutput(res.Stdout))
 				if !ok {
 					return
 				}

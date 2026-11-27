@@ -71,26 +71,83 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// 0. Mobile top-bar ☰ Inbox toggle button.
+	// 0. Persistent Spaces (SPACES/HERD) panel toggle button (mobile Inbox or desktop sidebar).
 	if !a.geom.InboxButtonRect.Empty() && a.geom.InboxButtonRect.Contains(x, y) {
-		a.state.MobileInboxOpen = !a.state.MobileInboxOpen
-		if a.state.MobileInboxOpen {
-			a.state.NavigateSection = 0
-			a.state.SelectedWorkspace = a.state.ActiveWorkspace
-			a.state.Mode = state.ModeNavigate
-		} else if a.state.Mode == state.ModeNavigate {
-			a.state.Mode = state.ModeNormal
-		}
-		a.recomputeAndSync(ctx)
-		if a.state.MobileInboxOpen {
-			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+		if a.geom.IsMobile {
+			a.state.MobileInboxOpen = !a.state.MobileInboxOpen
+			if a.state.MobileInboxOpen {
+				a.state.Drawer.Open = false
+				a.state.Drawer.ShowDetail = false
+				a.state.NavigateSection = 0
+				a.state.SelectedWorkspace = a.state.ActiveWorkspace
+				a.state.Mode = state.ModeNavigate
+			} else if a.state.Mode == state.ModeNavigate {
+				a.state.Mode = state.ModeNormal
+			}
+			a.recomputeAndSync(ctx)
+			if a.state.MobileInboxOpen {
+				a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+			}
+		} else {
+			a.state.SidebarVisible = !a.state.SidebarVisible
+			a.cfg.SidebarVisible = a.state.SidebarVisible
+			a.state.StateDirty = true
+			if !a.state.SidebarVisible && a.state.Mode == state.ModeNavigate {
+				a.state.Mode = state.ModeNormal
+			}
+			a.recomputeAndSync(ctx)
 		}
 		return
 	}
 
-	// 1. Sidebar right border drag (resize sidebar width).
+	// 0b. Single right-aligned Files/Changes panel toggle button (mirrors ☰ Inbox on the left).
+	if !a.geom.DrawerButtonRect.Empty() && a.geom.DrawerButtonRect.Contains(x, y) {
+		a.toggleDrawerPanel(ctx)
+		return
+	}
+
+	// 1. Sidebar outer border drag (Left/Right width or Top/Bottom height).
 	if a.geom.SidebarResizeX >= 0 && x == a.geom.SidebarResizeX && y >= a.geom.SidebarRect.Y && y < a.geom.SidebarRect.Y+a.geom.SidebarRect.H {
 		a.drag = mouseDragState{kind: dragSidebarWidth}
+		return
+	}
+	if a.geom.SidebarResizeY >= 0 && y == a.geom.SidebarResizeY && x >= a.geom.SidebarRect.X && x < a.geom.SidebarRect.X+a.geom.SidebarRect.W {
+		a.drag = mouseDragState{kind: dragSidebarHeight}
+		return
+	}
+
+	// 1b. Sidebar close [✕], split/tabbed mode toggle, & SPACES/HERD tabs.
+	if !a.geom.SidebarCloseRect.Empty() && a.geom.SidebarCloseRect.Contains(x, y) {
+		if a.geom.IsMobile {
+			a.state.MobileInboxOpen = false
+			if a.state.Mode == state.ModeNavigate {
+				a.state.Mode = state.ModeNormal
+			}
+		} else {
+			a.state.SidebarVisible = false
+			a.cfg.SidebarVisible = false
+			a.state.StateDirty = true
+			if a.state.Mode == state.ModeNavigate {
+				a.state.Mode = state.ModeNormal
+			}
+		}
+		a.recomputeAndSync(ctx)
+		return
+	}
+	if !a.geom.SidebarModeRect.Empty() && a.geom.SidebarModeRect.Contains(x, y) {
+		a.toggleSidebarPanelMode(ctx)
+		return
+	}
+	if !a.geom.SidebarTabSpacesRect.Empty() && a.geom.SidebarTabSpacesRect.Contains(x, y) {
+		a.state.SidebarActiveTab = 0
+		a.state.NavigateSection = 0
+		a.recomputeAndSync(ctx)
+		return
+	}
+	if !a.geom.SidebarTabHerdRect.Empty() && a.geom.SidebarTabHerdRect.Contains(x, y) {
+		a.state.SidebarActiveTab = 1
+		a.state.NavigateSection = 1
+		a.recomputeAndSync(ctx)
 		return
 	}
 
@@ -204,6 +261,16 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
+	// 6a. Files & Changes drawer clicks (resize border, tabs, buttons, list rows, detail lines).
+	if a.handleDrawerMouse(ctx, x, y) {
+		return
+	}
+
+	// Clicking outside the drawer returns keyboard focus to panes while leaving desktop drawer docked.
+	if a.state.Mode == state.ModeDrawer {
+		a.state.Mode = state.ModeNormal
+	}
+
 	// 6b. Clickable [1/N] pane-cycle badge in pane header (mobile auto-zoom or desktop zoom).
 	if !a.geom.PaneCycleRect.Empty() && a.geom.PaneCycleRect.Contains(x, y) {
 		if tab := a.state.CurrentTab(); tab != nil && tab.Layout != nil {
@@ -270,7 +337,12 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 	switch a.drag.kind {
 	case dragSidebarWidth:
 		w, _ := a.screen.Size()
-		nw := x + 1
+		var nw int
+		if a.geom.SidebarDock == ui.DockRight {
+			nw = w - x
+		} else {
+			nw = x + 1
+		}
 		if nw < 14 {
 			nw = 14
 		}
@@ -279,21 +351,136 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 		}
 		if nw != a.state.SidebarWidth {
 			a.state.SidebarWidth = nw
+			a.cfg.SidebarWidth = nw
 			a.state.StateDirty = true
 			a.recomputeAndSync(ctx)
 		}
+	case dragSidebarHeight:
+		_, h := a.screen.Size()
+		bodyH := h
+		if a.state.StatusBarVisible && h >= 2 {
+			bodyH = h - 1
+		}
+		var nh int
+		if a.geom.SidebarDock == ui.DockBottom {
+			nh = bodyH - y
+		} else {
+			nh = y + 1
+		}
+		if nh < 6 {
+			nh = 6
+		}
+		if nh > bodyH/2 {
+			nh = bodyH / 2
+		}
+		if nh != a.state.SidebarHeight {
+			a.state.SidebarHeight = nh
+			a.cfg.SidebarHeight = nh
+			a.recomputeAndSync(ctx)
+		}
 	case dragSidebarDivider:
-		h := a.geom.SidebarRect.H
-		if h > 6 {
-			ratio := float64(y-a.geom.SidebarRect.Y) / float64(h)
-			if ratio < 0.15 {
-				ratio = 0.15
+		if a.geom.SidebarDividerVertical {
+			w := a.geom.SidebarRect.W
+			if w > 10 {
+				ratio := float64(x-a.geom.SidebarRect.X) / float64(w)
+				if ratio < 0.2 {
+					ratio = 0.2
+				}
+				if ratio > 0.8 {
+					ratio = 0.8
+				}
+				a.state.SidebarSplitRatio = ratio
+				a.cfg.SidebarSplitRatio = ratio
+				a.state.StateDirty = true
+				a.recomputeAndSync(ctx)
 			}
-			if ratio > 0.85 {
-				ratio = 0.85
+		} else {
+			h := a.geom.SidebarRect.H
+			if h > 6 {
+				ratio := float64(y-a.geom.SidebarRect.Y) / float64(h)
+				if ratio < 0.15 {
+					ratio = 0.15
+				}
+				if ratio > 0.85 {
+					ratio = 0.85
+				}
+				a.state.SidebarSplitRatio = ratio
+				a.cfg.SidebarSplitRatio = ratio
+				a.state.StateDirty = true
+				a.recomputeAndSync(ctx)
 			}
-			a.state.SidebarSplitRatio = ratio
-			a.state.StateDirty = true
+		}
+	case dragDrawerWidth:
+		w, _ := a.screen.Size()
+		var nw int
+		if a.geom.DrawerDock == ui.DockLeft {
+			nw = x + 1
+		} else {
+			nw = w - x
+		}
+		if nw < 28 {
+			nw = 28
+		}
+		maxW := w - 24
+		if maxW > 120 {
+			maxW = 120
+		}
+		if nw > maxW {
+			nw = maxW
+		}
+		if nw >= 28 && nw != a.state.Drawer.Width {
+			a.state.Drawer.Width = nw
+			a.cfg.DrawerWidth = nw
+			a.recomputeAndSync(ctx)
+		}
+	case dragDrawerHeight:
+		_, h := a.screen.Size()
+		bodyH := h
+		if a.state.StatusBarVisible && h >= 2 {
+			bodyH = h - 1
+		}
+		var nh int
+		if a.geom.DrawerDock == ui.DockTop {
+			nh = y + 1
+		} else {
+			nh = bodyH - y
+		}
+		if nh < 6 {
+			nh = 6
+		}
+		if nh > bodyH/2 {
+			nh = bodyH / 2
+		}
+		if nh != a.state.Drawer.Height {
+			a.state.Drawer.Height = nh
+			a.cfg.DrawerHeight = nh
+			a.recomputeAndSync(ctx)
+		}
+	case dragDrawerDivider:
+		dr := a.geom.Drawer.Rect
+		if a.geom.Drawer.DividerVertical {
+			if dr.W > 10 {
+				ratio := float64(x-dr.X) / float64(dr.W)
+				if ratio < 0.2 {
+					ratio = 0.2
+				}
+				if ratio > 0.8 {
+					ratio = 0.8
+				}
+				a.state.Drawer.SplitRatio = ratio
+				a.cfg.DrawerSplitRatio = ratio
+				a.recomputeAndSync(ctx)
+			}
+		} else if dr.H > 6 {
+			ratio := float64(y-dr.Y) / float64(dr.H)
+			if ratio < 0.2 {
+				ratio = 0.2
+			}
+			if ratio > 0.8 {
+				ratio = 0.8
+			}
+			a.state.Drawer.SplitRatio = ratio
+			a.cfg.DrawerSplitRatio = ratio
 			a.recomputeAndSync(ctx)
 		}
 	case dragSplitBorder:
@@ -420,6 +607,10 @@ func (a *App) handleMouseWheel(x, y int, up bool) {
 	}
 
 	if a.geom.MobileInboxOpen {
+		return
+	}
+
+	if a.handleDrawerWheel(x, y, up) {
 		return
 	}
 

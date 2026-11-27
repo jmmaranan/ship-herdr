@@ -143,6 +143,14 @@ func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr 
 		return runSidebar(ctx, rest, opts, stdout, stderr)
 	case "layout":
 		return runLayout(ctx, rest, opts, stdout, stderr)
+	case "files":
+		return runDrawer(ctx, "files", rest, opts, stdout, stderr)
+	case "changes", "diff":
+		return runDrawer(ctx, "changes", rest, opts, stdout, stderr)
+	case "drawer":
+		return runDrawer(ctx, "", rest, opts, stdout, stderr)
+	case "panels":
+		return runPanels(ctx, rest, opts, stdout, stderr)
 	case "toast":
 		return runToast(ctx, rest, opts, stdout, stderr)
 	case "pin":
@@ -812,6 +820,144 @@ func runLayout(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 	return execDo(ctx, "ui.layout", cmdArgs, opts, stdout, stderr)
 }
 
+func runDrawer(ctx context.Context, defaultTab string, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		switch defaultTab {
+		case "files":
+			fmt.Fprintln(stdout, "usage: ship files [open|close|toggle] [--refresh] [--width N]")
+		case "changes":
+			fmt.Fprintln(stdout, "usage: ship changes [open|close|toggle] [--refresh] [--width N]")
+		default:
+			fmt.Fprintln(stdout, "usage: ship drawer [files|changes] [open|close|toggle] [--refresh] [--width N]")
+		}
+		return 0
+	}
+	cmdArgs := map[string]any{}
+	if defaultTab != "" {
+		cmdArgs["tab"] = defaultTab
+	}
+	mode := ""
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--refresh" || a == "-r":
+			cmdArgs["refresh"] = true
+		case a == "--close":
+			mode = "close"
+		case a == "--open":
+			mode = "open"
+		case a == "--toggle":
+			mode = "toggle"
+		case a == "--width" || a == "-w":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintf(stderr, "ship drawer: %s requires a value\n", a)
+				return 2
+			}
+			n, err := strconv.Atoi(val)
+			if err != nil || n < 28 || n > 120 {
+				fmt.Fprintf(stderr, "ship drawer: invalid width %q (want 28..120)\n", val)
+				return 2
+			}
+			cmdArgs["width"] = n
+			i = next
+		case strings.HasPrefix(a, "--width="):
+			val := strings.TrimPrefix(a, "--width=")
+			n, err := strconv.Atoi(val)
+			if err != nil || n < 28 || n > 120 {
+				fmt.Fprintf(stderr, "ship drawer: invalid width %q (want 28..120)\n", val)
+				return 2
+			}
+			cmdArgs["width"] = n
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(stderr, "ship drawer: unknown flag %q\n", a)
+			return 2
+		default:
+			low := strings.ToLower(a)
+			switch low {
+			case "files", "file", "changes", "change", "diff", "git":
+				cmdArgs["tab"] = low
+			case "open", "show", "on", "close", "hide", "off", "toggle":
+				mode = low
+			default:
+				fmt.Fprintf(stderr, "ship drawer: unknown argument %q\n", a)
+				return 2
+			}
+		}
+	}
+	if mode != "" {
+		cmdArgs["mode"] = mode
+	} else if _, hasRefresh := cmdArgs["refresh"]; !hasRefresh {
+		if defaultTab != "" {
+			cmdArgs["mode"] = "toggle"
+		} else if _, hasTab := cmdArgs["tab"]; !hasTab {
+			cmdArgs["mode"] = "toggle"
+		}
+	}
+	return execDo(ctx, "ui.drawer", cmdArgs, opts, stdout, stderr)
+}
+
+func runPanels(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship panels [--rotate | --orientation auto|horizontal|vertical] [--swap] [--sidebar-mode split|tabbed|toggle] [--drawer-mode split|tabbed|toggle]")
+		return 0
+	}
+	cmdArgs := map[string]any{}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--rotate" || a == "-r":
+			cmdArgs["orientation"] = "cycle"
+		case a == "--orientation" || a == "-o":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintf(stderr, "ship panels: %s requires a value\n", a)
+				return 2
+			}
+			cmdArgs["orientation"] = val
+			i = next
+		case strings.HasPrefix(a, "--orientation="):
+			cmdArgs["orientation"] = strings.TrimPrefix(a, "--orientation=")
+		case a == "--swap" || a == "-s":
+			cmdArgs["swap"] = "toggle"
+		case strings.HasPrefix(a, "--swap="):
+			cmdArgs["swap"] = strings.TrimPrefix(a, "--swap=")
+		case a == "--sidebar-mode":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintln(stderr, "ship panels: --sidebar-mode requires a value")
+				return 2
+			}
+			cmdArgs["sidebar_mode"] = val
+			i = next
+		case strings.HasPrefix(a, "--sidebar-mode="):
+			cmdArgs["sidebar_mode"] = strings.TrimPrefix(a, "--sidebar-mode=")
+		case a == "--drawer-mode":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintln(stderr, "ship panels: --drawer-mode requires a value")
+				return 2
+			}
+			cmdArgs["drawer_mode"] = val
+			i = next
+		case strings.HasPrefix(a, "--drawer-mode="):
+			cmdArgs["drawer_mode"] = strings.TrimPrefix(a, "--drawer-mode=")
+		case a == "swap":
+			cmdArgs["swap"] = "toggle"
+		case a == "rotate":
+			cmdArgs["orientation"] = "cycle"
+		case a == "horizontal" || a == "vertical" || a == "auto":
+			cmdArgs["orientation"] = a
+		default:
+			fmt.Fprintf(stderr, "ship panels: unknown argument %q\n", a)
+			return 2
+		}
+	}
+	return execDo(ctx, "ui.panels", cmdArgs, opts, stdout, stderr)
+}
+
 func runToast(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
 	if hasHelpFlag(args) {
@@ -1203,8 +1349,8 @@ func formatStatus(w io.Writer, st control.StatusSnapshot) {
 		focusDesc += " [" + st.FocusedStatus + "]"
 	}
 	fmt.Fprintf(w, "  pane:      %s\n", focusDesc)
-	fmt.Fprintf(w, "  ui:        mode=%s layout=%s(mobile=%v) sidebar=%v(%d) window_focused=%v alerts=%d\n",
-		st.Mode, st.LayoutMode, st.MobileActive, st.SidebarVisible, st.SidebarWidth, st.WindowFocused, st.Notifications)
+	fmt.Fprintf(w, "  ui:        mode=%s layout=%s(mobile=%v) sidebar=%v(%d) drawer=%v(%s) window_focused=%v alerts=%d\n",
+		st.Mode, st.LayoutMode, st.MobileActive, st.SidebarVisible, st.SidebarWidth, st.DrawerOpen, st.DrawerTab, st.WindowFocused, st.Notifications)
 	if st.Modal != "" {
 		fmt.Fprintf(w, "  modal:     %s\n", st.Modal)
 	}
@@ -1248,6 +1394,11 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 			m["sidebar_visible"], m["group"], m["sort"], m["dir"], m["attention_only"])
 	case "ui.layout":
 		fmt.Fprintf(w, "layout: mode=%v mobile_active=%v\n", m["layout_mode"], m["mobile_active"])
+	case "ui.drawer":
+		fmt.Fprintf(w, "drawer: open=%v tab=%v mode=%v width=%v\n", m["drawer_open"], m["drawer_tab"], m["panel_mode"], m["width"])
+	case "ui.panels":
+		fmt.Fprintf(w, "panels: orientation=%v(vertical=%v) swapped=%v spaces/herd=%v files/changes=%v\n",
+			m["panel_orientation"], m["panel_vertical"], m["panel_swapped"], m["sidebar_panel_mode"], m["drawer_panel_mode"])
 	case "ui.toast":
 		fmt.Fprintf(w, "toast: %v\n", m["message"])
 	case "agent.pin":
@@ -1275,6 +1426,9 @@ Usage:
   ship zoom [on|off|toggle]                    Zoom or unzoom the active pane
   ship sidebar [show|hide|toggle] [flags]      Control sidebar visibility, grouping, sorting & filter
   ship layout [auto|desktop|mobile]            Set or cycle responsive layout mode
+  ship files [open|close|toggle] [--refresh]   Toggle or refresh the Files & Changes panel
+  ship changes [open|close|toggle] [--refresh] Open/focus Changes section in the panel
+  ship panels [rotate|swap|--orientation ...]  Rotate (horiz/vert), swap sides, or split/tab panels
   ship toast <message> [--error] [--ms N]      Show a floating toast banner in the TUI
   ship pin [target] [--off]                    Pin or unpin an agent (herdr.pinned)
   ship unread [target]                         Mark an agent unread (herdr.seen = turn - 1)

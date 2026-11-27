@@ -17,14 +17,22 @@ type Config struct {
 	AnimateSpinner    bool       `toml:"animate_spinner"`
 	Notifications     string     `toml:"notifications"` // "auto", "osc", "desktop", "off"
 	BellOnAlert       bool       `toml:"bell_on_alert"`
-	LayoutMode        string     `toml:"layout_mode"` // "auto", "desktop", "mobile"
+	LayoutMode           string     `toml:"layout_mode"` // "auto", "desktop", "mobile"
+	PanelOrientation     string     `toml:"panel_orientation"` // "auto", "horizontal", "vertical"
+	PanelSwapped         bool       `toml:"panel_swapped"`
 	SidebarVisible       bool       `toml:"sidebar_visible"`
+	SidebarPanelMode     string     `toml:"sidebar_panel_mode"` // "split", "tabbed"
 	SidebarWidth         int        `toml:"sidebar_width"`
+	SidebarHeight        int        `toml:"sidebar_height"`
 	SidebarSplitRatio    float64    `toml:"sidebar_split_ratio"`
 	SidebarGroupBy       string     `toml:"sidebar_group_by"`       // "type", "agent", "none"
 	SidebarSortBy        string     `toml:"sidebar_sort_by"`        // "attention", "updated", "name"
 	SidebarSortDir       string     `toml:"sidebar_sort_dir"`       // "desc", "asc"
 	SidebarAttentionOnly bool       `toml:"sidebar_attention_only"` // filter to active/attention entries
+	DrawerPanelMode      string     `toml:"drawer_panel_mode"`      // "split", "tabbed"
+	DrawerWidth          int        `toml:"drawer_width"`
+	DrawerHeight         int        `toml:"drawer_height"`
+	DrawerSplitRatio     float64    `toml:"drawer_split_ratio"`
 	ShowTabBar           bool       `toml:"show_tab_bar"`
 	ShowStatusBar     bool       `toml:"show_status_bar"`
 	ScrollbackLines   int        `toml:"scrollback_lines"`
@@ -95,6 +103,12 @@ type KeysConfig struct {
 	SidebarGroup           []string              `toml:"sidebar_group"`
 	SidebarSort            []string              `toml:"sidebar_sort"`
 	SidebarAttentionFilter []string              `toml:"sidebar_attention_filter"`
+	ToggleFiles            []string              `toml:"toggle_files"`
+	ToggleChanges          []string              `toml:"toggle_changes"`
+	SwapPanels             []string              `toml:"swap_panels"`
+	RotatePanels           []string              `toml:"rotate_panels"`
+	SidebarPanelMode       []string              `toml:"sidebar_panel_mode"`
+	DrawerPanelMode        []string              `toml:"drawer_panel_mode"`
 	CopyMode               []string              `toml:"copy_mode"`
 	EditScrollback         []string              `toml:"edit_scrollback"`
 	ClearPane              []string              `toml:"clear_pane"`
@@ -118,14 +132,22 @@ func Default() Config {
 		AnimateSpinner:    true,
 		Notifications:     "auto",
 		BellOnAlert:       false,
-		LayoutMode:        "auto",
+		LayoutMode:           "auto",
+		PanelOrientation:     "auto",
+		PanelSwapped:         false,
 		SidebarVisible:       true,
+		SidebarPanelMode:     "split",
 		SidebarWidth:         28,
+		SidebarHeight:        10,
 		SidebarSplitRatio:    0.45,
 		SidebarGroupBy:       "type",
 		SidebarSortBy:        "attention",
 		SidebarSortDir:       "desc",
 		SidebarAttentionOnly: false,
+		DrawerPanelMode:      "split",
+		DrawerWidth:          48,
+		DrawerHeight:         14,
+		DrawerSplitRatio:     0.55,
 		ShowTabBar:           true,
 		ShowStatusBar:     true,
 		ScrollbackLines:   10000,
@@ -181,6 +203,45 @@ func Load(path string) (Config, *Keymap, []string) {
 	}
 	if cfg.SidebarSplitRatio < 0.15 || cfg.SidebarSplitRatio > 0.85 {
 		cfg.SidebarSplitRatio = 0.45
+	}
+	if cfg.SidebarHeight < 6 {
+		cfg.SidebarHeight = 6
+	}
+	if cfg.SidebarHeight > 40 {
+		cfg.SidebarHeight = 40
+	}
+	if cfg.DrawerWidth < 28 {
+		cfg.DrawerWidth = 28
+	}
+	if cfg.DrawerWidth > 120 {
+		cfg.DrawerWidth = 120
+	}
+	if cfg.DrawerHeight < 6 {
+		cfg.DrawerHeight = 6
+	}
+	if cfg.DrawerHeight > 50 {
+		cfg.DrawerHeight = 50
+	}
+	if cfg.DrawerSplitRatio < 0.15 || cfg.DrawerSplitRatio > 0.85 {
+		cfg.DrawerSplitRatio = 0.55
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.PanelOrientation)) {
+	case "auto", "horizontal", "vertical":
+		cfg.PanelOrientation = strings.ToLower(strings.TrimSpace(cfg.PanelOrientation))
+	default:
+		cfg.PanelOrientation = "auto"
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.SidebarPanelMode)) {
+	case "split", "tabbed":
+		cfg.SidebarPanelMode = strings.ToLower(strings.TrimSpace(cfg.SidebarPanelMode))
+	default:
+		cfg.SidebarPanelMode = "split"
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.DrawerPanelMode)) {
+	case "split", "tabbed":
+		cfg.DrawerPanelMode = strings.ToLower(strings.TrimSpace(cfg.DrawerPanelMode))
+	default:
+		cfg.DrawerPanelMode = "split"
 	}
 	if cfg.ScrollbackLines < 100 {
 		cfg.ScrollbackLines = 100

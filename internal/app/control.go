@@ -14,6 +14,7 @@ import (
 	"github.com/herdrdev/ship-herdr/internal/layout"
 	"github.com/herdrdev/ship-herdr/internal/programs"
 	"github.com/herdrdev/ship-herdr/internal/state"
+	"github.com/herdrdev/ship-herdr/internal/ui"
 )
 
 // ControlSocketPath returns the Unix control socket path served by this App (empty if not serving).
@@ -91,10 +92,17 @@ func (a *App) buildStatusSnapshot() control.StatusSnapshot {
 		CoreConnected:  a.state.CoreConnected,
 		Reconnecting:   a.state.Reconnecting,
 		Mode:            modeString(a.state.Mode),
-		LayoutMode:      a.state.LayoutMode,
-		MobileActive:    a.geom.IsMobile,
-		MobileInboxOpen: a.state.MobileInboxOpen,
-		SidebarVisible:  a.state.SidebarVisible,
+		LayoutMode:       a.state.LayoutMode,
+		PanelOrientation: a.state.PanelOrientation,
+		PanelVertical:    a.geom.PanelVertical,
+		PanelSwapped:     a.state.PanelSwapped,
+		MobileActive:     a.geom.IsMobile,
+		MobileInboxOpen:  a.state.MobileInboxOpen,
+		DrawerOpen:       a.state.Drawer.Open,
+		DrawerTab:        drawerTabString(a.state.Drawer.Tab),
+		DrawerPanelMode:  a.state.Drawer.PanelMode,
+		SidebarVisible:   a.state.SidebarVisible,
+		SidebarPanelMode: a.state.SidebarPanelMode,
 		SidebarWidth:   a.state.SidebarWidth,
 		WindowFocused:  a.windowFocused,
 		WorkspaceCount: len(a.state.Workspaces),
@@ -135,9 +143,18 @@ func modeString(m state.InputMode) string {
 		return "resize"
 	case state.ModeNavigate:
 		return "navigate"
+	case state.ModeDrawer:
+		return "drawer"
 	default:
 		return "normal"
 	}
+}
+
+func drawerTabString(tab int) string {
+	if tab == int(ui.DrawerTabChanges) {
+		return "changes"
+	}
+	return "files"
 }
 
 func modalString(k state.ModalKind) string {
@@ -611,6 +628,153 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		return control.Response{OK: true, Data: map[string]any{
 			"layout_mode":   a.state.LayoutMode,
 			"mobile_active": a.geom.IsMobile,
+		}}
+
+	case "ui.drawer":
+		mode := strings.ToLower(strings.TrimSpace(argString(args, "mode")))
+		tabArg := strings.ToLower(strings.TrimSpace(argString(args, "tab")))
+		panelModeArg := strings.ToLower(strings.TrimSpace(argString(args, "panel_mode")))
+		refresh := argBool(args, "refresh", false)
+		if panelModeArg != "" {
+			switch panelModeArg {
+			case "split", "tabbed":
+				a.state.Drawer.PanelMode = panelModeArg
+				a.cfg.DrawerPanelMode = panelModeArg
+			case "toggle":
+				a.toggleDrawerPanelMode(ctx)
+			default:
+				return control.Response{OK: false, Error: fmt.Sprintf("invalid panel_mode %q (want split|tabbed|toggle)", panelModeArg)}
+			}
+		}
+		if w, ok := argInt(args, "width"); ok {
+			if w < 28 {
+				w = 28
+			}
+			if w > 120 {
+				w = 120
+			}
+			a.state.Drawer.Width = w
+			a.cfg.DrawerWidth = w
+		}
+		targetTab := ui.DrawerTab(a.state.Drawer.Tab)
+		hasTab := false
+		switch tabArg {
+		case "":
+		case "files", "file":
+			targetTab = ui.DrawerTabFiles
+			hasTab = true
+		case "changes", "change", "diff", "git":
+			targetTab = ui.DrawerTabChanges
+			hasTab = true
+		default:
+			return control.Response{OK: false, Error: fmt.Sprintf("invalid drawer tab %q (want files or changes)", tabArg)}
+		}
+		switch mode {
+		case "hide", "close", "off":
+			a.closeDrawer(ctx)
+		case "show", "open", "on":
+			a.openDrawerTab(ctx, targetTab, false)
+			if refresh {
+				a.refreshDrawer(ctx, false)
+			}
+		case "toggle":
+			a.openDrawerTab(ctx, targetTab, true)
+			if refresh && a.state.Drawer.Open {
+				a.refreshDrawer(ctx, false)
+			}
+		case "":
+			if hasTab {
+				a.openDrawerTab(ctx, targetTab, false)
+			} else if !a.state.Drawer.Open && panelModeArg == "" {
+				a.openDrawerTab(ctx, targetTab, false)
+			} else {
+				a.recomputeAndSync(ctx)
+			}
+			if refresh && a.state.Drawer.Open {
+				a.refreshDrawer(ctx, false)
+			}
+		default:
+			return control.Response{OK: false, Error: fmt.Sprintf("invalid drawer mode %q (want open|close|toggle)", mode)}
+		}
+		return control.Response{OK: true, Data: map[string]any{
+			"drawer_open": a.state.Drawer.Open,
+			"drawer_tab":  drawerTabString(a.state.Drawer.Tab),
+			"panel_mode":  a.state.Drawer.PanelMode,
+			"width":       a.state.Drawer.Width,
+		}}
+
+	case "ui.panels":
+		if orient := strings.ToLower(strings.TrimSpace(argString(args, "orientation"))); orient != "" {
+			switch orient {
+			case "auto", "horizontal", "vertical":
+				a.state.PanelOrientation = orient
+				a.cfg.PanelOrientation = orient
+			case "cycle", "rotate":
+				a.rotatePanels(ctx)
+			default:
+				return control.Response{OK: false, Error: fmt.Sprintf("invalid orientation %q (want auto|horizontal|vertical|cycle)", orient)}
+			}
+		}
+		if rawSwap, hasSwap := args["swap"]; hasSwap {
+			switch v := rawSwap.(type) {
+			case bool:
+				a.state.PanelSwapped = v
+				a.cfg.PanelSwapped = v
+			case string:
+				switch strings.ToLower(strings.TrimSpace(v)) {
+				case "true", "on", "1":
+					a.state.PanelSwapped = true
+					a.cfg.PanelSwapped = true
+				case "false", "off", "0":
+					a.state.PanelSwapped = false
+					a.cfg.PanelSwapped = false
+				case "toggle", "":
+					a.state.PanelSwapped = !a.state.PanelSwapped
+					a.cfg.PanelSwapped = a.state.PanelSwapped
+				default:
+					return control.Response{OK: false, Error: fmt.Sprintf("invalid swap %q (want true|false|toggle)", v)}
+				}
+			}
+		}
+		if sm := strings.ToLower(strings.TrimSpace(argString(args, "sidebar_mode"))); sm != "" {
+			switch sm {
+			case "split", "tabbed":
+				a.state.SidebarPanelMode = sm
+				a.cfg.SidebarPanelMode = sm
+			case "toggle":
+				if a.state.SidebarPanelMode == "tabbed" {
+					a.state.SidebarPanelMode = "split"
+				} else {
+					a.state.SidebarPanelMode = "tabbed"
+				}
+				a.cfg.SidebarPanelMode = a.state.SidebarPanelMode
+			default:
+				return control.Response{OK: false, Error: fmt.Sprintf("invalid sidebar_mode %q (want split|tabbed|toggle)", sm)}
+			}
+		}
+		if dm := strings.ToLower(strings.TrimSpace(argString(args, "drawer_mode"))); dm != "" {
+			switch dm {
+			case "split", "tabbed":
+				a.state.Drawer.PanelMode = dm
+				a.cfg.DrawerPanelMode = dm
+			case "toggle":
+				if a.state.Drawer.PanelMode == "tabbed" {
+					a.state.Drawer.PanelMode = "split"
+				} else {
+					a.state.Drawer.PanelMode = "tabbed"
+				}
+				a.cfg.DrawerPanelMode = a.state.Drawer.PanelMode
+			default:
+				return control.Response{OK: false, Error: fmt.Sprintf("invalid drawer_mode %q (want split|tabbed|toggle)", dm)}
+			}
+		}
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: map[string]any{
+			"panel_orientation":  a.state.PanelOrientation,
+			"panel_vertical":     a.geom.PanelVertical,
+			"panel_swapped":      a.state.PanelSwapped,
+			"sidebar_panel_mode": a.state.SidebarPanelMode,
+			"drawer_panel_mode":  a.state.Drawer.PanelMode,
 		}}
 
 	case "ui.toast":

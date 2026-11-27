@@ -1977,6 +1977,8 @@ func TestTouchModalsKeybindEditorAndCommandPalette(t *testing.T) {
 	waitFor("settings reopened", func() bool {
 		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalSettings })
 	})
+	// Scroll down in case Settings has more rows than fit in a single page.
+	sim.InjectKey(tcell.KeyPgDn, 0, tcell.ModNone)
 	clickModalRow(kbIdx)
 	waitFor("keybindings modal opened from settings", func() bool {
 		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalHelp })
@@ -2109,6 +2111,377 @@ func TestTouchModalsKeybindEditorAndCommandPalette(t *testing.T) {
 			tab := st.CurrentTab()
 			return st.Modal == nil && tab != nil && tab.Layout.PaneCount() == 1
 		})
+	})
+
+	// Clean detach.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("App.Run did not exit on detach")
+	}
+}
+
+func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
+	hcPath, err := exec.LookPath("hc")
+	if err != nil {
+		t.Skip("hc binary not on PATH; skipping live drawer test")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not on PATH; skipping live drawer test")
+	}
+
+	tmpDir, err := os.MkdirTemp("/tmp", "sh-drw-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
+
+	// Create a real temporary git repo with tracked, modified, untracked, and .gitignore'd files.
+	repoDir := filepath.Join(tmpDir, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, "src"), 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		cmd.Env = append(os.Environ(),
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_AUTHOR_NAME=Ship",
+			"GIT_AUTHOR_EMAIL=ship@example.com",
+			"GIT_COMMITTER_NAME=Ship",
+			"GIT_COMMITTER_EMAIL=ship@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, ".gitignore"), []byte("ignored.log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "hello.go"), []byte("package main\n\nfunc main() {\n\tprintln(\"hi\")\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "src", "util.go"), []byte("package src\n\nfunc Add(a, b int) int { return a + b }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", ".")
+	runGit("commit", "-m", "initial")
+
+	// Modify hello.go, add untracked notes.txt and ignored.log.
+	if err := os.WriteFile(filepath.Join(repoDir, "hello.go"), []byte("package main\n\nfunc main() {\n\tprintln(\"hello ship\")\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "notes.txt"), []byte("todo line 1\ntodo line 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "ignored.log"), []byte("secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	session := fmt.Sprintf("shdrw%d", os.Getpid())
+	sockPath := filepath.Join(tmpDir, "s.sock")
+	ctrlSock := filepath.Join(tmpDir, "c.sock")
+	env := []string{
+		"HC_SESSION=" + session,
+		"HC_SOCKET=" + sockPath,
+		"XDG_STATE_HOME=" + filepath.Join(tmpDir, "state"),
+		"XDG_CONFIG_HOME=" + filepath.Join(tmpDir, "config"),
+		"XDG_RUNTIME_DIR=" + filepath.Join(tmpDir, "run"),
+	}
+	for _, d := range []string{"state", "config", "run"} {
+		_ = os.MkdirAll(filepath.Join(tmpDir, d), 0o700)
+	}
+	t.Cleanup(func() {
+		sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer scancel()
+		cmd := exec.CommandContext(sctx, hcPath, "server", "stop")
+		cmd.Env = append(os.Environ(), env...)
+		_ = cmd.Run()
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	client, err := hc.Connect(ctx, hc.ConnectOptions{
+		Session:  session,
+		HCBinary: hcPath,
+		ExtraEnv: env,
+	})
+	if err != nil {
+		t.Fatalf("hc.Connect: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	sim.SetSize(130, 36)
+
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+	a := New(sim, client, Options{
+		Session:       session,
+		ControlSocket: ctrlSock,
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+		ConfigPath:    cfgPath,
+		InitialCwd:    repoDir,
+	})
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- a.Run(ctx) }()
+
+	readState := func(fn func(*state.AppState) bool) bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- fn(a.state) })
+		return <-ch
+	}
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+	click := func(x, y int) {
+		sim.InjectMouse(x, y, tcell.Button1, tcell.ModNone)
+		sim.InjectMouse(x, y, tcell.ButtonNone, tcell.ModNone)
+	}
+	clickDrawerBtn := func(id string) {
+		t.Helper()
+		var pt [2]int
+		waitFor("drawer button "+id, func() bool {
+			ch := make(chan bool, 1)
+			a.post(func() {
+				for _, b := range a.geom.Drawer.Buttons {
+					if b.ID == id && !b.Rect.Empty() {
+						pt = [2]int{b.Rect.X + 1, b.Rect.Y}
+						ch <- true
+						return
+					}
+				}
+				ch <- false
+			})
+			return <-ch
+		})
+		click(pt[0], pt[1])
+	}
+
+	waitFor("initial workspace mounted", func() bool {
+		return readState(func(st *state.AppState) bool {
+			_, _, p := st.FocusedPane()
+			return p != nil && p.TerminalAddr != ""
+		})
+	})
+
+	// 1. Open Files drawer via ctrl+b f; verify desktop docking, .gitignore filtering, and preview.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'f', tcell.ModNone)
+	waitFor("files drawer loaded with repo entries", func() bool {
+		return readState(func(st *state.AppState) bool {
+			if !st.Drawer.Open || st.Drawer.Loading || len(st.Drawer.TreeEntries) == 0 {
+				return false
+			}
+			hasHello := false
+			for _, e := range st.Drawer.TreeEntries {
+				if e.RelPath == "ignored.log" {
+					return false
+				}
+				if e.RelPath == "hello.go" {
+					hasHello = true
+				}
+			}
+			return hasHello && st.Drawer.Repo.IsRepo && st.Drawer.Repo.Branch == "main"
+		})
+	})
+
+	// Verify desktop docked mirrored split layout (both FILES & CHANGES lists visible) and single DrawerButtonRect.
+	waitFor("desktop docked mirrored split drawer geometry", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			ch <- a.geom.DrawerOpen && a.geom.DrawerDock == ui.DockRight &&
+				!a.geom.Drawer.FilesListRect.Empty() && !a.geom.Drawer.ChangesListRect.Empty() &&
+				!a.geom.DrawerButtonRect.Empty()
+		})
+		return <-ch
+	})
+
+	// 2. Filter for "hello" via '/', Enter exits filter to list, Enter drills into hello.go preview, '@' inserts @hello.go:4!
+	sim.InjectKey(tcell.KeyRune, '/', tcell.ModNone)
+	for _, r := range "hello" {
+		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	waitFor("filtered tree contains hello.go", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return len(st.Drawer.TreeEntries) == 1 && st.Drawer.TreeEntries[0].RelPath == "hello.go"
+		})
+	})
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	waitFor("drilled into hello.go preview", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Drawer.ShowDetail && st.Drawer.Preview != nil && st.Drawer.PreviewPath == "hello.go"
+		})
+	})
+	// Move preview cursor to line 4 and insert @hello.go:4 into focused pane.
+	sim.InjectKey(tcell.KeyRune, 'j', tcell.ModNone)
+	sim.InjectKey(tcell.KeyRune, 'j', tcell.ModNone)
+	sim.InjectKey(tcell.KeyRune, 'j', tcell.ModNone)
+	sim.InjectKey(tcell.KeyRune, '@', tcell.ModNone)
+	waitFor("inserted @hello.go:4 ref toast", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Mode == state.ModeNormal && st.Toast != nil && strings.Contains(st.Toast.Message, "@hello.go:4")
+		})
+	})
+
+	// 3. Switch to Changes section via ctrl+b d; Enter drills into diff; jump hunk & stage ('s').
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'd', tcell.ModNone)
+	waitFor("changes section active with changed files", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Drawer.Open && st.Drawer.Tab == int(ui.DrawerTabChanges) && len(st.Drawer.Repo.Files) >= 2
+		})
+	})
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	waitFor("changes diff loaded in detail view", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Drawer.ShowDetail && st.Drawer.Diff != nil && len(st.Drawer.Diff.Lines) > 0
+		})
+	})
+	sim.InjectKey(tcell.KeyRune, ']', tcell.ModNone)
+	sim.InjectKey(tcell.KeyRune, 's', tcell.ModNone)
+	waitFor("staged file reflected in repo status", func() bool {
+		return readState(func(st *state.AppState) bool {
+			for _, f := range st.Drawer.Repo.Files {
+				if f.Staged {
+					return true
+				}
+			}
+			return false
+		})
+	})
+	// Esc exits drill-in detail back to mirrored split list.
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	waitFor("esc returned from detail to split list", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.Drawer.ShowDetail })
+	})
+
+	// 3b. Verify desktop Spaces toggle button collapses and restores the Spaces panel on click!
+	var spacesBtnPt [2]int
+	waitFor("desktop Spaces toggle button rect", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			if !a.geom.InboxButtonRect.Empty() {
+				spacesBtnPt = [2]int{a.geom.InboxButtonRect.X + 1, a.geom.InboxButtonRect.Y}
+				ch <- true
+				return
+			}
+			ch <- false
+		})
+		return <-ch
+	})
+	click(spacesBtnPt[0], spacesBtnPt[1])
+	waitFor("clicking Spaces button collapsed desktop sidebar", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.SidebarVisible })
+	})
+	waitFor("Spaces button still clickable while collapsed", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			if !a.geom.InboxButtonRect.Empty() {
+				spacesBtnPt = [2]int{a.geom.InboxButtonRect.X + 1, a.geom.InboxButtonRect.Y}
+				ch <- true
+				return
+			}
+			ch <- false
+		})
+		return <-ch
+	})
+	click(spacesBtnPt[0], spacesBtnPt[1])
+	waitFor("clicking Spaces button restored desktop sidebar", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarVisible })
+	})
+
+	// 3c. Swap (ctrl+b B), Rotate (ctrl+b O), and split/tabbed toggle!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'B', tcell.ModShift)
+	waitFor("panels swapped left<->right", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- a.state.PanelSwapped && a.geom.DrawerDock == ui.DockLeft && a.geom.SidebarDock == ui.DockRight })
+		return <-ch
+	})
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'O', tcell.ModShift)
+	waitFor("panels rotated to vertical (top/bottom)", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- a.geom.PanelVertical && a.geom.DrawerDock == ui.DockTop && a.geom.SidebarDock == ui.DockBottom })
+		return <-ch
+	})
+	// Reset orientation via CLI `ship panels --orientation auto --swap=false --sidebar-mode tabbed`
+	var out, errBuf bytes.Buffer
+	opts := cli.GlobalOptions{ControlSocket: ctrlSock}
+	if code := cli.Run(ctx, []string{"panels", "--orientation", "auto", "--swap=false", "--sidebar-mode", "tabbed"}, opts, &out, &errBuf); code != 0 {
+		t.Fatalf("ship panels failed (%d): %s", code, errBuf.String())
+	}
+	waitFor("CLI panels updated orientation/swap/sidebar-mode", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.PanelOrientation == "auto" && !st.PanelSwapped && st.SidebarPanelMode == "tabbed"
+		})
+	})
+
+	// 4. Resize to mobile (45x28): drawer becomes full-screen overlay; Enter opens detail; [← Back] returns to list.
+	sim.SetSize(45, 28)
+	sim.PostEvent(tcell.NewEventResize(45, 28))
+	waitFor("mobile full-screen drawer overlay", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			ch <- a.geom.IsMobile && a.geom.DrawerOpen && a.geom.DrawerRect == a.geom.TerminalArea
+		})
+		return <-ch
+	})
+	// Tap first row in mobile Changes list to drill into detail, then tap [← Back].
+	var chgRowPt [2]int
+	waitFor("mobile changes list row hit rect", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			if len(a.geom.Drawer.ChangesRows) > 0 {
+				r := a.geom.Drawer.ChangesRows[0].Rect
+				chgRowPt = [2]int{r.X + 2, r.Y}
+				ch <- true
+				return
+			}
+			ch <- false
+		})
+		return <-ch
+	})
+	click(chgRowPt[0], chgRowPt[1])
+	waitFor("mobile detail view opened", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Drawer.ShowDetail })
+	})
+	clickDrawerBtn("back")
+	waitFor("mobile back button returned to list", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.Drawer.ShowDetail })
+	})
+
+	// 5. CLI `ship drawer close` closes the drawer over the control socket.
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(ctx, []string{"drawer", "close"}, opts, &out, &errBuf); code != 0 {
+		t.Fatalf("ship drawer close failed (%d): %s", code, errBuf.String())
+	}
+	waitFor("drawer closed via CLI", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.Drawer.Open })
 	})
 
 	// Clean detach.
