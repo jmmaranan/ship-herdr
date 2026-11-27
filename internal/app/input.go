@@ -615,6 +615,12 @@ func (a *App) ensureAgentRowVisibleInSidebar(rowIdx int) {
 }
 
 func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
+	// Allow prefix key even while focused in Spaces/HERD so ctrl+b shortcuts always work.
+	if a.keymap.MatchesPrefix(ev) {
+		a.state.Mode = state.ModePrefix
+		return
+	}
+
 	lowerRows := func() []state.SidebarRow {
 		if len(a.geom.SidebarLowerRows) > 0 {
 			return a.geom.SidebarLowerRows

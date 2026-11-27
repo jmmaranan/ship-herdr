@@ -1531,6 +1531,21 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 		return readState(func(st *state.AppState) bool { return !st.SidebarCollapsedGroups[hdrKey] })
 	})
 
+	// 3b. Clicking SPACES header focuses Spaces (section 0), clicking HERD divider focuses HERD (section 1),
+	// and clicking the center terminal pane returns focus to ModeNormal!
+	clickRect(func() (int, int) { return a.geom.SidebarWSRect.X + 2, a.geom.SidebarWSRect.Y })
+	waitFor("clicking SPACES header focused ModeNavigate section 0", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNavigate && st.NavigateSection == 0 })
+	})
+	clickRect(func() (int, int) { return a.geom.SidebarDividerRect.X + 2, a.geom.SidebarDividerRect.Y })
+	waitFor("clicking HERD divider focused ModeNavigate section 1", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNavigate && st.NavigateSection == 1 })
+	})
+	clickRect(func() (int, int) { return a.geom.TerminalArea.X + 4, a.geom.TerminalArea.Y + 2 })
+	waitFor("clicking center terminal returned focus to ModeNormal", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNormal })
+	})
+
 	// 4. Navigate mode (`ctrl+b w`): Tab switches to lower section, `S` flips sort dir, Esc exits.
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)

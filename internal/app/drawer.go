@@ -1399,6 +1399,8 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int) bool {
 
 	// 2b. Draggable split divider between FILES and CHANGES (mirrors SPACES/HERD divider!).
 	if !dg.DividerRect.Empty() && dg.DividerRect.Contains(x, y) {
+		d.Tab = int(ui.DrawerTabChanges)
+		d.Focus = int(ui.DrawerFocusList)
 		a.drag = mouseDragState{kind: dragDrawerDivider}
 		return true
 	}
@@ -1463,6 +1465,30 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int) bool {
 			d.DiffCursor = hit.Index
 		}
 		return true
+	}
+
+	// 7. Catch-all click on section headers or empty area inside FILES / CHANGES / Detail focuses that section.
+	switch {
+	case !dg.DetailRect.Empty() && dg.DetailRect.Contains(x, y):
+		d.Focus = int(ui.DrawerFocusDetail)
+	case !dg.ChangesListRect.Empty() && dg.ChangesListRect.Contains(x, y):
+		d.Tab = int(ui.DrawerTabChanges)
+		d.Focus = int(ui.DrawerFocusList)
+	case !dg.FilesListRect.Empty() && dg.FilesListRect.Contains(x, y):
+		d.Tab = int(ui.DrawerTabFiles)
+		d.Focus = int(ui.DrawerFocusList)
+	case !dg.DividerRect.Empty() && !dg.DividerVertical && y < dg.DividerRect.Y:
+		d.Tab = int(ui.DrawerTabFiles)
+		d.Focus = int(ui.DrawerFocusList)
+	case !dg.DividerRect.Empty() && !dg.DividerVertical && y > dg.DividerRect.Y:
+		d.Tab = int(ui.DrawerTabChanges)
+		d.Focus = int(ui.DrawerFocusList)
+	case !dg.DividerRect.Empty() && dg.DividerVertical && x < dg.DividerRect.X:
+		d.Tab = int(ui.DrawerTabFiles)
+		d.Focus = int(ui.DrawerFocusList)
+	case !dg.DividerRect.Empty() && dg.DividerVertical && x > dg.DividerRect.X:
+		d.Tab = int(ui.DrawerTabChanges)
+		d.Focus = int(ui.DrawerFocusList)
 	}
 
 	return true

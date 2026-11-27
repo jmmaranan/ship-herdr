@@ -71,6 +71,28 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
+	focusSidebar := func(section int) {
+		a.state.Mode = state.ModeNavigate
+		if section == 0 || section == 1 {
+			a.state.NavigateSection = section
+			if a.state.SidebarPanelMode == "tabbed" {
+				a.state.SidebarActiveTab = section
+			}
+		}
+		if a.state.NavigateSection == 0 {
+			if a.state.SelectedWorkspace < 0 || a.state.SelectedWorkspace >= len(a.state.Workspaces) {
+				a.state.SelectedWorkspace = a.state.ActiveWorkspace
+			}
+		} else {
+			if a.state.SelectedAgentRow < 0 {
+				a.state.SelectedAgentRow = 0
+			}
+			if n := len(a.geom.SidebarLowerRows); n > 0 && a.state.SelectedAgentRow >= n {
+				a.state.SelectedAgentRow = n - 1
+			}
+		}
+	}
+
 	// 0. Persistent Spaces (SPACES/HERD) panel toggle button (mobile Inbox or desktop sidebar).
 	if !a.geom.InboxButtonRect.Empty() && a.geom.InboxButtonRect.Contains(x, y) {
 		if a.geom.IsMobile {
@@ -92,7 +114,10 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 			a.state.SidebarVisible = !a.state.SidebarVisible
 			a.cfg.SidebarVisible = a.state.SidebarVisible
 			a.state.StateDirty = true
-			if !a.state.SidebarVisible && a.state.Mode == state.ModeNavigate {
+			if a.state.SidebarVisible {
+				a.state.SelectedWorkspace = a.state.ActiveWorkspace
+				focusSidebar(a.state.NavigateSection)
+			} else if a.state.Mode == state.ModeNavigate {
 				a.state.Mode = state.ModeNormal
 			}
 			a.recomputeAndSync(ctx)
@@ -100,7 +125,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// 0b. Single right-aligned Files/Changes panel toggle button (mirrors ☰ Inbox on the left).
+	// 0b. Single right-aligned Files/Changes panel toggle button (mirrors ▤ Spaces on the left).
 	if !a.geom.DrawerButtonRect.Empty() && a.geom.DrawerButtonRect.Contains(x, y) {
 		a.toggleDrawerPanel(ctx)
 		return
@@ -116,7 +141,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// 1b. Sidebar close [✕], split/tabbed mode toggle, & SPACES/HERD tabs.
+	// 1b. Sidebar close ✕, split/tabbed mode toggle, & SPACES/HERD tabs.
 	if !a.geom.SidebarCloseRect.Empty() && a.geom.SidebarCloseRect.Contains(x, y) {
 		if a.geom.IsMobile {
 			a.state.MobileInboxOpen = false
@@ -135,46 +160,51 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 	if !a.geom.SidebarModeRect.Empty() && a.geom.SidebarModeRect.Contains(x, y) {
+		focusSidebar(a.state.NavigateSection)
 		a.toggleSidebarPanelMode(ctx)
 		return
 	}
 	if !a.geom.SidebarTabSpacesRect.Empty() && a.geom.SidebarTabSpacesRect.Contains(x, y) {
 		a.state.SidebarActiveTab = 0
-		a.state.NavigateSection = 0
+		focusSidebar(0)
 		a.recomputeAndSync(ctx)
 		return
 	}
 	if !a.geom.SidebarTabHerdRect.Empty() && a.geom.SidebarTabHerdRect.Contains(x, y) {
 		a.state.SidebarActiveTab = 1
-		a.state.NavigateSection = 1
+		focusSidebar(1)
 		a.recomputeAndSync(ctx)
 		return
 	}
 
 	// 2. Sidebar divider clickable badges (group / sort / attention filter) before divider drag.
 	if !a.geom.SidebarGroupRect.Empty() && a.geom.SidebarGroupRect.Contains(x, y) {
+		focusSidebar(1)
 		a.cfg.SidebarGroupBy = a.state.CycleSidebarGroupBy()
 		a.recomputeAndSync(ctx)
 		return
 	}
 	if !a.geom.SidebarSortRect.Empty() && a.geom.SidebarSortRect.Contains(x, y) {
+		focusSidebar(1)
 		a.cfg.SidebarSortBy, a.cfg.SidebarSortDir = a.state.CycleSidebarSort()
 		a.recomputeAndSync(ctx)
 		return
 	}
 	if !a.geom.SidebarFilterRect.Empty() && a.geom.SidebarFilterRect.Contains(x, y) {
+		focusSidebar(1)
 		a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
 		a.recomputeAndSync(ctx)
 		return
 	}
 
-	// 2b. Sidebar horizontal divider drag (resize workspaces / agents split).
+	// 2b. Sidebar divider drag (resize workspaces / agents split) also focuses HERD.
 	if a.geom.SidebarDividerRect.Contains(x, y) {
+		focusSidebar(1)
 		a.drag = mouseDragState{kind: dragSidebarDivider}
 		return
 	}
 
-	// 3. Sidebar `[+]` new workspace button.
+	// 3. Sidebar `+` new workspace button.
 	if a.geom.NewWSRect.Contains(x, y) {
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false
@@ -185,10 +215,15 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	// 4. Sidebar workspace rows.
 	for _, hit := range a.geom.WorkspaceRows {
 		if hit.Rect.Contains(x, y) {
-			a.state.Mode = state.ModeNormal
-			a.state.MobileInboxOpen = false
 			a.state.SwitchWorkspace(hit.Index)
+			a.state.SelectedWorkspace = hit.Index
 			a.ensureWorkspaceVisibleInSidebar(hit.Index)
+			if a.geom.MobileInboxOpen {
+				a.state.Mode = state.ModeNormal
+				a.state.MobileInboxOpen = false
+			} else {
+				focusSidebar(0)
+			}
 			a.recomputeAndSync(ctx)
 			return
 		}
@@ -198,13 +233,13 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	for _, hit := range a.geom.SidebarVisibleRows {
 		if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.geom.SidebarLowerRows) {
 			row := a.geom.SidebarLowerRows[hit.Index]
+			a.state.SelectedAgentRow = hit.Index
 			if row.Kind == state.SidebarRowGroupHeader {
+				focusSidebar(1)
 				a.state.ToggleSidebarGroupCollapse(row.GroupKey)
 				a.recomputeAndSync(ctx)
 				return
 			}
-			a.state.Mode = state.ModeNormal
-			a.state.MobileInboxOpen = false
 			e := row.Entry
 			if !e.Mounted {
 				if _, ok := a.state.MountSubAgent(e.Parent, e.TerminalAddr); ok {
@@ -218,9 +253,28 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 					TerminalAddr: e.TerminalAddr,
 				})
 			}
+			if a.geom.MobileInboxOpen {
+				a.state.Mode = state.ModeNormal
+				a.state.MobileInboxOpen = false
+			} else {
+				focusSidebar(1)
+			}
 			a.recomputeAndSync(ctx)
 			return
 		}
+	}
+
+	// 5b. Catch-all click anywhere else inside Spaces (SPACES/HERD headers or empty body): focus that section!
+	if !a.geom.SidebarRect.Empty() && a.geom.SidebarRect.Contains(x, y) {
+		switch {
+		case a.geom.SidebarAgentRect.Contains(x, y) || a.geom.SidebarAgentHeaderRect.Contains(x, y):
+			focusSidebar(1)
+		case a.state.SidebarPanelMode == "tabbed":
+			focusSidebar(a.state.SidebarActiveTab)
+		default:
+			focusSidebar(0)
+		}
+		return
 	}
 
 	// 6. Tab bar overflow scroll buttons & tab hits.
@@ -266,8 +320,8 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// Clicking outside the drawer returns keyboard focus to panes while leaving desktop drawer docked.
-	if a.state.Mode == state.ModeDrawer {
+	// Clicking outside Spaces and Code returns keyboard focus to panes while leaving desktop panels docked.
+	if a.state.Mode == state.ModeDrawer || a.state.Mode == state.ModeNavigate {
 		a.state.Mode = state.ModeNormal
 	}
 
