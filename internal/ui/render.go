@@ -1029,16 +1029,34 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 
 	compactBtns := geom.IsMobile || area.W < 64
 	swappedBtns := !geom.IsMobile && geom.PanelSwapped
+	spacesFocused := geom.MobileInboxOpen || st.Mode == state.ModeNavigate
+	codeFocused := geom.DrawerOpen && st.Mode == state.ModeDrawer
+	centerFocused := !spacesFocused && !codeFocused
 
 	if !geom.InboxButtonRect.Empty() {
 		inboxText, prefix, badge, attnCount, attnStatus := spacesToggleButtonParts(st, compactBtns, swappedBtns)
 		ix := geom.InboxButtonRect.X - area.X
 		iw := geom.InboxButtonRect.W
 		spacesOpen := geom.MobileInboxOpen || (!geom.IsMobile && st.SidebarVisible)
-		if spacesOpen {
-			btnStyle := tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
+		if spacesFocused {
+			btnStyle := tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
 			lb.fillRange(ix, iw, " ", btnStyle)
 			lb.drawText(ix, iw, inboxText, btnStyle)
+		} else if spacesOpen {
+			btnBg := pal.Surface1
+			btnStyle := tcell.StyleDefault.Background(btnBg).Foreground(pal.Accent).Bold(true)
+			lb.fillRange(ix, iw, " ", btnStyle)
+			if attnCount > 0 {
+				pw := runewidth.StringWidth(prefix)
+				lb.drawText(ix, pw, prefix, btnStyle)
+				dotCol := pal.Yellow
+				if attnStatus == "blocked" || attnStatus == "error" {
+					dotCol = pal.Red
+				}
+				lb.drawText(ix+pw, iw-pw, badge, tcell.StyleDefault.Background(btnBg).Foreground(dotCol).Bold(true))
+			} else {
+				lb.drawText(ix, iw, inboxText, btnStyle)
+			}
 		} else {
 			btnBg := pal.Surface0
 			baseBtn := tcell.StyleDefault.Background(btnBg).Foreground(pal.Subtext0)
@@ -1088,8 +1106,13 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		pillBg := pal.Surface0
 		pillFg := pal.Subtext0
 		if isActive {
-			pillBg = pal.Accent
-			pillFg = pal.AccentFg
+			if centerFocused {
+				pillBg = pal.Focus
+				pillFg = pal.FocusFg
+			} else {
+				pillBg = pal.Accent
+				pillFg = pal.AccentFg
+			}
 		}
 		baseStyle := tcell.StyleDefault.Background(pillBg).Foreground(pillFg)
 		if isActive {
@@ -1137,8 +1160,10 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		dx := geom.DrawerButtonRect.X - area.X
 		dw := geom.DrawerButtonRect.W
 		stBtn := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Subtext0)
-		if geom.DrawerOpen {
-			stBtn = tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
+		if codeFocused {
+			stBtn = tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
+		} else if geom.DrawerOpen {
+			stBtn = tcell.StyleDefault.Background(pal.Surface1).Foreground(pal.Accent).Bold(true)
 		} else if dirtyCount > 0 {
 			stBtn = tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Yellow).Bold(true)
 		}
@@ -1193,6 +1218,7 @@ func buildDrawerViewModel(st *state.AppState, mobile bool, dock PanelDockEdge) D
 	}
 	return DrawerViewModel{
 		PanelMode:      panelMode,
+		PanelFocused:   st.Mode == state.ModeDrawer,
 		SplitRatio:     splitRatio,
 		Dock:           dock,
 		Tab:            DrawerTab(d.Tab),
@@ -1248,8 +1274,8 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			modeText = " PREFIX "
 		}
 	case state.ModeNavigate:
-		modeBg = pal.Mauve
-		modeFg = pal.AccentFg
+		modeBg = pal.Focus
+		modeFg = pal.FocusFg
 		if geom.MobileInboxOpen {
 			modeText = " INBOX "
 		} else if narrow {
@@ -1274,8 +1300,8 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			modeText = " COPY "
 		}
 	case state.ModeDrawer:
-		modeBg = pal.Green
-		modeFg = pal.AccentFg
+		modeBg = pal.Focus
+		modeFg = pal.FocusFg
 		if narrow {
 			if st.Drawer.Tab == int(DrawerTabChanges) {
 				modeText = " DIFF "
@@ -1291,8 +1317,8 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		}
 	default:
 		if geom.MobileInboxOpen {
-			modeBg = pal.Mauve
-			modeFg = pal.AccentFg
+			modeBg = pal.Focus
+			modeFg = pal.FocusFg
 			modeText = " INBOX "
 		}
 	}

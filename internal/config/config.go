@@ -11,8 +11,10 @@ import (
 
 // Config is the user configuration stored at ~/.config/ship-herdr/config.toml.
 type Config struct {
-	Theme             string     `toml:"theme"`
-	IconStyle         string     `toml:"icon_style"`        // "unicode", "nerd", "off"
+	Theme             string            `toml:"theme"`
+	FocusColor        string            `toml:"focus_color"`           // "theme", "coral", "peach", "amber", "ember", "accent", or "#rrggbb"
+	ThemeFocus        map[string]string `toml:"theme_focus,omitempty"` // optional per-theme focus overrides when focus_color = "theme"
+	IconStyle         string            `toml:"icon_style"`            // "unicode", "nerd", "off"
 	StatusIndicators  string     `toml:"status_indicators"` // "dots", "symbols"
 	AnimateSpinner    bool       `toml:"animate_spinner"`
 	Notifications     string     `toml:"notifications"` // "auto", "osc", "desktop", "off"
@@ -127,6 +129,7 @@ type KeysConfig struct {
 func Default() Config {
 	return Config{
 		Theme:             "catppuccin",
+		FocusColor:        "theme",
 		IconStyle:         "unicode",
 		StatusIndicators:  "dots",
 		AnimateSpinner:    true,
@@ -195,6 +198,18 @@ func Load(path string) (Config, *Keymap, []string) {
 		cfg = Default()
 	}
 
+	cfg.FocusColor = NormalizeFocusColor(cfg.FocusColor)
+	if len(cfg.ThemeFocus) > 0 {
+		clean := make(map[string]string, len(cfg.ThemeFocus))
+		for k, v := range cfg.ThemeFocus {
+			nk := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(k, "-", "_")))
+			nv := NormalizeFocusColor(v)
+			if nk != "" && nv != "theme" {
+				clean[nk] = nv
+			}
+		}
+		cfg.ThemeFocus = clean
+	}
 	if cfg.SidebarWidth < 14 {
 		cfg.SidebarWidth = 14
 	}

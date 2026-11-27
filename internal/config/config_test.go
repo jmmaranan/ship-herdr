@@ -80,20 +80,70 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 		}
 	}
 
-	// All built-in themes resolve cleanly.
+	// All built-in themes and focus colors (including per-theme tokens, presets, and custom hex) resolve cleanly.
 	for _, name := range BuiltinThemes {
 		pal := PaletteByName(name)
 		if pal.Name != name {
 			t.Errorf("theme %q resolved to %q", name, pal.Name)
 		}
+		if pal.Focus == tcell.ColorDefault || pal.FocusFg == tcell.ColorDefault {
+			t.Errorf("theme %q resolved with unset Focus/FocusFg color", name)
+		}
+		if pal.Focus == pal.Accent {
+			t.Errorf("theme %q default Focus should be distinct from Accent", name)
+		}
+		for _, fc := range BuiltinFocusColors {
+			p := PaletteFor(name, fc)
+			if p.Focus == tcell.ColorDefault || p.FocusFg == tcell.ColorDefault {
+				t.Errorf("PaletteFor(%q, %q) resolved with unset Focus color", name, fc)
+			}
+			if fc == "theme" && p.Focus != pal.Focus {
+				t.Errorf("PaletteFor(%q, theme) expected theme Focus %v, got %v", name, pal.Focus, p.Focus)
+			}
+			if fc == "accent" && p.Focus != p.Accent {
+				t.Errorf("PaletteFor(%q, accent) expected Focus == Accent", name)
+			}
+			if fc == "peach" && p.Focus != p.Peach {
+				t.Errorf("PaletteFor(%q, peach) expected Focus == Peach", name)
+			}
+		}
+	}
+	if PaletteByName("catppuccin").Focus == PaletteByName("nord").Focus {
+		t.Fatalf("expected distinct per-theme default Focus colors for catppuccin and nord")
+	}
+	if PaletteFor("catppuccin", "coral").Focus == PaletteFor("catppuccin_latte", "coral").Focus {
+		t.Fatalf("expected dark and light themes to use distinct coral focus shades")
+	}
+	// Custom hex parsing (#RRGGBB and #RGB) + auto-contrast FocusFg + per-theme [theme_focus] map.
+	hexPal := PaletteFor("catppuccin", "#F53")
+	if hexPal.Focus != rgb(0xff, 0x55, 0x33) {
+		t.Fatalf("expected #F53 -> #ff5533, got %v", hexPal.Focus)
+	}
+	darkHex := PaletteFor("catppuccin", "#1a0a05")
+	lightHex := PaletteFor("catppuccin", "#ffe088")
+	if darkHex.FocusFg == lightHex.FocusFg {
+		t.Fatalf("expected auto-contrast FocusFg to differ for dark vs bright custom hex")
+	}
+	tfCfg := Default()
+	tfCfg.Theme = "nord"
+	tfCfg.FocusColor = "theme"
+	tfCfg.ThemeFocus = map[string]string{"nord": "#ff7744"}
+	if got := PaletteForConfig(tfCfg).Focus; got != rgb(0xff, 0x77, 0x44) {
+		t.Fatalf("expected [theme_focus] override for nord, got %v", got)
+	}
+	tfCfg.FocusColor = "#112233"
+	if got := PaletteForConfig(tfCfg).Focus; got != rgb(0x11, 0x22, 0x33) {
+		t.Fatalf("expected explicit focus_color hex to override [theme_focus], got %v", got)
 	}
 
-	// Save & Load round-trip including layout_mode and sidebar grouping, sorting, and attention filter.
-	if cfg.LayoutMode != "auto" {
-		t.Fatalf("expected default LayoutMode='auto', got %q", cfg.LayoutMode)
+	// Save & Load round-trip including layout_mode, focus_color, theme_focus, and sidebar settings.
+	if cfg.LayoutMode != "auto" || cfg.FocusColor != "theme" {
+		t.Fatalf("expected default LayoutMode='auto' and FocusColor='theme', got %q %q", cfg.LayoutMode, cfg.FocusColor)
 	}
 	path := filepath.Join(t.TempDir(), "config.toml")
 	cfg.Theme = "tokyo_night"
+	cfg.FocusColor = "#ff5533"
+	cfg.ThemeFocus = map[string]string{"nord": "#e07456"}
 	cfg.LayoutMode = "mobile"
 	cfg.SidebarWidth = 34
 	cfg.SidebarGroupBy = "agent"
@@ -112,7 +162,8 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	if len(loadDiags) != 0 {
 		t.Fatalf("Load diagnostics: %v", loadDiags)
 	}
-	if loaded.Theme != "tokyo_night" || loaded.LayoutMode != "mobile" || loaded.SidebarWidth != 34 ||
+	if loaded.Theme != "tokyo_night" || loaded.FocusColor != "#ff5533" || loaded.ThemeFocus["nord"] != "#e07456" ||
+		loaded.LayoutMode != "mobile" || loaded.SidebarWidth != 34 ||
 		loaded.SidebarGroupBy != "agent" || loaded.SidebarSortBy != "updated" ||
 		loaded.SidebarSortDir != "asc" || !loaded.SidebarAttentionOnly || loaded.DrawerWidth != 60 ||
 		loaded.PanelOrientation != "vertical" || !loaded.PanelSwapped ||

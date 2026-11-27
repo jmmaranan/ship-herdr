@@ -1375,7 +1375,26 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		}
 		next := (cur + delta + len(config.BuiltinThemes)) % len(config.BuiltinThemes)
 		a.cfg.Theme = config.BuiltinThemes[next]
-		a.palette = config.PaletteByName(a.cfg.Theme)
+		a.palette = config.PaletteForConfig(a.cfg)
+	case "focus_color":
+		cur := -1
+		for i, name := range config.BuiltinFocusColors {
+			if name == a.cfg.FocusColor {
+				cur = i
+				break
+			}
+		}
+		if cur < 0 {
+			// Custom hex -> step cleanly into the preset ring.
+			if delta < 0 {
+				cur = len(config.BuiltinFocusColors)
+			} else {
+				cur = -1
+			}
+		}
+		next := (cur + delta + len(config.BuiltinFocusColors)) % len(config.BuiltinFocusColors)
+		a.cfg.FocusColor = config.BuiltinFocusColors[next]
+		a.palette = config.PaletteForConfig(a.cfg)
 	case "icon_style":
 		styles := []string{"unicode", "nerd", "off"}
 		cur := 0
@@ -1561,6 +1580,12 @@ func (a *App) handleSettingsModalKey(ctx context.Context, m *state.ModalState, e
 	case tcell.KeyDown:
 		if m.Selected+1 < len(rows) {
 			m.Selected++
+		}
+	case tcell.KeyPgUp:
+		m.Selected = maxInt(0, m.Selected-8)
+	case tcell.KeyPgDn:
+		if len(rows) > 0 {
+			m.Selected = minInt(len(rows)-1, m.Selected+8)
 		}
 	case tcell.KeyLeft:
 		a.adjustSettingRow(ctx, m, -1)
@@ -2049,7 +2074,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		}
 	}
 
-	// 3. Built-in themes.
+	// 3. Built-in themes & panel focus colors.
 	for _, theme := range config.BuiltinThemes {
 		lbl := "Theme: " + theme
 		if theme == a.cfg.Theme {
@@ -2062,6 +2087,35 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 				Label:    lbl,
 				Value:    theme,
 			})
+		}
+	}
+	for _, fc := range config.BuiltinFocusColors {
+		lbl := "Focus color: " + fc
+		if fc == "theme" {
+			lbl = "Focus color: theme (follows theme)"
+		}
+		if fc == a.cfg.FocusColor {
+			lbl += " (active)"
+		}
+		if matches("Focus", lbl, "") {
+			out = append(out, state.PaletteItem{
+				ID:       "focus:" + fc,
+				Category: "Focus",
+				Label:    lbl,
+				Value:    fc,
+			})
+		}
+	}
+	// Allow typing any custom #RGB / #RRGGBB hex directly into the Command Palette!
+	for _, tok := range tokens {
+		if _, normHex, ok := config.ParseHexColor(tok); ok {
+			out = append(out, state.PaletteItem{
+				ID:       "focus:" + normHex,
+				Category: "Focus",
+				Label:    "Focus color: " + normHex + " (custom hex)",
+				Value:    normHex,
+			})
+			break
 		}
 	}
 
@@ -2109,8 +2163,12 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		a.executeBinding(ctx, config.Binding{Action: config.Action(it.Action)})
 	case strings.HasPrefix(it.ID, "theme:"):
 		a.cfg.Theme = it.Value
-		a.palette = config.PaletteByName(it.Value)
+		a.palette = config.PaletteForConfig(a.cfg)
 		a.state.SetToast("Theme: "+it.Value, false, 1500*time.Millisecond)
+	case strings.HasPrefix(it.ID, "focus:"):
+		a.cfg.FocusColor = config.NormalizeFocusColor(it.Value)
+		a.palette = config.PaletteForConfig(a.cfg)
+		a.state.SetToast("Focus color: "+a.cfg.FocusColor, false, 1500*time.Millisecond)
 	case strings.HasPrefix(it.ID, "layout:"):
 		a.cfg.LayoutMode = it.Value
 		a.state.LayoutMode = it.Value

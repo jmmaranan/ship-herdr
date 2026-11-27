@@ -36,6 +36,7 @@ const (
 // without coupling package ui to internal/state.
 type DrawerViewModel struct {
 	PanelMode      string        // "split" (mirrored FILES + CHANGES), "tabbed", or "" (legacy tabbed+stacked)
+	PanelFocused   bool          // true when the Code panel holds keyboard focus (ModeDrawer)
 	SplitRatio     float64       // FILES vs CHANGES split ratio in split mode (0.15..0.85)
 	Dock           PanelDockEdge // DockRight (default), DockLeft, DockTop, DockBottom, or DockNone
 	Tab            DrawerTab
@@ -139,9 +140,13 @@ func RenderDrawer(
 	}
 
 	bg := pal.SidebarBg
-	borderStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
+	borderCol := pal.Surface1
+	if vm.PanelFocused {
+		borderCol = pal.Focus
+	}
+	borderStyle := tcell.StyleDefault.Background(bg).Foreground(borderCol)
 	headerBg := pal.PanelBg
-	headerBorderStyle := tcell.StyleDefault.Background(headerBg).Foreground(pal.Surface1)
+	headerBorderStyle := tcell.StyleDefault.Background(headerBg).Foreground(borderCol)
 	innerBounds := layout.Rect{X: innerX, Y: rect.Y, W: innerW, H: rect.H}
 
 	var lb lineBuf
@@ -237,7 +242,11 @@ func RenderDrawer(
 		divY := geom.ListRect.Y + geom.ListRect.H
 		divColor := pal.Surface1
 		if vm.Focus == DrawerFocusDetail {
-			divColor = pal.Accent
+			if vm.PanelFocused {
+				divColor = pal.Focus
+			} else {
+				divColor = pal.Accent
+			}
 		}
 		lb.reset(rect.W, "─", tcell.StyleDefault.Background(bg).Foreground(divColor))
 		if hasLeftBorder {
@@ -847,7 +856,7 @@ func drawFileTreeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palet
 	rowBg := pal.SidebarBg
 	rowFg := pal.Subtext0
 	if isSelected {
-		if vm.Focus == DrawerFocusList {
+		if vm.PanelFocused && vm.Focus == DrawerFocusList {
 			rowBg = pal.SelectionBg
 		} else {
 			rowBg = pal.ActiveRowBg
@@ -863,7 +872,13 @@ func drawFileTreeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palet
 	endCol := colStart + width
 
 	if isSelected {
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+		barCol := pal.Overlay1
+		if vm.PanelFocused && vm.Focus == DrawerFocusList {
+			barCol = pal.Focus
+		} else if vm.PanelFocused {
+			barCol = pal.Accent
+		}
+		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(barCol))
 	}
 	col++
 
@@ -931,7 +946,7 @@ func drawChangeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palette
 	rowBg := pal.SidebarBg
 	rowFg := pal.Subtext0
 	if isSelected {
-		if vm.Focus == DrawerFocusList {
+		if vm.PanelFocused && vm.Focus == DrawerFocusList {
 			rowBg = pal.SelectionBg
 		} else {
 			rowBg = pal.ActiveRowBg
@@ -945,7 +960,13 @@ func drawChangeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palette
 	endCol := colStart + width
 
 	if isSelected {
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+		barCol := pal.Overlay1
+		if vm.PanelFocused && vm.Focus == DrawerFocusList {
+			barCol = pal.Focus
+		} else if vm.PanelFocused {
+			barCol = pal.Accent
+		}
+		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(barCol))
 	}
 	col++
 

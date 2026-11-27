@@ -526,6 +526,7 @@ func BuildSettingsRows(cfg config.Config) []SettingsRow {
 	}
 	return []SettingsRow{
 		{"theme", "Theme", cfg.Theme},
+		{"focus_color", "Focus color", cfg.FocusColor},
 		{"icon_style", "Agent icons", cfg.IconStyle},
 		{"status_indicators", "Status indicators", cfg.StatusIndicators},
 		{"animate_spinner", "Working spinner", boolStr(cfg.AnimateSpinner)},
@@ -606,14 +607,18 @@ func renderSettingsModal(
 			screen.SetContent(inner.X, y, '▎', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
 		}
 
+		valText := r.Value
 		valStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent)
-		if r.Key == "save" {
+		if r.Key == "focus_color" {
+			valText = "● " + r.Value
+			valStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true)
+		} else if r.Key == "save" {
 			valStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Green).Bold(true)
 		} else if r.Key == "keybindings" {
 			valStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow).Bold(true)
 		}
 		maxValW := maxInt(8, inner.W*45/100)
-		vw := minInt(runewidth.StringWidth(r.Value), maxValW)
+		vw := minInt(runewidth.StringWidth(valText), maxValW)
 		lblW := maxInt(6, inner.W-vw-4)
 		drawText(screen, inner.X+2, y, lblW, r.Label, lblStyle)
 		vx := inner.X + inner.W - vw - 1
@@ -621,7 +626,7 @@ func renderSettingsModal(
 			vx = inner.X + 2 + lblW + 1
 		}
 		if availVal := inner.X + inner.W - vx - 1; availVal > 0 {
-			drawText(screen, vx, y, availVal, r.Value, valStyle)
+			drawText(screen, vx, y, availVal, valText, valStyle)
 		}
 	}
 	return 0, 0, false, mg

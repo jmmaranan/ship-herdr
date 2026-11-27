@@ -2056,6 +2056,25 @@ func TestTouchModalsKeybindEditorAndCommandPalette(t *testing.T) {
 		return <-ch
 	})
 
+	// 3b. Command Palette -> type custom hex "#ff5533" -> switches focus_color live to custom hex!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, ' ', tcell.ModNone)
+	waitFor("command palette reopened for focus color", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalPalette })
+	})
+	for _, r := range "#ff5533" {
+		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	clickModalRow(0)
+	waitFor("palette switched focus_color to #ff5533", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			want := config.PaletteFor(a.cfg.Theme, "#ff5533").Focus
+			ch <- a.state.Modal == nil && a.cfg.FocusColor == "#ff5533" && a.palette.Focus == want
+		})
+		return <-ch
+	})
+
 	// 4. Touch Launcher split: click tab-bar '+' -> click [Split V] chip -> click row 0 (Terminal) -> 2 split panes!
 	var plusPt [2]int
 	waitFor("tab-bar + rect ready", func() bool {

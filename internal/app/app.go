@@ -180,7 +180,7 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		state:           st,
 		cfg:             cfg,
 		keymap:          km,
-		palette:         config.PaletteByName(cfg.Theme),
+		palette:         config.PaletteForConfig(cfg),
 		runtimes:        make(map[layout.PaneID]*paneRuntime),
 		herdrAppDocs:    make(map[string]json.RawMessage),
 		lookedTurn:      make(map[string]uint64),
@@ -2183,7 +2183,7 @@ func (a *App) reloadConfig() {
 	}
 	a.cfg = cfg
 	a.keymap = km
-	a.palette = config.PaletteByName(cfg.Theme)
+	a.palette = config.PaletteForConfig(cfg)
 	a.state.LayoutMode = cfg.LayoutMode
 	a.state.SidebarVisible = cfg.SidebarVisible
 	a.state.SidebarWidth = cfg.SidebarWidth

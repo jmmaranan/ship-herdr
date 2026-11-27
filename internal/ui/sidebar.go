@@ -55,9 +55,10 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	bg := pal.SidebarBg
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
 
+	panelFocused := st.Mode == state.ModeNavigate
 	borderStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
-	if st.Mode == state.ModeNavigate {
-		borderStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Accent)
+	if panelFocused {
+		borderStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Focus)
 	}
 	scrollCueStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
 
@@ -213,8 +214,8 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			if row == 0 {
 				// SPACES header on left
 				spCol := pal.Overlay1
-				if st.Mode == state.ModeNavigate && st.NavigateSection == 0 {
-					spCol = pal.Accent
+				if panelFocused && st.NavigateSection == 0 {
+					spCol = pal.Focus
 				}
 				lb.drawText(wsStart+1, maxInt(1, wsRect.W-5), "SPACES", tcell.StyleDefault.Background(bg).Foreground(spCol).Bold(true))
 				if !geom.NewWSRect.Empty() {
@@ -227,8 +228,8 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 				}
 				hdLbl := fmt.Sprintf("%s (%d)", lblPrefix, len(geom.AgentEntries))
 				hdCol := pal.Overlay1
-				if st.Mode == state.ModeNavigate && st.NavigateSection == 1 {
-					hdCol = pal.Accent
+				if panelFocused && st.NavigateSection == 1 {
+					hdCol = pal.Focus
 				}
 				hdMax := agW - 1
 				if !geom.SidebarGroupRect.Empty() {
@@ -282,7 +283,10 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			rightBound = geom.SidebarModeRect.X - 1
 		}
 		spLbl, hdLbl := sidebarTabLabels(rightBound-(contentX+1), len(geom.AgentEntries))
-		activeTabStyle := tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
+		activeTabStyle := tcell.StyleDefault.Background(pal.Surface1).Foreground(pal.Text).Bold(true)
+		if panelFocused {
+			activeTabStyle = tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
+		}
 		inactiveTabStyle := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Subtext0)
 		if !geom.SidebarTabSpacesRect.Empty() {
 			ts := inactiveTabStyle
@@ -362,8 +366,8 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	if wsRect.H > 0 {
 		lb.reset(area.W, " ", baseStyle)
 		hdrCol := pal.Overlay1
-		if st.Mode == state.ModeNavigate && st.NavigateSection == 0 {
-			hdrCol = pal.Accent
+		if panelFocused && st.NavigateSection == 0 {
+			hdrCol = pal.Focus
 		}
 		hdrMax := contentW - 5
 		if !geom.NewWSRect.Empty() {
@@ -413,8 +417,8 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			lblMax = div.W - 1
 		}
 		hdrCol := pal.Overlay1
-		if st.Mode == state.ModeNavigate && st.NavigateSection == 1 {
-			hdrCol = pal.Accent
+		if panelFocused && st.NavigateSection == 1 {
+			hdrCol = pal.Focus
 		}
 		if lblMax > 0 {
 			lb.drawText(colOff+1, lblMax, label, tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
@@ -481,7 +485,9 @@ func drawSidebarWorkspaceRow(
 
 	col := startCol
 	endCol := startCol + width
-	if isActive && col < endCol {
+	if isSelected && col < endCol {
+		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+	} else if isActive && col < endCol {
 		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
 	}
 	col++
@@ -545,6 +551,9 @@ func drawSidebarLowerRow(
 			rowBg = pal.SelectionBg
 		}
 		lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+		if isNavSelected && startCol < endCol {
+			lb.setRune(startCol, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+		}
 		col := startCol + 1
 		chevron := '▾'
 		if row.Collapsed {
@@ -589,7 +598,9 @@ func drawSidebarLowerRow(
 	lb.fillRange(startCol, width, " ", rowStyle)
 
 	col := startCol
-	if entry.Active && col < endCol {
+	if isNavSelected && col < endCol {
+		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+	} else if entry.Active && col < endCol {
 		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
 	}
 	col++

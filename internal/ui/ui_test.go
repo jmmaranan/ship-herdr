@@ -918,4 +918,58 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 	if gMob.DrawerButtonRect.Empty() {
 		t.Fatalf("expected mobile tab-bar DrawerButtonRect")
 	}
+
+	// Verify dedicated panel focus color (pal.Focus distinct from pal.Accent) follows focus across Spaces, Code, and Terminal!
+	sim.SetSize(120, 36)
+	palCoral := config.PaletteFor("catppuccin", "coral")
+	if palCoral.Focus == palCoral.Accent {
+		t.Fatalf("expected coral Focus color to differ from catppuccin Accent")
+	}
+	cellFgBg := func(x, y int) (tcell.Color, tcell.Color) {
+		_, _, style, _ := sim.GetContent(x, y)
+		fg, bg, _ := style.Decompose()
+		return fg, bg
+	}
+
+	// 1. Code focused (ModeDrawer): Code border & Code pill use pal.Focus; Spaces border stays Surface1.
+	st.Mode = state.ModeDrawer
+	gCodeF := Render(sim, st, mapVT{}, cfg, palCoral, km, time.Now())
+	if fg, _ := cellFgBg(gCodeF.Drawer.ResizeX, gCodeF.DrawerRect.Y+2); fg != palCoral.Focus {
+		t.Fatalf("Code border fg=%v, want pal.Focus (%v)", fg, palCoral.Focus)
+	}
+	if fg, _ := cellFgBg(gCodeF.SidebarResizeX, gCodeF.SidebarRect.Y+2); fg != palCoral.Surface1 {
+		t.Fatalf("unfocused Spaces border fg=%v, want Surface1 (%v)", fg, palCoral.Surface1)
+	}
+	if _, bg := cellFgBg(gCodeF.DrawerButtonRect.X+1, gCodeF.DrawerButtonRect.Y); bg != palCoral.Focus {
+		t.Fatalf("focused Code pill bg=%v, want pal.Focus (%v)", bg, palCoral.Focus)
+	}
+
+	// 2. Spaces focused (ModeNavigate): Spaces border & Spaces pill use pal.Focus; Code border stays Surface1.
+	st.Mode = state.ModeNavigate
+	gSpacesF := Render(sim, st, mapVT{}, cfg, palCoral, km, time.Now())
+	if fg, _ := cellFgBg(gSpacesF.SidebarResizeX, gSpacesF.SidebarRect.Y+2); fg != palCoral.Focus {
+		t.Fatalf("Spaces border fg=%v, want pal.Focus (%v)", fg, palCoral.Focus)
+	}
+	if fg, _ := cellFgBg(gSpacesF.Drawer.ResizeX, gSpacesF.DrawerRect.Y+2); fg != palCoral.Surface1 {
+		t.Fatalf("unfocused Code border fg=%v, want Surface1 (%v)", fg, palCoral.Surface1)
+	}
+	if _, bg := cellFgBg(gSpacesF.InboxButtonRect.X+1, gSpacesF.InboxButtonRect.Y); bg != palCoral.Focus {
+		t.Fatalf("focused Spaces pill bg=%v, want pal.Focus (%v)", bg, palCoral.Focus)
+	}
+
+	// 3. Center terminal focused (ModeNormal): active tab pill uses pal.Focus; both side borders stay Surface1.
+	st.Mode = state.ModeNormal
+	gTermF := Render(sim, st, mapVT{}, cfg, palCoral, km, time.Now())
+	if len(gTermF.TabHits) == 0 {
+		t.Fatalf("expected active tab hit")
+	}
+	if _, bg := cellFgBg(gTermF.TabHits[0].Rect.X+1, gTermF.TabHits[0].Rect.Y); bg != palCoral.Focus {
+		t.Fatalf("focused terminal active tab pill bg=%v, want pal.Focus (%v)", bg, palCoral.Focus)
+	}
+	if fg, _ := cellFgBg(gTermF.SidebarResizeX, gTermF.SidebarRect.Y+2); fg != palCoral.Surface1 {
+		t.Fatalf("unfocused Spaces border fg=%v, want Surface1 (%v)", fg, palCoral.Surface1)
+	}
+	if fg, _ := cellFgBg(gTermF.Drawer.ResizeX, gTermF.DrawerRect.Y+2); fg != palCoral.Surface1 {
+		t.Fatalf("unfocused Code border fg=%v, want Surface1 (%v)", fg, palCoral.Surface1)
+	}
 }

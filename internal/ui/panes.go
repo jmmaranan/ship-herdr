@@ -307,10 +307,13 @@ func renderPaneHeader(
 	pal config.Palette,
 	now time.Time,
 ) {
+	paneFocused := pr.IsFocused && st.Mode != state.ModeNavigate && st.Mode != state.ModeDrawer
 	bg := pal.SurfaceDim
 	fg := pal.Subtext0
-	if pr.IsFocused {
+	if paneFocused {
 		bg = pal.ActiveRowBg
+		fg = pal.Text
+	} else if pr.IsFocused {
 		fg = pal.Text
 	}
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(fg)
@@ -341,8 +344,10 @@ func renderPaneHeader(
 	}
 
 	// Focus bar indicator.
-	if pr.IsFocused {
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(bg).Foreground(pal.Accent))
+	if paneFocused {
+		lb.setRune(col, '▎', tcell.StyleDefault.Background(bg).Foreground(pal.Focus))
+	} else if pr.IsFocused {
+		lb.setRune(col, '▎', tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 	}
 	col++
 

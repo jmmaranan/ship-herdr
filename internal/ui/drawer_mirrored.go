@@ -61,8 +61,12 @@ func renderMirroredDrawer(
 	bg := pal.SidebarBg
 	headerBg := pal.PanelBg
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
-	borderStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
-	headerBorderStyle := tcell.StyleDefault.Background(headerBg).Foreground(pal.Surface1)
+	borderCol := pal.Surface1
+	if vm.PanelFocused {
+		borderCol = pal.Focus
+	}
+	borderStyle := tcell.StyleDefault.Background(bg).Foreground(borderCol)
+	headerBorderStyle := tcell.StyleDefault.Background(headerBg).Foreground(borderCol)
 
 	var lb lineBuf
 
@@ -198,9 +202,9 @@ func renderMirroredDrawer(
 			}
 
 			// Center vertical divider.
-			divStyle := borderStyle
-			if vm.Focus == DrawerFocusDetail {
-				divStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Accent)
+			divStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
+			if vm.PanelFocused && vm.Focus == DrawerFocusDetail {
+				divStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Focus)
 			}
 			lb.setRune(splitCol, '│', divStyle)
 
@@ -528,7 +532,11 @@ func drawSplitFilesHeaderInto(
 
 	hdrCol := pal.Overlay1
 	if vm.Tab == DrawerTabFiles && vm.Focus != DrawerFocusDetail {
-		hdrCol = pal.Accent
+		if vm.PanelFocused {
+			hdrCol = pal.Focus
+		} else {
+			hdrCol = pal.Subtext0
+		}
 	}
 	avail := rightLimit - (colStart + 1)
 	if avail > 0 {
@@ -591,7 +599,11 @@ func drawSplitChangesDividerInto(
 	}
 	hdrCol := pal.Overlay1
 	if vm.Tab == DrawerTabChanges && vm.Focus != DrawerFocusDetail {
-		hdrCol = pal.Accent
+		if vm.PanelFocused {
+			hdrCol = pal.Focus
+		} else {
+			hdrCol = pal.Subtext0
+		}
 	}
 	avail := rightLimit - (colStart + 1)
 	if avail > 0 {
@@ -672,7 +684,11 @@ func drawSplitChangesHeaderInto(
 
 	hdrCol := pal.Overlay1
 	if vm.Tab == DrawerTabChanges && vm.Focus != DrawerFocusDetail {
-		hdrCol = pal.Accent
+		if vm.PanelFocused {
+			hdrCol = pal.Focus
+		} else {
+			hdrCol = pal.Subtext0
+		}
 	}
 	lbl := fmt.Sprintf("CHANGES (%d)", len(vm.Repo.Files))
 	if vm.Repo.IsRepo && vm.Repo.Branch != "" {
@@ -722,12 +738,14 @@ func drawFilesFilterBarInto(
 		return 0, 0, false
 	}
 	filterBg := pal.Surface0
-	if vm.Focus == DrawerFocusFilter {
+	slashCol := pal.Accent
+	if vm.PanelFocused && vm.Focus == DrawerFocusFilter {
 		filterBg = pal.SelectionBg
+		slashCol = pal.Focus
 	}
 	_ = addDrawerButton(geom, "filter", rectX+colStart+1, y, filterW, bounds)
 	lb.fillRange(colStart+1, filterW, " ", tcell.StyleDefault.Background(filterBg).Foreground(pal.Text))
-	lb.drawText(colStart+1, minInt(2, filterW), "/ ", tcell.StyleDefault.Background(filterBg).Foreground(pal.Accent).Bold(true))
+	lb.drawText(colStart+1, minInt(2, filterW), "/ ", tcell.StyleDefault.Background(filterBg).Foreground(slashCol).Bold(true))
 	textStart := colStart + 3
 	textAvail := filterW - 2
 	if textAvail > 0 {
@@ -803,7 +821,10 @@ func drawTabbedHeaderInto(
 		filesLbl = " FLS "
 		changesLbl = fmt.Sprintf(" CHG(%d) ", len(vm.Repo.Files))
 	}
-	activeStyle := tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
+	activeStyle := tcell.StyleDefault.Background(pal.Surface1).Foreground(pal.Text).Bold(true)
+	if vm.PanelFocused {
+		activeStyle = tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
+	}
 	inactiveStyle := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Subtext0)
 
 	tx := colStart + 1
