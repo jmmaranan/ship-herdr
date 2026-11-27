@@ -15,9 +15,11 @@ import (
 	"github.com/gdamore/tcell/v2"
 
 	"github.com/herdrdev/ship-herdr/internal/cli"
+	"github.com/herdrdev/ship-herdr/internal/config"
 	"github.com/herdrdev/ship-herdr/internal/control"
 	"github.com/herdrdev/ship-herdr/internal/hc"
 	"github.com/herdrdev/ship-herdr/internal/state"
+	"github.com/herdrdev/ship-herdr/internal/ui"
 )
 
 func simText(s tcell.SimulationScreen) string {
@@ -1817,6 +1819,296 @@ func TestResponsiveMobileInboxDrawerAutoZoomAndResizeTransitions(t *testing.T) {
 				tab != nil && !tab.Zoomed
 		})
 		return <-ch
+	})
+
+	// Clean detach.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("App.Run did not exit on detach")
+	}
+}
+
+func TestTouchModalsKeybindEditorAndCommandPalette(t *testing.T) {
+	hcPath, tmpDir, session, _, env := startIsolatedHC(t, "sh-mod-")
+	cfgPath := filepath.Join(tmpDir, "config", "ship-herdr", "config.toml")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	client, err := hc.Connect(ctx, hc.ConnectOptions{
+		Session:  session,
+		HCBinary: hcPath,
+		ExtraEnv: env,
+	})
+	if err != nil {
+		t.Fatalf("hc.Connect: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 36)
+
+	a := New(sim, client, Options{
+		Session:       session,
+		ControlSocket: filepath.Join(tmpDir, "ctrl.sock"),
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+		ConfigPath:    cfgPath,
+		InitialCwd:    tmpDir,
+	})
+	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
+	defer a.CloseClient()
+
+	runErr := make(chan error, 1)
+	go func() {
+		runErr <- a.Run(ctx)
+	}()
+
+	readState := func(fn func(*state.AppState) bool) bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- fn(a.State()) })
+		select {
+		case v := <-ch:
+			return v
+		case <-time.After(2 * time.Second):
+			return false
+		}
+	}
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+	click := func(x, y int) {
+		sim.InjectMouse(x, y, tcell.Button1, tcell.ModNone)
+		sim.InjectMouse(x, y, tcell.ButtonNone, tcell.ModNone)
+	}
+	clickModalBtn := func(id string) {
+		t.Helper()
+		var pt [2]int
+		waitFor("modal button "+id, func() bool {
+			ch := make(chan bool, 1)
+			a.post(func() {
+				for _, b := range a.geom.Modal.Buttons {
+					if b.ID == id && !b.Rect.Empty() {
+						pt = [2]int{b.Rect.X + 1, b.Rect.Y}
+						ch <- true
+						return
+					}
+				}
+				ch <- false
+			})
+			return <-ch
+		})
+		click(pt[0], pt[1])
+	}
+	clickModalRow := func(idx int) {
+		t.Helper()
+		var pt [2]int
+		waitFor(fmt.Sprintf("modal row %d", idx), func() bool {
+			ch := make(chan bool, 1)
+			a.post(func() {
+				for _, r := range a.geom.Modal.Rows {
+					if r.Index == idx && !r.Rect.Empty() {
+						pt = [2]int{r.Rect.X + 2, r.Rect.Y}
+						ch <- true
+						return
+					}
+				}
+				ch <- false
+			})
+			return <-ch
+		})
+		click(pt[0], pt[1])
+	}
+
+	waitFor("session ready", func() bool {
+		return readState(func(st *state.AppState) bool { return len(st.Workspaces) == 1 })
+	})
+
+	// 1. Open Settings via ctrl+b s -> tap "Layout mode" row -> toggles auto -> desktop; backdrop tap dismisses!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 's', tcell.ModNone)
+	waitFor("settings modal open", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalSettings })
+	})
+	var layoutIdx, kbIdx int
+	chIdx := make(chan struct{})
+	a.post(func() {
+		for i, r := range ui.BuildSettingsRows(a.cfg) {
+			if r.Key == "layout_mode" {
+				layoutIdx = i
+			}
+			if r.Key == "keybindings" {
+				kbIdx = i
+			}
+		}
+		close(chIdx)
+	})
+	<-chIdx
+	clickModalRow(layoutIdx)
+	waitFor("clicking layout_mode row toggled to desktop", func() bool {
+		return readState(func(st *state.AppState) bool { return st.LayoutMode == "desktop" })
+	})
+	click(0, 0)
+	waitFor("backdrop click dismissed settings", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal == nil })
+	})
+
+	// 2. Open Settings -> tap "Keybindings" row -> transitions into interactive Help/Keybind editor!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 's', tcell.ModNone)
+	waitFor("settings reopened", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalSettings })
+	})
+	clickModalRow(kbIdx)
+	waitFor("keybindings modal opened from settings", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalHelp })
+	})
+
+	// Filter for "zoom", press Enter to capture, press Shift+Z -> binds live to prefix+shift+z!
+	for _, r := range "zoom" {
+		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	waitFor("keybind capture active for zoom", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Modal != nil && st.Modal.CaptureKey && st.Modal.CaptureField == "zoom"
+		})
+	})
+	sim.InjectKey(tcell.KeyRune, 'Z', tcell.ModShift)
+	waitFor("zoom rebound live to prefix+shift+z", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			b, ok := a.keymap.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'Z', tcell.ModShift))
+			ch <- ok && b.Action == config.ActionZoom && a.state.Modal != nil && a.state.Modal.KeysDirty
+		})
+		return <-ch
+	})
+
+	// Conflict check: press Enter to capture again, press 'v' (bound to split_vertical) -> conflict prompt appears; click Cancel.
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	waitFor("second capture active", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.CaptureKey })
+	})
+	sim.InjectKey(tcell.KeyRune, 'v', tcell.ModNone)
+	waitFor("conflict prompt displayed for prefix+v", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Modal != nil && st.Modal.PendingSpec == "prefix+v" && st.Modal.ConflictSummary != ""
+		})
+	})
+	clickModalBtn("cancel")
+	waitFor("cancel button cleared conflict capture", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal != nil && !st.Modal.CaptureKey })
+	})
+
+	// Save keybindings via [Save*] button -> writes config.toml and clears KeysDirty; then reset & close via [✕].
+	clickModalBtn("save")
+	waitFor("keybindings saved to config.toml", func() bool {
+		_, err := os.Stat(cfgPath)
+		return err == nil && readState(func(st *state.AppState) bool { return st.Modal != nil && !st.Modal.KeysDirty })
+	})
+	clickModalBtn("reset")
+	waitFor("reset button restored prefix+z", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			b, ok := a.keymap.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'z', tcell.ModNone))
+			ch <- ok && b.Action == config.ActionZoom
+		})
+		return <-ch
+	})
+	clickModalBtn("close")
+	waitFor("close [✕] button dismissed keybindings", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal == nil })
+	})
+
+	// 3. Command Palette (`ctrl+b space`) -> filter "tokyo_night" -> tap first row -> theme switches!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, ' ', tcell.ModNone)
+	waitFor("command palette open", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalPalette })
+	})
+	for _, r := range "tokyo_night" {
+		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	clickModalRow(0)
+	waitFor("palette switched theme to tokyo_night", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- a.state.Modal == nil && a.cfg.Theme == "tokyo_night" })
+		return <-ch
+	})
+
+	// 4. Touch Launcher split: click tab-bar '+' -> click [Split V] chip -> click row 0 (Terminal) -> 2 split panes!
+	var plusPt [2]int
+	waitFor("tab-bar + rect ready", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			if !a.geom.NewTabRect.Empty() {
+				plusPt = [2]int{a.geom.NewTabRect.X + 1, a.geom.NewTabRect.Y}
+				ch <- true
+				return
+			}
+			ch <- false
+		})
+		return <-ch
+	})
+	click(plusPt[0], plusPt[1])
+	waitFor("launcher modal open", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalLauncher })
+	})
+	clickModalBtn("target:split-v")
+	waitFor("launcher target set to split-v", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.LaunchTarget == "split-v" })
+	})
+	clickModalRow(0)
+	waitFor("touch launcher created vertical split (2 panes)", func() bool {
+		return readState(func(st *state.AppState) bool {
+			tab := st.CurrentTab()
+			return st.Modal == nil && tab != nil && tab.Layout.PaneCount() == 2
+		})
+	})
+
+	// 5. Confirm modal buttons: enable ConfirmClose -> ctrl+b x -> [Cancel] keeps 2 panes -> ctrl+b x -> [Confirm] closes to 1 pane!
+	a.post(func() { a.cfg.ConfirmClose = true })
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'x', tcell.ModNone)
+	waitFor("confirm close pane modal open", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalConfirm })
+	})
+	clickModalBtn("cancel")
+	waitFor("confirm cancel preserved 2 panes", func() bool {
+		return readState(func(st *state.AppState) bool {
+			tab := st.CurrentTab()
+			return st.Modal == nil && tab != nil && tab.Layout.PaneCount() == 2
+		})
+	})
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'x', tcell.ModNone)
+	waitFor("confirm modal reopened", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalConfirm })
+	})
+	clickModalBtn("confirm")
+	waitFor("confirm button closed pane back to 1", func() bool {
+		return readState(func(st *state.AppState) bool {
+			tab := st.CurrentTab()
+			return st.Modal == nil && tab != nil && tab.Layout.PaneCount() == 1
+		})
 	})
 
 	// Clean detach.

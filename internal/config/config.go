@@ -46,6 +46,7 @@ type CustomCommandConfig struct {
 type KeysConfig struct {
 	Prefix                 []string              `toml:"prefix"`
 	Help                   []string              `toml:"help"`
+	CommandPalette         []string              `toml:"command_palette"`
 	Settings               []string              `toml:"settings"`
 	Detach                 []string              `toml:"detach"`
 	ReloadConfig           []string              `toml:"reload_config"`

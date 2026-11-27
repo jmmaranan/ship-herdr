@@ -18,7 +18,7 @@ All terminals live inside `herdr-core`'s persistent holders—detaching or resta
 - **Multi-Machine & Templates:** Manage local and SSH remote machines (`prefix+m`) and launch `hc` agent templates (`prefix+t`) directly into panes.
 - **Keyboard & Mouse First-Class:** Full `herdr`-compatible prefix (`ctrl+b`) + direct + custom command keybindings, click-to-focus, split-border & sidebar drag-resize, scrollback wheel, and drag-to-select auto-copy.
 - **Vim Copy Mode (`prefix+[`) & Scrollback Editor (`prefix+e`):** Navigate scrollback + screen (`h/j/k/l`, `w/b`, `0/^/$`, `gg/G`, `Ctrl+u/d/b/f`), visual/line selection (`v`/`V`), yank (`y` via system clipboard + OSC 52), incremental search (`/` `?` `n` `N`), or open full scrollback in `$EDITOR`.
-- **Modals & Live Settings:** Fuzzy Session Navigator (`prefix+g`, also adopts unmounted live `hc` terminals), searchable Keybind Help (`prefix+?`), and live Settings (`prefix+s`) with 12 built-in themes (`catppuccin`, `catppuccin_latte`, `tokyo_night`, `tokyo_night_day`, `dracula`, `nord`, `gruvbox`, `gruvbox_light`, `one_dark`, `one_light`, `solarized`, `terminal`), agent icon style (`unicode` / `nerd` / `off`), and status indicators (`dots` / `symbols`).
+- **Modals, Interactive Keybinds & Command Palette:** Touch/mouse-friendly modals (backdrop click-to-dismiss, `[✕]` close, wheel scroll, clickable action/target chips), Fuzzy Command Palette (`prefix+space` / `prefix+ctrl+p`), Fuzzy Session Navigator (`prefix+g`, also adopts unmounted live `hc` terminals), Interactive Keybindings Editor (`prefix+?`, live press-to-rebind with conflict checks, reset, and save to `config.toml`), and live Settings (`prefix+s`) with 12 built-in themes (`catppuccin`, `catppuccin_latte`, `tokyo_night`, `tokyo_night_day`, `dracula`, `nord`, `gruvbox`, `gruvbox_light`, `one_dark`, `one_light`, `solarized`, `terminal`), agent icon style (`unicode` / `nerd` / `off`), and status indicators (`dots` / `symbols`).
 
 ## Build & Run
 
@@ -64,7 +64,8 @@ ship commands                  # list all 'ship do' commands offline
 
 | Keys | Action |
 |---|---|
-| `ctrl+b ?` | Searchable keybind help |
+| `ctrl+b space` / `ctrl+b ctrl+p` | Fuzzy Command Palette (actions, themes, layouts, custom commands) |
+| `ctrl+b ?` | Interactive Keybindings & Editor (`Enter` rebind, `Ctrl+R` reset, `Ctrl+S` save) |
 | `ctrl+b g` | Fuzzy session navigator (workspaces, panes, unmounted live terminals) |
 | `ctrl+b w` | Sidebar navigate mode (`Tab` section, `↑↓` select, `Enter` focus/collapse, `g`/`s`/`S`/`f` group/sort/dir/filter) |
 | `ctrl+b s` | Live settings & theme switcher |

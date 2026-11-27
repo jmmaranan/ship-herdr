@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -15,8 +16,10 @@ import (
 
 func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
+		a.handleModalMouse(ctx, ev)
 		return
 	}
+	a.modalMouseDown = false
 	x, y := ev.Position()
 	btn := ev.Buttons()
 
@@ -447,6 +450,178 @@ func (a *App) handleMouseWheel(x, y int, up bool) {
 			pvt.ScrollBy(3)
 		} else {
 			pvt.ScrollBy(-3)
+		}
+		return
+	}
+}
+
+func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
+	m := a.state.Modal
+	if m == nil || m.Kind == state.ModalNone {
+		return
+	}
+	x, y := ev.Position()
+	btn := ev.Buttons()
+
+	// Mouse wheel scrolls list modals smoothly without leaking to underlying panes.
+	if btn&tcell.WheelUp != 0 || btn&tcell.WheelDown != 0 {
+		delta := 3
+		if btn&tcell.WheelUp != 0 {
+			delta = -3
+		}
+		maxIdx := -1
+		switch m.Kind {
+		case state.ModalNavigator:
+			maxIdx = len(a.state.BuildNavigatorItems(m.Query)) - 1
+		case state.ModalHelp:
+			_, entries := ui.BuildHelpDisplay(a.keymap, m.Query)
+			maxIdx = len(entries) - 1
+		case state.ModalSettings:
+			maxIdx = len(ui.BuildSettingsRows(a.cfg)) - 1
+		case state.ModalMachines:
+			maxIdx = len(a.state.Machines)
+		case state.ModalTemplates:
+			maxIdx = len(a.state.Templates) - 1
+		case state.ModalLauncher:
+			maxIdx = len(m.LauncherItems) - 1
+		case state.ModalPalette:
+			maxIdx = len(m.PaletteItems) - 1
+		}
+		if maxIdx >= 0 {
+			m.Selected += delta
+			if m.Selected < 0 {
+				m.Selected = 0
+			}
+			if m.Selected > maxIdx {
+				m.Selected = maxIdx
+			}
+		}
+		return
+	}
+
+	if btn&tcell.Button1 == 0 {
+		a.modalMouseDown = false
+		return
+	}
+	if a.modalMouseDown {
+		return
+	}
+	a.modalMouseDown = true
+
+	mg := a.geom.Modal
+	// Backdrop tap/click outside modal box cancels key capture or dismisses modal.
+	if !mg.Box.Empty() && !mg.Box.Contains(x, y) {
+		if m.Kind == state.ModalHelp && m.CaptureKey {
+			m.CaptureKey = false
+			m.PendingSpec = ""
+			m.ConflictSummary = ""
+			return
+		}
+		a.state.Modal = nil
+		return
+	}
+
+	// 1. Check clickable buttons/chips first.
+	for _, b := range mg.Buttons {
+		if !b.Rect.Contains(x, y) {
+			continue
+		}
+		switch b.ID {
+		case "close":
+			a.state.Modal = nil
+		case "cancel":
+			if m.Kind == state.ModalHelp && m.CaptureKey {
+				m.CaptureKey = false
+				m.PendingSpec = ""
+				m.ConflictSummary = ""
+			} else if m.Kind == state.ModalConfirm {
+				a.confirmModalAction(ctx, m, false)
+			} else {
+				a.state.Modal = nil
+			}
+		case "confirm":
+			a.confirmModalAction(ctx, m, true)
+		case "ok":
+			a.confirmInputModal(ctx, m)
+		case "target:tab", "target:split-v", "target:split-h":
+			m.LaunchTarget = strings.TrimPrefix(b.ID, "target:")
+		case "prompt":
+			if m.PromptMode {
+				m.PromptMode = false
+			} else if len(m.LauncherItems) > 0 {
+				idx := m.Selected
+				if idx < 0 || idx >= len(m.LauncherItems) {
+					idx = 0
+				}
+				it := m.LauncherItems[idx]
+				if it.Installed && it.Kind != "shell" {
+					m.PromptMode = true
+					m.Extra = it.Name
+					m.TaskPrompt = ""
+				}
+			}
+		case "open":
+			a.openSelectedMachine(ctx, m)
+		case "add":
+			a.machineAddPrompt()
+		case "reconnect":
+			a.machineReconnectSelected(m)
+		case "remove":
+			a.machineRemoveSelected(m)
+		case "rebind":
+			a.startKeybindCapture(m)
+		case "reset":
+			a.resetSelectedKeybind(m)
+		case "save":
+			a.saveKeybindsToConfig(m)
+		case "toggle_direct":
+			if m.CaptureField != "prefix" {
+				m.CaptureDirect = !m.CaptureDirect
+			}
+		case "override":
+			if m.PendingSpec != "" {
+				a.applyCapturedKeybind(m, m.PendingSpec, true)
+			}
+		}
+		return
+	}
+
+	// 2. Check clickable list rows.
+	for _, hit := range mg.Rows {
+		if !hit.Rect.Contains(x, y) {
+			continue
+		}
+		switch m.Kind {
+		case state.ModalNavigator:
+			m.Selected = hit.Index
+			a.confirmNavigatorSelection(ctx, m)
+		case state.ModalTemplates:
+			m.Selected = hit.Index
+			a.launchSelectedTemplate(ctx, m)
+		case state.ModalPalette:
+			m.Selected = hit.Index
+			a.confirmPaletteSelection(ctx, m)
+		case state.ModalLauncher:
+			m.Selected = hit.Index
+			a.launchLauncherSelected(ctx, m, "")
+		case state.ModalSettings:
+			m.Selected = hit.Index
+			a.adjustSettingRow(ctx, m, +1)
+		case state.ModalMachines:
+			if m.Selected == hit.Index {
+				a.openSelectedMachine(ctx, m)
+			} else {
+				m.Selected = hit.Index
+			}
+		case state.ModalHelp:
+			if m.CaptureKey {
+				return
+			}
+			if m.Selected == hit.Index {
+				a.startKeybindCapture(m)
+			} else {
+				m.Selected = hit.Index
+			}
 		}
 		return
 	}

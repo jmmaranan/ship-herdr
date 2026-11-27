@@ -676,3 +676,101 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 			backGeom.IsMobile, backGeom.SidebarRect, len(backGeom.Panes), len(backGeom.SplitBorders), tab0.Zoomed)
 	}
 }
+
+func TestModalGeometryHitTargetsKeybindEditorAndPalette(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim init: %v", err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteByName("catppuccin")
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.CoreVersion = "0.1.22"
+	st.Machines = []hc.MachineView{{Name: "dev-box", State: "connected", Target: "me@dev"}}
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/app"}
+	st.AddWorkspace("app", "/srv/app", "", "t1")
+
+	hasBtn := func(mg ModalGeometry, id string) bool {
+		for _, b := range mg.Buttons {
+			if b.ID == id && !b.Rect.Empty() {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, sz := range [][2]int{{120, 36}, {45, 28}} {
+		sim.SetSize(sz[0], sz[1])
+
+		// Settings modal exposes [✕], rows, and Keybindings entry.
+		st.Modal = &state.ModalState{Kind: state.ModalSettings}
+		g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		if g.Modal.Box.Empty() || !hasBtn(g.Modal, "close") || len(g.Modal.Rows) == 0 {
+			t.Fatalf("%dx%d settings modal geometry incomplete: %+v", sz[0], sz[1], g.Modal)
+		}
+
+		// Launcher modal exposes target chips and clickable rows.
+		st.Modal = &state.ModalState{
+			Kind:          state.ModalLauncher,
+			LauncherItems: st.BuildLauncherItems(map[string]bool{"claude": true}, ""),
+		}
+		g = Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		for _, id := range []string{"close", "target:tab", "target:split-v", "target:split-h", "prompt"} {
+			if !hasBtn(g.Modal, id) {
+				t.Errorf("%dx%d launcher missing chip %q", sz[0], sz[1], id)
+			}
+		}
+		if len(g.Modal.Rows) == 0 {
+			t.Errorf("%dx%d launcher missing clickable rows", sz[0], sz[1])
+		}
+
+		// Confirm modal exposes Confirm and Cancel buttons.
+		st.Modal = &state.ModalState{Kind: state.ModalConfirm, Title: "Close Tab", ConfirmMessage: "Close tab?"}
+		g = Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		if !hasBtn(g.Modal, "confirm") || !hasBtn(g.Modal, "cancel") {
+			t.Errorf("%dx%d confirm modal missing confirm/cancel buttons: %+v", sz[0], sz[1], g.Modal.Buttons)
+		}
+
+		// Help/Keybind editor: browse mode + capture mode + conflict override mode.
+		st.Modal = &state.ModalState{Kind: state.ModalHelp}
+		g = Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		for _, id := range []string{"close", "rebind", "reset", "save"} {
+			if !hasBtn(g.Modal, id) {
+				t.Errorf("%dx%d help modal missing button %q", sz[0], sz[1], id)
+			}
+		}
+		if len(g.Modal.Rows) == 0 {
+			t.Errorf("%dx%d help modal missing selectable rows", sz[0], sz[1])
+		}
+		st.Modal.CaptureKey = true
+		st.Modal.CaptureField = "zoom"
+		st.Modal.CaptureLabel = "zoom / unzoom pane"
+		st.Modal.PendingSpec = "prefix+v"
+		st.Modal.ConflictSummary = "split vertical"
+		g = Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		if !hasBtn(g.Modal, "override") || !hasBtn(g.Modal, "cancel") {
+			t.Errorf("%dx%d help conflict prompt missing override/cancel buttons: %+v", sz[0], sz[1], g.Modal.Buttons)
+		}
+
+		// Command Palette modal renders items and exposes clickable rows.
+		st.Modal = &state.ModalState{
+			Kind: state.ModalPalette,
+			PaletteItems: []state.PaletteItem{
+				{ID: "theme:tokyo_night", Category: "Theme", Label: "Theme: tokyo_night", Value: "tokyo_night"},
+				{ID: "layout:mobile", Category: "Layout", Label: "Layout mode: mobile", Value: "mobile"},
+			},
+		}
+		g = Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		if !hasBtn(g.Modal, "close") || len(g.Modal.Rows) != 2 {
+			t.Errorf("%dx%d palette modal geometry invalid: %+v", sz[0], sz[1], g.Modal)
+		}
+		if !strings.Contains(screenText(sim), "Command Palette") {
+			t.Errorf("%dx%d palette missing title", sz[0], sz[1])
+		}
+	}
+}

@@ -186,6 +186,7 @@ const (
 	ModalMachines
 	ModalTemplates
 	ModalLauncher
+	ModalPalette
 )
 
 // InputAction identifies what a text input modal applies to on Enter.
@@ -242,27 +243,46 @@ type LauncherItem struct {
 	Hotkey      rune // '1'..'9' for installed coding agents
 }
 
+// PaletteItem is a searchable command entry in the Fuzzy Command Palette.
+type PaletteItem struct {
+	ID       string // e.g. "action:split_vertical", "theme:tokyo_night", "layout:mobile", "custom:0", "cmd:save_config"
+	Category string // "Action", "Sidebar", "Layout", "Theme", "Custom"
+	Label    string
+	Shortcut string
+	Action   int    // config.Action cast to int (0 for non-action palette items)
+	Value    string // payload (theme name, layout mode, custom command index)
+}
+
 // ModalState stores UI state for the currently open modal overlay.
 type ModalState struct {
-	Kind           ModalKind
-	Title          string
-	Prompt         string
-	Query          string
-	Cursor         int
-	Scroll         int
-	Selected       int
-	InputAction    InputAction
-	ConfirmAction  ConfirmAction
-	ConfirmMessage string
-	TargetWS       int
-	TargetTab      int
-	TargetPane     layout.PaneID
-	TargetAddr     string
-	Items          []NavigatorItem
-	LauncherItems  []LauncherItem
-	PromptMode     bool
-	TaskPrompt     string
-	Extra          string // secondary field (e.g. machine name or selected launcher key)
+	Kind            ModalKind
+	Title           string
+	Prompt          string
+	Query           string
+	Cursor          int
+	Scroll          int
+	Selected        int
+	InputAction     InputAction
+	ConfirmAction   ConfirmAction
+	ConfirmMessage  string
+	TargetWS        int
+	TargetTab       int
+	TargetPane      layout.PaneID
+	TargetAddr      string
+	Items           []NavigatorItem
+	LauncherItems   []LauncherItem
+	PaletteItems    []PaletteItem
+	PromptMode      bool
+	TaskPrompt      string
+	LaunchTarget    string // "", "tab", "split-v", "split-h" (Launcher target chip)
+	CaptureKey      bool   // Help/Keybind editor: waiting for keypress
+	CaptureDirect   bool   // Help/Keybind editor: record direct combo instead of prefix+KEY
+	CaptureField    string // TOML field being rebound
+	CaptureLabel    string // human label being rebound
+	PendingSpec     string // candidate spec awaiting conflict override confirmation
+	ConflictSummary string // colliding action label(s)
+	KeysDirty       bool   // unsaved keybinding changes exist
+	Extra           string // secondary field (e.g. machine name or selected launcher key)
 }
 
 // AppState is the pure, UI-independent state of ship-herdr.

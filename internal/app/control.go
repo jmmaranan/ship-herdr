@@ -160,6 +160,8 @@ func modalString(k state.ModalKind) string {
 		return "templates"
 	case state.ModalLauncher:
 		return "launcher"
+	case state.ModalPalette:
+		return "palette"
 	default:
 		return ""
 	}

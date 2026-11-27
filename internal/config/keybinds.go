@@ -14,6 +14,7 @@ type Action int
 const (
 	ActionNone Action = iota
 	ActionHelp
+	ActionCommandPalette
 	ActionSettings
 	ActionDetach
 	ActionReloadConfig
@@ -101,10 +102,31 @@ type Keymap struct {
 	ByAction map[Action][]string
 }
 
-// HelpEntry is a single row in the searchable keybind help modal.
+// HelpEntry is a single row in the searchable keybind help & editor modal.
 type HelpEntry struct {
-	Keys  string
+	Keys     string
+	Label    string
+	Field    string
+	Action   Action
+	Indexed  bool
+	IsPrefix bool
+}
+
+// ActionMeta describes a configurable keybind entry in KeysConfig.
+type ActionMeta struct {
+	Action   Action
+	Field    string
+	Group    string
+	Label    string
+	Indexed  bool
+	IsPrefix bool
+}
+
+// KeyConflict identifies an existing binding that collides with a candidate keybind spec.
+type KeyConflict struct {
+	Field string
 	Label string
+	Spec  string
 }
 
 // HelpGroup groups help entries under a section header.
@@ -118,6 +140,7 @@ func DefaultKeyBindings() KeysConfig {
 	return KeysConfig{
 		Prefix:                 []string{"ctrl+b"},
 		Help:                   []string{"prefix+?"},
+		CommandPalette:         []string{"prefix+ctrl+p", "prefix+space"},
 		Settings:               []string{"prefix+s"},
 		Detach:                 []string{"prefix+q"},
 		ReloadConfig:           []string{"prefix+shift+r"},
@@ -217,6 +240,7 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	}
 
 	addList("help", ActionHelp, cfg.Help, false)
+	addList("command_palette", ActionCommandPalette, cfg.CommandPalette, false)
 	addList("settings", ActionSettings, cfg.Settings, false)
 	addList("detach", ActionDetach, cfg.Detach, false)
 	addList("reload_config", ActionReloadConfig, cfg.ReloadConfig, false)
@@ -535,71 +559,487 @@ func (km *Keymap) MatchPrefix(ev *tcell.EventKey) (Binding, bool) {
 	return Binding{}, false
 }
 
+// ActionCatalog returns the ordered catalog of all configurable actions for the
+// keybind editor and Command Palette.
+func ActionCatalog() []ActionMeta {
+	return []ActionMeta{
+		// Global
+		{Field: "prefix", Group: "global", Label: "prefix key", IsPrefix: true},
+		{Action: ActionCommandPalette, Field: "command_palette", Group: "global", Label: "command palette"},
+		{Action: ActionHelp, Field: "help", Group: "global", Label: "keybindings & editor"},
+		{Action: ActionSettings, Field: "settings", Group: "global", Label: "settings"},
+		{Action: ActionDetach, Field: "detach", Group: "global", Label: "detach (terminals keep running)"},
+		{Action: ActionReloadConfig, Field: "reload_config", Group: "global", Label: "reload config"},
+		{Action: ActionOpenNotificationTarget, Field: "open_notification_target", Group: "global", Label: "jump to latest notification"},
+		{Action: ActionOpenMachines, Field: "open_machines", Group: "global", Label: "machines (local & SSH)"},
+		{Action: ActionOpenLauncher, Field: "open_launcher", Group: "global", Label: "quick agent launcher"},
+		{Action: ActionOpenTemplates, Field: "open_templates", Group: "global", Label: "launch agent template"},
+		{Action: ActionPasteImage, Field: "paste_image", Group: "global", Label: "paste clipboard image path"},
+		{Action: ActionRunCommand, Field: "run_command", Group: "global", Label: "run custom command in split"},
+
+		// Workspaces & Tabs
+		{Action: ActionWorkspacePicker, Field: "workspace_picker", Group: "workspaces & tabs", Label: "spaces/herd navigate mode"},
+		{Action: ActionOpenNavigator, Field: "goto", Group: "workspaces & tabs", Label: "fuzzy session navigator"},
+		{Action: ActionNewWorkspace, Field: "new_workspace", Group: "workspaces & tabs", Label: "new workspace"},
+		{Action: ActionRenameWorkspace, Field: "rename_workspace", Group: "workspaces & tabs", Label: "rename workspace"},
+		{Action: ActionCloseWorkspace, Field: "close_workspace", Group: "workspaces & tabs", Label: "close workspace"},
+		{Action: ActionPreviousWorkspace, Field: "previous_workspace", Group: "workspaces & tabs", Label: "previous workspace"},
+		{Action: ActionNextWorkspace, Field: "next_workspace", Group: "workspaces & tabs", Label: "next workspace"},
+		{Action: ActionSwitchWorkspace, Field: "switch_workspace", Group: "workspaces & tabs", Label: "switch workspace 1-9", Indexed: true},
+		{Action: ActionNewTab, Field: "new_tab", Group: "workspaces & tabs", Label: "new tab"},
+		{Action: ActionRenameTab, Field: "rename_tab", Group: "workspaces & tabs", Label: "rename tab"},
+		{Action: ActionPreviousTab, Field: "previous_tab", Group: "workspaces & tabs", Label: "previous tab"},
+		{Action: ActionNextTab, Field: "next_tab", Group: "workspaces & tabs", Label: "next tab"},
+		{Action: ActionMoveTabPrevious, Field: "move_tab_previous", Group: "workspaces & tabs", Label: "move tab left"},
+		{Action: ActionMoveTabNext, Field: "move_tab_next", Group: "workspaces & tabs", Label: "move tab right"},
+		{Action: ActionSwitchTab, Field: "switch_tab", Group: "workspaces & tabs", Label: "switch tab 1-9", Indexed: true},
+		{Action: ActionCloseTab, Field: "close_tab", Group: "workspaces & tabs", Label: "close tab"},
+
+		// Panes & Sidebar
+		{Action: ActionSplitVertical, Field: "split_vertical", Group: "panes & sidebar", Label: "split vertical (side by side)"},
+		{Action: ActionSplitHorizontal, Field: "split_horizontal", Group: "panes & sidebar", Label: "split horizontal (stacked)"},
+		{Action: ActionClosePane, Field: "close_pane", Group: "panes & sidebar", Label: "close pane"},
+		{Action: ActionRenamePane, Field: "rename_pane", Group: "panes & sidebar", Label: "rename pane"},
+		{Action: ActionFocusPaneLeft, Field: "focus_pane_left", Group: "panes & sidebar", Label: "focus pane left"},
+		{Action: ActionFocusPaneDown, Field: "focus_pane_down", Group: "panes & sidebar", Label: "focus pane down"},
+		{Action: ActionFocusPaneUp, Field: "focus_pane_up", Group: "panes & sidebar", Label: "focus pane up"},
+		{Action: ActionFocusPaneRight, Field: "focus_pane_right", Group: "panes & sidebar", Label: "focus pane right"},
+		{Action: ActionSwapPaneLeft, Field: "swap_pane_left", Group: "panes & sidebar", Label: "swap pane left"},
+		{Action: ActionSwapPaneDown, Field: "swap_pane_down", Group: "panes & sidebar", Label: "swap pane down"},
+		{Action: ActionSwapPaneUp, Field: "swap_pane_up", Group: "panes & sidebar", Label: "swap pane up"},
+		{Action: ActionSwapPaneRight, Field: "swap_pane_right", Group: "panes & sidebar", Label: "swap pane right"},
+		{Action: ActionCyclePaneNext, Field: "cycle_pane_next", Group: "panes & sidebar", Label: "cycle pane next"},
+		{Action: ActionCyclePanePrevious, Field: "cycle_pane_previous", Group: "panes & sidebar", Label: "cycle pane previous"},
+		{Action: ActionLastPane, Field: "last_pane", Group: "panes & sidebar", Label: "jump to last pane"},
+		{Action: ActionZoom, Field: "zoom", Group: "panes & sidebar", Label: "zoom / unzoom pane"},
+		{Action: ActionEnterResizeMode, Field: "resize_mode", Group: "panes & sidebar", Label: "interactive resize mode"},
+		{Action: ActionToggleSidebar, Field: "toggle_sidebar", Group: "panes & sidebar", Label: "toggle sidebar / mobile inbox"},
+		{Action: ActionCycleSidebarGroup, Field: "sidebar_group", Group: "panes & sidebar", Label: "cycle sidebar grouping"},
+		{Action: ActionCycleSidebarSort, Field: "sidebar_sort", Group: "panes & sidebar", Label: "cycle sidebar sort & order"},
+		{Action: ActionToggleSidebarAttention, Field: "sidebar_attention_filter", Group: "panes & sidebar", Label: "toggle attention-only filter"},
+		{Action: ActionPreviousAgent, Field: "previous_agent", Group: "panes & sidebar", Label: "previous agent"},
+		{Action: ActionNextAgent, Field: "next_agent", Group: "panes & sidebar", Label: "next agent"},
+		{Action: ActionCopyMode, Field: "copy_mode", Group: "panes & sidebar", Label: "vim copy mode"},
+		{Action: ActionEditScrollback, Field: "edit_scrollback", Group: "panes & sidebar", Label: "open scrollback in $EDITOR"},
+		{Action: ActionClearPane, Field: "clear_pane", Group: "panes & sidebar", Label: "clear focused pane"},
+		{Action: ActionKeepToggle, Field: "keep_toggle", Group: "panes & sidebar", Label: "toggle keep-alive on loss"},
+		{Action: ActionTogglePinAgent, Field: "toggle_pin_agent", Group: "panes & sidebar", Label: "pin / unpin agent (herdr.pinned)"},
+		{Action: ActionMarkUnread, Field: "mark_unread", Group: "panes & sidebar", Label: "mark agent unread (herdr.seen)"},
+	}
+}
+
+func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
+	switch field {
+	case "prefix":
+		return &keys.Prefix
+	case "help":
+		return &keys.Help
+	case "command_palette":
+		return &keys.CommandPalette
+	case "settings":
+		return &keys.Settings
+	case "detach":
+		return &keys.Detach
+	case "reload_config":
+		return &keys.ReloadConfig
+	case "open_notification_target":
+		return &keys.OpenNotificationTarget
+	case "workspace_picker":
+		return &keys.WorkspacePicker
+	case "goto":
+		return &keys.Goto
+	case "new_workspace":
+		return &keys.NewWorkspace
+	case "rename_workspace":
+		return &keys.RenameWorkspace
+	case "close_workspace":
+		return &keys.CloseWorkspace
+	case "previous_workspace":
+		return &keys.PreviousWorkspace
+	case "next_workspace":
+		return &keys.NextWorkspace
+	case "switch_workspace":
+		return &keys.SwitchWorkspace
+	case "previous_agent":
+		return &keys.PreviousAgent
+	case "next_agent":
+		return &keys.NextAgent
+	case "focus_agent":
+		return &keys.FocusAgent
+	case "new_tab":
+		return &keys.NewTab
+	case "rename_tab":
+		return &keys.RenameTab
+	case "previous_tab":
+		return &keys.PreviousTab
+	case "next_tab":
+		return &keys.NextTab
+	case "move_tab_previous":
+		return &keys.MoveTabPrevious
+	case "move_tab_next":
+		return &keys.MoveTabNext
+	case "switch_tab":
+		return &keys.SwitchTab
+	case "close_tab":
+		return &keys.CloseTab
+	case "rename_pane":
+		return &keys.RenamePane
+	case "split_vertical":
+		return &keys.SplitVertical
+	case "split_horizontal":
+		return &keys.SplitHorizontal
+	case "close_pane":
+		return &keys.ClosePane
+	case "focus_pane_left":
+		return &keys.FocusPaneLeft
+	case "focus_pane_down":
+		return &keys.FocusPaneDown
+	case "focus_pane_up":
+		return &keys.FocusPaneUp
+	case "focus_pane_right":
+		return &keys.FocusPaneRight
+	case "swap_pane_left":
+		return &keys.SwapPaneLeft
+	case "swap_pane_down":
+		return &keys.SwapPaneDown
+	case "swap_pane_up":
+		return &keys.SwapPaneUp
+	case "swap_pane_right":
+		return &keys.SwapPaneRight
+	case "cycle_pane_next":
+		return &keys.CyclePaneNext
+	case "cycle_pane_previous":
+		return &keys.CyclePanePrevious
+	case "last_pane":
+		return &keys.LastPane
+	case "zoom":
+		return &keys.Zoom
+	case "resize_mode":
+		return &keys.ResizeMode
+	case "resize_pane_left":
+		return &keys.ResizePaneLeft
+	case "resize_pane_down":
+		return &keys.ResizePaneDown
+	case "resize_pane_up":
+		return &keys.ResizePaneUp
+	case "resize_pane_right":
+		return &keys.ResizePaneRight
+	case "toggle_sidebar":
+		return &keys.ToggleSidebar
+	case "sidebar_group":
+		return &keys.SidebarGroup
+	case "sidebar_sort":
+		return &keys.SidebarSort
+	case "sidebar_attention_filter":
+		return &keys.SidebarAttentionFilter
+	case "copy_mode":
+		return &keys.CopyMode
+	case "edit_scrollback":
+		return &keys.EditScrollback
+	case "clear_pane":
+		return &keys.ClearPane
+	case "open_machines":
+		return &keys.OpenMachines
+	case "open_templates":
+		return &keys.OpenTemplates
+	case "open_launcher":
+		return &keys.OpenLauncher
+	case "paste_image":
+		return &keys.PasteImage
+	case "run_command":
+		return &keys.RunCommand
+	case "keep_toggle":
+		return &keys.KeepToggle
+	case "toggle_pin_agent":
+		return &keys.TogglePinAgent
+	case "mark_unread":
+		return &keys.MarkUnread
+	default:
+		return nil
+	}
+}
+
+// GetActionSpecs returns a copy of the configured binding specs for field.
+func GetActionSpecs(keys KeysConfig, field string) []string {
+	ptr := actionSpecsPtr(&keys, field)
+	if ptr == nil || len(*ptr) == 0 {
+		return nil
+	}
+	return append([]string(nil), (*ptr)...)
+}
+
+// SetActionSpecs updates field on keys to specs.
+func SetActionSpecs(keys *KeysConfig, field string, specs []string) bool {
+	if keys == nil {
+		return false
+	}
+	ptr := actionSpecsPtr(keys, field)
+	if ptr == nil {
+		return false
+	}
+	if len(specs) == 0 {
+		*ptr = nil
+	} else {
+		*ptr = append([]string(nil), specs...)
+	}
+	return true
+}
+
+// DefaultActionSpecs returns the default binding specs for field.
+func DefaultActionSpecs(field string) []string {
+	return GetActionSpecs(DefaultKeyBindings(), field)
+}
+
+// FormatEventCombo encodes a live tcell.EventKey into a canonical config keybind spec
+// (round-tripping cleanly with ParseCombo / MatchEvent).
+func FormatEventCombo(ev *tcell.EventKey, prefix bool) (string, bool) {
+	if ev == nil {
+		return "", false
+	}
+	k := ev.Key()
+	mod := ev.Modifiers()
+	if k == tcell.KeyEscape {
+		return "", false
+	}
+
+	var mods []string
+	var base string
+
+	addMods := func(m tcell.ModMask) {
+		if m&tcell.ModCtrl != 0 {
+			mods = append(mods, "ctrl")
+		}
+		if m&tcell.ModAlt != 0 {
+			mods = append(mods, "alt")
+		}
+		if m&tcell.ModShift != 0 {
+			mods = append(mods, "shift")
+		}
+		if m&tcell.ModMeta != 0 {
+			mods = append(mods, "super")
+		}
+	}
+
+	// Check special keys before KeyCtrlA..Z because KeyTab==KeyCtrlI, KeyEnter==KeyCtrlM, KeyBackspace==KeyCtrlH.
+	switch k {
+	case tcell.KeyTab:
+		addMods(mod &^ tcell.ModCtrl)
+		base = "tab"
+	case tcell.KeyBacktab:
+		addMods((mod &^ tcell.ModCtrl) | tcell.ModShift)
+		base = "tab"
+	case tcell.KeyEnter:
+		addMods(mod &^ tcell.ModCtrl)
+		base = "enter"
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		addMods(mod &^ tcell.ModCtrl)
+		base = "backspace"
+	case tcell.KeyLeft:
+		addMods(mod)
+		base = "left"
+	case tcell.KeyRight:
+		addMods(mod)
+		base = "right"
+	case tcell.KeyUp:
+		addMods(mod)
+		base = "up"
+	case tcell.KeyDown:
+		addMods(mod)
+		base = "down"
+	case tcell.KeyHome:
+		addMods(mod)
+		base = "home"
+	case tcell.KeyEnd:
+		addMods(mod)
+		base = "end"
+	case tcell.KeyPgUp:
+		addMods(mod)
+		base = "pgup"
+	case tcell.KeyPgDn:
+		addMods(mod)
+		base = "pgdn"
+	case tcell.KeyCtrlSpace:
+		addMods(mod | tcell.ModCtrl)
+		base = "space"
+	case tcell.KeyCtrlLeftSq:
+		addMods(mod | tcell.ModCtrl)
+		base = "["
+	case tcell.KeyCtrlBackslash:
+		addMods(mod | tcell.ModCtrl)
+		base = "\\"
+	case tcell.KeyCtrlRightSq:
+		addMods(mod | tcell.ModCtrl)
+		base = "]"
+	case tcell.KeyCtrlCarat:
+		addMods(mod | tcell.ModCtrl)
+		base = "^"
+	case tcell.KeyCtrlUnderscore:
+		addMods(mod | tcell.ModCtrl)
+		base = "_"
+	case tcell.KeyF1, tcell.KeyF2, tcell.KeyF3, tcell.KeyF4, tcell.KeyF5, tcell.KeyF6,
+		tcell.KeyF7, tcell.KeyF8, tcell.KeyF9, tcell.KeyF10, tcell.KeyF11, tcell.KeyF12:
+		addMods(mod)
+		base = fmt.Sprintf("f%d", int(k-tcell.KeyF1)+1)
+	case tcell.KeyRune:
+		r := ev.Rune()
+		if r == 0 {
+			return "", false
+		}
+		if unicode.IsLetter(r) {
+			if unicode.IsUpper(r) {
+				mod |= tcell.ModShift
+				r = unicode.ToLower(r)
+			}
+			addMods(mod)
+			base = string(r)
+		} else {
+			// Shifted punctuation (e.g. '?', ':', '*') matches on literal rune without shift.
+			addMods(mod &^ tcell.ModShift)
+			switch r {
+			case ' ':
+				base = "space"
+			case '-':
+				base = "minus"
+			case '+':
+				base = "plus"
+			default:
+				base = string(r)
+			}
+		}
+	default:
+		if k >= tcell.KeyCtrlA && k <= tcell.KeyCtrlZ {
+			addMods((mod &^ tcell.ModShift) | tcell.ModCtrl)
+			base = string(rune('a' + int(k-tcell.KeyCtrlA)))
+		} else {
+			return "", false
+		}
+	}
+
+	combo := base
+	if len(mods) > 0 {
+		combo = strings.Join(mods, "+") + "+" + base
+	}
+	if prefix {
+		return "prefix+" + combo, true
+	}
+	return combo, true
+}
+
+// FindKeyConflicts reports any other configured actions whose binding collides with candidateSpec.
+func FindKeyConflicts(keys KeysConfig, targetField, candidateSpec string) []KeyConflict {
+	candBindings, err := parseBindingSpec(strings.TrimSpace(candidateSpec), ActionNone, false, nil)
+	if err != nil || len(candBindings) == 0 {
+		return nil
+	}
+	var out []KeyConflict
+	for _, meta := range ActionCatalog() {
+		if meta.Field == targetField || meta.IsPrefix {
+			continue
+		}
+		for _, raw := range GetActionSpecs(keys, meta.Field) {
+			existing, err := parseBindingSpec(strings.TrimSpace(raw), meta.Action, meta.Indexed, nil)
+			if err != nil {
+				continue
+			}
+			matched := false
+			for _, cb := range candBindings {
+				for _, eb := range existing {
+					if cb.Prefix == eb.Prefix && cb.Combo == eb.Combo {
+						matched = true
+						break
+					}
+				}
+				if matched {
+					break
+				}
+			}
+			if matched {
+				out = append(out, KeyConflict{Field: meta.Field, Label: meta.Label, Spec: raw})
+				break
+			}
+		}
+	}
+	return out
+}
+
+// RemoveKeyConflicts strips colliding specs from other fields when overriding a conflict,
+// preserving any non-colliding secondary bindings on those actions.
+func RemoveKeyConflicts(keys *KeysConfig, targetField, candidateSpec string) {
+	candBindings, err := parseBindingSpec(strings.TrimSpace(candidateSpec), ActionNone, false, nil)
+	if err != nil || len(candBindings) == 0 {
+		return
+	}
+	for _, meta := range ActionCatalog() {
+		if meta.Field == targetField || meta.IsPrefix {
+			continue
+		}
+		specs := GetActionSpecs(*keys, meta.Field)
+		if len(specs) == 0 {
+			continue
+		}
+		var kept []string
+		changed := false
+		for _, raw := range specs {
+			existing, err := parseBindingSpec(strings.TrimSpace(raw), meta.Action, meta.Indexed, nil)
+			if err != nil {
+				kept = append(kept, raw)
+				continue
+			}
+			collides := false
+			for _, cb := range candBindings {
+				for _, eb := range existing {
+					if cb.Prefix == eb.Prefix && cb.Combo == eb.Combo {
+						collides = true
+						break
+					}
+				}
+				if collides {
+					break
+				}
+			}
+			if collides {
+				changed = true
+			} else {
+				kept = append(kept, raw)
+			}
+		}
+		if changed {
+			SetActionSpecs(keys, meta.Field, kept)
+		}
+	}
+}
+
 // HelpGroups returns organized help groups for the searchable Keybinds modal (`prefix+?`).
 func (km *Keymap) HelpGroups() []HelpGroup {
-	lbl := func(a Action) string {
-		ls := km.ByAction[a]
+	lbl := func(m ActionMeta) string {
+		if m.IsPrefix {
+			return km.PrefixLB
+		}
+		ls := km.ByAction[m.Action]
 		if len(ls) == 0 {
 			return "unset"
 		}
 		return strings.Join(ls, " / ")
 	}
-	return []HelpGroup{
-		{
-			Title: "global",
-			Entries: []HelpEntry{
-				{km.PrefixLB, "prefix mode"},
-				{lbl(ActionHelp), "keybind help"},
-				{lbl(ActionSettings), "settings"},
-				{lbl(ActionDetach), "detach (terminals keep running)"},
-				{lbl(ActionReloadConfig), "reload config"},
-				{lbl(ActionOpenNotificationTarget), "jump to latest notification"},
-				{lbl(ActionOpenMachines), "machines (local & SSH)"},
-				{lbl(ActionOpenLauncher), "quick agent launcher (agents, shell, templates)"},
-				{lbl(ActionOpenTemplates), "launch agent template"},
-				{lbl(ActionPasteImage), "paste clipboard image path into focused pane"},
-				{lbl(ActionRunCommand), "run custom command in new pane"},
-			},
-		},
-		{
-			Title: "workspaces & tabs",
-			Entries: []HelpEntry{
-				{lbl(ActionWorkspacePicker), "workspace navigate mode"},
-				{lbl(ActionOpenNavigator), "fuzzy session navigator"},
-				{lbl(ActionNewWorkspace), "new workspace"},
-				{lbl(ActionRenameWorkspace), "rename workspace"},
-				{lbl(ActionCloseWorkspace), "close workspace"},
-				{lbl(ActionNewTab), "new tab"},
-				{lbl(ActionRenameTab), "rename tab"},
-				{lbl(ActionPreviousTab) + " / " + lbl(ActionNextTab), "previous / next tab"},
-				{lbl(ActionSwitchTab), "switch tab 1-9"},
-				{lbl(ActionCloseTab), "close tab"},
-			},
-		},
-		{
-			Title: "panes",
-			Entries: []HelpEntry{
-				{lbl(ActionSplitVertical), "split vertical (side by side)"},
-				{lbl(ActionSplitHorizontal), "split horizontal (stacked)"},
-				{lbl(ActionClosePane), "close pane"},
-				{lbl(ActionRenamePane), "rename pane"},
-				{lbl(ActionFocusPaneLeft) + " / " + lbl(ActionFocusPaneDown) + " / " + lbl(ActionFocusPaneUp) + " / " + lbl(ActionFocusPaneRight), "focus pane left/down/up/right"},
-				{lbl(ActionSwapPaneLeft) + " / " + lbl(ActionSwapPaneDown) + " / " + lbl(ActionSwapPaneUp) + " / " + lbl(ActionSwapPaneRight), "swap pane left/down/up/right"},
-				{lbl(ActionCyclePaneNext) + " / " + lbl(ActionCyclePanePrevious), "cycle pane next / prev"},
-				{lbl(ActionZoom), "zoom / unzoom pane"},
-				{lbl(ActionEnterResizeMode), "resize mode (h/j/k/l, esc to exit)"},
-				{lbl(ActionToggleSidebar), "toggle sidebar (or mobile inbox)"},
-				{lbl(ActionCycleSidebarGroup), "cycle sidebar grouping (type / agent / none)"},
-				{lbl(ActionCycleSidebarSort), "cycle sidebar sort & order (att / upd / az)"},
-				{lbl(ActionToggleSidebarAttention), "toggle sidebar attention-only filter"},
-				{lbl(ActionCopyMode), "copy mode (vim nav, v/V, y, / ?)"},
-				{lbl(ActionEditScrollback), "open scrollback in $EDITOR"},
-				{lbl(ActionKeepToggle), "toggle keep-alive on loss"},
-				{lbl(ActionTogglePinAgent), "pin / unpin agent (shared via herdr.pinned)"},
-				{lbl(ActionMarkUnread), "mark focused agent unread (herdr.seen)"},
-			},
-		},
+	var groups []HelpGroup
+	idxByTitle := make(map[string]int)
+	for _, m := range ActionCatalog() {
+		gi, ok := idxByTitle[m.Group]
+		if !ok {
+			gi = len(groups)
+			idxByTitle[m.Group] = gi
+			groups = append(groups, HelpGroup{Title: m.Group})
+		}
+		groups[gi].Entries = append(groups[gi].Entries, HelpEntry{
+			Keys:     lbl(m),
+			Label:    m.Label,
+			Field:    m.Field,
+			Action:   m.Action,
+			Indexed:  m.Indexed,
+			IsPrefix: m.IsPrefix,
+		})
 	}
+	return groups
 }
 
 // FilterHelpGroups returns help groups filtered case-insensitively by query.

@@ -111,9 +111,10 @@ type App struct {
 	renderWake   chan struct{}
 	dirty        atomic.Bool
 	reconnecting atomic.Bool
-	quit         bool
-	drag         mouseDragState
-	pasteBuf     strings.Builder
+	quit           bool
+	drag           mouseDragState
+	modalMouseDown bool
+	pasteBuf       strings.Builder
 	inPaste      bool
 	lastSaveAt   time.Time
 }
@@ -2144,6 +2145,16 @@ func (a *App) editScrollback() {
 	a.screen.EnablePaste()
 	a.screen.EnableFocus()
 	a.screen.Sync()
+}
+
+func (a *App) rebuildKeymap() {
+	km, diags := config.BuildKeymap(a.cfg.Keys)
+	a.keymap = km
+	if len(diags) > 0 {
+		a.state.ConfigDiagnostic = strings.Join(diags, "; ")
+	} else {
+		a.state.ConfigDiagnostic = ""
+	}
 }
 
 func (a *App) reloadConfig() {

@@ -26,6 +26,19 @@ type TabHit struct {
 	Rect   layout.Rect
 }
 
+// ModalButtonHit maps an interactive button or chip inside a modal to its ID and screen rect.
+type ModalButtonHit struct {
+	ID   string
+	Rect layout.Rect
+}
+
+// ModalGeometry holds the bounding box and hit-test targets for the active rendered modal.
+type ModalGeometry struct {
+	Box     layout.Rect
+	Rows    []HitRow
+	Buttons []ModalButtonHit
+}
+
 // ViewGeometry holds every computed region and hit-test target for a frame.
 // Computed purely from (width, height, state) with zero side effects.
 type ViewGeometry struct {
@@ -69,6 +82,7 @@ type ViewGeometry struct {
 	TabHasLeft           bool
 	TabHasRight          bool
 	NewTabRect           layout.Rect
+	Modal                ModalGeometry
 }
 
 // IsMobileViewport reports whether the viewport should use compact/mobile layout.
@@ -563,7 +577,8 @@ func Render(
 	}
 
 	// Render modal overlay on top if active.
-	modalCurX, modalCurY, modalCurVis := RenderModal(screen, geom.Full, st, cfg, pal, km)
+	modalCurX, modalCurY, modalCurVis, modalGeom := RenderModal(screen, geom.Full, st, cfg, pal, km)
+	geom.Modal = modalGeom
 
 	// Position hardware cursor cleanly.
 	if st.Modal != nil && st.Modal.Kind != state.ModalNone {

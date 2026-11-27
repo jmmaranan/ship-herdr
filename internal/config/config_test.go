@@ -113,3 +113,66 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 		t.Fatalf("round-trip mismatch: %+v", loaded)
 	}
 }
+
+func TestFormatEventComboRoundTripConflictsAndPaletteDefaults(t *testing.T) {
+	cfg := Default()
+	km, diags := BuildKeymap(cfg.Keys)
+	if len(diags) != 0 {
+		t.Fatalf("default keymap diagnostics: %v", diags)
+	}
+	// Command Palette defaults: prefix+ctrl+p and prefix+space.
+	for _, ev := range []*tcell.EventKey{
+		tcell.NewEventKey(tcell.KeyCtrlP, 0, tcell.ModCtrl),
+		tcell.NewEventKey(tcell.KeyRune, ' ', tcell.ModNone),
+	} {
+		b, ok := km.MatchPrefix(ev)
+		if !ok || b.Action != ActionCommandPalette {
+			t.Fatalf("expected %v -> ActionCommandPalette, got %+v ok=%v", ev.Name(), b, ok)
+		}
+	}
+
+	// FormatEventCombo round-trips back through ParseCombo and MatchEvent.
+	events := []*tcell.EventKey{
+		tcell.NewEventKey(tcell.KeyCtrlK, 0, tcell.ModCtrl),
+		tcell.NewEventKey(tcell.KeyRune, 'G', tcell.ModShift),
+		tcell.NewEventKey(tcell.KeyLeft, 0, tcell.ModNone),
+		tcell.NewEventKey(tcell.KeyBacktab, 0, tcell.ModNone),
+		tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone),
+		tcell.NewEventKey(tcell.KeyRune, '-', tcell.ModNone),
+		tcell.NewEventKey(tcell.KeyRune, '+', tcell.ModShift),
+		tcell.NewEventKey(tcell.KeyRune, '?', tcell.ModShift),
+		tcell.NewEventKey(tcell.KeyRune, '[', tcell.ModNone),
+		tcell.NewEventKey(tcell.KeyRune, ' ', tcell.ModNone),
+	}
+	for _, ev := range events {
+		spec, ok := FormatEventCombo(ev, true)
+		if !ok || spec == "" {
+			t.Fatalf("FormatEventCombo(%v) failed", ev.Name())
+		}
+		bindings, err := parseBindingSpec(spec, ActionZoom, false, nil)
+		if err != nil || len(bindings) != 1 || !bindings[0].Prefix {
+			t.Fatalf("parseBindingSpec(%q) failed: %v %+v", spec, err, bindings)
+		}
+		if !bindings[0].Combo.MatchEvent(ev) {
+			t.Fatalf("round-trip mismatch for %v -> %q -> %+v", ev.Name(), spec, bindings[0].Combo)
+		}
+	}
+
+	// Conflict detection & non-destructive secondary-alias preservation.
+	conflicts := FindKeyConflicts(cfg.Keys, "zoom", "prefix+v")
+	if len(conflicts) != 1 || conflicts[0].Field != "split_vertical" {
+		t.Fatalf("expected conflict with split_vertical, got %+v", conflicts)
+	}
+	if self := FindKeyConflicts(cfg.Keys, "split_vertical", "prefix+v"); len(self) != 0 {
+		t.Fatalf("self should not conflict, got %+v", self)
+	}
+	RemoveKeyConflicts(&cfg.Keys, "zoom", "prefix+h")
+	leftSpecs := GetActionSpecs(cfg.Keys, "focus_pane_left")
+	if len(leftSpecs) != 1 || leftSpecs[0] != "prefix+left" {
+		t.Fatalf("expected RemoveKeyConflicts to preserve secondary alias prefix+left, got %v", leftSpecs)
+	}
+	SetActionSpecs(&cfg.Keys, "focus_pane_left", DefaultActionSpecs("focus_pane_left"))
+	if len(GetActionSpecs(cfg.Keys, "focus_pane_left")) != 2 {
+		t.Fatalf("expected DefaultActionSpecs to restore both focus_pane_left bindings")
+	}
+}

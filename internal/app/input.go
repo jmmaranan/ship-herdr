@@ -76,6 +76,12 @@ func (a *App) handlePastedText(text string) bool {
 			a.state.Modal.Query += clean
 			a.state.Modal.Selected = 0
 			return true
+		case state.ModalPalette:
+			a.state.Modal.Query += clean
+			a.state.Modal.PaletteItems = a.buildPaletteItems(a.state.Modal.Query)
+			a.state.Modal.Selected = 0
+			a.state.Modal.Scroll = 0
+			return true
 		case state.ModalLauncher:
 			if a.state.Modal.PromptMode {
 				a.state.Modal.TaskPrompt += clean
@@ -165,6 +171,8 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 	switch b.Action {
 	case config.ActionHelp:
 		a.state.Modal = &state.ModalState{Kind: state.ModalHelp, Title: "Keybindings"}
+	case config.ActionCommandPalette:
+		a.openCommandPalette()
 	case config.ActionSettings:
 		a.state.Modal = &state.ModalState{Kind: state.ModalSettings, Title: "Settings"}
 	case config.ActionDetach:
@@ -1067,7 +1075,46 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleTemplatesModalKey(ctx, m, ev)
 	case state.ModalLauncher:
 		a.handleLauncherModalKey(ctx, m, ev)
+	case state.ModalPalette:
+		a.handlePaletteModalKey(ctx, m, ev)
 	}
+}
+
+func (a *App) confirmNavigatorSelection(ctx context.Context, m *state.ModalState) {
+	items := a.state.BuildNavigatorItems(m.Query)
+	if len(items) == 0 {
+		a.state.Modal = nil
+		return
+	}
+	idx := m.Selected
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(items) {
+		idx = len(items) - 1
+	}
+	it := items[idx]
+	a.state.Modal = nil
+	switch it.Kind {
+	case "workspace":
+		a.state.SwitchWorkspace(it.WorkspaceIdx)
+	case "pane":
+		a.state.FocusLocation(state.PaneLocation{
+			WorkspaceIdx: it.WorkspaceIdx,
+			TabIdx:       it.TabIdx,
+			PaneID:       it.PaneID,
+			TerminalAddr: it.TerminalAddr,
+		})
+	case "terminal":
+		// Adopt unmounted live terminal into a new tab in current workspace.
+		if len(a.state.Workspaces) == 0 {
+			a.state.AddWorkspace("adopted", a.opts.InitialCwd, "", it.TerminalAddr)
+		} else {
+			a.state.AddTab(a.state.ActiveWorkspace, "", it.TerminalAddr)
+		}
+		a.syncWhereLabels()
+	}
+	a.recomputeAndSync(ctx)
 }
 
 func (a *App) handleNavigatorModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
@@ -1088,226 +1135,358 @@ func (a *App) handleNavigatorModalKey(ctx context.Context, m *state.ModalState, 
 		if len(runes) > 0 {
 			m.Query = string(runes[:len(runes)-1])
 			m.Selected = 0
+			m.Scroll = 0
 		}
 	case tcell.KeyEnter:
-		if len(items) > 0 {
-			idx := m.Selected
-			if idx >= len(items) {
-				idx = len(items) - 1
-			}
-			it := items[idx]
-			a.state.Modal = nil
-			switch it.Kind {
-			case "workspace":
-				a.state.SwitchWorkspace(it.WorkspaceIdx)
-			case "pane":
-				a.state.FocusLocation(state.PaneLocation{
-					WorkspaceIdx: it.WorkspaceIdx,
-					TabIdx:       it.TabIdx,
-					PaneID:       it.PaneID,
-					TerminalAddr: it.TerminalAddr,
-				})
-			case "terminal":
-				// Adopt unmounted live terminal into a new tab in current workspace.
-				if len(a.state.Workspaces) == 0 {
-					a.state.AddWorkspace("adopted", a.opts.InitialCwd, "", it.TerminalAddr)
-				} else {
-					a.state.AddTab(a.state.ActiveWorkspace, "", it.TerminalAddr)
-				}
-				a.syncWhereLabels()
-			}
-			a.recomputeAndSync(ctx)
-		} else {
-			a.state.Modal = nil
-		}
+		a.confirmNavigatorSelection(ctx, m)
 	case tcell.KeyRune:
 		m.Query += string(ev.Rune())
 		m.Selected = 0
+		m.Scroll = 0
 	}
 }
 
+func (a *App) startKeybindCapture(m *state.ModalState) {
+	_, entries := ui.BuildHelpDisplay(a.keymap, m.Query)
+	if len(entries) == 0 {
+		return
+	}
+	idx := m.Selected
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(entries) {
+		idx = len(entries) - 1
+	}
+	entry := entries[idx]
+	if entry.Indexed {
+		a.state.SetToast("1..9 range bindings are edited in config.toml", false, 2500*time.Millisecond)
+		return
+	}
+	m.CaptureKey = true
+	m.CaptureDirect = entry.IsPrefix
+	m.CaptureField = entry.Field
+	m.CaptureLabel = entry.Label
+	m.PendingSpec = ""
+	m.ConflictSummary = ""
+}
+
+func (a *App) applyCapturedKeybind(m *state.ModalState, spec string, override bool) {
+	field := m.CaptureField
+	label := m.CaptureLabel
+	if field == "" {
+		m.CaptureKey = false
+		return
+	}
+	if spec == "" {
+		if field == "prefix" {
+			a.state.SetToast("Prefix key cannot be unbound", true, 2500*time.Millisecond)
+			m.CaptureKey = false
+			return
+		}
+		config.SetActionSpecs(&a.cfg.Keys, field, nil)
+		a.rebuildKeymap()
+		m.KeysDirty = true
+		m.CaptureKey = false
+		m.PendingSpec = ""
+		m.ConflictSummary = ""
+		a.state.SetToast("Unbound "+label+" (Ctrl+S to save)", false, 2500*time.Millisecond)
+		return
+	}
+	if !override && field != "prefix" {
+		conflicts := config.FindKeyConflicts(a.cfg.Keys, field, spec)
+		if len(conflicts) > 0 {
+			names := make([]string, 0, len(conflicts))
+			for _, c := range conflicts {
+				names = append(names, c.Label)
+			}
+			m.PendingSpec = spec
+			m.ConflictSummary = strings.Join(names, ", ")
+			return
+		}
+	}
+	if override && field != "prefix" {
+		config.RemoveKeyConflicts(&a.cfg.Keys, field, spec)
+	}
+	config.SetActionSpecs(&a.cfg.Keys, field, []string{spec})
+	a.rebuildKeymap()
+	m.KeysDirty = true
+	m.CaptureKey = false
+	m.PendingSpec = ""
+	m.ConflictSummary = ""
+	a.state.SetToast(fmt.Sprintf("Bound %s → %s (Ctrl+S to save)", label, spec), false, 2500*time.Millisecond)
+}
+
+func (a *App) resetSelectedKeybind(m *state.ModalState) {
+	_, entries := ui.BuildHelpDisplay(a.keymap, m.Query)
+	if len(entries) == 0 || m.Selected < 0 || m.Selected >= len(entries) {
+		return
+	}
+	entry := entries[m.Selected]
+	def := config.DefaultActionSpecs(entry.Field)
+	config.SetActionSpecs(&a.cfg.Keys, entry.Field, def)
+	a.rebuildKeymap()
+	m.KeysDirty = true
+	m.CaptureKey = false
+	m.PendingSpec = ""
+	m.ConflictSummary = ""
+	a.state.SetToast("Reset "+entry.Label+" to default", false, 2000*time.Millisecond)
+}
+
+func (a *App) saveKeybindsToConfig(m *state.ModalState) {
+	if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+		a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)
+		return
+	}
+	m.KeysDirty = false
+	a.state.SetToast("Saved keybindings to config.toml", false, 2*time.Second)
+}
+
 func (a *App) handleHelpModalKey(m *state.ModalState, ev *tcell.EventKey) {
+	if m.CaptureKey {
+		if m.PendingSpec != "" {
+			switch ev.Key() {
+			case tcell.KeyEscape:
+				m.CaptureKey = false
+				m.PendingSpec = ""
+				m.ConflictSummary = ""
+			case tcell.KeyEnter:
+				a.applyCapturedKeybind(m, m.PendingSpec, true)
+			case tcell.KeyRune:
+				if ev.Rune() == 'y' || ev.Rune() == 'Y' {
+					a.applyCapturedKeybind(m, m.PendingSpec, true)
+				} else if ev.Rune() == 'n' || ev.Rune() == 'N' {
+					m.CaptureKey = false
+					m.PendingSpec = ""
+					m.ConflictSummary = ""
+				}
+			}
+			return
+		}
+		switch ev.Key() {
+		case tcell.KeyEscape:
+			m.CaptureKey = false
+			return
+		case tcell.KeyCtrlD:
+			if m.CaptureField != "prefix" {
+				m.CaptureDirect = !m.CaptureDirect
+			}
+			return
+		case tcell.KeyBackspace, tcell.KeyBackspace2, tcell.KeyDelete:
+			a.applyCapturedKeybind(m, "", false)
+			return
+		}
+		usePrefix := m.CaptureField != "prefix" && !m.CaptureDirect
+		spec, ok := config.FormatEventCombo(ev, usePrefix)
+		if !ok {
+			a.state.SetToast("Unsupported key for binding", true, 2*time.Second)
+			return
+		}
+		a.applyCapturedKeybind(m, spec, false)
+		return
+	}
+
+	_, entries := ui.BuildHelpDisplay(a.keymap, m.Query)
 	switch ev.Key() {
 	case tcell.KeyEscape:
 		a.state.Modal = nil
 	case tcell.KeyUp, tcell.KeyCtrlP:
-		if m.Scroll > 0 {
-			m.Scroll--
+		if m.Selected > 0 {
+			m.Selected--
 		}
 	case tcell.KeyDown, tcell.KeyCtrlN:
-		m.Scroll++
+		if m.Selected+1 < len(entries) {
+			m.Selected++
+		}
 	case tcell.KeyPgUp:
-		m.Scroll = maxInt(0, m.Scroll-10)
+		m.Selected = maxInt(0, m.Selected-8)
 	case tcell.KeyPgDn:
-		m.Scroll += 10
+		if len(entries) > 0 {
+			m.Selected = minInt(len(entries)-1, m.Selected+8)
+		}
+	case tcell.KeyEnter:
+		a.startKeybindCapture(m)
+	case tcell.KeyCtrlR:
+		a.resetSelectedKeybind(m)
+	case tcell.KeyCtrlS:
+		a.saveKeybindsToConfig(m)
+	case tcell.KeyCtrlU:
+		m.Query = ""
+		m.Selected = 0
+		m.Scroll = 0
 	case tcell.KeyBackspace, tcell.KeyBackspace2:
 		runes := []rune(m.Query)
 		if len(runes) > 0 {
 			m.Query = string(runes[:len(runes)-1])
+			m.Selected = 0
 			m.Scroll = 0
 		}
 	case tcell.KeyRune:
 		m.Query += string(ev.Rune())
+		m.Selected = 0
 		m.Scroll = 0
+	}
+}
+
+func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta int) {
+	rows := ui.BuildSettingsRows(a.cfg)
+	if m.Selected < 0 || m.Selected >= len(rows) {
+		return
+	}
+	switch rows[m.Selected].Key {
+	case "theme":
+		cur := 0
+		for i, name := range config.BuiltinThemes {
+			if name == a.cfg.Theme {
+				cur = i
+				break
+			}
+		}
+		next := (cur + delta + len(config.BuiltinThemes)) % len(config.BuiltinThemes)
+		a.cfg.Theme = config.BuiltinThemes[next]
+		a.palette = config.PaletteByName(a.cfg.Theme)
+	case "icon_style":
+		styles := []string{"unicode", "nerd", "off"}
+		cur := 0
+		for i, s := range styles {
+			if s == a.cfg.IconStyle {
+				cur = i
+				break
+			}
+		}
+		a.cfg.IconStyle = styles[(cur+delta+len(styles))%len(styles)]
+		a.recomputeAndSync(ctx)
+	case "status_indicators":
+		if a.cfg.StatusIndicators == "symbols" {
+			a.cfg.StatusIndicators = "dots"
+		} else {
+			a.cfg.StatusIndicators = "symbols"
+		}
+	case "animate_spinner":
+		a.cfg.AnimateSpinner = !a.cfg.AnimateSpinner
+	case "notifications":
+		modes := []string{"auto", "osc", "desktop", "off"}
+		cur := 0
+		for i, mode := range modes {
+			if mode == a.cfg.Notifications {
+				cur = i
+				break
+			}
+		}
+		a.cfg.Notifications = modes[(cur+delta+len(modes))%len(modes)]
+	case "bell_on_alert":
+		a.cfg.BellOnAlert = !a.cfg.BellOnAlert
+	case "layout_mode":
+		modes := []string{"auto", "desktop", "mobile"}
+		cur := 0
+		for i, mode := range modes {
+			if mode == a.cfg.LayoutMode {
+				cur = i
+				break
+			}
+		}
+		next := modes[(cur+delta+len(modes))%len(modes)]
+		a.cfg.LayoutMode = next
+		a.state.LayoutMode = next
+		if next == "desktop" {
+			a.state.MobileInboxOpen = false
+		}
+		a.recomputeAndSync(ctx)
+	case "sidebar_visible":
+		a.cfg.SidebarVisible = !a.cfg.SidebarVisible
+		a.state.SidebarVisible = a.cfg.SidebarVisible
+		a.recomputeAndSync(ctx)
+	case "sidebar_width":
+		a.cfg.SidebarWidth += delta * 2
+		if a.cfg.SidebarWidth < 14 {
+			a.cfg.SidebarWidth = 14
+		}
+		if a.cfg.SidebarWidth > 60 {
+			a.cfg.SidebarWidth = 60
+		}
+		a.state.SidebarWidth = a.cfg.SidebarWidth
+		a.recomputeAndSync(ctx)
+	case "sidebar_group_by":
+		modes := []string{"type", "agent", "none"}
+		cur := 0
+		for i, mode := range modes {
+			if mode == a.cfg.SidebarGroupBy {
+				cur = i
+				break
+			}
+		}
+		a.cfg.SidebarGroupBy = modes[(cur+delta+len(modes))%len(modes)]
+		a.state.SidebarGroupBy = a.cfg.SidebarGroupBy
+		a.state.SidebarAgentScroll = 0
+		a.state.SelectedAgentRow = 0
+		a.recomputeAndSync(ctx)
+	case "sidebar_sort_by":
+		modes := []string{"attention", "updated", "name"}
+		cur := 0
+		for i, mode := range modes {
+			if mode == a.cfg.SidebarSortBy {
+				cur = i
+				break
+			}
+		}
+		next := modes[(cur+delta+len(modes))%len(modes)]
+		a.cfg.SidebarSortBy = next
+		a.state.SidebarSortBy = next
+		if next == "name" {
+			a.cfg.SidebarSortDir = "asc"
+		} else {
+			a.cfg.SidebarSortDir = "desc"
+		}
+		a.state.SidebarSortDir = a.cfg.SidebarSortDir
+		a.state.SidebarAgentScroll = 0
+		a.state.SelectedAgentRow = 0
+		a.recomputeAndSync(ctx)
+	case "sidebar_sort_dir":
+		a.cfg.SidebarSortDir = a.state.ToggleSidebarSortDir()
+		a.recomputeAndSync(ctx)
+	case "sidebar_attention_only":
+		a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
+		a.recomputeAndSync(ctx)
+	case "show_tab_bar":
+		a.cfg.ShowTabBar = !a.cfg.ShowTabBar
+		a.state.TabBarVisible = a.cfg.ShowTabBar
+		a.recomputeAndSync(ctx)
+	case "show_status_bar":
+		a.cfg.ShowStatusBar = !a.cfg.ShowStatusBar
+		a.state.StatusBarVisible = a.cfg.ShowStatusBar
+		a.recomputeAndSync(ctx)
+	case "mouse":
+		a.cfg.Mouse = !a.cfg.Mouse
+		if a.cfg.Mouse {
+			a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
+		} else {
+			a.screen.DisableMouse()
+		}
+	case "confirm_close":
+		a.cfg.ConfirmClose = !a.cfg.ConfirmClose
+	case "keep_terminals":
+		a.cfg.KeepTerminals = !a.cfg.KeepTerminals
+	case "scrollback_lines":
+		a.cfg.ScrollbackLines += delta * 1000
+		if a.cfg.ScrollbackLines < 1000 {
+			a.cfg.ScrollbackLines = 1000
+		}
+		if a.cfg.ScrollbackLines > 100000 {
+			a.cfg.ScrollbackLines = 100000
+		}
+	case "keybindings":
+		a.state.Modal = &state.ModalState{Kind: state.ModalHelp, Title: "Keybindings"}
+	case "save":
+		if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+			a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)
+		} else {
+			a.state.SetToast("Saved config.toml", false, 2*time.Second)
+		}
 	}
 }
 
 func (a *App) handleSettingsModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
 	rows := ui.BuildSettingsRows(a.cfg)
-	adjust := func(delta int) {
-		if m.Selected < 0 || m.Selected >= len(rows) {
-			return
-		}
-		switch rows[m.Selected].Key {
-		case "theme":
-			cur := 0
-			for i, name := range config.BuiltinThemes {
-				if name == a.cfg.Theme {
-					cur = i
-					break
-				}
-			}
-			next := (cur + delta + len(config.BuiltinThemes)) % len(config.BuiltinThemes)
-			a.cfg.Theme = config.BuiltinThemes[next]
-			a.palette = config.PaletteByName(a.cfg.Theme)
-		case "icon_style":
-			styles := []string{"unicode", "nerd", "off"}
-			cur := 0
-			for i, s := range styles {
-				if s == a.cfg.IconStyle {
-					cur = i
-					break
-				}
-			}
-			a.cfg.IconStyle = styles[(cur+delta+len(styles))%len(styles)]
-			a.recomputeAndSync(ctx)
-		case "status_indicators":
-			if a.cfg.StatusIndicators == "symbols" {
-				a.cfg.StatusIndicators = "dots"
-			} else {
-				a.cfg.StatusIndicators = "symbols"
-			}
-		case "animate_spinner":
-			a.cfg.AnimateSpinner = !a.cfg.AnimateSpinner
-		case "notifications":
-			modes := []string{"auto", "osc", "desktop", "off"}
-			cur := 0
-			for i, mode := range modes {
-				if mode == a.cfg.Notifications {
-					cur = i
-					break
-				}
-			}
-			a.cfg.Notifications = modes[(cur+delta+len(modes))%len(modes)]
-		case "bell_on_alert":
-			a.cfg.BellOnAlert = !a.cfg.BellOnAlert
-		case "layout_mode":
-			modes := []string{"auto", "desktop", "mobile"}
-			cur := 0
-			for i, mode := range modes {
-				if mode == a.cfg.LayoutMode {
-					cur = i
-					break
-				}
-			}
-			next := modes[(cur+delta+len(modes))%len(modes)]
-			a.cfg.LayoutMode = next
-			a.state.LayoutMode = next
-			if next == "desktop" {
-				a.state.MobileInboxOpen = false
-			}
-			a.recomputeAndSync(ctx)
-		case "sidebar_visible":
-			a.cfg.SidebarVisible = !a.cfg.SidebarVisible
-			a.state.SidebarVisible = a.cfg.SidebarVisible
-			a.recomputeAndSync(ctx)
-		case "sidebar_width":
-			a.cfg.SidebarWidth += delta * 2
-			if a.cfg.SidebarWidth < 14 {
-				a.cfg.SidebarWidth = 14
-			}
-			if a.cfg.SidebarWidth > 60 {
-				a.cfg.SidebarWidth = 60
-			}
-			a.state.SidebarWidth = a.cfg.SidebarWidth
-			a.recomputeAndSync(ctx)
-		case "sidebar_group_by":
-			modes := []string{"type", "agent", "none"}
-			cur := 0
-			for i, mode := range modes {
-				if mode == a.cfg.SidebarGroupBy {
-					cur = i
-					break
-				}
-			}
-			a.cfg.SidebarGroupBy = modes[(cur+delta+len(modes))%len(modes)]
-			a.state.SidebarGroupBy = a.cfg.SidebarGroupBy
-			a.state.SidebarAgentScroll = 0
-			a.state.SelectedAgentRow = 0
-			a.recomputeAndSync(ctx)
-		case "sidebar_sort_by":
-			modes := []string{"attention", "updated", "name"}
-			cur := 0
-			for i, mode := range modes {
-				if mode == a.cfg.SidebarSortBy {
-					cur = i
-					break
-				}
-			}
-			next := modes[(cur+delta+len(modes))%len(modes)]
-			a.cfg.SidebarSortBy = next
-			a.state.SidebarSortBy = next
-			if next == "name" {
-				a.cfg.SidebarSortDir = "asc"
-			} else {
-				a.cfg.SidebarSortDir = "desc"
-			}
-			a.state.SidebarSortDir = a.cfg.SidebarSortDir
-			a.state.SidebarAgentScroll = 0
-			a.state.SelectedAgentRow = 0
-			a.recomputeAndSync(ctx)
-		case "sidebar_sort_dir":
-			a.cfg.SidebarSortDir = a.state.ToggleSidebarSortDir()
-			a.recomputeAndSync(ctx)
-		case "sidebar_attention_only":
-			a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
-			a.recomputeAndSync(ctx)
-		case "show_tab_bar":
-			a.cfg.ShowTabBar = !a.cfg.ShowTabBar
-			a.state.TabBarVisible = a.cfg.ShowTabBar
-			a.recomputeAndSync(ctx)
-		case "show_status_bar":
-			a.cfg.ShowStatusBar = !a.cfg.ShowStatusBar
-			a.state.StatusBarVisible = a.cfg.ShowStatusBar
-			a.recomputeAndSync(ctx)
-		case "mouse":
-			a.cfg.Mouse = !a.cfg.Mouse
-			if a.cfg.Mouse {
-				a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
-			} else {
-				a.screen.DisableMouse()
-			}
-		case "confirm_close":
-			a.cfg.ConfirmClose = !a.cfg.ConfirmClose
-		case "keep_terminals":
-			a.cfg.KeepTerminals = !a.cfg.KeepTerminals
-		case "scrollback_lines":
-			a.cfg.ScrollbackLines += delta * 1000
-			if a.cfg.ScrollbackLines < 1000 {
-				a.cfg.ScrollbackLines = 1000
-			}
-			if a.cfg.ScrollbackLines > 100000 {
-				a.cfg.ScrollbackLines = 100000
-			}
-		case "save":
-			if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
-				a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)
-			} else {
-				a.state.SetToast("Saved config.toml", false, 2*time.Second)
-			}
-		}
-	}
-
 	switch ev.Key() {
 	case tcell.KeyEscape:
 		a.state.Modal = nil
@@ -1320,9 +1499,9 @@ func (a *App) handleSettingsModalKey(ctx context.Context, m *state.ModalState, e
 			m.Selected++
 		}
 	case tcell.KeyLeft:
-		adjust(-1)
+		a.adjustSettingRow(ctx, m, -1)
 	case tcell.KeyRight, tcell.KeyEnter:
-		adjust(+1)
+		a.adjustSettingRow(ctx, m, +1)
 	case tcell.KeyRune:
 		switch ev.Rune() {
 		case 'q':
@@ -1336,9 +1515,61 @@ func (a *App) handleSettingsModalKey(ctx context.Context, m *state.ModalState, e
 				m.Selected--
 			}
 		case 'h':
-			adjust(-1)
+			a.adjustSettingRow(ctx, m, -1)
 		case 'l', ' ':
-			adjust(+1)
+			a.adjustSettingRow(ctx, m, +1)
+		}
+	}
+}
+
+func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
+	val := strings.TrimSpace(m.Query)
+	action := m.InputAction
+	targetWS, targetTab, targetPane := m.TargetWS, m.TargetTab, m.TargetPane
+	a.state.Modal = nil
+	switch action {
+	case state.InputRenameWorkspace:
+		if val != "" && targetWS >= 0 && targetWS < len(a.state.Workspaces) {
+			a.state.Workspaces[targetWS].Name = val
+			a.state.StateDirty = true
+			a.syncWhereLabels()
+		}
+	case state.InputRenameTab:
+		if a.state.RenameTab(targetWS, targetTab, val) {
+			a.syncWhereLabels()
+		}
+	case state.InputRenamePane:
+		if tab := a.state.CurrentTab(); tab != nil {
+			if p := tab.Panes[targetPane]; p != nil {
+				p.CustomName = val
+				a.state.StateDirty = true
+			}
+		}
+	case state.InputNewWorkspacePath:
+		a.createWorkspace(ctx, val, "")
+	case state.InputAddMachine:
+		if val != "" {
+			if c := a.currentClient(); c != nil {
+				go func() {
+					mctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					err := c.AddMachine(mctx, hc.MachineAddParams{Target: val})
+					ms, _ := c.ListMachines(mctx)
+					a.post(func() {
+						if err != nil {
+							a.state.SetToast("machine add failed: "+err.Error(), true, 4*time.Second)
+						} else {
+							a.state.Machines = ms
+							a.state.SetToast("Added machine "+val, false, 3*time.Second)
+						}
+						a.markDirty()
+					})
+				}()
+			}
+		}
+	case state.InputRunCommand:
+		if val != "" {
+			a.splitFocused(ctx, layout.SplitVertical, nil, val)
 		}
 	}
 }
@@ -1355,78 +1586,13 @@ func (a *App) handleInputModalKey(ctx context.Context, m *state.ModalState, ev *
 	case tcell.KeyCtrlU:
 		m.Query = ""
 	case tcell.KeyEnter:
-		val := strings.TrimSpace(m.Query)
-		action := m.InputAction
-		targetWS, targetTab, targetPane := m.TargetWS, m.TargetTab, m.TargetPane
-		a.state.Modal = nil
-		switch action {
-		case state.InputRenameWorkspace:
-			if val != "" && targetWS >= 0 && targetWS < len(a.state.Workspaces) {
-				a.state.Workspaces[targetWS].Name = val
-				a.state.StateDirty = true
-				a.syncWhereLabels()
-			}
-		case state.InputRenameTab:
-			if a.state.RenameTab(targetWS, targetTab, val) {
-				a.syncWhereLabels()
-			}
-		case state.InputRenamePane:
-			if tab := a.state.CurrentTab(); tab != nil {
-				if p := tab.Panes[targetPane]; p != nil {
-					p.CustomName = val
-					a.state.StateDirty = true
-				}
-			}
-		case state.InputNewWorkspacePath:
-			a.createWorkspace(ctx, val, "")
-		case state.InputAddMachine:
-			if val != "" {
-				if c := a.currentClient(); c != nil {
-					go func() {
-						mctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-						defer cancel()
-						err := c.AddMachine(mctx, hc.MachineAddParams{Target: val})
-						ms, _ := c.ListMachines(mctx)
-						a.post(func() {
-							if err != nil {
-								a.state.SetToast("machine add failed: "+err.Error(), true, 4*time.Second)
-							} else {
-								a.state.Machines = ms
-								a.state.SetToast("Added machine "+val, false, 3*time.Second)
-							}
-							a.markDirty()
-						})
-					}()
-				}
-			}
-		case state.InputRunCommand:
-			if val != "" {
-				a.splitFocused(ctx, layout.SplitVertical, nil, val)
-			}
-		}
+		a.confirmInputModal(ctx, m)
 	case tcell.KeyRune:
 		m.Query += string(ev.Rune())
 	}
 }
 
-func (a *App) handleConfirmModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
-	confirm := false
-	cancel := false
-	switch ev.Key() {
-	case tcell.KeyEscape:
-		cancel = true
-	case tcell.KeyEnter:
-		confirm = true
-	case tcell.KeyRune:
-		if ev.Rune() == 'y' || ev.Rune() == 'Y' {
-			confirm = true
-		} else if ev.Rune() == 'n' || ev.Rune() == 'N' || ev.Rune() == 'q' {
-			cancel = true
-		}
-	}
-	if !confirm && !cancel {
-		return
-	}
+func (a *App) confirmModalAction(ctx context.Context, m *state.ModalState, confirm bool) {
 	action := m.ConfirmAction
 	targetWS, targetTab, targetAddr := m.TargetWS, m.TargetTab, m.TargetAddr
 	a.state.Modal = nil
@@ -1454,6 +1620,87 @@ func (a *App) handleConfirmModalKey(ctx context.Context, m *state.ModalState, ev
 	}
 }
 
+func (a *App) handleConfirmModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	confirm := false
+	cancel := false
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		cancel = true
+	case tcell.KeyEnter:
+		confirm = true
+	case tcell.KeyRune:
+		if ev.Rune() == 'y' || ev.Rune() == 'Y' {
+			confirm = true
+		} else if ev.Rune() == 'n' || ev.Rune() == 'N' || ev.Rune() == 'q' {
+			cancel = true
+		}
+	}
+	if !confirm && !cancel {
+		return
+	}
+	a.confirmModalAction(ctx, m, confirm)
+}
+
+func (a *App) openSelectedMachine(ctx context.Context, m *state.ModalState) {
+	idx := m.Selected
+	a.state.Modal = nil
+	if idx <= 0 {
+		a.createWorkspace(ctx, a.opts.InitialCwd, "")
+	} else if idx-1 < len(a.state.Machines) {
+		mc := a.state.Machines[idx-1]
+		a.createWorkspace(ctx, "", mc.Name)
+	}
+}
+
+func (a *App) machineAddPrompt() {
+	a.state.Modal = &state.ModalState{
+		Kind:        state.ModalInput,
+		Title:       "Add Remote Machine (SSH)",
+		Prompt:      "SSH host (e.g. box, user@host, user@host:2222):",
+		InputAction: state.InputAddMachine,
+	}
+}
+
+func (a *App) machineReconnectSelected(m *state.ModalState) {
+	if m.Selected <= 0 || m.Selected-1 >= len(a.state.Machines) {
+		return
+	}
+	c := a.currentClient()
+	if c == nil {
+		return
+	}
+	name := a.state.Machines[m.Selected-1].Name
+	go func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		err := c.ConnectMachine(cctx, name)
+		ms, _ := c.ListMachines(cctx)
+		a.post(func() {
+			a.state.Machines = ms
+			if err != nil {
+				a.state.SetToast("reconnect failed: "+err.Error(), true, 3*time.Second)
+			} else {
+				a.state.SetToast("Reconnected "+name, false, 2*time.Second)
+			}
+			a.markDirty()
+		})
+	}()
+}
+
+func (a *App) machineRemoveSelected(m *state.ModalState) {
+	if m.Selected <= 0 || m.Selected-1 >= len(a.state.Machines) {
+		return
+	}
+	name := a.state.Machines[m.Selected-1].Name
+	a.state.Modal = &state.ModalState{
+		Kind:           state.ModalConfirm,
+		Title:          "Remove Machine",
+		ConfirmAction:  state.ConfirmRemoveMachine,
+		ConfirmMessage: fmt.Sprintf("Forget remote machine %q? (Its terminals keep running)", name),
+		TargetAddr:     name,
+	}
+}
+
 func (a *App) handleMachinesModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
 	total := 1 + len(a.state.Machines)
 	switch ev.Key() {
@@ -1468,14 +1715,7 @@ func (a *App) handleMachinesModalKey(ctx context.Context, m *state.ModalState, e
 			m.Selected++
 		}
 	case tcell.KeyEnter:
-		idx := m.Selected
-		a.state.Modal = nil
-		if idx == 0 {
-			a.createWorkspace(ctx, a.opts.InitialCwd, "")
-		} else if idx-1 < len(a.state.Machines) {
-			mc := a.state.Machines[idx-1]
-			a.createWorkspace(ctx, "", mc.Name)
-		}
+		a.openSelectedMachine(ctx, m)
 	case tcell.KeyRune:
 		switch ev.Rune() {
 		case 'q':
@@ -1489,45 +1729,22 @@ func (a *App) handleMachinesModalKey(ctx context.Context, m *state.ModalState, e
 				m.Selected--
 			}
 		case 'a':
-			a.state.Modal = &state.ModalState{
-				Kind:        state.ModalInput,
-				Title:       "Add Remote Machine (SSH)",
-				Prompt:      "SSH host (e.g. box, user@host, user@host:2222):",
-				InputAction: state.InputAddMachine,
-			}
+			a.machineAddPrompt()
 		case 'c':
-			if m.Selected > 0 && m.Selected-1 < len(a.state.Machines) {
-				if c := a.currentClient(); c != nil {
-					name := a.state.Machines[m.Selected-1].Name
-					go func() {
-						cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-						defer cancel()
-						err := c.ConnectMachine(cctx, name)
-						ms, _ := c.ListMachines(cctx)
-						a.post(func() {
-							a.state.Machines = ms
-							if err != nil {
-								a.state.SetToast("reconnect failed: "+err.Error(), true, 3*time.Second)
-							} else {
-								a.state.SetToast("Reconnected "+name, false, 2*time.Second)
-							}
-							a.markDirty()
-						})
-					}()
-				}
-			}
+			a.machineReconnectSelected(m)
 		case 'd':
-			if m.Selected > 0 && m.Selected-1 < len(a.state.Machines) {
-				name := a.state.Machines[m.Selected-1].Name
-				a.state.Modal = &state.ModalState{
-					Kind:           state.ModalConfirm,
-					Title:          "Remove Machine",
-					ConfirmAction:  state.ConfirmRemoveMachine,
-					ConfirmMessage: fmt.Sprintf("Forget remote machine %q? (Its terminals keep running)", name),
-					TargetAddr:     name,
-				}
-			}
+			a.machineRemoveSelected(m)
 		}
+	}
+}
+
+func (a *App) launchSelectedTemplate(ctx context.Context, m *state.ModalState) {
+	if m.Selected >= 0 && m.Selected < len(a.state.Templates) {
+		tpl := a.state.Templates[m.Selected]
+		a.state.Modal = nil
+		a.splitFocused(ctx, layout.SplitVertical, []string{tpl.Name}, "")
+	} else {
+		a.state.Modal = nil
 	}
 }
 
@@ -1544,13 +1761,7 @@ func (a *App) handleTemplatesModalKey(ctx context.Context, m *state.ModalState, 
 			m.Selected++
 		}
 	case tcell.KeyEnter:
-		if m.Selected >= 0 && m.Selected < len(a.state.Templates) {
-			tpl := a.state.Templates[m.Selected]
-			a.state.Modal = nil
-			a.splitFocused(ctx, layout.SplitVertical, []string{tpl.Name}, "")
-		} else {
-			a.state.Modal = nil
-		}
+		a.launchSelectedTemplate(ctx, m)
 	case tcell.KeyRune:
 		switch ev.Rune() {
 		case 'q':
@@ -1565,6 +1776,42 @@ func (a *App) handleTemplatesModalKey(ctx context.Context, m *state.ModalState, 
 			}
 		}
 	}
+}
+
+func (a *App) launchLauncherSelected(ctx context.Context, m *state.ModalState, target string) {
+	items := m.LauncherItems
+	if len(items) == 0 && m.Query == "" {
+		items = a.state.BuildLauncherItems(a.installedAgentsForCurrentWorkspace(), "")
+		m.LauncherItems = items
+	}
+	if len(items) == 0 {
+		a.state.Modal = nil
+		return
+	}
+	idx := m.Selected
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(items) {
+		idx = len(items) - 1
+	}
+	it := items[idx]
+	if !it.Installed {
+		a.state.SetToast(it.Name+" is not installed", true, 3*time.Second)
+		return
+	}
+	if target == "" {
+		target = m.LaunchTarget
+		if target == "" {
+			target = "tab"
+		}
+	}
+	prompt := ""
+	if m.PromptMode {
+		prompt = m.TaskPrompt
+	}
+	a.state.Modal = nil
+	a.launchItem(ctx, it, target, prompt)
 }
 
 func (a *App) handleLauncherModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
@@ -1599,23 +1846,11 @@ func (a *App) handleLauncherModalKey(ctx context.Context, m *state.ModalState, e
 		case tcell.KeyCtrlU:
 			m.TaskPrompt = ""
 		case tcell.KeyEnter:
-			if it, ok := selectedItem(); ok {
-				prompt := m.TaskPrompt
-				a.state.Modal = nil
-				a.launchItem(ctx, it, "tab", prompt)
-			}
+			a.launchLauncherSelected(ctx, m, "")
 		case tcell.KeyCtrlV:
-			if it, ok := selectedItem(); ok {
-				prompt := m.TaskPrompt
-				a.state.Modal = nil
-				a.launchItem(ctx, it, "split-v", prompt)
-			}
+			a.launchLauncherSelected(ctx, m, "split-v")
 		case tcell.KeyCtrlS:
-			if it, ok := selectedItem(); ok {
-				prompt := m.TaskPrompt
-				a.state.Modal = nil
-				a.launchItem(ctx, it, "split-h", prompt)
-			}
+			a.launchLauncherSelected(ctx, m, "split-h")
 		case tcell.KeyRune:
 			m.TaskPrompt += string(ev.Rune())
 		}
@@ -1657,41 +1892,22 @@ func (a *App) handleLauncherModalKey(ctx context.Context, m *state.ModalState, e
 			m.TaskPrompt = ""
 		}
 	case tcell.KeyEnter:
-		if it, ok := selectedItem(); ok {
-			if !it.Installed {
-				a.state.SetToast(it.Name+" is not installed", true, 3*time.Second)
-				return
-			}
-			a.state.Modal = nil
-			a.launchItem(ctx, it, "tab", "")
-		} else {
-			a.state.Modal = nil
-		}
+		a.launchLauncherSelected(ctx, m, "")
 	case tcell.KeyCtrlV:
-		if it, ok := selectedItem(); ok {
-			if !it.Installed {
-				a.state.SetToast(it.Name+" is not installed", true, 3*time.Second)
-				return
-			}
-			a.state.Modal = nil
-			a.launchItem(ctx, it, "split-v", "")
-		}
+		a.launchLauncherSelected(ctx, m, "split-v")
 	case tcell.KeyCtrlS:
-		if it, ok := selectedItem(); ok {
-			if !it.Installed {
-				a.state.SetToast(it.Name+" is not installed", true, 3*time.Second)
-				return
-			}
-			a.state.Modal = nil
-			a.launchItem(ctx, it, "split-h", "")
-		}
+		a.launchLauncherSelected(ctx, m, "split-h")
 	case tcell.KeyRune:
 		r := ev.Rune()
 		if m.Query == "" && r >= '1' && r <= '9' {
 			for _, it := range items {
 				if it.Hotkey == r && it.Installed {
+					target := m.LaunchTarget
+					if target == "" {
+						target = "tab"
+					}
 					a.state.Modal = nil
-					a.launchItem(ctx, it, "tab", "")
+					a.launchItem(ctx, it, target, "")
 					return
 				}
 			}
@@ -1699,4 +1915,214 @@ func (a *App) handleLauncherModalKey(ctx context.Context, m *state.ModalState, e
 		m.Query += string(r)
 		rebuild()
 	}
+}
+
+// --- Fuzzy Command Palette (`prefix+ctrl+p` / `prefix+space`) ---
+
+func (a *App) openCommandPalette() {
+	a.state.Modal = &state.ModalState{
+		Kind:         state.ModalPalette,
+		Title:        "Command Palette",
+		PaletteItems: a.buildPaletteItems(""),
+	}
+}
+
+func (a *App) buildPaletteItems(query string) []state.PaletteItem {
+	q := strings.ToLower(strings.TrimSpace(query))
+	tokens := strings.Fields(q)
+	matches := func(cat, label, shortcut string) bool {
+		if len(tokens) == 0 {
+			return true
+		}
+		hay := strings.ToLower(cat + " " + label + " " + shortcut)
+		for _, tok := range tokens {
+			if !strings.Contains(hay, tok) {
+				return false
+			}
+		}
+		return true
+	}
+
+	var out []state.PaletteItem
+	// 1. All single-trigger actions from ActionCatalog.
+	for _, meta := range config.ActionCatalog() {
+		if meta.IsPrefix || meta.Indexed || meta.Action == config.ActionCommandPalette || meta.Action == config.ActionNone {
+			continue
+		}
+		cat := "Action"
+		switch meta.Action {
+		case config.ActionToggleSidebar, config.ActionCycleSidebarGroup, config.ActionCycleSidebarSort, config.ActionToggleSidebarAttention:
+			cat = "Sidebar"
+		}
+		sc := ""
+		if ls := a.keymap.ByAction[meta.Action]; len(ls) > 0 {
+			sc = strings.Join(ls, " / ")
+		}
+		label := strings.ToUpper(meta.Label[:1]) + meta.Label[1:]
+		if matches(cat, label, sc) {
+			out = append(out, state.PaletteItem{
+				ID:       "action:" + meta.Field,
+				Category: cat,
+				Label:    label,
+				Shortcut: sc,
+				Action:   int(meta.Action),
+			})
+		}
+	}
+
+	// 2. Direct sidebar & config helpers.
+	extras := []state.PaletteItem{
+		{ID: "cmd:flip_sort_dir", Category: "Sidebar", Label: "Flip sidebar sort direction (asc/desc)"},
+		{ID: "cmd:save_config", Category: "Action", Label: "Save config to disk"},
+		{ID: "layout:auto", Category: "Layout", Label: "Layout mode: auto (responsive)", Value: "auto"},
+		{ID: "layout:mobile", Category: "Layout", Label: "Layout mode: mobile (full-screen inbox)", Value: "mobile"},
+		{ID: "layout:desktop", Category: "Layout", Label: "Layout mode: desktop (pinned sidebar)", Value: "desktop"},
+	}
+	for _, it := range extras {
+		if matches(it.Category, it.Label, it.Shortcut) {
+			out = append(out, it)
+		}
+	}
+
+	// 3. Built-in themes.
+	for _, theme := range config.BuiltinThemes {
+		lbl := "Theme: " + theme
+		if theme == a.cfg.Theme {
+			lbl += " (active)"
+		}
+		if matches("Theme", lbl, "") {
+			out = append(out, state.PaletteItem{
+				ID:       "theme:" + theme,
+				Category: "Theme",
+				Label:    lbl,
+				Value:    theme,
+			})
+		}
+	}
+
+	// 4. User-configured custom commands.
+	for i, cc := range a.cfg.Keys.Commands {
+		lbl := cc.Description
+		if lbl == "" {
+			lbl = cc.Command
+		}
+		sc := strings.Join(cc.Key, " / ")
+		if matches("Custom", lbl, sc) {
+			out = append(out, state.PaletteItem{
+				ID:       fmt.Sprintf("custom:%d", i),
+				Category: "Custom",
+				Label:    lbl,
+				Shortcut: sc,
+				Value:    fmt.Sprintf("%d", i),
+			})
+		}
+	}
+	return out
+}
+
+func (a *App) confirmPaletteSelection(ctx context.Context, m *state.ModalState) {
+	items := m.PaletteItems
+	if len(items) == 0 {
+		a.state.Modal = nil
+		return
+	}
+	idx := m.Selected
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(items) {
+		idx = len(items) - 1
+	}
+	it := items[idx]
+	a.state.Modal = nil
+	a.executePaletteItem(ctx, it)
+}
+
+func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
+	switch {
+	case it.Action != 0:
+		a.executeBinding(ctx, config.Binding{Action: config.Action(it.Action)})
+	case strings.HasPrefix(it.ID, "theme:"):
+		a.cfg.Theme = it.Value
+		a.palette = config.PaletteByName(it.Value)
+		a.state.SetToast("Theme: "+it.Value, false, 1500*time.Millisecond)
+	case strings.HasPrefix(it.ID, "layout:"):
+		a.cfg.LayoutMode = it.Value
+		a.state.LayoutMode = it.Value
+		if it.Value == "desktop" {
+			a.state.MobileInboxOpen = false
+		}
+		a.recomputeAndSync(ctx)
+		a.state.SetToast("Layout: "+it.Value, false, 1500*time.Millisecond)
+	case it.ID == "cmd:flip_sort_dir":
+		dir := a.state.ToggleSidebarSortDir()
+		a.cfg.SidebarSortDir = dir
+		a.recomputeAndSync(ctx)
+		a.state.SetToast(fmt.Sprintf("Sidebar sort: %s (%s)", a.state.SidebarSortBy, dir), false, 1500*time.Millisecond)
+	case it.ID == "cmd:save_config":
+		if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+			a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)
+		} else {
+			a.state.SetToast("Saved config.toml", false, 2*time.Second)
+		}
+	case strings.HasPrefix(it.ID, "custom:"):
+		var idx int
+		if _, err := fmt.Sscanf(it.Value, "%d", &idx); err == nil && idx >= 0 && idx < len(a.cfg.Keys.Commands) {
+			a.executeCustomCommand(ctx, a.cfg.Keys.Commands[idx])
+		}
+	}
+}
+
+func (a *App) handlePaletteModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	items := m.PaletteItems
+	if len(items) == 0 && m.Query == "" {
+		items = a.buildPaletteItems("")
+		m.PaletteItems = items
+	}
+	rebuild := func() {
+		m.PaletteItems = a.buildPaletteItems(m.Query)
+		m.Selected = 0
+		m.Scroll = 0
+	}
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = nil
+	case tcell.KeyUp, tcell.KeyCtrlP:
+		if m.Selected > 0 {
+			m.Selected--
+		}
+	case tcell.KeyDown, tcell.KeyCtrlN:
+		if m.Selected+1 < len(items) {
+			m.Selected++
+		}
+	case tcell.KeyPgUp:
+		m.Selected = maxInt(0, m.Selected-8)
+	case tcell.KeyPgDn:
+		if len(items) > 0 {
+			m.Selected = minInt(len(items)-1, m.Selected+8)
+		}
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		runes := []rune(m.Query)
+		if len(runes) > 0 {
+			m.Query = string(runes[:len(runes)-1])
+			rebuild()
+		}
+	case tcell.KeyCtrlU:
+		if m.Query != "" {
+			m.Query = ""
+			rebuild()
+		}
+	case tcell.KeyEnter:
+		a.confirmPaletteSelection(ctx, m)
+	case tcell.KeyRune:
+		m.Query += string(ev.Rune())
+		rebuild()
+	}
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
