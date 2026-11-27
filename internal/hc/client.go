@@ -532,6 +532,10 @@ func (c *Client) dispatchChannelFrame(frame Frame) {
 }
 
 func (c *Client) deliverStreamFrame(s *Stream, frame Frame) {
+	c.deliverStreamFrameWithLock(s, frame, false)
+}
+
+func (c *Client) deliverStreamFrameWithLock(s *Stream, frame Frame, holdsStreamsMu bool) {
 	if s.closed.Load() {
 		return
 	}
@@ -558,7 +562,11 @@ func (c *Client) deliverStreamFrame(s *Stream, frame Frame) {
 			_ = json.Unmarshal(frame.Payload, &reason)
 		}
 		if !s.closed.Swap(true) {
-			c.removeStream(s.Channel)
+			if holdsStreamsMu {
+				delete(c.streams, s.Channel)
+			} else {
+				c.removeStream(s.Channel)
+			}
 			select {
 			case s.events <- StreamEvent{Kind: FrameClose, CloseReason: &reason}:
 			case <-s.done:
@@ -571,6 +579,10 @@ func (c *Client) deliverStreamFrame(s *Stream, frame Frame) {
 }
 
 func (c *Client) deliverEventFrame(es *EventStream, frame Frame) {
+	c.deliverEventFrameWithLock(es, frame, false)
+}
+
+func (c *Client) deliverEventFrameWithLock(es *EventStream, frame Frame, holdsStreamsMu bool) {
 	if es.closed.Load() {
 		return
 	}
@@ -603,7 +615,11 @@ func (c *Client) deliverEventFrame(es *EventStream, frame Frame) {
 		es.lineMu.Unlock()
 	case FrameClose:
 		if !es.closed.Swap(true) {
-			c.removeEventStream(es.Channel)
+			if holdsStreamsMu {
+				delete(c.eventStreams, es.Channel)
+			} else {
+				c.removeEventStream(es.Channel)
+			}
 			es.markDone()
 			close(es.events)
 		}
@@ -801,18 +817,16 @@ func (c *Client) Attach(ctx context.Context, params AttachParams) (*Stream, erro
 		done:                make(chan struct{}),
 	}
 	c.streamsMu.Lock()
-	c.streams[res.Channel] = s
 	early := c.earlyFrames[res.Channel]
 	delete(c.earlyFrames, res.Channel)
-	c.streamsMu.Unlock()
-
-	if len(early) > 0 {
-		go func() {
-			for _, f := range early {
-				c.deliverStreamFrame(s, f)
-			}
-		}()
+	// Deliver buffered early frames strictly before any live frames from readLoop.
+	for _, f := range early {
+		c.deliverStreamFrameWithLock(s, f, true)
 	}
+	if !s.closed.Load() {
+		c.streams[res.Channel] = s
+	}
+	c.streamsMu.Unlock()
 	return s, nil
 }
 
@@ -834,17 +848,15 @@ func (c *Client) Subscribe(ctx context.Context, params SubscribeParams) (*EventS
 		done:    make(chan struct{}),
 	}
 	c.streamsMu.Lock()
-	c.eventStreams[ch] = es
 	early := c.earlyFrames[ch]
 	delete(c.earlyFrames, ch)
-	c.streamsMu.Unlock()
-
-	if len(early) > 0 {
-		go func() {
-			for _, f := range early {
-				c.deliverEventFrame(es, f)
-			}
-		}()
+	// Deliver buffered early frames strictly before any live frames from readLoop.
+	for _, f := range early {
+		c.deliverEventFrameWithLock(es, f, true)
 	}
+	if !es.closed.Load() {
+		c.eventStreams[ch] = es
+	}
+	c.streamsMu.Unlock()
 	return es, nil
 }

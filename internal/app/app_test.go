@@ -573,3 +573,121 @@ func TestAppInteropLabelsLiveAdoptionSubAgentsAndReconnect(t *testing.T) {
 		t.Fatalf("App.Run did not exit on detach")
 	}
 }
+
+func TestNoDuplicateAttachOnRapidRecomputeAndTypedEcho(t *testing.T) {
+	hcPath, tmpDir, session, _, env := startIsolatedHC(t, "sh-dup-")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	client, err := hc.Connect(ctx, hc.ConnectOptions{
+		Session:  session,
+		HCBinary: hcPath,
+		ExtraEnv: env,
+	})
+	if err != nil {
+		t.Fatalf("hc.Connect: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 36)
+
+	a := New(sim, client, Options{
+		Session:    session,
+		HCBinary:   hcPath,
+		ExtraEnv:   env,
+		ConfigPath: filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
+		InitialCwd: tmpDir,
+	})
+	defer a.CloseClient()
+
+	runErr := make(chan error, 1)
+	go func() {
+		runErr <- a.Run(ctx)
+	}()
+
+	// Hammer recomputeAndSync / resizes immediately at startup to provoke any concurrent-attach race.
+	for i := 0; i < 6; i++ {
+		w := 120 + (i % 2)
+		sim.SetSize(w, 36)
+		a.post(func() { a.recomputeAndSync(ctx) })
+	}
+
+	readScreen := func() string {
+		ch := make(chan string, 1)
+		a.post(func() { ch <- simText(sim) })
+		select {
+		case s := <-ch:
+			return s
+		case <-time.After(2 * time.Second):
+			return ""
+		}
+	}
+
+	// Wait until the focused pane has an attached stream.
+	deadline := time.Now().Add(6 * time.Second)
+	attached := false
+	for time.Now().Before(deadline) {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			_, _, pane := a.state.FocusedPane()
+			if pane == nil {
+				ch <- false
+				return
+			}
+			a.runtimesMu.RLock()
+			rt := a.runtimes[pane.ID]
+			ok := rt != nil && rt.stream != nil && !rt.attaching
+			a.runtimesMu.RUnlock()
+			ch <- ok
+		})
+		if <-ch {
+			attached = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !attached {
+		t.Fatalf("pane never attached")
+	}
+
+	// Type a distinct token and verify it is NOT echoed with doubled characters (e.g. "eeccchhhoo").
+	const cmd = "echo SHIPUNIQUE42"
+	for _, r := range cmd {
+		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+
+	deadline = time.Now().Add(5 * time.Second)
+	var finalScreen string
+	for time.Now().Before(deadline) {
+		finalScreen = readScreen()
+		if strings.Contains(finalScreen, "SHIPUNIQUE42") {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if !strings.Contains(finalScreen, "SHIPUNIQUE42") {
+		t.Fatalf("typed command output never appeared; screen:\n%s", finalScreen)
+	}
+	if strings.Contains(finalScreen, "SSHHIIPP") || strings.Contains(finalScreen, "eecchhoo") {
+		t.Fatalf("detected duplicated echo characters in PaneVT!\nscreen:\n%s", finalScreen)
+	}
+
+	// Detach cleanly.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("App.Run did not exit on detach")
+	}
+}

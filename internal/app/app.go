@@ -36,14 +36,16 @@ type Options struct {
 }
 
 type paneRuntime struct {
-	paneID  layout.PaneID
-	addr    string
-	vt      *vt.PaneVT
-	stream  *hc.Stream
-	focused bool
-	cols    int
-	rows    int
-	mu      sync.Mutex
+	paneID    layout.PaneID
+	addr      string
+	vt        *vt.PaneVT
+	stream    *hc.Stream
+	attaching bool
+	attachGen uint64
+	focused   bool
+	cols      int
+	rows      int
+	mu        sync.Mutex
 }
 
 type mouseDragKind int
@@ -424,6 +426,10 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 }
 
 func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr string, cols, rows int, focused bool) {
+	c := a.currentClient()
+	t := a.state.Terminals[addr]
+	canAttach := c != nil && a.state.CoreConnected && (t == nil || (t.IsLive() && !t.IsLost()))
+
 	a.runtimesMu.Lock()
 	rt := a.runtimes[paneID]
 	if rt != nil && rt.addr == addr {
@@ -436,14 +442,16 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 				go func() { _ = s.Resize(uint16(cols), uint16(rows)) }()
 			}
 		}
-		if rt.focused != focused && rt.stream != nil {
+		if rt.focused != focused {
 			rt.focused = focused
-			s := rt.stream
-			f := focused
-			go func() { _ = s.Focus(f) }()
+			if rt.stream != nil {
+				s := rt.stream
+				f := focused
+				go func() { _ = s.Focus(f) }()
+			}
 		}
-		// If stream already closed while terminal is now live again, reattach.
-		if rt.stream != nil {
+		// Never launch a second concurrent attach while already attached or attaching.
+		if rt.stream != nil || rt.attaching {
 			a.runtimesMu.Unlock()
 			return
 		}
@@ -451,8 +459,11 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 
 	if rt == nil || rt.addr != addr {
 		if rt != nil {
+			rt.attaching = false
+			rt.attachGen++
 			if rt.stream != nil {
 				_ = rt.stream.Close()
+				rt.stream = nil
 			}
 			if rt.vt != nil {
 				_ = rt.vt.Close()
@@ -468,16 +479,15 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 		}
 		a.runtimes[paneID] = rt
 	}
-	a.runtimesMu.Unlock()
 
-	c := a.currentClient()
-	if c == nil || !a.state.CoreConnected {
+	if !canAttach {
+		a.runtimesMu.Unlock()
 		return
 	}
-	t := a.state.Terminals[addr]
-	if t != nil && (!t.IsLive() || t.IsLost()) {
-		return
-	}
+	rt.attaching = true
+	rt.attachGen++
+	gen := rt.attachGen
+	a.runtimesMu.Unlock()
 
 	// Open attach stream asynchronously to avoid blocking UI loop.
 	go func() {
@@ -490,24 +500,36 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 			Rows:     uint16(rows),
 		})
 		if err != nil {
+			a.runtimesMu.Lock()
+			if cur := a.runtimes[paneID]; cur == rt && rt.attachGen == gen {
+				rt.attaching = false
+			}
+			a.runtimesMu.Unlock()
 			return
-		}
-		if focused {
-			_ = stream.Focus(true)
 		}
 
 		a.runtimesMu.Lock()
 		cur := a.runtimes[paneID]
-		if cur != rt {
+		if cur != rt || rt.attachGen != gen || rt.stream != nil {
+			if cur == rt && rt.attachGen == gen {
+				rt.attaching = false
+			}
 			a.runtimesMu.Unlock()
 			_ = stream.Close()
 			return
 		}
+		rt.attaching = false
 		rt.stream = stream
-		if rt.cols != cols || rt.rows != rows {
-			_ = stream.Resize(uint16(rt.cols), uint16(rt.rows))
-		}
+		wantFocused := rt.focused
+		wantCols, wantRows := rt.cols, rt.rows
 		a.runtimesMu.Unlock()
+
+		if wantFocused {
+			_ = stream.Focus(true)
+		}
+		if wantCols != cols || wantRows != rows {
+			_ = stream.Resize(uint16(wantCols), uint16(wantRows))
+		}
 
 		// Forward any VT-generated query responses as AUTOMATIC_INPUT.
 		rt.vt.DrainReplies(func(reply []byte) {
@@ -519,6 +541,12 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 }
 
 func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
+	isActive := func() bool {
+		a.runtimesMu.RLock()
+		ok := a.runtimes[rt.paneID] == rt && rt.stream == stream
+		a.runtimesMu.RUnlock()
+		return ok
+	}
 	detach := func() {
 		a.runtimesMu.Lock()
 		if cur := a.runtimes[rt.paneID]; cur == rt && cur.stream == stream {
@@ -535,6 +563,10 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 		case ev, ok := <-stream.Events():
 			if !ok {
 				detach()
+				return
+			}
+			if !isActive() {
+				_ = stream.Close()
 				return
 			}
 			switch ev.Kind {
@@ -593,6 +625,8 @@ func (a *App) handleCoreDisconnected(ctx context.Context, deadSub *hc.EventStrea
 	// Detach stale streams while keeping PaneVT buffers readable during reconnect.
 	a.runtimesMu.Lock()
 	for _, rt := range a.runtimes {
+		rt.attaching = false
+		rt.attachGen++
 		if rt.stream != nil {
 			_ = rt.stream.Close()
 			rt.stream = nil
