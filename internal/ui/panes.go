@@ -172,10 +172,8 @@ func renderSinglePane(
 		return
 	}
 
-	// Clear pane content background.
-	fillRect(screen, content, ' ', tcell.StyleDefault)
-
 	if pvt == nil {
+		fillRect(screen, content, ' ', tcell.StyleDefault)
 		msg := "connecting to terminal..."
 		if pane != nil && pane.TerminalAddr != "" {
 			if t := st.Terminals[pane.TerminalAddr]; t != nil && t.State == "finished" {
@@ -188,17 +186,6 @@ func renderSinglePane(
 		return
 	}
 
-	sbLen := pvt.ScrollbackLen()
-	scrollOff := pvt.ScrollOffset()
-	showScrollbar := sbLen > 0 && content.W >= 4 && scrollOff > 0
-	vtWidth := content.W
-	if showScrollbar {
-		vtWidth = content.W - 1
-	}
-
-	topAbsRow := pvt.ViewportTopAbsRow()
-	selActive, selR0, selC0, selR1, selC1 := pvt.SelectionBounds()
-
 	// Copy mode overrides selection & draws its own cursor.
 	var cm *state.CopyModeState
 	if st.Mode == state.ModeCopy && st.CopyMode != nil && st.CopyMode.PaneID == pr.ID {
@@ -208,48 +195,66 @@ func renderSinglePane(
 	selStyle := tcell.StyleDefault.Background(pal.SelectionBg).Foreground(pal.Text)
 	cmCursorStyle := tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
 
-	for vy := 0; vy < content.H; vy++ {
-		absRow := topAbsRow + vy
-		for vx := 0; vx < vtWidth; vx++ {
-			cell := pvt.ViewportCellAt(vx, vy)
-			var mainR rune = ' '
-			var comb []rune
-			var cellStyle tcell.Style = tcell.StyleDefault
-			width := 1
+	var sbLen, scrollOff, totalLines int
+	var showScrollbar bool
 
-			if cell != nil {
-				if cell.Width == 0 {
-					// Continuation cell of a wide character; already handled by leading cell.
-					continue
-				}
-				width = cell.Width
-				cellStyle = ConvertStyle(cell.Style)
-				if cell.Content != "" {
-					runes := []rune(cell.Content)
-					mainR = runes[0]
-					if len(runes) > 1 {
-						comb = runes[1:]
+	// Single read lock across the entire pane grid, writing each cell once via screen.Put
+	// without a prior fillRect so tcell's cell-diff cache skips unchanged cells completely.
+	pvt.WithViewportRead(func(view *vt.ViewportView) {
+		sbLen = view.ScrollbackLen
+		scrollOff = view.ScrollOffset
+		totalLines = view.TotalLines
+		showScrollbar = sbLen > 0 && content.W >= 4 && scrollOff > 0
+		vtWidth := content.W
+		if showScrollbar {
+			vtWidth = content.W - 1
+		}
+
+		topAbsRow := view.TopAbsRow
+		selActive := view.SelActive
+		selR0, selC0, selR1, selC1 := view.SelR0, view.SelC0, view.SelR1, view.SelC1
+
+		for vy := 0; vy < content.H; vy++ {
+			absRow := topAbsRow + vy
+			screenY := content.Y + vy
+			for vx := 0; vx < vtWidth; vx++ {
+				cell := view.CellAt(vx, vy)
+				str := " "
+				cellStyle := tcell.StyleDefault
+				width := 1
+
+				if cell != nil {
+					if cell.Width == 0 {
+						// Orphaned continuation cell at column 0 -> clear cleanly; otherwise already covered.
+						if vx == 0 {
+							screen.Put(content.X+vx, screenY, " ", tcell.StyleDefault)
+						}
+						continue
+					}
+					width = cell.Width
+					cellStyle = ConvertStyle(cell.Style)
+					if cell.Content != "" {
+						str = cell.Content
 					}
 				}
-			}
 
-			// Highlight copy-mode selection or mouse selection.
-			if cm != nil {
-				if cm.CursorRow == absRow && cm.CursorCol == vx {
-					cellStyle = cmCursorStyle
-				} else if cm.Visual && inCopySelection(cm, absRow, vx) {
+				if cm != nil {
+					if cm.CursorRow == absRow && cm.CursorCol == vx {
+						cellStyle = cmCursorStyle
+					} else if cm.Visual && inCopySelection(cm, absRow, vx) {
+						cellStyle = selStyle
+					}
+				} else if selActive && inRange(absRow, vx, selR0, selC0, selR1, selC1) {
 					cellStyle = selStyle
 				}
-			} else if selActive && inRange(absRow, vx, selR0, selC0, selR1, selC1) {
-				cellStyle = selStyle
-			}
 
-			screen.SetContent(content.X+vx, content.Y+vy, mainR, comb, cellStyle)
-			if width > 1 {
-				vx += width - 1
+				screen.Put(content.X+vx, screenY, str, cellStyle)
+				if width > 1 {
+					vx += width - 1
+				}
 			}
 		}
-	}
+	})
 
 	// Render right-edge scrollbar when scrolled back into history.
 	if showScrollbar {
@@ -258,7 +263,7 @@ func renderSinglePane(
 
 	// Subtle copy-mode / scroll-offset badge in top-right corner of pane.
 	if cm != nil {
-		badge := fmt.Sprintf(" COPY %d/%d ", cm.CursorRow+1, maxInt(1, pvt.TotalLines()))
+		badge := fmt.Sprintf(" COPY %d/%d ", cm.CursorRow+1, maxInt(1, totalLines))
 		if cm.VisualLine {
 			badge = " COPY LINE "
 		} else if cm.Visual {
@@ -307,38 +312,38 @@ func renderPaneHeader(
 		fg = pal.Text
 	}
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(fg)
-	fillRect(screen, layout.Rect{X: pr.Rect.X, Y: pr.Rect.Y, W: pr.Rect.W, H: 1}, ' ', baseStyle)
+	var lb lineBuf
+	lb.reset(pr.Rect.W, " ", baseStyle)
 
 	if pane == nil {
+		lb.flush(screen, pr.Rect.X, pr.Rect.Y)
 		return
 	}
 	word, _, _, progress := st.TerminalStatus(pane.TerminalAddr)
 	dot, dotColor := StatusDotForWordAt(word, false, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
-	x := pr.Rect.X
-	maxX := pr.Rect.X + pr.Rect.W
+	col := 0
+	maxCol := pr.Rect.W
 
 	// Focus bar indicator.
 	if pr.IsFocused {
-		screen.SetContent(x, pr.Rect.Y, '▎', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Accent))
-	} else {
-		screen.SetContent(x, pr.Rect.Y, ' ', nil, baseStyle)
+		lb.setRune(col, '▎', tcell.StyleDefault.Background(bg).Foreground(pal.Accent))
 	}
-	x++
+	col++
 
 	// Status dot.
-	screen.SetContent(x, pr.Rect.Y, dot, nil, tcell.StyleDefault.Background(bg).Foreground(dotColor))
-	x += 2
+	lb.setRune(col, dot, tcell.StyleDefault.Background(bg).Foreground(dotColor))
+	col += 2
 
 	// Agent / program icon.
 	t := st.Terminals[pane.TerminalAddr]
 	prog := programs.Resolve(t)
-	if icon := prog.Icon(programs.IconStyle(cfg.IconStyle)); icon != 0 && x+2 < maxX {
+	if icon := prog.Icon(programs.IconStyle(cfg.IconStyle)); icon != 0 && col+2 < maxCol {
 		iconCol := prog.Color
 		if iconCol == tcell.ColorDefault {
 			iconCol = pal.Overlay1
 		}
-		screen.SetContent(x, pr.Rect.Y, icon, nil, tcell.StyleDefault.Background(bg).Foreground(iconCol))
-		x += 2
+		lb.setRune(col, icon, tcell.StyleDefault.Background(bg).Foreground(iconCol))
+		col += 2
 	}
 
 	// Pane name / title.
@@ -378,17 +383,18 @@ func renderPaneHeader(
 	rightText := " " + strings.Join(rightParts, " · ") + " "
 	rw := runewidth.StringWidth(rightText)
 
-	availLeft := (maxX - x) - rw
+	availLeft := (maxCol - col) - rw
 	if availLeft > 0 {
 		nameStyle := baseStyle
 		if pr.IsFocused {
 			nameStyle = nameStyle.Bold(true)
 		}
-		drawText(screen, x, pr.Rect.Y, availLeft, title, nameStyle)
+		lb.drawText(col, availLeft, title, nameStyle)
 	}
-	if maxX-rw >= x {
-		drawText(screen, maxX-rw, pr.Rect.Y, rw, rightText, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+	if maxCol-rw >= col {
+		lb.drawText(maxCol-rw, rw, rightText, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 	}
+	lb.flush(screen, pr.Rect.X, pr.Rect.Y)
 	_ = pvt
 }
 

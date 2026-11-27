@@ -17,34 +17,38 @@ import (
 	"github.com/herdrdev/ship-herdr/internal/vt"
 )
 
-func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) {
+func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 	switch e := ev.(type) {
 	case *tcell.EventResize:
 		a.screen.Sync()
 		a.recomputeAndSync(ctx)
+		return true
 	case *tcell.EventFocus:
 		a.windowFocused = e.Focused
 		if e.Focused {
 			a.syncSeenLabels()
 		}
+		return true
 	case *tcell.EventPaste:
 		if e.Start() {
 			a.inPaste = true
 			a.pasteBuf.Reset()
-		} else {
-			a.inPaste = false
-			pasted := a.pasteBuf.String()
-			a.pasteBuf.Reset()
-			if pasted == "" && (a.state.Modal == nil || a.state.Modal.Kind == state.ModalNone) {
-				a.pasteClipboardImage(ctx, false)
-			} else {
-				a.handlePastedText(pasted)
-			}
+			return false
 		}
+		a.inPaste = false
+		pasted := a.pasteBuf.String()
+		a.pasteBuf.Reset()
+		if pasted == "" && (a.state.Modal == nil || a.state.Modal.Kind == state.ModalNone) {
+			a.pasteClipboardImage(ctx, false)
+			return false
+		}
+		return a.handlePastedText(pasted)
 	case *tcell.EventMouse:
 		if a.cfg.Mouse {
 			a.handleMouse(ctx, e)
+			return true
 		}
+		return false
 	case *tcell.EventKey:
 		if a.inPaste {
 			if e.Key() == tcell.KeyRune {
@@ -54,15 +58,16 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) {
 			} else if e.Key() == tcell.KeyTab {
 				a.pasteBuf.WriteByte('\t')
 			}
-			return
+			return false
 		}
-		a.handleKey(ctx, e)
+		return a.handleKey(ctx, e)
 	}
+	return false
 }
 
-func (a *App) handlePastedText(text string) {
+func (a *App) handlePastedText(text string) bool {
 	if text == "" {
-		return
+		return false
 	}
 	if a.state.Modal != nil {
 		clean := strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", "")
@@ -70,7 +75,7 @@ func (a *App) handlePastedText(text string) {
 		case state.ModalInput, state.ModalNavigator, state.ModalHelp:
 			a.state.Modal.Query += clean
 			a.state.Modal.Selected = 0
-			return
+			return true
 		case state.ModalLauncher:
 			if a.state.Modal.PromptMode {
 				a.state.Modal.TaskPrompt += clean
@@ -80,46 +85,46 @@ func (a *App) handlePastedText(text string) {
 				a.state.Modal.Selected = 0
 				a.state.Modal.Scroll = 0
 			}
-			return
+			return true
 		}
 	}
 	// Bracketed paste to focused terminal.
 	payload := append([]byte("\x1b[200~"), []byte(text)...)
 	payload = append(payload, []byte("\x1b[201~")...)
-	a.sendToFocused(payload)
+	return a.sendToFocused(payload)
 }
 
-func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) {
+func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 	// 1. Active modal captures all keys.
 	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
 		a.handleModalKey(ctx, ev)
-		return
+		return true
 	}
 
 	// 2. Mode-specific handlers.
 	switch a.state.Mode {
 	case state.ModeCopy:
 		a.handleCopyModeKey(ev)
-		return
+		return true
 	case state.ModeResize:
 		a.handleResizeModeKey(ctx, ev)
-		return
+		return true
 	case state.ModeNavigate:
 		a.handleNavigateModeKey(ctx, ev)
-		return
+		return true
 	case state.ModePrefix:
 		a.handlePrefixKey(ctx, ev)
-		return
+		return true
 	}
 
 	// 3. Normal mode: check prefix trigger, then direct bindings, else forward to terminal.
 	if a.keymap.MatchesPrefix(ev) {
 		a.state.Mode = state.ModePrefix
-		return
+		return true
 	}
 	if b, ok := a.keymap.MatchDirect(ev); ok {
 		a.executeBinding(ctx, b)
-		return
+		return true
 	}
 	var kittyFlags, modOther uint8
 	if _, _, pane := a.state.FocusedPane(); pane != nil {
@@ -127,7 +132,9 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) {
 			kittyFlags, modOther = pvt.KeyboardState()
 		}
 	}
-	a.sendToFocused(vt.EncodeKeyWithMode(ev, kittyFlags, modOther))
+	// Forwarded PTY keystrokes only need a pre-echo redraw if local UI state (scroll/selection) changed;
+	// otherwise readStreamLoop triggers an immediate render as soon as the PTY echo arrives.
+	return a.sendToFocused(vt.EncodeKeyWithMode(ev, kittyFlags, modOther))
 }
 
 func (a *App) handlePrefixKey(ctx context.Context, ev *tcell.EventKey) {
@@ -465,7 +472,7 @@ func (a *App) executeCustomCommand(ctx context.Context, cc config.CustomCommandC
 
 func (a *App) focusDir(ctx context.Context, dir layout.NavDir) {
 	tab := a.state.CurrentTab()
-	if tab == nil || tab.Zoomed {
+	if tab == nil {
 		return
 	}
 	if tab.Layout.FocusDirection(a.geom.TerminalArea, dir) {

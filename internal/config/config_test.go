@@ -33,6 +33,27 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 		t.Fatalf("expected prefix+? -> Help, got %+v ok=%v", b, ok)
 	}
 
+	// Both hjkl and arrow keys map to directional pane focus.
+	dirCases := []struct {
+		ev   *tcell.EventKey
+		want Action
+	}{
+		{tcell.NewEventKey(tcell.KeyRune, 'h', tcell.ModNone), ActionFocusPaneLeft},
+		{tcell.NewEventKey(tcell.KeyLeft, 0, tcell.ModNone), ActionFocusPaneLeft},
+		{tcell.NewEventKey(tcell.KeyRune, 'j', tcell.ModNone), ActionFocusPaneDown},
+		{tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone), ActionFocusPaneDown},
+		{tcell.NewEventKey(tcell.KeyRune, 'k', tcell.ModNone), ActionFocusPaneUp},
+		{tcell.NewEventKey(tcell.KeyUp, 0, tcell.ModNone), ActionFocusPaneUp},
+		{tcell.NewEventKey(tcell.KeyRune, 'l', tcell.ModNone), ActionFocusPaneRight},
+		{tcell.NewEventKey(tcell.KeyRight, 0, tcell.ModNone), ActionFocusPaneRight},
+	}
+	for _, tc := range dirCases {
+		got, ok := km.MatchPrefix(tc.ev)
+		if !ok || got.Action != tc.want {
+			t.Errorf("prefix %v: got (%+v, %v), want action %v", tc.ev.Name(), got, ok, tc.want)
+		}
+	}
+
 	// All built-in themes resolve cleanly.
 	for _, name := range BuiltinThemes {
 		pal := PaletteByName(name)

@@ -315,10 +315,12 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		return
 	}
 	bg := pal.PanelBg
-	fillRect(screen, area, ' ', tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+	var lb lineBuf
+	lb.reset(area.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 
 	ws := st.CurrentWorkspace()
 	if ws == nil {
+		lb.flush(screen, area.X, area.Y)
 		return
 	}
 	for _, hit := range geom.TabHits {
@@ -336,39 +338,37 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		if isActive {
 			baseStyle = baseStyle.Bold(true)
 		}
-		fillRect(screen, hit.Rect, ' ', baseStyle)
+		col := hit.Rect.X - area.X
+		endCol := col + hit.Rect.W
+		lb.fillRange(col, hit.Rect.W, " ", baseStyle)
 
-		x := hit.Rect.X
-		y := hit.Rect.Y
-		endX := hit.Rect.X + hit.Rect.W
+		lb.drawText(col, endCol-col, prefix, baseStyle)
+		col += runewidth.StringWidth(prefix)
 
-		drawText(screen, x, y, endX-x, prefix, baseStyle)
-		x += runewidth.StringWidth(prefix)
-
-		if icon != 0 && x+1 < endX {
+		if icon != 0 && col+1 < endCol {
 			iconFg := prog.Color
 			if isActive || iconFg == tcell.ColorDefault {
 				iconFg = pillFg
 			}
-			screen.SetContent(x, y, icon, nil, tcell.StyleDefault.Background(pillBg).Foreground(iconFg))
-			x += 2
+			lb.setRune(col, icon, tcell.StyleDefault.Background(pillBg).Foreground(iconFg))
+			col += 2
 		}
 
-		if x < endX {
-			drawText(screen, x, y, endX-x, name, baseStyle)
-			x += runewidth.StringWidth(name)
+		if col < endCol {
+			lb.drawText(col, endCol-col, name, baseStyle)
+			col += runewidth.StringWidth(name)
 		}
 
-		if (status == "working" || status == "blocked" || status == "error" || status == "done") && x+1 < endX {
+		if (status == "working" || status == "blocked" || status == "error" || status == "done") && col+1 < endCol {
 			dot, dotCol := StatusDotForWordAt(status, unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
 			if isActive {
 				dotCol = pillFg
 			}
-			screen.SetContent(x+1, y, dot, nil, tcell.StyleDefault.Background(pillBg).Foreground(dotCol))
+			lb.setRune(col+1, dot, tcell.StyleDefault.Background(pillBg).Foreground(dotCol))
 		}
 	}
 	if !geom.NewTabRect.Empty() {
-		drawText(screen, geom.NewTabRect.X, geom.NewTabRect.Y, geom.NewTabRect.W, " + ", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+		lb.drawText(geom.NewTabRect.X-area.X, geom.NewTabRect.W, " + ", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
 	}
 
 	// Right-aligned workspace cwd / machine info.
@@ -378,12 +378,13 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 	}
 	if right != "" {
 		rw := runewidth.StringWidth(right) + 1
-		minX := geom.NewTabRect.X + geom.NewTabRect.W + 2
-		rx := area.X + area.W - rw
-		if rx > minX {
-			drawText(screen, rx, area.Y, rw, right, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		minCol := (geom.NewTabRect.X - area.X) + geom.NewTabRect.W + 2
+		rCol := area.W - rw
+		if rCol > minCol {
+			lb.drawText(rCol, rw, right, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
 		}
 	}
+	lb.flush(screen, area.X, area.Y)
 }
 
 func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, pal config.Palette, km *config.Keymap) {
@@ -392,9 +393,10 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		return
 	}
 	bg := pal.PanelBg
-	fillRect(screen, area, ' ', tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+	var lb lineBuf
+	lb.reset(area.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 
-	x := area.X
+	col := 0
 	// Mode badge.
 	modeBg := pal.Surface0
 	modeFg := pal.Text
@@ -418,14 +420,14 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		modeText = " COPY "
 	}
 	mw := runewidth.StringWidth(modeText)
-	drawText(screen, x, area.Y, mw, modeText, tcell.StyleDefault.Background(modeBg).Foreground(modeFg).Bold(true))
-	x += mw + 1
+	lb.drawText(col, mw, modeText, tcell.StyleDefault.Background(modeBg).Foreground(modeFg).Bold(true))
+	col += mw + 1
 
 	// Contextual hint bar.
 	var hint string
 	switch st.Mode {
 	case state.ModePrefix:
-		hint = "a launch · v/- split · c tab · w nav · g goto · [ copy · V paste-img · * pin · u unread · z zoom · m machines · s settings · ? help · q detach"
+		hint = "a launch · v/- split · h/j/k/l/←↓↑→ focus · c tab · w nav · g goto · [ copy · V img · * pin · u unread · z zoom · s settings · ? help · q detach"
 	case state.ModeNavigate:
 		hint = "↑↓ workspaces · h/j/k/l panes · tab cycle · 1..9 switch · enter open · esc back"
 	case state.ModeResize:
@@ -463,13 +465,14 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		}
 	}
 	rw := runewidth.StringWidth(connLabel)
-	avail := (area.X + area.W) - x - rw - 1
+	avail := area.W - col - rw - 1
 	if avail > 0 {
-		drawText(screen, x, area.Y, avail, hint, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+		lb.drawText(col, avail, hint, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 	}
-	if area.X+area.W-rw >= x {
-		drawText(screen, area.X+area.W-rw, area.Y, rw, connLabel, tcell.StyleDefault.Background(bg).Foreground(connColor))
+	if area.W-rw >= col {
+		lb.drawText(area.W-rw, rw, connLabel, tcell.StyleDefault.Background(bg).Foreground(connColor))
 	}
+	lb.flush(screen, area.X, area.Y)
 }
 
 func renderDiagnostic(screen tcell.Screen, area layout.Rect, msg string, pal config.Palette) {

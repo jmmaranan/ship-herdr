@@ -106,6 +106,7 @@ type App struct {
 	ctrlSockPath    string
 
 	actions      chan func()
+	renderWake   chan struct{}
 	dirty        atomic.Bool
 	reconnecting atomic.Bool
 	quit         bool
@@ -159,6 +160,7 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		lastAlertAt:     make(map[string]time.Time),
 		alertFn:         ui.SendHostAlert,
 		actions:         make(chan func(), 512),
+		renderWake:      make(chan struct{}, 1),
 	}
 }
 
@@ -228,8 +230,49 @@ func (a *App) Run(ctx context.Context) error {
 	a.syncWhereLabels()
 	a.renderNow()
 
-	renderTicker := time.NewTicker(16 * time.Millisecond)
-	defer renderTicker.Stop()
+	const minFrameInterval = 4 * time.Millisecond
+	lastRender := time.Now()
+	renderTimer := time.NewTimer(time.Hour)
+	if !renderTimer.Stop() {
+		select {
+		case <-renderTimer.C:
+		default:
+		}
+	}
+	defer renderTimer.Stop()
+	timerActive := false
+
+	flushRender := func() {
+		if !a.dirty.Swap(false) {
+			return
+		}
+		a.renderNow()
+		lastRender = time.Now()
+	}
+	scheduleRender := func() {
+		if !a.dirty.Load() {
+			return
+		}
+		elapsed := time.Since(lastRender)
+		if elapsed >= minFrameInterval {
+			if timerActive {
+				if !renderTimer.Stop() {
+					select {
+					case <-renderTimer.C:
+					default:
+					}
+				}
+				timerActive = false
+			}
+			flushRender()
+			return
+		}
+		if !timerActive {
+			renderTimer.Reset(minFrameInterval - elapsed)
+			timerActive = true
+		}
+	}
+
 	spinnerTicker := time.NewTicker(100 * time.Millisecond)
 	defer spinnerTicker.Stop()
 	persistTicker := time.NewTicker(600 * time.Millisecond)
@@ -243,16 +286,45 @@ func (a *App) Run(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			a.handleTcellEvent(ctx, ev)
-			a.markDirty()
+			if a.handleTcellEvent(ctx, ev) {
+				a.markDirty()
+			}
+			// Drain immediately queued input events (e.g. fast key repeats) before rendering
+			// so held arrow/backspace/delete keys never build up a backlog behind frames.
+			for drain := 0; drain < 64 && !a.quit; drain++ {
+				select {
+				case nextEv, ok := <-tcellEvents:
+					if !ok {
+						return nil
+					}
+					if a.handleTcellEvent(ctx, nextEv) {
+						a.markDirty()
+					}
+				default:
+					drain = 64
+				}
+			}
+			scheduleRender()
 		case fn := <-a.actions:
 			if fn != nil {
 				fn()
 			}
-		case <-renderTicker.C:
-			if a.dirty.Swap(false) {
-				a.renderNow()
+			for drain := 0; drain < 32 && !a.quit; drain++ {
+				select {
+				case nextFn := <-a.actions:
+					if nextFn != nil {
+						nextFn()
+					}
+				default:
+					drain = 32
+				}
 			}
+			scheduleRender()
+		case <-a.renderWake:
+			scheduleRender()
+		case <-renderTimer.C:
+			timerActive = false
+			flushRender()
 		case <-spinnerTicker.C:
 			if a.cfg.AnimateSpinner && a.state.HasWorkingTerminal() {
 				a.markDirty()
@@ -409,6 +481,10 @@ func (a *App) post(fn func()) {
 
 func (a *App) markDirty() {
 	a.dirty.Store(true)
+	select {
+	case a.renderWake <- struct{}{}:
+	default:
+	}
 }
 
 func (a *App) renderNow() {
@@ -599,9 +675,46 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 			}
 			switch ev.Kind {
 			case hc.FrameData:
-				rt.vt.Write(ev.Data)
-				_ = stream.SendCredit(uint32(len(ev.Data)))
+				data := ev.Data
+				var pending *hc.StreamEvent
+				// Coalesce immediately available FrameData chunks so rapid redraws
+				// take one PaneVT write lock and one flow-control credit frame.
+				const maxBatch = 64 * 1024
+				for len(data) < maxBatch {
+					select {
+					case nextEv, ok := <-stream.Events():
+						if !ok {
+							rt.vt.Write(data)
+							_ = stream.SendCredit(uint32(len(data)))
+							a.markDirty()
+							detach()
+							return
+						}
+						if nextEv.Kind == hc.FrameData {
+							data = append(data, nextEv.Data...)
+						} else {
+							evCopy := nextEv
+							pending = &evCopy
+							goto flushBatch
+						}
+					default:
+						goto flushBatch
+					}
+				}
+			flushBatch:
+				rt.vt.Write(data)
+				_ = stream.SendCredit(uint32(len(data)))
 				a.markDirty()
+				if pending != nil {
+					switch pending.Kind {
+					case hc.FrameResize:
+						rt.vt.Resize(int(pending.Cols), int(pending.Rows))
+						a.markDirty()
+					case hc.FrameClose:
+						detach()
+						return
+					}
+				}
 			case hc.FrameResize:
 				rt.vt.Resize(int(ev.Cols), int(ev.Rows))
 				a.markDirty()
@@ -2018,26 +2131,32 @@ func (a *App) reloadConfig() {
 	}
 }
 
-func (a *App) sendToFocused(data []byte) {
+func (a *App) sendToFocused(data []byte) bool {
 	if len(data) == 0 {
-		return
+		return false
 	}
 	_, _, pane := a.state.FocusedPane()
 	if pane == nil {
-		return
+		return false
 	}
 	a.runtimesMu.RLock()
 	rt := a.runtimes[pane.ID]
 	a.runtimesMu.RUnlock()
 	if rt == nil || rt.stream == nil {
-		return
+		return false
 	}
+	uiChanged := false
 	if rt.vt != nil {
-		rt.vt.ScrollToBottom()
-		rt.vt.ClearSelection()
+		if rt.vt.ScrollToBottom() {
+			uiChanged = true
+		}
+		if rt.vt.ClearSelection() {
+			uiChanged = true
+		}
 	}
 	a.state.MarkFocusedSeen()
 	_ = rt.stream.SendInput(data)
+	return uiChanged
 }
 
 func maxInt(a, b int) int {

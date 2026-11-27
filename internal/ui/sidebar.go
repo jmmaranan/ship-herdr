@@ -19,6 +19,7 @@ func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, c
 }
 
 // RenderSidebarAt draws the two-section sidebar using now for animated status spinners.
+// Each row is staged in a lineBuf and flushed once so tcell's cell-diff skips unchanged rows.
 func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cfg config.Config, pal config.Palette, now time.Time) {
 	area := geom.SidebarRect
 	if area.Empty() {
@@ -26,31 +27,43 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	}
 	bg := pal.SidebarBg
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
-	fillRect(screen, area, ' ', baseStyle)
 
-	// Right-edge vertical border (also mouse drag target).
 	borderStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
 	if st.Mode == state.ModeNavigate {
 		borderStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Accent)
-	}
-	borderX := area.X + area.W - 1
-	for y := area.Y; y < area.Y+area.H; y++ {
-		screen.SetContent(borderX, y, '│', nil, borderStyle)
 	}
 
 	wsRect := geom.SidebarWSRect
 	agRect := geom.SidebarAgentRect
 	contentW := wsRect.W
 	if contentW <= 0 {
+		for y := area.Y; y < area.Y+area.H; y++ {
+			screen.Put(area.X+area.W-1, y, "│", borderStyle)
+		}
 		return
+	}
+
+	var lb lineBuf
+	flushSidebarRow := func(y int) {
+		lb.setRune(area.W-1, '│', borderStyle)
+		lb.flush(screen, area.X, y)
+	}
+	drawnRows := make([]bool, area.H)
+	markRow := func(y int) {
+		if idx := y - area.Y; idx >= 0 && idx < len(drawnRows) {
+			drawnRows[idx] = true
+		}
 	}
 
 	// --- Workspaces Header ---
 	if wsRect.H > 0 {
+		lb.reset(area.W, " ", baseStyle)
 		hdrStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true)
-		drawText(screen, wsRect.X+1, wsRect.Y, contentW-5, "WORKSPACES", hdrStyle)
+		lb.drawText(1, contentW-5, "WORKSPACES", hdrStyle)
 		btnStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
-		drawText(screen, wsRect.X+contentW-4, wsRect.Y, 4, "[+]", btnStyle)
+		lb.drawText(contentW-4, 4, "[+]", btnStyle)
+		flushSidebarRow(wsRect.Y)
+		markRow(wsRect.Y)
 	}
 
 	// --- Workspaces Rows ---
@@ -72,29 +85,24 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			rowFg = pal.Text
 		}
 		rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
-		fillRect(screen, hit.Rect, ' ', rowStyle)
+		lb.reset(area.W, " ", rowStyle)
 
-		x := hit.Rect.X
-		y := hit.Rect.Y
-
+		col := 0
 		if isActive {
-			screen.SetContent(x, y, '▎', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+			lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
 		}
-		x++
+		col++
 
-		// Workspace index (1..9).
 		if i < 9 {
-			drawText(screen, x, y, 2, fmt.Sprintf("%d", i+1), tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+			lb.drawText(col, 2, fmt.Sprintf("%d", i+1), tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
 		}
-		x += 2
+		col += 2
 
-		// Status dot / spinner.
 		wsStatus, unseen := st.WorkspaceStatus(ws)
 		dot, dotCol := StatusDotForWordAt(wsStatus, unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
-		screen.SetContent(x, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
-		x += 2
+		lb.setRune(col, dot, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+		col += 2
 
-		// Right-aligned tab count or machine badge.
 		suffix := ""
 		if ws.Machine != "" {
 			suffix = "@" + ws.Machine
@@ -102,35 +110,37 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			suffix = fmt.Sprintf("%dt", len(ws.Tabs))
 		}
 		sw := runewidth.StringWidth(suffix)
-		avail := (hit.Rect.X + hit.Rect.W) - x - sw - 1
+		avail := contentW - col - sw - 1
 		if avail > 0 {
 			nameStyle := rowStyle
 			if isActive || isSelected {
 				nameStyle = nameStyle.Bold(true)
 			}
-			drawText(screen, x, y, avail, ws.Name, nameStyle)
+			lb.drawText(col, avail, ws.Name, nameStyle)
 		}
-		if sw > 0 && hit.Rect.X+hit.Rect.W-sw-1 >= x {
+		if sw > 0 && contentW-sw-1 >= col {
 			sufCol := pal.Overlay0
 			if ws.Machine != "" {
 				sufCol = pal.Mauve
 			}
-			drawText(screen, hit.Rect.X+hit.Rect.W-sw-1, y, sw, suffix, tcell.StyleDefault.Background(rowBg).Foreground(sufCol))
+			lb.drawText(contentW-sw-1, sw, suffix, tcell.StyleDefault.Background(rowBg).Foreground(sufCol))
 		}
+		flushSidebarRow(hit.Rect.Y)
+		markRow(hit.Rect.Y)
 	}
 
 	// --- Divider between Workspaces and Agents ---
 	div := geom.SidebarDividerRect
 	if !div.Empty() {
 		divStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
-		for x := div.X; x < div.X+div.W; x++ {
-			screen.SetContent(x, div.Y, '─', nil, divStyle)
-		}
+		lb.reset(area.W, "─", divStyle)
 		label := fmt.Sprintf(" AGENTS (%d) ", len(geom.AgentEntries))
 		lw := runewidth.StringWidth(label)
 		if lw < div.W {
-			drawText(screen, div.X+1, div.Y, div.W-1, label, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+			lb.drawText(1, div.W-1, label, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
 		}
+		flushSidebarRow(div.Y)
+		markRow(div.Y)
 	}
 
 	// --- Agents Rows ---
@@ -147,45 +157,41 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			rowFg = pal.Text
 		}
 		rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
-		fillRect(screen, hit.Rect, ' ', rowStyle)
+		lb.reset(area.W, " ", rowStyle)
 
-		x := hit.Rect.X
-		y := hit.Rect.Y
-		maxX := hit.Rect.X + hit.Rect.W
+		col := 0
+		maxCol := contentW
 		if entry.Active {
-			screen.SetContent(x, y, '▎', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+			lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
 		}
-		x++
+		col++
 
-		// Nested sub-agent tree connectors (e.g. "├ ", "└ ", "│ └ ").
 		if entry.IsSubAgent && entry.TreePrefix != "" {
 			pw := runewidth.StringWidth(entry.TreePrefix)
-			if x+pw < maxX-4 {
-				drawText(screen, x, y, pw, entry.TreePrefix, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
-				x += pw
+			if col+pw < maxCol-4 {
+				lb.drawText(col, pw, entry.TreePrefix, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+				col += pw
 			}
 		}
 
-		// Shared pinned badge (`herdr.pinned`).
-		if entry.Pinned && x+2 < maxX {
-			screen.SetContent(x, y, '★', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow))
-			x += 2
+		if entry.Pinned && col+2 < maxCol {
+			lb.setRune(col, '★', tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow))
+			col += 2
 		}
 
 		dot, dotCol := StatusDotForWordAt(entry.Status, entry.Unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
-		if x < maxX {
-			screen.SetContent(x, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
-			x += 2
+		if col < maxCol {
+			lb.setRune(col, dot, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+			col += 2
 		}
 
-		// Agent / program icon with brand accent color.
-		if icon := entry.Program.Icon(iconStyle); icon != 0 && x+2 < maxX {
+		if icon := entry.Program.Icon(iconStyle); icon != 0 && col+2 < maxCol {
 			iconCol := entry.Program.Color
 			if iconCol == tcell.ColorDefault {
 				iconCol = pal.Overlay1
 			}
-			screen.SetContent(x, y, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
-			x += 2
+			lb.setRune(col, icon, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
+			col += 2
 		}
 
 		statusTag := entry.Status
@@ -196,9 +202,9 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			statusTag = "done!"
 		}
 		tw := runewidth.StringWidth(statusTag)
-		avail := maxX - x - tw - 1
+		avail := maxCol - col - tw - 1
 		if tw > 0 {
-			avail-- // leave a 1-cell gap before the right-aligned status tag
+			avail--
 		}
 
 		label := entry.PaneName
@@ -213,15 +219,29 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			if entry.Active || entry.Status == "blocked" || entry.Unseen {
 				lblStyle = lblStyle.Bold(true)
 			}
-			drawText(screen, x, y, avail, label, lblStyle)
+			lb.drawText(col, avail, label, lblStyle)
 		}
-		if tw > 0 && maxX-tw-1 >= x {
-			drawText(screen, maxX-tw-1, y, tw, statusTag, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+		if tw > 0 && maxCol-tw-1 >= col {
+			lb.drawText(maxCol-tw-1, tw, statusTag, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 		}
+		flushSidebarRow(hit.Rect.Y)
+		markRow(hit.Rect.Y)
 	}
 
 	// Footer hint if agents section is empty.
 	if len(geom.AgentEntries) == 0 && !agRect.Empty() && agRect.H > 0 {
-		drawText(screen, agRect.X+2, agRect.Y, agRect.W-2, "no live terminals", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		lb.reset(area.W, " ", baseStyle)
+		lb.drawText(2, agRect.W-2, "no live terminals", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		flushSidebarRow(agRect.Y)
+		markRow(agRect.Y)
+	}
+
+	// Fill any untouched blank rows once.
+	for i, drawn := range drawnRows {
+		if drawn {
+			continue
+		}
+		lb.reset(area.W, " ", baseStyle)
+		flushSidebarRow(area.Y + i)
 	}
 }

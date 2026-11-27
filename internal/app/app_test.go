@@ -1170,3 +1170,184 @@ func TestAppControlSocketAndCLIEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected headless ship ls output (%v): %s", err, out)
 	}
 }
+
+func TestDirectionalFocusArrowsStayZoomedAndRapidKeyBurst(t *testing.T) {
+	hcPath, tmpDir, session, _, env := startIsolatedHC(t, "sh-nav-")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	client, err := hc.Connect(ctx, hc.ConnectOptions{
+		Session:  session,
+		HCBinary: hcPath,
+		ExtraEnv: env,
+	})
+	if err != nil {
+		t.Fatalf("hc.Connect: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 36)
+
+	a := New(sim, client, Options{
+		Session:       session,
+		ControlSocket: filepath.Join(tmpDir, "ctrl.sock"),
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+		ConfigPath:    filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
+		InitialCwd:    tmpDir,
+	})
+	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
+	defer a.CloseClient()
+
+	runErr := make(chan error, 1)
+	go func() {
+		runErr <- a.Run(ctx)
+	}()
+
+	readState := func(fn func(*state.AppState) bool) bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- fn(a.State()) })
+		select {
+		case v := <-ch:
+			return v
+		case <-time.After(2 * time.Second):
+			return false
+		}
+	}
+	readScreen := func() string {
+		ch := make(chan string, 1)
+		a.post(func() { ch <- simText(sim) })
+		select {
+		case s := <-ch:
+			return s
+		case <-time.After(2 * time.Second):
+			return ""
+		}
+	}
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(6 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s; screen:\n%s", desc, readScreen())
+	}
+
+	// Split vertically so we have left (p1) and right (p2, focused).
+	var p1Addr, p2Addr string
+	waitFor("initial pane ready", func() bool {
+		return readState(func(st *state.AppState) bool {
+			_, _, p := st.FocusedPane()
+			if p == nil {
+				return false
+			}
+			p1Addr = p.TerminalAddr
+			return true
+		})
+	})
+
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'v', tcell.ModNone)
+	waitFor("second pane focused after split", func() bool {
+		return readState(func(st *state.AppState) bool {
+			_, tab, p := st.FocusedPane()
+			if tab == nil || p == nil || tab.Layout.PaneCount() != 2 || p.TerminalAddr == p1Addr {
+				return false
+			}
+			p2Addr = p.TerminalAddr
+			return true
+		})
+	})
+
+	// Zoom p2 via ctrl+b z, then move left using arrow key (ctrl+b Left) -> must focus p1 AND stay zoomed!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'z', tcell.ModNone)
+	waitFor("tab zoomed on p2", func() bool {
+		return readState(func(st *state.AppState) bool {
+			tab := st.CurrentTab()
+			return tab != nil && tab.Zoomed
+		})
+	})
+
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyLeft, 0, tcell.ModNone)
+	waitFor("ctrl+b Left focused p1 while staying zoomed", func() bool {
+		return readState(func(st *state.AppState) bool {
+			_, tab, p := st.FocusedPane()
+			return tab != nil && tab.Zoomed && p != nil && p.TerminalAddr == p1Addr
+		})
+	})
+
+	// Move right using ctrl+b l while still zoomed -> must focus p2 AND stay zoomed!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'l', tcell.ModNone)
+	waitFor("ctrl+b l focused p2 while staying zoomed", func() bool {
+		return readState(func(st *state.AppState) bool {
+			_, tab, p := st.FocusedPane()
+			return tab != nil && tab.Zoomed && p != nil && p.TerminalAddr == p2Addr
+		})
+	})
+
+	// Explicit ctrl+b z toggles zoom back off.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'z', tcell.ModNone)
+	waitFor("ctrl+b z unzoomed tab", func() bool {
+		return readState(func(st *state.AppState) bool {
+			tab := st.CurrentTab()
+			return tab != nil && !tab.Zoomed
+		})
+	})
+
+	// Wait for p2 stream attach, then inject a rapid burst of runes + backspaces + enter.
+	waitFor("p2 stream attached", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			_, _, p := a.state.FocusedPane()
+			if p == nil {
+				ch <- false
+				return
+			}
+			a.runtimesMu.RLock()
+			rt := a.runtimes[p.ID]
+			ok := rt != nil && rt.stream != nil && !rt.attaching
+			a.runtimesMu.RUnlock()
+			ch <- ok
+		})
+		return <-ch
+	})
+
+	for _, r := range "echo FAST" + strings.Repeat("x", 12) {
+		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	for i := 0; i < 12; i++ {
+		sim.InjectKey(tcell.KeyBackspace2, 0, tcell.ModNone)
+	}
+	for _, r := range "OK99" {
+		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+
+	waitFor("rapid key+backspace burst rendered cleanly", func() bool {
+		return strings.Contains(readScreen(), "FASTOK99")
+	})
+
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("App.Run did not exit on detach")
+	}
+}

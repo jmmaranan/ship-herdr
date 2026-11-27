@@ -65,7 +65,7 @@ ship commands                  # list all 'ship do' commands offline
 | `ctrl+b w` | Workspace navigate mode |
 | `ctrl+b s` | Live settings & theme switcher |
 | `ctrl+b v` / `ctrl+b -` | Split vertical / horizontal |
-| `ctrl+b h/j/k/l` | Focus pane left/down/up/right |
+| `ctrl+b h/j/k/l` or `←/↓/↑/→` | Focus pane left/down/up/right (stays zoomed if zoomed) |
 | `ctrl+b H/J/K/L` | Swap pane left/down/up/right |
 | `ctrl+b r` | Interactive resize mode |
 | `ctrl+b z` | Zoom / unzoom pane |

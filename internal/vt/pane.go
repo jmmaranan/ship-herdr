@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	xvt "github.com/charmbracelet/x/vt"
@@ -20,6 +21,8 @@ type PaneVT struct {
 	mu           sync.RWMutex
 	emu          *xvt.SafeEmulator
 	scrollOffset int // 0 = live bottom; >0 = lines scrolled up into scrollback
+	scrolled     atomic.Bool
+	selActive    atomic.Bool
 	closed       bool
 	draining     bool
 	replyMu      sync.RWMutex
@@ -147,6 +150,7 @@ func (p *PaneVT) Write(data []byte) {
 		if p.scrollOffset > maxOff {
 			p.scrollOffset = maxOff
 		}
+		p.scrolled.Store(p.scrollOffset > 0)
 	}
 	p.mu.Unlock()
 
@@ -350,6 +354,7 @@ func (p *PaneVT) Resize(cols, rows int) bool {
 	if maxOff := p.emu.ScrollbackLen(); p.scrollOffset > maxOff {
 		p.scrollOffset = maxOff
 	}
+	p.scrolled.Store(p.scrollOffset > 0)
 	return true
 }
 
@@ -406,6 +411,7 @@ func (p *PaneVT) ScrollBy(delta int) {
 	defer p.mu.Unlock()
 	if p.emu.IsAltScreen() {
 		p.scrollOffset = 0
+		p.scrolled.Store(false)
 		return
 	}
 	p.scrollOffset += delta
@@ -415,12 +421,21 @@ func (p *PaneVT) ScrollBy(delta int) {
 	if maxOff := p.emu.ScrollbackLen(); p.scrollOffset > maxOff {
 		p.scrollOffset = maxOff
 	}
+	p.scrolled.Store(p.scrollOffset > 0)
 }
 
-func (p *PaneVT) ScrollToBottom() {
+// ScrollToBottom resets scrollOffset to 0 and reports whether the viewport actually moved.
+// Lock-free fast path when already at bottom (the common typing case).
+func (p *PaneVT) ScrollToBottom() bool {
+	if !p.scrolled.Load() {
+		return false
+	}
 	p.mu.Lock()
+	changed := p.scrollOffset != 0
 	p.scrollOffset = 0
+	p.scrolled.Store(false)
 	p.mu.Unlock()
+	return changed
 }
 
 // EnsureRowVisible adjusts scrollOffset so absRow (0 = oldest scrollback line) is visible.
@@ -429,6 +444,7 @@ func (p *PaneVT) EnsureRowVisible(absRow int) {
 	defer p.mu.Unlock()
 	if p.emu.IsAltScreen() {
 		p.scrollOffset = 0
+		p.scrolled.Store(false)
 		return
 	}
 	sbLen := p.emu.ScrollbackLen()
@@ -449,6 +465,7 @@ func (p *PaneVT) EnsureRowVisible(absRow int) {
 	if p.scrollOffset > sbLen {
 		p.scrollOffset = sbLen
 	}
+	p.scrolled.Store(p.scrollOffset > 0)
 }
 
 // Clear clears scrollback and resets scroll offset.
@@ -457,6 +474,87 @@ func (p *PaneVT) Clear() {
 	defer p.mu.Unlock()
 	p.emu.ClearScrollback()
 	p.scrollOffset = 0
+	p.scrolled.Store(false)
+}
+
+// ViewportView exposes fast lock-free cell reads inside PaneVT.WithViewportRead.
+type ViewportView struct {
+	ScrollbackLen int
+	ScrollOffset  int
+	TotalLines    int
+	TopAbsRow     int
+	SelActive     bool
+	SelR0, SelC0  int
+	SelR1, SelC1  int
+
+	emu       *xvt.Emulator
+	alt       bool
+	sbLen     int
+	scrollOff int
+	emuH      int
+}
+
+// CellAt returns the cell at visible viewport coordinate (vx, vy) without extra locking.
+func (v *ViewportView) CellAt(vx, vy int) *uv.Cell {
+	if v.alt || v.scrollOff == 0 {
+		return v.emu.CellAt(vx, vy)
+	}
+	absRow := v.sbLen - v.scrollOff + vy
+	if absRow < 0 {
+		return nil
+	}
+	if absRow < v.sbLen {
+		return v.emu.ScrollbackCellAt(vx, absRow)
+	}
+	sy := absRow - v.sbLen
+	if sy >= 0 && sy < v.emuH {
+		return v.emu.CellAt(vx, sy)
+	}
+	return nil
+}
+
+// WithViewportRead acquires a single read lock over PaneVT for the duration of fn,
+// eliminating per-cell mutex contention during frame rendering.
+func (p *PaneVT) WithViewportRead(fn func(v *ViewportView)) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	emu := p.emu.Emulator
+	alt := emu.IsAltScreen()
+	sbLen := 0
+	scrollOff := 0
+	if !alt {
+		sbLen = emu.ScrollbackLen()
+		scrollOff = p.scrollOffset
+	}
+	topAbs := 0
+	if !alt {
+		topAbs = sbLen - scrollOff
+		if topAbs < 0 {
+			topAbs = 0
+		}
+	}
+	r0, c0, r1, c1 := p.SelStartRow, p.SelStartCol, p.SelEndRow, p.SelEndCol
+	if p.SelActive && (r0 > r1 || (r0 == r1 && c0 > c1)) {
+		r0, r1 = r1, r0
+		c0, c1 = c1, c0
+	}
+	v := ViewportView{
+		ScrollbackLen: sbLen,
+		ScrollOffset:  scrollOff,
+		TotalLines:    sbLen + emu.Height(),
+		TopAbsRow:     topAbs,
+		SelActive:     p.SelActive,
+		SelR0:         r0,
+		SelC0:         c0,
+		SelR1:         r1,
+		SelC1:         c1,
+		emu:           emu,
+		alt:           alt,
+		sbLen:         sbLen,
+		scrollOff:     scrollOff,
+		emuH:          emu.Height(),
+	}
+	fn(&v)
 }
 
 // SnapshotCell returns the cell at visible viewport coordinate (vx, vy), accounting for scrollOffset.
@@ -665,14 +763,22 @@ func (p *PaneVT) SetSelection(startRow, startCol, endRow, endCol int) {
 	p.SelStartCol = startCol
 	p.SelEndRow = endRow
 	p.SelEndCol = endCol
+	p.selActive.Store(true)
 	p.mu.Unlock()
 }
 
-// ClearSelection clears any active mouse drag selection.
-func (p *PaneVT) ClearSelection() {
+// ClearSelection clears any active mouse drag selection and reports whether one was active.
+// Lock-free fast path when no selection is active (the common typing case).
+func (p *PaneVT) ClearSelection() bool {
+	if !p.selActive.Load() {
+		return false
+	}
 	p.mu.Lock()
+	changed := p.SelActive
 	p.SelActive = false
+	p.selActive.Store(false)
 	p.mu.Unlock()
+	return changed
 }
 
 // SelectionBounds returns normalized selection bounds if active.
