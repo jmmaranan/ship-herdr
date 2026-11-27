@@ -1,0 +1,187 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+// Config is the user configuration stored at ~/.config/ship-herdr/config.toml.
+type Config struct {
+	Theme             string     `toml:"theme"`
+	SidebarVisible    bool       `toml:"sidebar_visible"`
+	SidebarWidth      int        `toml:"sidebar_width"`
+	SidebarSplitRatio float64    `toml:"sidebar_split_ratio"`
+	ShowTabBar        bool       `toml:"show_tab_bar"`
+	ShowStatusBar     bool       `toml:"show_status_bar"`
+	ScrollbackLines   int        `toml:"scrollback_lines"`
+	ConfirmClose      bool       `toml:"confirm_close"`
+	Mouse             bool       `toml:"mouse"`
+	KeepTerminals     bool       `toml:"keep_terminals"`
+	ToastDurationMs   int        `toml:"toast_duration_ms"`
+	Editor            string     `toml:"editor"`
+	Keys              KeysConfig `toml:"keys"`
+}
+
+type CustomCommandConfig struct {
+	Key         []string `toml:"key"`
+	Command     string   `toml:"command"`
+	Type        string   `toml:"type"` // "shell", "pane", "exec"
+	Description string   `toml:"description"`
+}
+
+type KeysConfig struct {
+	Prefix                 []string              `toml:"prefix"`
+	Help                   []string              `toml:"help"`
+	Settings               []string              `toml:"settings"`
+	Detach                 []string              `toml:"detach"`
+	ReloadConfig           []string              `toml:"reload_config"`
+	OpenNotificationTarget []string              `toml:"open_notification_target"`
+	WorkspacePicker        []string              `toml:"workspace_picker"`
+	Goto                   []string              `toml:"goto"`
+	NewWorkspace           []string              `toml:"new_workspace"`
+	RenameWorkspace        []string              `toml:"rename_workspace"`
+	CloseWorkspace         []string              `toml:"close_workspace"`
+	PreviousWorkspace      []string              `toml:"previous_workspace"`
+	NextWorkspace          []string              `toml:"next_workspace"`
+	SwitchWorkspace        []string              `toml:"switch_workspace"`
+	PreviousAgent          []string              `toml:"previous_agent"`
+	NextAgent              []string              `toml:"next_agent"`
+	FocusAgent             []string              `toml:"focus_agent"`
+	NewTab                 []string              `toml:"new_tab"`
+	RenameTab              []string              `toml:"rename_tab"`
+	PreviousTab            []string              `toml:"previous_tab"`
+	NextTab                []string              `toml:"next_tab"`
+	MoveTabPrevious        []string              `toml:"move_tab_previous"`
+	MoveTabNext            []string              `toml:"move_tab_next"`
+	SwitchTab              []string              `toml:"switch_tab"`
+	CloseTab               []string              `toml:"close_tab"`
+	RenamePane             []string              `toml:"rename_pane"`
+	SplitVertical          []string              `toml:"split_vertical"`
+	SplitHorizontal        []string              `toml:"split_horizontal"`
+	ClosePane              []string              `toml:"close_pane"`
+	FocusPaneLeft          []string              `toml:"focus_pane_left"`
+	FocusPaneDown          []string              `toml:"focus_pane_down"`
+	FocusPaneUp            []string              `toml:"focus_pane_up"`
+	FocusPaneRight         []string              `toml:"focus_pane_right"`
+	SwapPaneLeft           []string              `toml:"swap_pane_left"`
+	SwapPaneDown           []string              `toml:"swap_pane_down"`
+	SwapPaneUp             []string              `toml:"swap_pane_up"`
+	SwapPaneRight          []string              `toml:"swap_pane_right"`
+	CyclePaneNext          []string              `toml:"cycle_pane_next"`
+	CyclePanePrevious      []string              `toml:"cycle_pane_previous"`
+	LastPane               []string              `toml:"last_pane"`
+	Zoom                   []string              `toml:"zoom"`
+	ResizeMode             []string              `toml:"resize_mode"`
+	ResizePaneLeft         []string              `toml:"resize_pane_left"`
+	ResizePaneDown         []string              `toml:"resize_pane_down"`
+	ResizePaneUp           []string              `toml:"resize_pane_up"`
+	ResizePaneRight        []string              `toml:"resize_pane_right"`
+	ToggleSidebar          []string              `toml:"toggle_sidebar"`
+	CopyMode               []string              `toml:"copy_mode"`
+	EditScrollback         []string              `toml:"edit_scrollback"`
+	ClearPane              []string              `toml:"clear_pane"`
+	OpenMachines           []string              `toml:"open_machines"`
+	OpenTemplates          []string              `toml:"open_templates"`
+	RunCommand             []string              `toml:"run_command"`
+	KeepToggle             []string              `toml:"keep_toggle"`
+	Commands               []CustomCommandConfig `toml:"command"`
+}
+
+// Default returns a Config populated with sensible herdr-compatible defaults.
+func Default() Config {
+	return Config{
+		Theme:             "catppuccin",
+		SidebarVisible:    true,
+		SidebarWidth:      28,
+		SidebarSplitRatio: 0.45,
+		ShowTabBar:        true,
+		ShowStatusBar:     true,
+		ScrollbackLines:   10000,
+		ConfirmClose:      false,
+		Mouse:             true,
+		KeepTerminals:     true,
+		ToastDurationMs:   3000,
+		Editor:            "",
+		Keys:              DefaultKeyBindings(),
+	}
+}
+
+// DefaultConfigPath resolves ~/.config/ship-herdr/config.toml (respecting XDG_CONFIG_HOME).
+func DefaultConfigPath() string {
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		return filepath.Join(xdg, "ship-herdr", "config.toml")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "ship-herdr.toml"
+	}
+	return filepath.Join(home, ".config", "ship-herdr", "config.toml")
+}
+
+// Load reads Config from path (returning Default() if the file does not exist).
+// Non-fatal validation errors are returned in diagnostics so the TUI stays usable.
+func Load(path string) (Config, *Keymap, []string) {
+	cfg := Default()
+	var diags []string
+
+	if path == "" {
+		path = DefaultConfigPath()
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			diags = append(diags, fmt.Sprintf("read config %s: %v", path, err))
+		}
+		km, kdiags := BuildKeymap(cfg.Keys)
+		return cfg, km, append(diags, kdiags...)
+	}
+
+	if _, err := toml.Decode(string(data), &cfg); err != nil {
+		diags = append(diags, fmt.Sprintf("parse config %s: %v", path, err))
+		cfg = Default()
+	}
+
+	if cfg.SidebarWidth < 14 {
+		cfg.SidebarWidth = 14
+	}
+	if cfg.SidebarWidth > 80 {
+		cfg.SidebarWidth = 80
+	}
+	if cfg.SidebarSplitRatio < 0.15 || cfg.SidebarSplitRatio > 0.85 {
+		cfg.SidebarSplitRatio = 0.45
+	}
+	if cfg.ScrollbackLines < 100 {
+		cfg.ScrollbackLines = 100
+	}
+	if cfg.ToastDurationMs <= 0 {
+		cfg.ToastDurationMs = 3000
+	}
+
+	km, kdiags := BuildKeymap(cfg.Keys)
+	diags = append(diags, kdiags...)
+	return cfg, km, diags
+}
+
+// Save writes cfg atomically to path.
+func Save(path string, cfg Config) error {
+	if path == "" {
+		path = DefaultConfigPath()
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	var sb strings.Builder
+	enc := toml.NewEncoder(&sb)
+	if err := enc.Encode(cfg); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(sb.String()), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

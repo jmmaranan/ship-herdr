@@ -1,0 +1,315 @@
+package state
+
+import (
+	"time"
+
+	"github.com/herdrdev/ship-herdr/internal/hc"
+	"github.com/herdrdev/ship-herdr/internal/layout"
+)
+
+// InputMode represents the top-level modal input state of the TUI.
+type InputMode int
+
+const (
+	ModeNormal InputMode = iota
+	ModePrefix
+	ModeNavigate
+	ModeResize
+	ModeCopy
+)
+
+func (m InputMode) String() string {
+	switch m {
+	case ModePrefix:
+		return "PREFIX"
+	case ModeNavigate:
+		return "NAVIGATE"
+	case ModeResize:
+		return "RESIZE"
+	case ModeCopy:
+		return "COPY"
+	default:
+		return "NORMAL"
+	}
+}
+
+// Pane binds a BSP layout leaf to a herdr-core terminal address.
+type Pane struct {
+	ID                  layout.PaneID
+	TerminalAddr        string
+	CustomName          string
+	SeenSeq             uint64
+	LastStatusChangeSeq uint64
+	LastKnownCwd        string
+}
+
+// Tab contains a BSP layout and its pane records.
+type Tab struct {
+	ID     string
+	Name   string
+	Layout *layout.TileLayout
+	Panes  map[layout.PaneID]*Pane
+	Zoomed bool
+}
+
+// Workspace groups tabs under a project directory (or remote machine).
+type Workspace struct {
+	ID        string
+	Name      string
+	Cwd       string
+	Machine   string // empty for local core; remote machine name otherwise
+	Tabs      []*Tab
+	ActiveTab int
+}
+
+func (w *Workspace) CurrentTab() *Tab {
+	if w == nil || len(w.Tabs) == 0 {
+		return nil
+	}
+	if w.ActiveTab < 0 || w.ActiveTab >= len(w.Tabs) {
+		w.ActiveTab = 0
+	}
+	return w.Tabs[w.ActiveTab]
+}
+
+// PaneLocation identifies a pane inside the workspace/tab hierarchy.
+type PaneLocation struct {
+	WorkspaceIdx int
+	TabIdx       int
+	PaneID       layout.PaneID
+	TerminalAddr string
+}
+
+// AgentEntry represents a single row in the sidebar's Agents panel.
+type AgentEntry struct {
+	WorkspaceIdx int
+	TabIdx       int
+	PaneID       layout.PaneID
+	TerminalAddr string
+	Machine      string
+	Workspace    string
+	TabName      string
+	PaneName     string
+	Title        string
+	Status       string // blocked, error, working, done, idle, lost, finished, ""
+	StatusKind   string // permission, question, auth
+	Message      string
+	Progress     *uint8
+	Unseen       bool
+	Active       bool
+	Parent       string
+	Cwd          string
+	StatusSeq    uint64
+}
+
+// Toast is a transient floating feedback banner.
+type Toast struct {
+	Message   string
+	IsError   bool
+	ExpiresAt time.Time
+}
+
+// Notification records an agent transition (done / blocked / error) for quick jump (`prefix+o`).
+type Notification struct {
+	Target    PaneLocation
+	Summary   string
+	Status    string
+	CreatedAt time.Time
+}
+
+// CopyModeState tracks vim-style cursor, selection, and search inside a pane's scrollback+screen.
+type CopyModeState struct {
+	PaneID        layout.PaneID
+	CursorRow     int  // 0 = top of scrollback, ScrollbackLen + y = screen row y
+	CursorCol     int
+	Visual        bool
+	VisualLine    bool
+	AnchorRow     int
+	AnchorCol     int
+	SearchActive  bool
+	SearchForward bool
+	SearchQuery   string
+	LastSearch    string
+	LastForward   bool
+	PendingG      bool
+}
+
+// ModalKind identifies the active overlay modal, if any.
+type ModalKind int
+
+const (
+	ModalNone ModalKind = iota
+	ModalNavigator
+	ModalHelp
+	ModalSettings
+	ModalInput
+	ModalConfirm
+	ModalNewWorkspace
+	ModalMachines
+	ModalTemplates
+)
+
+// InputAction identifies what a text input modal applies to on Enter.
+type InputAction int
+
+const (
+	InputNone InputAction = iota
+	InputRenameWorkspace
+	InputRenameTab
+	InputRenamePane
+	InputNewWorkspacePath
+	InputAddMachine
+	InputRunCommand
+	InputSendToTerminal
+)
+
+// ConfirmAction identifies what a confirmation dialog performs on confirm.
+type ConfirmAction int
+
+const (
+	ConfirmNone ConfirmAction = iota
+	ConfirmCloseWorkspace
+	ConfirmCloseTab
+	ConfirmClosePane
+	ConfirmRemoveMachine
+)
+
+// NavigatorItem is a searchable entry in the fuzzy session navigator (`prefix+g`).
+type NavigatorItem struct {
+	Kind         string // "workspace", "tab", "pane", "terminal", "template", "machine"
+	Label        string
+	Sublabel     string
+	Status       string
+	WorkspaceIdx int
+	TabIdx       int
+	PaneID       layout.PaneID
+	TerminalAddr string
+	TemplateName string
+	MachineName  string
+}
+
+// ModalState stores UI state for the currently open modal overlay.
+type ModalState struct {
+	Kind           ModalKind
+	Title          string
+	Prompt         string
+	Query          string
+	Cursor         int
+	Scroll         int
+	Selected       int
+	InputAction    InputAction
+	ConfirmAction  ConfirmAction
+	ConfirmMessage string
+	TargetWS       int
+	TargetTab      int
+	TargetPane     layout.PaneID
+	TargetAddr     string
+	Items          []NavigatorItem
+	Extra          string // secondary field (e.g. machine name or template task)
+}
+
+// AppState is the pure, UI-independent state of ship-herdr.
+type AppState struct {
+	Workspaces        []*Workspace
+	ActiveWorkspace   int
+	SelectedWorkspace int
+	LastFocused       *PaneLocation
+
+	Terminals map[string]*hc.Terminal
+	Machines  []hc.MachineView
+	Templates []hc.TemplateInfo
+
+	SidebarVisible    bool
+	SidebarWidth      int
+	SidebarSplitRatio float64
+	TabBarVisible     bool
+	StatusBarVisible  bool
+
+	Mode     InputMode
+	CopyMode *CopyModeState
+	Modal    *ModalState
+
+	Toast            *Toast
+	Notifications    []Notification
+	ConfigDiagnostic string
+
+	CoreInfo      hc.CoreInfo
+	CoreVersion   string
+	CoreConnected bool
+	EventSeq      uint64
+	DocVersion    uint64
+	StateDirty    bool
+
+	statusSeq uint64
+	idCounter uint64
+}
+
+// NewAppState creates an initialized empty AppState with sensible defaults.
+func NewAppState() *AppState {
+	return &AppState{
+		Terminals:         make(map[string]*hc.Terminal),
+		SidebarVisible:    true,
+		SidebarWidth:      28,
+		SidebarSplitRatio: 0.45,
+		TabBarVisible:     true,
+		StatusBarVisible:  true,
+		Mode:              ModeNormal,
+	}
+}
+
+func (s *AppState) NextStatusSeq() uint64 {
+	s.statusSeq++
+	return s.statusSeq
+}
+
+func (s *AppState) nextID(prefix string) string {
+	s.idCounter++
+	return prefix + "-" + itoa(s.idCounter)
+}
+
+func itoa(n uint64) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}
+
+// CurrentWorkspace returns the active workspace, or nil if none exist.
+func (s *AppState) CurrentWorkspace() *Workspace {
+	if len(s.Workspaces) == 0 {
+		return nil
+	}
+	if s.ActiveWorkspace < 0 || s.ActiveWorkspace >= len(s.Workspaces) {
+		s.ActiveWorkspace = 0
+	}
+	return s.Workspaces[s.ActiveWorkspace]
+}
+
+// CurrentTab returns the active tab of the active workspace.
+func (s *AppState) CurrentTab() *Tab {
+	ws := s.CurrentWorkspace()
+	if ws == nil {
+		return nil
+	}
+	return ws.CurrentTab()
+}
+
+// FocusedPane returns the currently focused Pane and its Tab/Workspace.
+func (s *AppState) FocusedPane() (*Workspace, *Tab, *Pane) {
+	ws := s.CurrentWorkspace()
+	if ws == nil {
+		return nil, nil, nil
+	}
+	tab := ws.CurrentTab()
+	if tab == nil || tab.Layout == nil {
+		return ws, nil, nil
+	}
+	return ws, tab, tab.Panes[tab.Layout.Focus]
+}

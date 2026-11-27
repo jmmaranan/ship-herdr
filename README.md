@@ -1,0 +1,64 @@
+# ship-herdr (`ship`)
+
+A Go terminal workspace manager & TUI frontend powered by [`herdr-core`](https://github.com/herdrdev/herdr-core) (`hc`), built with `tcell/v2` and `charmbracelet/x/vt`.
+
+All terminals live inside `herdr-core`'s persistent holders—detaching or restarting `ship` leaves every shell and coding agent running untouched, and workspaces/tabs/splits persist across sessions via `herdr-core`'s `doc.get`/`doc.set` API.
+
+## Features
+
+- **Persistent headless backend (`herdr-core`):** Connects over `hc connect` (or direct Unix socket) using `herdr-core`'s multiplexed framed protocol (`hello {framed:true}`, `events.subscribe`, `terminal.attach` with credit flow control and `AUTOMATIC_INPUT`).
+- **Workspaces, Tabs & BSP Splits:** Create/rename/switch/close workspaces and tabs, vertical/horizontal BSP splits, directional focus (`h/j/k/l`), pane swapping, zoom, resize mode, and `last_pane` jumping.
+- **Two-Section Sidebar:** Workspaces list on top, draggable divider, and attention-ranked Agents/Terminals panel on bottom powered by **OSC 7501** status (`blocked`, `error`, `working` + progress, unseen `done`, `idle`).
+- **Multi-Machine & Templates:** Manage local and SSH remote machines (`prefix+m`) and launch `hc` agent templates (`prefix+t`) directly into panes.
+- **Keyboard & Mouse First-Class:** Full `herdr`-compatible prefix (`ctrl+b`) + direct + custom command keybindings, click-to-focus, split-border & sidebar drag-resize, scrollback wheel, and drag-to-select auto-copy.
+- **Vim Copy Mode (`prefix+[`) & Scrollback Editor (`prefix+e`):** Navigate scrollback + screen (`h/j/k/l`, `w/b`, `0/^/$`, `gg/G`, `Ctrl+u/d/b/f`), visual/line selection (`v`/`V`), yank (`y` via system clipboard + OSC 52), incremental search (`/` `?` `n` `N`), or open full scrollback in `$EDITOR`.
+- **Modals & Live Settings:** Fuzzy Session Navigator (`prefix+g`, also adopts unmounted live `hc` terminals), searchable Keybind Help (`prefix+?`), and live Settings (`prefix+s`) with 12 built-in themes (`catppuccin`, `catppuccin_latte`, `tokyo_night`, `tokyo_night_day`, `dracula`, `nord`, `gruvbox`, `gruvbox_light`, `one_dark`, `one_light`, `solarized`, `terminal`).
+
+## Build & Run
+
+Requires Go 1.24+ and [`herdr-core`](https://github.com/herdrdev/herdr-core) (`hc`) on `PATH`.
+
+```sh
+go build -o ship ./cmd/ship
+./ship
+```
+
+### Flags
+
+```sh
+ship --session <name>   # target a specific HC_SESSION
+ship --socket <path>    # dial a Unix socket directly
+ship --theme tokyo_night
+ship --config ~/.config/ship-herdr/config.toml
+ship --version
+```
+
+### Default Keybindings (`ctrl+b` prefix)
+
+| Keys | Action |
+|---|---|
+| `ctrl+b ?` | Searchable keybind help |
+| `ctrl+b g` | Fuzzy session navigator (workspaces, panes, unmounted live terminals) |
+| `ctrl+b w` | Workspace navigate mode |
+| `ctrl+b s` | Live settings & theme switcher |
+| `ctrl+b v` / `ctrl+b -` | Split vertical / horizontal |
+| `ctrl+b h/j/k/l` | Focus pane left/down/up/right |
+| `ctrl+b H/J/K/L` | Swap pane left/down/up/right |
+| `ctrl+b r` | Interactive resize mode |
+| `ctrl+b z` | Zoom / unzoom pane |
+| `ctrl+b [` | Vim Copy Mode |
+| `ctrl+b e` | Edit focused pane scrollback in `$EDITOR` |
+| `ctrl+b c` / `p` / `n` / `1..9` | New / prev / next / jump tab |
+| `ctrl+b N` / `W` / `D` | New / rename / close workspace |
+| `ctrl+b b` | Toggle sidebar |
+| `ctrl+b m` / `t` / `:` | Machines / Templates / Run custom command |
+| `ctrl+b o` | Jump to latest agent notification |
+| `ctrl+b q` | Detach (all terminals keep running in `herdr-core`) |
+
+## Testing
+
+```sh
+go test -race ./...
+```
+
+Live integration tests automatically spin up a completely isolated scratch `HC_SESSION` under `/tmp` and tear it down cleanly on exit without touching your active `hc` session.

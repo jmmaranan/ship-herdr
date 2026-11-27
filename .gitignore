@@ -1,0 +1,13 @@
+# Built binary
+/ship
+/ship-herdr
+
+# Go test/coverage artifacts
+*.test
+*.out
+coverage.txt
+
+# Editor / OS
+.DS_Store
+*.swp
+*~

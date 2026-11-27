@@ -1,0 +1,347 @@
+package config
+
+import (
+	"strings"
+
+	"github.com/gdamore/tcell/v2"
+)
+
+// Palette defines the semantic color tokens for the ship-herdr TUI,
+// matching herdr's built-in theme system.
+type Palette struct {
+	Name        string
+	Accent      tcell.Color
+	AccentFg    tcell.Color
+	PanelBg     tcell.Color
+	SidebarBg   tcell.Color
+	ActiveRowBg tcell.Color
+	SelectionBg tcell.Color
+	Surface0    tcell.Color
+	Surface1    tcell.Color
+	SurfaceDim  tcell.Color
+	Overlay0    tcell.Color
+	Overlay1    tcell.Color
+	Text        tcell.Color
+	Subtext0    tcell.Color
+	Mauve       tcell.Color
+	Green       tcell.Color
+	Yellow      tcell.Color
+	Red         tcell.Color
+	Blue        tcell.Color
+	Teal        tcell.Color
+	Peach       tcell.Color
+}
+
+var BuiltinThemes = []string{
+	"catppuccin",
+	"catppuccin_latte",
+	"tokyo_night",
+	"tokyo_night_day",
+	"dracula",
+	"nord",
+	"gruvbox",
+	"gruvbox_light",
+	"one_dark",
+	"one_light",
+	"solarized",
+	"terminal",
+}
+
+func rgb(r, g, b int32) tcell.Color {
+	return tcell.NewRGBColor(r, g, b)
+}
+
+// PaletteByName returns the matching built-in theme palette (defaults to catppuccin).
+func PaletteByName(name string) Palette {
+	switch strings.ToLower(strings.TrimSpace(strings.ReplaceAll(name, "-", "_"))) {
+	case "catppuccin_latte", "latte":
+		return Palette{
+			Name:        "catppuccin_latte",
+			Accent:      rgb(30, 102, 245),
+			AccentFg:    rgb(239, 241, 245),
+			PanelBg:     rgb(239, 241, 245),
+			SidebarBg:   tcell.ColorDefault,
+			ActiveRowBg: rgb(230, 233, 239),
+			SelectionBg: rgb(189, 208, 245),
+			Surface0:    rgb(204, 208, 218),
+			Surface1:    rgb(188, 192, 204),
+			SurfaceDim:  rgb(230, 233, 239),
+			Overlay0:    rgb(156, 160, 176),
+			Overlay1:    rgb(140, 143, 161),
+			Text:        rgb(76, 79, 105),
+			Subtext0:    rgb(108, 111, 133),
+			Mauve:       rgb(136, 57, 239),
+			Green:       rgb(64, 160, 43),
+			Yellow:      rgb(223, 142, 29),
+			Red:         rgb(210, 15, 57),
+			Blue:        rgb(30, 102, 245),
+			Teal:        rgb(23, 146, 153),
+			Peach:       rgb(254, 100, 11),
+		}
+	case "tokyo_night", "tokyonight":
+		return Palette{
+			Name:        "tokyo_night",
+			Accent:      rgb(122, 162, 247),
+			AccentFg:    rgb(26, 27, 38),
+			PanelBg:     rgb(26, 27, 38),
+			SidebarBg:   tcell.ColorDefault,
+			ActiveRowBg: rgb(35, 38, 54),
+			SelectionBg: rgb(45, 54, 80),
+			Surface0:    rgb(36, 40, 59),
+			Surface1:    rgb(65, 72, 104),
+			SurfaceDim:  rgb(26, 27, 38),
+			Overlay0:    rgb(86, 95, 137),
+			Overlay1:    rgb(105, 113, 150),
+			Text:        rgb(192, 202, 245),
+			Subtext0:    rgb(169, 177, 214),
+			Mauve:       rgb(187, 154, 247),
+			Green:       rgb(158, 206, 106),
+			Yellow:      rgb(224, 175, 104),
+			Red:         rgb(247, 118, 142),
+			Blue:        rgb(122, 162, 247),
+			Teal:        rgb(125, 207, 255),
+			Peach:       rgb(255, 158, 100),
+		}
+	case "tokyo_night_day":
+		return Palette{
+			Name:        "tokyo_night_day",
+			Accent:      rgb(46, 125, 233),
+			AccentFg:    rgb(225, 226, 231),
+			PanelBg:     rgb(225, 226, 231),
+			SidebarBg:   tcell.ColorDefault,
+			ActiveRowBg: rgb(210, 211, 218),
+			SelectionBg: rgb(182, 202, 231),
+			Surface0:    rgb(196, 200, 218),
+			Surface1:    rgb(168, 174, 203),
+			SurfaceDim:  rgb(210, 211, 218),
+			Overlay0:    rgb(137, 144, 179),
+			Overlay1:    rgb(104, 112, 154),
+			Text:        rgb(55, 96, 191),
+			Subtext0:    rgb(97, 114, 176),
+			Mauve:       rgb(120, 71, 189),
+			Green:       rgb(88, 117, 57),
+			Yellow:      rgb(140, 108, 62),
+			Red:         rgb(245, 42, 101),
+			Blue:        rgb(46, 125, 233),
+			Teal:        rgb(17, 140, 116),
+			Peach:       rgb(177, 92, 0),
+		}
+	case "dracula":
+		return Palette{
+			Name:        "dracula",
+			Accent:      rgb(189, 147, 249),
+			AccentFg:    rgb(40, 42, 54),
+			PanelBg:     rgb(40, 42, 54),
+			SidebarBg:   tcell.ColorDefault,
+			ActiveRowBg: rgb(55, 60, 82),
+			SelectionBg: rgb(70, 63, 93),
+			Surface0:    rgb(68, 71, 90),
+			Surface1:    rgb(98, 114, 164),
+			SurfaceDim:  rgb(40, 42, 54),
+			Overlay0:    rgb(98, 114, 164),
+			Overlay1:    rgb(130, 140, 180),
+			Text:        rgb(248, 248, 242),
+			Subtext0:    rgb(210, 210, 220),
+			Mauve:       rgb(255, 121, 198),
+			Green:       rgb(80, 250, 123),
+			Yellow:      rgb(241, 250, 140),
+			Red:         rgb(255, 85, 85),
+			Blue:        rgb(139, 233, 253),
+			Teal:        rgb(139, 233, 253),
+			Peach:       rgb(255, 184, 108),
+		}
+	case "nord":
+		return Palette{
+			Name:        "nord",
+			Accent:      rgb(136, 192, 208),
+			AccentFg:    rgb(46, 52, 64),
+			PanelBg:     rgb(46, 52, 64),
+			SidebarBg:   tcell.ColorDefault,
+			ActiveRowBg: rgb(67, 76, 94),
+			SelectionBg: rgb(64, 80, 93),
+			Surface0:    rgb(59, 66, 82),
+			Surface1:    rgb(67, 76, 94),
+			SurfaceDim:  rgb(46, 52, 64),
+			Overlay0:    rgb(76, 86, 106),
+			Overlay1:    rgb(100, 110, 130),
+			Text:        rgb(236, 239, 244),
+			Subtext0:    rgb(216, 222, 233),
+			Mauve:       rgb(180, 142, 173),
+			Green:       rgb(163, 190, 140),
+			Yellow:      rgb(235, 203, 139),
+			Red:         rgb(191, 97, 106),
+			Blue:        rgb(129, 161, 193),
+			Teal:        rgb(143, 188, 187),
+			Peach:       rgb(208, 135, 112),
+		}
+	case "gruvbox", "gruvbox_dark":
+		return Palette{
+			Name:        "gruvbox",
+			Accent:      rgb(215, 153, 33),
+			AccentFg:    rgb(40, 40, 40),
+			PanelBg:     rgb(40, 40, 40),
+			SidebarBg:   tcell.ColorDefault,
+			ActiveRowBg: rgb(50, 49, 48),
+			SelectionBg: rgb(75, 63, 39),
+			Surface0:    rgb(60, 56, 54),
+			Surface1:    rgb(80, 73, 69),
+			SurfaceDim:  rgb(40, 40, 40),
+			Overlay0:    rgb(146, 131, 116),
+			Overlay1:    rgb(168, 153, 132),
+			Text:        rgb(235, 219, 178),
+			Subtext0:    rgb(213, 196, 161),
+			Mauve:       rgb(211, 134, 155),
+			Green:       rgb(184, 187, 38),
+			Yellow:      rgb(250, 189, 47),
+			Red:         rgb(251, 73, 52),
+			Blue:        rgb(131, 165, 152),
+			Teal:        rgb(142, 192, 124),
+			Peach:       rgb(254, 128, 25),
+		}
+	case "gruvbox_light":
+		return Palette{
+			Name:        "gruvbox_light",
+			Accent:      rgb(7, 102, 120),
+			AccentFg:    rgb(251, 241, 199),
+			PanelBg:     rgb(251, 241, 199),
+			SidebarBg:   tcell.ColorDefault,
+			ActiveRowBg: rgb(242, 229, 188),
+			SelectionBg: rgb(235, 219, 178),
+			Surface0:    rgb(235, 219, 178),
+			Surface1:    rgb(213, 196, 161),
+			SurfaceDim:  rgb(242, 229, 188),
+			Overlay0:    rgb(146, 131, 116),
+			Overlay1:    rgb(124, 111, 100),
+			Text:        rgb(60, 56, 54),
+			Subtext0:    rgb(80, 73, 69),
+			Mauve:       rgb(143, 63, 113),
+			Green:       rgb(121, 116, 14),
+			Yellow:      rgb(181, 118, 20),
+			Red:         rgb(157, 0, 6),
+			Blue:        rgb(7, 102, 120),
+			Teal:        rgb(66, 123, 88),
+			Peach:       rgb(175, 58, 3),
+		}
+	case "one_dark", "onedark":
+		return Palette{
+			Name:        "one_dark",
+			Accent:      rgb(97, 175, 239),
+			AccentFg:    rgb(40, 44, 52),
+			PanelBg:     rgb(40, 44, 52),
+			SidebarBg:   tcell.ColorDefault,
+			ActiveRowBg: rgb(49, 54, 64),
+			SelectionBg: rgb(51, 70, 89),
+			Surface0:    rgb(44, 49, 58),
+			Surface1:    rgb(62, 68, 81),
+			SurfaceDim:  rgb(40, 44, 52),
+			Overlay0:    rgb(92, 99, 112),
+			Overlay1:    rgb(115, 122, 135),
+			Text:        rgb(171, 178, 191),
+			Subtext0:    rgb(150, 156, 168),
+			Mauve:       rgb(198, 120, 221),
+			Green:       rgb(152, 195, 121),
+			Yellow:      rgb(229, 192, 123),
+			Red:         rgb(224, 108, 117),
+			Blue:        rgb(97, 175, 239),
+			Teal:        rgb(86, 182, 194),
+			Peach:       rgb(209, 154, 102),
+		}
+	case "one_light":
+		return Palette{
+			Name:        "one_light",
+			Accent:      rgb(64, 120, 242),
+			AccentFg:    rgb(250, 250, 250),
+			PanelBg:     rgb(250, 250, 250),
+			SidebarBg:   tcell.ColorDefault,
+			ActiveRowBg: rgb(216, 219, 226),
+			SelectionBg: rgb(205, 219, 248),
+			Surface0:    rgb(240, 240, 241),
+			Surface1:    rgb(229, 229, 230),
+			SurfaceDim:  rgb(245, 245, 246),
+			Overlay0:    rgb(160, 161, 167),
+			Overlay1:    rgb(104, 107, 119),
+			Text:        rgb(56, 58, 66),
+			Subtext0:    rgb(104, 107, 119),
+			Mauve:       rgb(166, 38, 164),
+			Green:       rgb(80, 161, 79),
+			Yellow:      rgb(193, 132, 1),
+			Red:         rgb(228, 86, 73),
+			Blue:        rgb(64, 120, 242),
+			Teal:        rgb(1, 132, 188),
+			Peach:       rgb(152, 104, 1),
+		}
+	case "solarized", "solarized_dark":
+		return Palette{
+			Name:        "solarized",
+			Accent:      rgb(38, 139, 210),
+			AccentFg:    rgb(0, 43, 54),
+			PanelBg:     rgb(0, 43, 54),
+			SidebarBg:   tcell.ColorDefault,
+			ActiveRowBg: rgb(7, 54, 66),
+			SelectionBg: rgb(16, 76, 94),
+			Surface0:    rgb(7, 54, 66),
+			Surface1:    rgb(88, 110, 117),
+			SurfaceDim:  rgb(0, 43, 54),
+			Overlay0:    rgb(88, 110, 117),
+			Overlay1:    rgb(101, 123, 131),
+			Text:        rgb(147, 161, 161),
+			Subtext0:    rgb(131, 148, 150),
+			Mauve:       rgb(108, 113, 196),
+			Green:       rgb(133, 153, 0),
+			Yellow:      rgb(181, 137, 0),
+			Red:         rgb(220, 50, 47),
+			Blue:        rgb(38, 139, 210),
+			Teal:        rgb(42, 161, 152),
+			Peach:       rgb(203, 75, 22),
+		}
+	case "terminal":
+		return Palette{
+			Name:        "terminal",
+			Accent:      tcell.ColorBlue,
+			AccentFg:    tcell.ColorWhite,
+			PanelBg:     tcell.ColorDefault,
+			SidebarBg:   tcell.ColorDefault,
+			ActiveRowBg: tcell.ColorDarkGray,
+			SelectionBg: tcell.ColorNavy,
+			Surface0:    tcell.ColorDefault,
+			Surface1:    tcell.ColorDarkGray,
+			SurfaceDim:  tcell.ColorDarkGray,
+			Overlay0:    tcell.ColorGray,
+			Overlay1:    tcell.ColorWhite,
+			Text:        tcell.ColorDefault,
+			Subtext0:    tcell.ColorGray,
+			Mauve:       tcell.ColorPurple,
+			Green:       tcell.ColorGreen,
+			Yellow:      tcell.ColorYellow,
+			Red:         tcell.ColorRed,
+			Blue:        tcell.ColorBlue,
+			Teal:        tcell.ColorTeal,
+			Peach:       tcell.ColorOlive,
+		}
+	default:
+		// Catppuccin Mocha (default)
+		return Palette{
+			Name:        "catppuccin",
+			Accent:      rgb(137, 180, 250),
+			AccentFg:    rgb(24, 24, 37),
+			PanelBg:     rgb(24, 24, 37),
+			SidebarBg:   tcell.ColorDefault,
+			ActiveRowBg: rgb(30, 30, 46),
+			SelectionBg: rgb(49, 50, 68),
+			Surface0:    rgb(49, 50, 68),
+			Surface1:    rgb(69, 71, 90),
+			SurfaceDim:  rgb(30, 30, 46),
+			Overlay0:    rgb(108, 112, 134),
+			Overlay1:    rgb(127, 132, 156),
+			Text:        rgb(205, 214, 244),
+			Subtext0:    rgb(166, 173, 200),
+			Mauve:       rgb(203, 166, 247),
+			Green:       rgb(166, 227, 161),
+			Yellow:      rgb(249, 226, 175),
+			Red:         rgb(243, 139, 168),
+			Blue:        rgb(137, 180, 250),
+			Teal:        rgb(148, 226, 213),
+			Peach:       rgb(250, 179, 135),
+		}
+	}
+}

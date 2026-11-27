@@ -1,0 +1,534 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/mattn/go-runewidth"
+
+	"github.com/herdrdev/ship-herdr/internal/config"
+	"github.com/herdrdev/ship-herdr/internal/layout"
+	"github.com/herdrdev/ship-herdr/internal/state"
+)
+
+// RenderModal renders whichever modal overlay is active, returning the hardware cursor
+// position (x, y, visible) if the modal has an active text prompt.
+func RenderModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	cfg config.Config,
+	pal config.Palette,
+	km *config.Keymap,
+) (curX, curY int, curVisible bool) {
+	m := st.Modal
+	if m == nil || m.Kind == state.ModalNone {
+		return 0, 0, false
+	}
+	switch m.Kind {
+	case state.ModalNavigator:
+		return renderNavigatorModal(screen, full, st, m, pal)
+	case state.ModalHelp:
+		return renderHelpModal(screen, full, m, pal, km)
+	case state.ModalSettings:
+		return renderSettingsModal(screen, full, m, cfg, pal)
+	case state.ModalInput:
+		return renderInputModal(screen, full, m, pal)
+	case state.ModalConfirm:
+		renderConfirmModal(screen, full, m, pal)
+		return 0, 0, false
+	case state.ModalMachines:
+		renderMachinesModal(screen, full, st, m, pal)
+		return 0, 0, false
+	case state.ModalTemplates:
+		renderTemplatesModal(screen, full, st, m, pal)
+		return 0, 0, false
+	}
+	return 0, 0, false
+}
+
+func centeredRect(full layout.Rect, maxW, maxH int) layout.Rect {
+	w := full.W - 6
+	if w > maxW {
+		w = maxW
+	}
+	if w < 24 {
+		w = minInt(full.W, 24)
+	}
+	h := full.H - 4
+	if h > maxH {
+		h = maxH
+	}
+	if h < 7 {
+		h = minInt(full.H, 7)
+	}
+	return layout.Rect{
+		X: full.X + (full.W-w)/2,
+		Y: full.Y + (full.H-h)/2,
+		W: w,
+		H: h,
+	}
+}
+
+func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal config.Palette) layout.Rect {
+	bg := pal.PanelBg
+	borderStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Accent)
+	fillStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
+	fillRect(screen, r, ' ', fillStyle)
+
+	if r.W < 2 || r.H < 2 {
+		return r
+	}
+	x0, y0, x1, y1 := r.X, r.Y, r.X+r.W-1, r.Y+r.H-1
+	screen.SetContent(x0, y0, '╭', nil, borderStyle)
+	screen.SetContent(x1, y0, '╮', nil, borderStyle)
+	screen.SetContent(x0, y1, '╰', nil, borderStyle)
+	screen.SetContent(x1, y1, '╯', nil, borderStyle)
+	for x := x0 + 1; x < x1; x++ {
+		screen.SetContent(x, y0, '─', nil, borderStyle)
+		screen.SetContent(x, y1, '─', nil, borderStyle)
+	}
+	for y := y0 + 1; y < y1; y++ {
+		screen.SetContent(x0, y, '│', nil, borderStyle)
+		screen.SetContent(x1, y, '│', nil, borderStyle)
+	}
+	if title != "" {
+		t := " " + title + " "
+		drawText(screen, x0+2, y0, r.W-4, t, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+	}
+	if footer != "" {
+		f := " " + footer + " "
+		drawText(screen, x0+2, y1, r.W-4, f, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+	}
+	return layout.Rect{X: x0 + 1, Y: y0 + 1, W: r.W - 2, H: r.H - 2}
+}
+
+func renderNavigatorModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	m *state.ModalState,
+	pal config.Palette,
+) (int, int, bool) {
+	box := centeredRect(full, 78, 24)
+	inner := drawBox(screen, box, "Session Navigator", "↑↓ move  enter jump/adopt  esc close", pal)
+	if inner.Empty() {
+		return 0, 0, false
+	}
+	bg := pal.PanelBg
+	// Prompt line.
+	promptPrefix := " › "
+	drawText(screen, inner.X, inner.Y, 3, promptPrefix, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+	drawText(screen, inner.X+3, inner.Y, inner.W-4, m.Query, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+	curX := inner.X + 3 + runewidth.StringWidth(m.Query)
+	if curX >= inner.X+inner.W {
+		curX = inner.X + inner.W - 1
+	}
+	curY := inner.Y
+
+	// Rule line.
+	if inner.H > 1 {
+		for x := inner.X; x < inner.X+inner.W; x++ {
+			screen.SetContent(x, inner.Y+1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+		}
+	}
+
+	items := st.BuildNavigatorItems(m.Query)
+	listY := inner.Y + 2
+	listH := inner.H - 2
+	if listH <= 0 {
+		return curX, curY, true
+	}
+	sel := m.Selected
+	if sel >= len(items) {
+		sel = len(items) - 1
+	}
+	if sel < 0 {
+		sel = 0
+	}
+	top := m.Scroll
+	if sel < top {
+		top = sel
+	}
+	if sel >= top+listH {
+		top = sel - listH + 1
+	}
+
+	if len(items) == 0 {
+		drawText(screen, inner.X+2, listY, inner.W-4, "no matches", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		return curX, curY, true
+	}
+
+	for row := 0; row < listH && top+row < len(items); row++ {
+		idx := top + row
+		it := items[idx]
+		y := listY + row
+		rowBg := bg
+		if idx == sel {
+			rowBg = pal.SelectionBg
+		}
+		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(rowBg))
+		x := inner.X + 1
+
+		dot, dotCol := StatusDotForWord(it.Status, false, pal)
+		screen.SetContent(x, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+		x += 2
+
+		kindTag := fmt.Sprintf("%-4s", it.Kind)
+		if it.Kind == "workspace" {
+			kindTag = "ws  "
+		} else if it.Kind == "terminal" {
+			kindTag = "live"
+		}
+		drawText(screen, x, y, 5, kindTag, tcell.StyleDefault.Background(rowBg).Foreground(pal.Mauve))
+		x += 5
+
+		sub := ""
+		if it.Sublabel != "" {
+			sub = "  " + it.Sublabel
+		}
+		lblStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text)
+		if idx == sel {
+			lblStyle = lblStyle.Bold(true)
+		}
+		lw := runewidth.StringWidth(it.Label)
+		avail := inner.X + inner.W - x - 1
+		drawText(screen, x, y, avail, it.Label, lblStyle)
+		if sub != "" && lw < avail {
+			drawText(screen, x+lw, y, avail-lw, sub, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+		}
+	}
+
+	return curX, curY, true
+}
+
+func renderHelpModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	m *state.ModalState,
+	pal config.Palette,
+	km *config.Keymap,
+) (int, int, bool) {
+	box := centeredRect(full, 82, 28)
+	inner := drawBox(screen, box, "Keybindings", "type to filter  ↑↓ scroll  esc close", pal)
+	if inner.Empty() {
+		return 0, 0, false
+	}
+	bg := pal.PanelBg
+	drawText(screen, inner.X, inner.Y, 3, " / ", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+	drawText(screen, inner.X+3, inner.Y, inner.W-4, m.Query, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+	curX := inner.X + 3 + runewidth.StringWidth(m.Query)
+	if curX >= inner.X+inner.W {
+		curX = inner.X + inner.W - 1
+	}
+
+	if inner.H > 1 {
+		for x := inner.X; x < inner.X+inner.W; x++ {
+			screen.SetContent(x, inner.Y+1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+		}
+	}
+
+	type line struct {
+		header bool
+		left   string
+		right  string
+	}
+	var lines []line
+	groups := config.FilterHelpGroups(km.HelpGroups(), m.Query)
+	for _, g := range groups {
+		lines = append(lines, line{header: true, left: strings.ToUpper(g.Title)})
+		for _, e := range g.Entries {
+			lines = append(lines, line{left: e.Keys, right: e.Label})
+		}
+		lines = append(lines, line{})
+	}
+
+	listY := inner.Y + 2
+	listH := inner.H - 2
+	top := m.Scroll
+	if top > len(lines)-listH {
+		top = len(lines) - listH
+	}
+	if top < 0 {
+		top = 0
+	}
+
+	keyColW := 28
+	if inner.W < 50 {
+		keyColW = inner.W / 2
+	}
+	for row := 0; row < listH && top+row < len(lines); row++ {
+		ln := lines[top+row]
+		y := listY + row
+		if ln.header {
+			drawText(screen, inner.X+1, y, inner.W-2, ln.left, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+		} else if ln.left != "" || ln.right != "" {
+			drawText(screen, inner.X+2, y, keyColW, ln.left, tcell.StyleDefault.Background(bg).Foreground(pal.Yellow))
+			drawText(screen, inner.X+2+keyColW+1, y, inner.W-keyColW-4, ln.right, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+		}
+	}
+	return curX, inner.Y, true
+}
+
+// SettingsItems lists the editable rows in the interactive Settings modal.
+type SettingsRow struct {
+	Key   string
+	Label string
+	Value string
+}
+
+func BuildSettingsRows(cfg config.Config) []SettingsRow {
+	boolStr := func(b bool) string {
+		if b {
+			return "on"
+		}
+		return "off"
+	}
+	return []SettingsRow{
+		{"theme", "Theme", cfg.Theme},
+		{"sidebar_visible", "Sidebar visible", boolStr(cfg.SidebarVisible)},
+		{"sidebar_width", "Sidebar width", fmt.Sprintf("%d cols", cfg.SidebarWidth)},
+		{"show_tab_bar", "Tab bar", boolStr(cfg.ShowTabBar)},
+		{"show_status_bar", "Status bar", boolStr(cfg.ShowStatusBar)},
+		{"mouse", "Mouse support", boolStr(cfg.Mouse)},
+		{"confirm_close", "Confirm before close", boolStr(cfg.ConfirmClose)},
+		{"keep_terminals", "Keep terminals on loss (--keep)", boolStr(cfg.KeepTerminals)},
+		{"scrollback_lines", "Scrollback buffer", fmt.Sprintf("%d lines", cfg.ScrollbackLines)},
+		{"save", "Save config to disk", config.DefaultConfigPath()},
+	}
+}
+
+func renderSettingsModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	m *state.ModalState,
+	cfg config.Config,
+	pal config.Palette,
+) (int, int, bool) {
+	box := centeredRect(full, 68, 16)
+	inner := drawBox(screen, box, "Settings", "↑↓ select  ←→/enter change  esc close", pal)
+	if inner.Empty() {
+		return 0, 0, false
+	}
+	bg := pal.PanelBg
+	rows := BuildSettingsRows(cfg)
+	sel := m.Selected
+	if sel < 0 {
+		sel = 0
+	}
+	if sel >= len(rows) {
+		sel = len(rows) - 1
+	}
+
+	for i, r := range rows {
+		if i >= inner.H {
+			break
+		}
+		y := inner.Y + i
+		rowBg := bg
+		if i == sel {
+			rowBg = pal.SelectionBg
+		}
+		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(rowBg))
+		lblStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text)
+		if i == sel {
+			lblStyle = lblStyle.Bold(true)
+			screen.SetContent(inner.X, y, '▎', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+		}
+		drawText(screen, inner.X+2, y, inner.W/2, r.Label, lblStyle)
+
+		valStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent)
+		if r.Key == "save" {
+			valStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Green).Bold(true)
+		}
+		vw := runewidth.StringWidth(r.Value)
+		vx := inner.X + inner.W - vw - 2
+		if vx < inner.X+inner.W/2+2 {
+			vx = inner.X + inner.W/2 + 2
+		}
+		drawText(screen, vx, y, inner.X+inner.W-vx-1, r.Value, valStyle)
+	}
+	return 0, 0, false
+}
+
+func renderInputModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	m *state.ModalState,
+	pal config.Palette,
+) (int, int, bool) {
+	box := centeredRect(full, 66, 7)
+	inner := drawBox(screen, box, m.Title, "enter confirm  esc cancel", pal)
+	if inner.Empty() {
+		return 0, 0, false
+	}
+	bg := pal.PanelBg
+	if m.Prompt != "" {
+		drawText(screen, inner.X+1, inner.Y, inner.W-2, m.Prompt, tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+	}
+	fieldY := inner.Y + 2
+	if fieldY >= inner.Y+inner.H {
+		fieldY = inner.Y
+	}
+	fillRect(screen, layout.Rect{X: inner.X + 1, Y: fieldY, W: inner.W - 2, H: 1}, ' ', tcell.StyleDefault.Background(pal.Surface0))
+	drawText(screen, inner.X+2, fieldY, inner.W-4, m.Query, tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Text))
+	curX := inner.X + 2 + runewidth.StringWidth(m.Query)
+	if curX >= inner.X+inner.W-1 {
+		curX = inner.X + inner.W - 2
+	}
+	return curX, fieldY, true
+}
+
+func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalState, pal config.Palette) {
+	box := centeredRect(full, 58, 7)
+	inner := drawBox(screen, box, m.Title, "y / enter confirm  n / esc cancel", pal)
+	if inner.Empty() {
+		return
+	}
+	bg := pal.PanelBg
+	drawText(screen, inner.X+2, inner.Y+1, inner.W-4, m.ConfirmMessage, tcell.StyleDefault.Background(bg).Foreground(pal.Text).Bold(true))
+}
+
+func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppState, m *state.ModalState, pal config.Palette) {
+	box := centeredRect(full, 74, 20)
+	inner := drawBox(screen, box, "Machines (Local & SSH)", "enter open workspace  a add  c reconnect  d remove  esc close", pal)
+	if inner.Empty() {
+		return
+	}
+	bg := pal.PanelBg
+
+	type row struct {
+		name  string
+		state string
+		info  string
+	}
+	rows := []row{{
+		name:  "local (" + st.CoreInfo.Name + ")",
+		state: "connected",
+		info:  "this machine · hc " + st.CoreVersion,
+	}}
+	for _, mc := range st.Machines {
+		stLabel := mc.State
+		if stLabel == "" {
+			stLabel = mc.Line
+		}
+		if stLabel == "" {
+			stLabel = "configured"
+		}
+		info := mc.Target
+		if mc.Error != "" {
+			info = mc.Error
+		}
+		rows = append(rows, row{name: mc.Name, state: stLabel, info: info})
+	}
+
+	sel := m.Selected
+	if sel < 0 {
+		sel = 0
+	}
+	if sel >= len(rows) {
+		sel = len(rows) - 1
+	}
+
+	for i, r := range rows {
+		if i >= inner.H {
+			break
+		}
+		y := inner.Y + i
+		rowBg := bg
+		if i == sel {
+			rowBg = pal.SelectionBg
+		}
+		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(rowBg))
+		dotCol := pal.Green
+		if strings.Contains(strings.ToLower(r.state), "fail") || strings.Contains(strings.ToLower(r.state), "lost") {
+			dotCol = pal.Red
+		} else if strings.Contains(strings.ToLower(r.state), "connect") && r.state != "connected" {
+			dotCol = pal.Yellow
+		}
+		screen.SetContent(inner.X+1, y, '●', nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+		drawText(screen, inner.X+3, y, 22, r.name, tcell.StyleDefault.Background(rowBg).Foreground(pal.Text).Bold(i == sel))
+		drawText(screen, inner.X+26, y, 14, r.state, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+		drawText(screen, inner.X+41, y, inner.W-42, r.info, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+	}
+}
+
+func renderTemplatesModal(screen tcell.Screen, full layout.Rect, st *state.AppState, m *state.ModalState, pal config.Palette) {
+	box := centeredRect(full, 74, 20)
+	inner := drawBox(screen, box, "Agent Templates (hc templates)", "↑↓ select  enter launch in new pane  esc close", pal)
+	if inner.Empty() {
+		return
+	}
+	bg := pal.PanelBg
+	if len(st.Templates) == 0 {
+		drawText(screen, inner.X+2, inner.Y+1, inner.W-4, "No templates found in ~/.config/herdr-core/templates/", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+		return
+	}
+	sel := m.Selected
+	if sel < 0 {
+		sel = 0
+	}
+	if sel >= len(st.Templates) {
+		sel = len(st.Templates) - 1
+	}
+	for i, tpl := range st.Templates {
+		if i >= inner.H {
+			break
+		}
+		y := inner.Y + i
+		rowBg := bg
+		if i == sel {
+			rowBg = pal.SelectionBg
+		}
+		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(rowBg))
+		drawText(screen, inner.X+2, y, 22, tpl.Name, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(i == sel))
+		desc := tpl.Description
+		if desc == "" {
+			desc = tpl.Command
+		}
+		drawText(screen, inner.X+25, y, inner.W-26, desc, tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
+	}
+}
+
+// RenderToast draws a floating toast banner in the top-right of the terminal area.
+func RenderToast(screen tcell.Screen, area layout.Rect, toast *state.Toast, pal config.Palette) {
+	if toast == nil || area.Empty() {
+		return
+	}
+	msg := " ● " + toast.Message + " "
+	w := runewidth.StringWidth(msg) + 2
+	if w > area.W {
+		w = area.W
+	}
+	if w < 6 || area.H < 3 {
+		return
+	}
+	r := layout.Rect{
+		X: area.X + area.W - w - 1,
+		Y: area.Y,
+		W: w,
+		H: 3,
+	}
+	if r.X < area.X {
+		r.X = area.X
+	}
+	borderCol := pal.Green
+	if toast.IsError {
+		borderCol = pal.Red
+	}
+	bg := pal.PanelBg
+	bStyle := tcell.StyleDefault.Background(bg).Foreground(borderCol)
+	fillRect(screen, r, ' ', tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+	screen.SetContent(r.X, r.Y, '╭', nil, bStyle)
+	screen.SetContent(r.X+r.W-1, r.Y, '╮', nil, bStyle)
+	screen.SetContent(r.X, r.Y+2, '╰', nil, bStyle)
+	screen.SetContent(r.X+r.W-1, r.Y+2, '╯', nil, bStyle)
+	for x := r.X + 1; x < r.X+r.W-1; x++ {
+		screen.SetContent(x, r.Y, '─', nil, bStyle)
+		screen.SetContent(x, r.Y+2, '─', nil, bStyle)
+	}
+	screen.SetContent(r.X, r.Y+1, '│', nil, bStyle)
+	screen.SetContent(r.X+r.W-1, r.Y+1, '│', nil, bStyle)
+	drawText(screen, r.X+1, r.Y+1, r.W-2, msg, tcell.StyleDefault.Background(bg).Foreground(pal.Text).Bold(true))
+}

@@ -1,0 +1,638 @@
+package layout
+
+import (
+	"math"
+	"sync/atomic"
+)
+
+// PaneID uniquely identifies a pane across all workspaces and tabs.
+type PaneID uint32
+
+var nextPaneID atomic.Uint32
+
+// AllocPaneID allocates a new globally unique PaneID.
+func AllocPaneID() PaneID {
+	return PaneID(nextPaneID.Add(1))
+}
+
+// SyncPaneID ensures future allocated IDs stay strictly above maxSeen (used after restore).
+func SyncPaneID(maxSeen PaneID) {
+	for {
+		cur := nextPaneID.Load()
+		if uint32(maxSeen) <= cur {
+			return
+		}
+		if nextPaneID.CompareAndSwap(cur, uint32(maxSeen)) {
+			return
+		}
+	}
+}
+
+// Rect is a terminal cell rectangle.
+type Rect struct {
+	X, Y, W, H int
+}
+
+func (r Rect) Empty() bool {
+	return r.W <= 0 || r.H <= 0
+}
+
+func (r Rect) Contains(x, y int) bool {
+	return x >= r.X && x < r.X+r.W && y >= r.Y && y < r.Y+r.H
+}
+
+// SplitDir identifies the orientation of a split divider.
+type SplitDir string
+
+const (
+	// SplitVertical places children side by side (left | right, vertical divider).
+	SplitVertical SplitDir = "vertical"
+	// SplitHorizontal places children stacked (top / bottom, horizontal divider).
+	SplitHorizontal SplitDir = "horizontal"
+)
+
+// NavDir is a cardinal navigation / swap / resize direction.
+type NavDir int
+
+const (
+	NavLeft NavDir = iota
+	NavDown
+	NavUp
+	NavRight
+)
+
+// Node is a serializable node in the BSP split tree.
+type Node struct {
+	Pane   PaneID   `json:"pane,omitempty"`
+	Dir    SplitDir `json:"dir,omitempty"`
+	Ratio  float64  `json:"ratio,omitempty"`
+	First  *Node    `json:"first,omitempty"`
+	Second *Node    `json:"second,omitempty"`
+}
+
+func (n *Node) IsLeaf() bool {
+	return n.First == nil && n.Second == nil
+}
+
+func (n *Node) Clone() *Node {
+	if n == nil {
+		return nil
+	}
+	cp := *n
+	cp.First = n.First.Clone()
+	cp.Second = n.Second.Clone()
+	return &cp
+}
+
+// PaneRect holds the computed screen geometry for a pane.
+type PaneRect struct {
+	ID        PaneID
+	Rect      Rect // outer area including pane header/border
+	Inner     Rect // VT content area
+	IsFocused bool
+}
+
+// SplitBorder describes a divider line between two sibling subtrees (for rendering & mouse drag).
+type SplitBorder struct {
+	Pos   int      // X for SplitVertical, Y for SplitHorizontal
+	Dir   SplitDir // orientation of the split
+	Ratio float64
+	Area  Rect   // total bounding area of this split node
+	Path  []bool // path from root: false = First, true = Second
+}
+
+// TileLayout is a BSP tiling layout with focus and previous-focus tracking.
+type TileLayout struct {
+	Root      *Node  `json:"root"`
+	Focus     PaneID `json:"focus"`
+	PrevFocus PaneID `json:"prev_focus,omitempty"`
+}
+
+const (
+	minSplitRatio = 0.10
+	maxSplitRatio = 0.90
+)
+
+func clampRatio(r float64) float64 {
+	if math.IsNaN(r) || math.IsInf(r, 0) || r <= 0 {
+		return 0.5
+	}
+	if r < minSplitRatio {
+		return minSplitRatio
+	}
+	if r > maxSplitRatio {
+		return maxSplitRatio
+	}
+	return r
+}
+
+// NewTileLayout creates a single-pane layout and returns it along with the root PaneID.
+func NewTileLayout() (*TileLayout, PaneID) {
+	id := AllocPaneID()
+	return &TileLayout{
+		Root:  &Node{Pane: id},
+		Focus: id,
+	}, id
+}
+
+// NewTileLayoutWithPane creates a single-pane layout for an existing PaneID.
+func NewTileLayoutWithPane(id PaneID) *TileLayout {
+	SyncPaneID(id)
+	return &TileLayout{
+		Root:  &Node{Pane: id},
+		Focus: id,
+	}
+}
+
+func (l *TileLayout) PaneCount() int {
+	return countPanes(l.Root)
+}
+
+func countPanes(n *Node) int {
+	if n == nil {
+		return 0
+	}
+	if n.IsLeaf() {
+		return 1
+	}
+	return countPanes(n.First) + countPanes(n.Second)
+}
+
+func (l *TileLayout) PaneIDs() []PaneID {
+	var out []PaneID
+	collectIDs(l.Root, &out)
+	return out
+}
+
+func collectIDs(n *Node, out *[]PaneID) {
+	if n == nil {
+		return
+	}
+	if n.IsLeaf() {
+		*out = append(*out, n.Pane)
+		return
+	}
+	collectIDs(n.First, out)
+	collectIDs(n.Second, out)
+}
+
+func (l *TileLayout) Contains(id PaneID) bool {
+	return findNode(l.Root, id) != nil
+}
+
+func findNode(n *Node, id PaneID) *Node {
+	if n == nil {
+		return nil
+	}
+	if n.IsLeaf() {
+		if n.Pane == id {
+			return n
+		}
+		return nil
+	}
+	if found := findNode(n.First, id); found != nil {
+		return found
+	}
+	return findNode(n.Second, id)
+}
+
+// SetFocus updates the focused pane, preserving the previously focused pane.
+func (l *TileLayout) SetFocus(id PaneID) bool {
+	if !l.Contains(id) {
+		return false
+	}
+	if id != l.Focus {
+		l.PrevFocus = l.Focus
+		l.Focus = id
+	}
+	return true
+}
+
+// SplitFocused splits the focused pane in dir and moves focus to the new pane.
+func (l *TileLayout) SplitFocused(dir SplitDir, ratio float64) PaneID {
+	newID := l.SplitPane(l.Focus, dir, ratio)
+	if newID != 0 {
+		l.SetFocus(newID)
+	}
+	return newID
+}
+
+// SplitPane splits target in dir without changing focus. Returns 0 if target isn't present.
+func (l *TileLayout) SplitPane(target PaneID, dir SplitDir, ratio float64) PaneID {
+	node := findNode(l.Root, target)
+	if node == nil {
+		return 0
+	}
+	newID := AllocPaneID()
+	*node = Node{
+		Dir:    dir,
+		Ratio:  clampRatio(ratio),
+		First:  &Node{Pane: target},
+		Second: &Node{Pane: newID},
+	}
+	return newID
+}
+
+// CloseFocused removes the focused pane if more than one pane exists.
+func (l *TileLayout) CloseFocused() bool {
+	return l.ClosePane(l.Focus)
+}
+
+// ClosePane removes id from the tree. Returns false if id is missing or is the last pane.
+func (l *TileLayout) ClosePane(id PaneID) bool {
+	if l.PaneCount() <= 1 || !l.Contains(id) {
+		return false
+	}
+	ids := l.PaneIDs()
+	nextFocus := l.Focus
+	if l.Focus == id {
+		if l.PrevFocus != 0 && l.PrevFocus != id && l.Contains(l.PrevFocus) {
+			nextFocus = l.PrevFocus
+		} else {
+			pos := -1
+			for i, pid := range ids {
+				if pid == id {
+					pos = i
+					break
+				}
+			}
+			if pos+1 < len(ids) {
+				nextFocus = ids[pos+1]
+			} else if pos > 0 {
+				nextFocus = ids[pos-1]
+			}
+		}
+	}
+	newRoot, removed := removePane(l.Root, id)
+	if !removed || newRoot == nil {
+		return false
+	}
+	l.Root = newRoot
+	if l.Focus == id {
+		l.Focus = nextFocus
+		l.PrevFocus = 0
+	} else if l.PrevFocus == id {
+		l.PrevFocus = 0
+	}
+	return true
+}
+
+func removePane(n *Node, id PaneID) (*Node, bool) {
+	if n == nil {
+		return nil, false
+	}
+	if n.IsLeaf() {
+		if n.Pane == id {
+			return nil, true
+		}
+		return n, false
+	}
+	if n.First.IsLeaf() && n.First.Pane == id {
+		return n.Second, true
+	}
+	if n.Second.IsLeaf() && n.Second.Pane == id {
+		return n.First, true
+	}
+	if first, ok := removePane(n.First, id); ok {
+		n.First = first
+		return n, true
+	}
+	if second, ok := removePane(n.Second, id); ok {
+		n.Second = second
+		return n, true
+	}
+	return n, false
+}
+
+// CycleNext moves focus to the next pane in tree order (wrapping).
+func (l *TileLayout) CycleNext() PaneID {
+	ids := l.PaneIDs()
+	if len(ids) <= 1 {
+		return l.Focus
+	}
+	for i, id := range ids {
+		if id == l.Focus {
+			next := ids[(i+1)%len(ids)]
+			l.SetFocus(next)
+			return next
+		}
+	}
+	return l.Focus
+}
+
+// CyclePrev moves focus to the previous pane in tree order (wrapping).
+func (l *TileLayout) CyclePrev() PaneID {
+	ids := l.PaneIDs()
+	if len(ids) <= 1 {
+		return l.Focus
+	}
+	for i, id := range ids {
+		if id == l.Focus {
+			prev := ids[(i-1+len(ids))%len(ids)]
+			l.SetFocus(prev)
+			return prev
+		}
+	}
+	return l.Focus
+}
+
+// ComputePanes calculates geometry for every visible pane in area.
+// When zoomed is true, only the focused pane is returned filling the whole area.
+func (l *TileLayout) ComputePanes(area Rect, zoomed bool) []PaneRect {
+	if l == nil || l.Root == nil || area.Empty() {
+		return nil
+	}
+	if zoomed && l.Contains(l.Focus) {
+		return []PaneRect{{
+			ID:        l.Focus,
+			Rect:      area,
+			Inner:     area,
+			IsFocused: true,
+		}}
+	}
+	var out []PaneRect
+	collectPanes(l.Root, area, l.Focus, &out)
+	return out
+}
+
+func splitRect(area Rect, dir SplitDir, ratio float64) (first, second Rect, dividerPos int) {
+	r := clampRatio(ratio)
+	if dir == SplitVertical {
+		// Reserve 1 column for the vertical divider when space permits.
+		if area.W <= 2 {
+			half := area.W / 2
+			return Rect{area.X, area.Y, half, area.H},
+				Rect{area.X + half, area.Y, area.W - half, area.H},
+				area.X + half
+		}
+		usable := area.W - 1
+		w1 := int(math.Round(float64(usable) * r))
+		if w1 < 1 {
+			w1 = 1
+		}
+		if w1 > usable-1 {
+			w1 = usable - 1
+		}
+		w2 := usable - w1
+		divX := area.X + w1
+		return Rect{area.X, area.Y, w1, area.H},
+			Rect{divX + 1, area.Y, w2, area.H},
+			divX
+	}
+	// SplitHorizontal: top / bottom with 1-row divider.
+	if area.H <= 2 {
+		half := area.H / 2
+		return Rect{area.X, area.Y, area.W, half},
+			Rect{area.X, area.Y + half, area.W, area.H - half},
+			area.Y + half
+	}
+	usable := area.H - 1
+	h1 := int(math.Round(float64(usable) * r))
+	if h1 < 1 {
+		h1 = 1
+	}
+	if h1 > usable-1 {
+		h1 = usable - 1
+	}
+	h2 := usable - h1
+	divY := area.Y + h1
+	return Rect{area.X, area.Y, area.W, h1},
+		Rect{area.X, divY + 1, area.W, h2},
+		divY
+}
+
+func collectPanes(n *Node, area Rect, focus PaneID, out *[]PaneRect) {
+	if n == nil || area.Empty() {
+		return
+	}
+	if n.IsLeaf() {
+		*out = append(*out, PaneRect{
+			ID:        n.Pane,
+			Rect:      area,
+			Inner:     area,
+			IsFocused: n.Pane == focus,
+		})
+		return
+	}
+	first, second, _ := splitRect(area, n.Dir, n.Ratio)
+	collectPanes(n.First, first, focus, out)
+	collectPanes(n.Second, second, focus, out)
+}
+
+// Splits returns every split divider line in area for drawing and mouse drag resize.
+func (l *TileLayout) Splits(area Rect, zoomed bool) []SplitBorder {
+	if l == nil || l.Root == nil || zoomed || area.Empty() {
+		return nil
+	}
+	var out []SplitBorder
+	collectSplits(l.Root, area, nil, &out)
+	return out
+}
+
+func collectSplits(n *Node, area Rect, path []bool, out *[]SplitBorder) {
+	if n == nil || n.IsLeaf() || area.Empty() {
+		return
+	}
+	first, second, pos := splitRect(area, n.Dir, n.Ratio)
+	p := make([]bool, len(path))
+	copy(p, path)
+	*out = append(*out, SplitBorder{
+		Pos:   pos,
+		Dir:   n.Dir,
+		Ratio: clampRatio(n.Ratio),
+		Area:  area,
+		Path:  p,
+	})
+	collectSplits(n.First, first, append(p, false), out)
+	collectSplits(n.Second, second, append(p, true), out)
+}
+
+// SetSplitRatio updates the ratio of the split node addressed by path (from Splits()).
+func (l *TileLayout) SetSplitRatio(path []bool, ratio float64) bool {
+	if l == nil || l.Root == nil {
+		return false
+	}
+	cur := l.Root
+	for _, goSecond := range path {
+		if cur == nil || cur.IsLeaf() {
+			return false
+		}
+		if goSecond {
+			cur = cur.Second
+		} else {
+			cur = cur.First
+		}
+	}
+	if cur == nil || cur.IsLeaf() {
+		return false
+	}
+	cur.Ratio = clampRatio(ratio)
+	return true
+}
+
+// FindNeighbor returns the nearest pane in direction dir from l.Focus within area.
+func (l *TileLayout) FindNeighbor(area Rect, dir NavDir) (PaneID, bool) {
+	panes := l.ComputePanes(area, false)
+	var cur *PaneRect
+	for i := range panes {
+		if panes[i].ID == l.Focus {
+			cur = &panes[i]
+			break
+		}
+	}
+	if cur == nil {
+		return 0, false
+	}
+	curCX := cur.Rect.X + cur.Rect.W/2
+	curCY := cur.Rect.Y + cur.Rect.H/2
+
+	bestID := PaneID(0)
+	bestPrimary := math.MaxInt
+	bestSecondary := math.MaxInt
+
+	for _, p := range panes {
+		if p.ID == cur.ID {
+			continue
+		}
+		var primary, secondary int
+		var ok bool
+		switch dir {
+		case NavLeft:
+			if p.Rect.X+p.Rect.W <= cur.Rect.X+1 && rangesOverlap(p.Rect.Y, p.Rect.Y+p.Rect.H, cur.Rect.Y, cur.Rect.Y+cur.Rect.H) {
+				primary = cur.Rect.X - (p.Rect.X + p.Rect.W)
+				if primary < 0 {
+					primary = 0
+				}
+				secondary = absInt((p.Rect.Y + p.Rect.H/2) - curCY)
+				ok = true
+			}
+		case NavRight:
+			if p.Rect.X >= cur.Rect.X+cur.Rect.W-1 && rangesOverlap(p.Rect.Y, p.Rect.Y+p.Rect.H, cur.Rect.Y, cur.Rect.Y+cur.Rect.H) {
+				primary = p.Rect.X - (cur.Rect.X + cur.Rect.W)
+				if primary < 0 {
+					primary = 0
+				}
+				secondary = absInt((p.Rect.Y + p.Rect.H/2) - curCY)
+				ok = true
+			}
+		case NavUp:
+			if p.Rect.Y+p.Rect.H <= cur.Rect.Y+1 && rangesOverlap(p.Rect.X, p.Rect.X+p.Rect.W, cur.Rect.X, cur.Rect.X+cur.Rect.W) {
+				primary = cur.Rect.Y - (p.Rect.Y + p.Rect.H)
+				if primary < 0 {
+					primary = 0
+				}
+				secondary = absInt((p.Rect.X + p.Rect.W/2) - curCX)
+				ok = true
+			}
+		case NavDown:
+			if p.Rect.Y >= cur.Rect.Y+cur.Rect.H-1 && rangesOverlap(p.Rect.X, p.Rect.X+p.Rect.W, cur.Rect.X, cur.Rect.X+cur.Rect.W) {
+				primary = p.Rect.Y - (cur.Rect.Y + cur.Rect.H)
+				if primary < 0 {
+					primary = 0
+				}
+				secondary = absInt((p.Rect.X + p.Rect.W/2) - curCX)
+				ok = true
+			}
+		}
+		if ok && (primary < bestPrimary || (primary == bestPrimary && secondary < bestSecondary)) {
+			bestPrimary = primary
+			bestSecondary = secondary
+			bestID = p.ID
+		}
+	}
+	return bestID, bestID != 0
+}
+
+// FocusDirection moves focus to the nearest pane in dir.
+func (l *TileLayout) FocusDirection(area Rect, dir NavDir) bool {
+	target, ok := l.FindNeighbor(area, dir)
+	if !ok {
+		return false
+	}
+	return l.SetFocus(target)
+}
+
+// SwapDirection swaps the focused pane with its neighbor in dir.
+func (l *TileLayout) SwapDirection(area Rect, dir NavDir) bool {
+	target, ok := l.FindNeighbor(area, dir)
+	if !ok {
+		return false
+	}
+	return l.SwapPanes(l.Focus, target)
+}
+
+// SwapPanes exchanges the positions of pane a and pane b in the BSP tree.
+func (l *TileLayout) SwapPanes(a, b PaneID) bool {
+	if a == b {
+		return false
+	}
+	na := findNode(l.Root, a)
+	nb := findNode(l.Root, b)
+	if na == nil || nb == nil {
+		return false
+	}
+	na.Pane, nb.Pane = nb.Pane, na.Pane
+	return true
+}
+
+// ResizeFocused adjusts the nearest ancestor split matching dir's axis by delta (e.g. 0.05).
+func (l *TileLayout) ResizeFocused(dir NavDir, delta float64) bool {
+	if delta <= 0 {
+		delta = 0.05
+	}
+	wantAxis := SplitVertical
+	growFirst := false
+	switch dir {
+	case NavLeft:
+		wantAxis = SplitVertical
+		growFirst = false
+	case NavRight:
+		wantAxis = SplitVertical
+		growFirst = true
+	case NavUp:
+		wantAxis = SplitHorizontal
+		growFirst = false
+	case NavDown:
+		wantAxis = SplitHorizontal
+		growFirst = true
+	}
+
+	var split *Node
+	findNearestSplit(l.Root, l.Focus, wantAxis, &split)
+	if split == nil {
+		return false
+	}
+	if growFirst {
+		split.Ratio = clampRatio(split.Ratio + delta)
+	} else {
+		split.Ratio = clampRatio(split.Ratio - delta)
+	}
+	return true
+}
+
+func findNearestSplit(n *Node, target PaneID, axis SplitDir, best **Node) bool {
+	if n == nil {
+		return false
+	}
+	if n.IsLeaf() {
+		return n.Pane == target
+	}
+	if findNearestSplit(n.First, target, axis, best) || findNearestSplit(n.Second, target, axis, best) {
+		if *best == nil && n.Dir == axis {
+			*best = n
+		}
+		return true
+	}
+	return false
+}
+
+func rangesOverlap(a0, a1, b0, b1 int) bool {
+	return a0 < b1 && b0 < a1
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}

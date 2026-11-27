@@ -1,0 +1,1265 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/gdamore/tcell/v2"
+
+	"github.com/herdrdev/ship-herdr/internal/config"
+	"github.com/herdrdev/ship-herdr/internal/hc"
+	"github.com/herdrdev/ship-herdr/internal/layout"
+	"github.com/herdrdev/ship-herdr/internal/state"
+	"github.com/herdrdev/ship-herdr/internal/ui"
+	"github.com/herdrdev/ship-herdr/internal/vt"
+)
+
+func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) {
+	switch e := ev.(type) {
+	case *tcell.EventResize:
+		a.screen.Sync()
+		a.recomputeAndSync(ctx)
+	case *tcell.EventPaste:
+		if e.Start() {
+			a.inPaste = true
+			a.pasteBuf.Reset()
+		} else {
+			a.inPaste = false
+			pasted := a.pasteBuf.String()
+			a.pasteBuf.Reset()
+			a.handlePastedText(pasted)
+		}
+	case *tcell.EventMouse:
+		if a.cfg.Mouse {
+			a.handleMouse(ctx, e)
+		}
+	case *tcell.EventKey:
+		if a.inPaste {
+			if e.Key() == tcell.KeyRune {
+				a.pasteBuf.WriteRune(e.Rune())
+			} else if e.Key() == tcell.KeyEnter {
+				a.pasteBuf.WriteByte('\n')
+			} else if e.Key() == tcell.KeyTab {
+				a.pasteBuf.WriteByte('\t')
+			}
+			return
+		}
+		a.handleKey(ctx, e)
+	}
+}
+
+func (a *App) handlePastedText(text string) {
+	if text == "" {
+		return
+	}
+	if a.state.Modal != nil && (a.state.Modal.Kind == state.ModalInput || a.state.Modal.Kind == state.ModalNavigator || a.state.Modal.Kind == state.ModalHelp) {
+		clean := strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", "")
+		a.state.Modal.Query += clean
+		a.state.Modal.Selected = 0
+		return
+	}
+	// Bracketed paste to focused terminal.
+	payload := append([]byte("\x1b[200~"), []byte(text)...)
+	payload = append(payload, []byte("\x1b[201~")...)
+	a.sendToFocused(payload)
+}
+
+func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) {
+	// 1. Active modal captures all keys.
+	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
+		a.handleModalKey(ctx, ev)
+		return
+	}
+
+	// 2. Mode-specific handlers.
+	switch a.state.Mode {
+	case state.ModeCopy:
+		a.handleCopyModeKey(ev)
+		return
+	case state.ModeResize:
+		a.handleResizeModeKey(ctx, ev)
+		return
+	case state.ModeNavigate:
+		a.handleNavigateModeKey(ctx, ev)
+		return
+	case state.ModePrefix:
+		a.handlePrefixKey(ctx, ev)
+		return
+	}
+
+	// 3. Normal mode: check prefix trigger, then direct bindings, else forward to terminal.
+	if a.keymap.MatchesPrefix(ev) {
+		a.state.Mode = state.ModePrefix
+		return
+	}
+	if b, ok := a.keymap.MatchDirect(ev); ok {
+		a.executeBinding(ctx, b)
+		return
+	}
+	a.sendToFocused(vt.EncodeKey(ev))
+}
+
+func (a *App) handlePrefixKey(ctx context.Context, ev *tcell.EventKey) {
+	a.state.Mode = state.ModeNormal
+	if ev.Key() == tcell.KeyEscape {
+		return
+	}
+	// Double-prefix forwards the literal prefix byte to the focused terminal (tmux/herdr convention).
+	if a.keymap.MatchesPrefix(ev) {
+		a.sendToFocused(vt.EncodeKey(ev))
+		return
+	}
+	if b, ok := a.keymap.MatchPrefix(ev); ok {
+		a.executeBinding(ctx, b)
+	}
+}
+
+func (a *App) executeBinding(ctx context.Context, b config.Binding) {
+	if b.Custom != nil {
+		a.executeCustomCommand(ctx, *b.Custom)
+		return
+	}
+	switch b.Action {
+	case config.ActionHelp:
+		a.state.Modal = &state.ModalState{Kind: state.ModalHelp, Title: "Keybindings"}
+	case config.ActionSettings:
+		a.state.Modal = &state.ModalState{Kind: state.ModalSettings, Title: "Settings"}
+	case config.ActionDetach:
+		a.quit = true
+	case config.ActionReloadConfig:
+		a.reloadConfig()
+		a.recomputeAndSync(ctx)
+	case config.ActionOpenNotificationTarget:
+		if a.state.OpenLatestNotification() {
+			a.recomputeAndSync(ctx)
+		} else {
+			a.state.SetToast("No pending notifications", false, 2*time.Second)
+		}
+	case config.ActionWorkspacePicker:
+		a.state.SidebarVisible = true
+		a.state.SelectedWorkspace = a.state.ActiveWorkspace
+		a.state.Mode = state.ModeNavigate
+		a.recomputeAndSync(ctx)
+	case config.ActionOpenNavigator:
+		a.state.Modal = &state.ModalState{Kind: state.ModalNavigator, Title: "Session Navigator"}
+	case config.ActionNewWorkspace:
+		a.state.Modal = &state.ModalState{
+			Kind:        state.ModalInput,
+			Title:       "New Workspace",
+			Prompt:      "Working directory (empty = current directory):",
+			Query:       a.opts.InitialCwd,
+			InputAction: state.InputNewWorkspacePath,
+		}
+	case config.ActionRenameWorkspace:
+		if ws := a.state.CurrentWorkspace(); ws != nil {
+			a.state.Modal = &state.ModalState{
+				Kind:        state.ModalInput,
+				Title:       "Rename Workspace",
+				Prompt:      "Workspace name:",
+				Query:       ws.Name,
+				InputAction: state.InputRenameWorkspace,
+				TargetWS:    a.state.ActiveWorkspace,
+			}
+		}
+	case config.ActionCloseWorkspace:
+		if ws := a.state.CurrentWorkspace(); ws != nil {
+			if a.cfg.ConfirmClose {
+				a.state.Modal = &state.ModalState{
+					Kind:           state.ModalConfirm,
+					Title:          "Close Workspace",
+					ConfirmAction:  state.ConfirmCloseWorkspace,
+					ConfirmMessage: fmt.Sprintf("Close workspace %q and kill its terminals?", ws.Name),
+					TargetWS:       a.state.ActiveWorkspace,
+				}
+			} else {
+				a.closeWorkspaceNow(ctx, a.state.ActiveWorkspace, true)
+			}
+		}
+	case config.ActionPreviousWorkspace:
+		if a.state.PrevWorkspace() {
+			a.recomputeAndSync(ctx)
+		}
+	case config.ActionNextWorkspace:
+		if a.state.NextWorkspace() {
+			a.recomputeAndSync(ctx)
+		}
+	case config.ActionSwitchWorkspace:
+		if a.state.SwitchWorkspace(b.Index) {
+			a.recomputeAndSync(ctx)
+		}
+	case config.ActionPreviousAgent:
+		if a.state.CycleAgent(-1) {
+			a.recomputeAndSync(ctx)
+		}
+	case config.ActionNextAgent:
+		if a.state.CycleAgent(+1) {
+			a.recomputeAndSync(ctx)
+		}
+	case config.ActionFocusAgent:
+		if a.state.FocusAgent(b.Index) {
+			a.recomputeAndSync(ctx)
+		}
+	case config.ActionNewTab:
+		a.createTab(ctx)
+	case config.ActionRenameTab:
+		if tab := a.state.CurrentTab(); tab != nil {
+			a.state.Modal = &state.ModalState{
+				Kind:        state.ModalInput,
+				Title:       "Rename Tab",
+				Prompt:      "Tab name:",
+				Query:       tab.Name,
+				InputAction: state.InputRenameTab,
+				TargetWS:    a.state.ActiveWorkspace,
+				TargetTab:   a.state.CurrentWorkspace().ActiveTab,
+			}
+		}
+	case config.ActionPreviousTab:
+		if a.state.PrevTab() {
+			a.recomputeAndSync(ctx)
+		}
+	case config.ActionNextTab:
+		if a.state.NextTab() {
+			a.recomputeAndSync(ctx)
+		}
+	case config.ActionMoveTabPrevious:
+		a.state.MoveTab(-1)
+	case config.ActionMoveTabNext:
+		a.state.MoveTab(+1)
+	case config.ActionSwitchTab:
+		if a.state.SwitchTab(b.Index) {
+			a.recomputeAndSync(ctx)
+		}
+	case config.ActionCloseTab:
+		ws := a.state.CurrentWorkspace()
+		tab := a.state.CurrentTab()
+		if ws != nil && tab != nil {
+			if a.cfg.ConfirmClose {
+				a.state.Modal = &state.ModalState{
+					Kind:           state.ModalConfirm,
+					Title:          "Close Tab",
+					ConfirmAction:  state.ConfirmCloseTab,
+					ConfirmMessage: fmt.Sprintf("Close tab %q and kill its panes?", tab.Name),
+					TargetWS:       a.state.ActiveWorkspace,
+					TargetTab:      ws.ActiveTab,
+				}
+			} else {
+				a.closeTabNow(ctx, a.state.ActiveWorkspace, ws.ActiveTab, true)
+			}
+		}
+	case config.ActionRenamePane:
+		_, _, pane := a.state.FocusedPane()
+		if pane != nil {
+			a.state.Modal = &state.ModalState{
+				Kind:        state.ModalInput,
+				Title:       "Rename Pane",
+				Prompt:      "Pane name:",
+				Query:       pane.CustomName,
+				InputAction: state.InputRenamePane,
+				TargetPane:  pane.ID,
+			}
+		}
+	case config.ActionSplitVertical:
+		a.splitFocused(ctx, layout.SplitVertical, nil, "")
+	case config.ActionSplitHorizontal:
+		a.splitFocused(ctx, layout.SplitHorizontal, nil, "")
+	case config.ActionClosePane:
+		_, _, pane := a.state.FocusedPane()
+		if pane != nil {
+			if a.cfg.ConfirmClose {
+				a.state.Modal = &state.ModalState{
+					Kind:           state.ModalConfirm,
+					Title:          "Close Pane",
+					ConfirmAction:  state.ConfirmClosePane,
+					ConfirmMessage: fmt.Sprintf("Close pane %s and kill its terminal?", pane.TerminalAddr),
+					TargetPane:     pane.ID,
+				}
+			} else {
+				a.closeFocusedPaneNow(ctx, true)
+			}
+		}
+	case config.ActionFocusPaneLeft:
+		a.focusDir(ctx, layout.NavLeft)
+	case config.ActionFocusPaneDown:
+		a.focusDir(ctx, layout.NavDown)
+	case config.ActionFocusPaneUp:
+		a.focusDir(ctx, layout.NavUp)
+	case config.ActionFocusPaneRight:
+		a.focusDir(ctx, layout.NavRight)
+	case config.ActionSwapPaneLeft:
+		a.swapDir(ctx, layout.NavLeft)
+	case config.ActionSwapPaneDown:
+		a.swapDir(ctx, layout.NavDown)
+	case config.ActionSwapPaneUp:
+		a.swapDir(ctx, layout.NavUp)
+	case config.ActionSwapPaneRight:
+		a.swapDir(ctx, layout.NavRight)
+	case config.ActionCyclePaneNext:
+		if tab := a.state.CurrentTab(); tab != nil {
+			tab.Layout.CycleNext()
+			a.state.MarkFocusedSeen()
+			a.recomputeAndSync(ctx)
+		}
+	case config.ActionCyclePanePrevious:
+		if tab := a.state.CurrentTab(); tab != nil {
+			tab.Layout.CyclePrev()
+			a.state.MarkFocusedSeen()
+			a.recomputeAndSync(ctx)
+		}
+	case config.ActionLastPane:
+		if a.state.FocusLastPane() {
+			a.recomputeAndSync(ctx)
+		}
+	case config.ActionZoom:
+		if tab := a.state.CurrentTab(); tab != nil {
+			tab.Zoomed = !tab.Zoomed
+			a.state.StateDirty = true
+			a.recomputeAndSync(ctx)
+		}
+	case config.ActionEnterResizeMode:
+		a.state.Mode = state.ModeResize
+	case config.ActionResizePaneLeft:
+		a.resizeDir(ctx, layout.NavLeft)
+	case config.ActionResizePaneDown:
+		a.resizeDir(ctx, layout.NavDown)
+	case config.ActionResizePaneUp:
+		a.resizeDir(ctx, layout.NavUp)
+	case config.ActionResizePaneRight:
+		a.resizeDir(ctx, layout.NavRight)
+	case config.ActionToggleSidebar:
+		a.state.SidebarVisible = !a.state.SidebarVisible
+		a.state.StateDirty = true
+		a.recomputeAndSync(ctx)
+	case config.ActionCopyMode:
+		a.enterCopyMode()
+	case config.ActionEditScrollback:
+		a.editScrollback()
+	case config.ActionClearPane:
+		if _, _, pane := a.state.FocusedPane(); pane != nil {
+			if pvt := a.PaneVT(pane.ID); pvt != nil {
+				pvt.Clear()
+			}
+			a.sendToFocused([]byte{0x0c}) // Ctrl+L
+		}
+	case config.ActionOpenMachines:
+		if a.client != nil {
+			if ms, err := a.client.ListMachines(ctx); err == nil {
+				a.state.Machines = ms
+			}
+		}
+		a.state.Modal = &state.ModalState{Kind: state.ModalMachines, Title: "Machines"}
+	case config.ActionOpenTemplates:
+		if a.client != nil {
+			if tpls, err := a.client.ListTemplates(ctx); err == nil {
+				a.state.Templates = tpls
+			}
+		}
+		a.state.Modal = &state.ModalState{Kind: state.ModalTemplates, Title: "Templates"}
+	case config.ActionRunCommand:
+		a.state.Modal = &state.ModalState{
+			Kind:        state.ModalInput,
+			Title:       "Run Command in New Split",
+			Prompt:      "Shell command line:",
+			InputAction: state.InputRunCommand,
+		}
+	case config.ActionKeepToggle:
+		if _, _, pane := a.state.FocusedPane(); pane != nil && a.client != nil {
+			nextKeep := true
+			if t := a.state.Terminals[pane.TerminalAddr]; t != nil {
+				nextKeep = !t.Keep
+			}
+			if err := a.client.KeepTerminal(ctx, pane.TerminalAddr, nextKeep); err != nil {
+				a.state.SetToast("keep failed: "+err.Error(), true, 3*time.Second)
+			} else {
+				a.state.SetToast(fmt.Sprintf("%s keep=%v", pane.TerminalAddr, nextKeep), false, 2*time.Second)
+			}
+		}
+	}
+}
+
+func (a *App) executeCustomCommand(ctx context.Context, cc config.CustomCommandConfig) {
+	if strings.TrimSpace(cc.Command) == "" {
+		return
+	}
+	switch strings.ToLower(cc.Type) {
+	case "pane":
+		a.splitFocused(ctx, layout.SplitVertical, nil, cc.Command)
+	default:
+		if a.client == nil {
+			return
+		}
+		ws := a.state.CurrentWorkspace()
+		cwd, machine := a.opts.InitialCwd, ""
+		if ws != nil {
+			cwd, machine = ws.Cwd, ws.Machine
+		}
+		go func() {
+			ectx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			res, err := a.client.Exec(ectx, hc.ExecParams{Line: cc.Command, Cwd: cwd, On: machine})
+			a.post(func() {
+				if err != nil {
+					a.state.SetToast("command failed: "+err.Error(), true, 3*time.Second)
+				} else if res.Code != nil && *res.Code != 0 {
+					a.state.SetToast(fmt.Sprintf("command exited %d", *res.Code), true, 3*time.Second)
+				} else {
+					a.state.SetToast("command completed", false, 2*time.Second)
+				}
+				a.markDirty()
+			})
+		}()
+	}
+}
+
+func (a *App) focusDir(ctx context.Context, dir layout.NavDir) {
+	tab := a.state.CurrentTab()
+	if tab == nil || tab.Zoomed {
+		return
+	}
+	if tab.Layout.FocusDirection(a.geom.TerminalArea, dir) {
+		a.state.MarkFocusedSeen()
+		a.state.StateDirty = true
+		a.recomputeAndSync(ctx)
+	}
+}
+
+func (a *App) swapDir(ctx context.Context, dir layout.NavDir) {
+	tab := a.state.CurrentTab()
+	if tab == nil || tab.Zoomed {
+		return
+	}
+	if tab.Layout.SwapDirection(a.geom.TerminalArea, dir) {
+		a.state.StateDirty = true
+		a.recomputeAndSync(ctx)
+	}
+}
+
+func (a *App) resizeDir(ctx context.Context, dir layout.NavDir) {
+	tab := a.state.CurrentTab()
+	if tab == nil || tab.Zoomed {
+		return
+	}
+	if tab.Layout.ResizeFocused(dir, 0.05) {
+		a.state.StateDirty = true
+		a.recomputeAndSync(ctx)
+	}
+}
+
+// --- Navigate Mode (`prefix+w`) ---
+
+func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Mode = state.ModeNormal
+	case tcell.KeyUp:
+		if len(a.state.Workspaces) > 0 {
+			a.state.SelectedWorkspace = (a.state.SelectedWorkspace - 1 + len(a.state.Workspaces)) % len(a.state.Workspaces)
+			a.state.SwitchWorkspace(a.state.SelectedWorkspace)
+			a.recomputeAndSync(ctx)
+		}
+	case tcell.KeyDown:
+		if len(a.state.Workspaces) > 0 {
+			a.state.SelectedWorkspace = (a.state.SelectedWorkspace + 1) % len(a.state.Workspaces)
+			a.state.SwitchWorkspace(a.state.SelectedWorkspace)
+			a.recomputeAndSync(ctx)
+		}
+	case tcell.KeyLeft:
+		a.focusDir(ctx, layout.NavLeft)
+	case tcell.KeyRight:
+		a.focusDir(ctx, layout.NavRight)
+	case tcell.KeyTab:
+		if tab := a.state.CurrentTab(); tab != nil {
+			tab.Layout.CycleNext()
+			a.recomputeAndSync(ctx)
+		}
+	case tcell.KeyBacktab:
+		if tab := a.state.CurrentTab(); tab != nil {
+			tab.Layout.CyclePrev()
+			a.recomputeAndSync(ctx)
+		}
+	case tcell.KeyEnter:
+		a.state.SwitchWorkspace(a.state.SelectedWorkspace)
+		a.state.Mode = state.ModeNormal
+		a.recomputeAndSync(ctx)
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case 'q':
+			a.state.Mode = state.ModeNormal
+		case 'h':
+			a.focusDir(ctx, layout.NavLeft)
+		case 'j':
+			a.focusDir(ctx, layout.NavDown)
+		case 'k':
+			a.focusDir(ctx, layout.NavUp)
+		case 'l':
+			a.focusDir(ctx, layout.NavRight)
+		case 'n':
+			a.state.Mode = state.ModeNormal
+			a.executeBinding(ctx, config.Binding{Action: config.ActionNewWorkspace})
+		case 'r':
+			a.state.Mode = state.ModeNormal
+			a.executeBinding(ctx, config.Binding{Action: config.ActionRenameWorkspace})
+		case 'd':
+			a.state.Mode = state.ModeNormal
+			a.executeBinding(ctx, config.Binding{Action: config.ActionCloseWorkspace})
+		case '1', '2', '3', '4', '5', '6', '7', '8', '9':
+			idx := int(ev.Rune() - '1')
+			if a.state.SwitchWorkspace(idx) {
+				a.state.Mode = state.ModeNormal
+				a.recomputeAndSync(ctx)
+			}
+		}
+	}
+}
+
+// --- Resize Mode (`prefix+r`) ---
+
+func (a *App) handleResizeModeKey(ctx context.Context, ev *tcell.EventKey) {
+	switch ev.Key() {
+	case tcell.KeyEscape, tcell.KeyEnter:
+		a.state.Mode = state.ModeNormal
+	case tcell.KeyLeft:
+		a.resizeDir(ctx, layout.NavLeft)
+	case tcell.KeyDown:
+		a.resizeDir(ctx, layout.NavDown)
+	case tcell.KeyUp:
+		a.resizeDir(ctx, layout.NavUp)
+	case tcell.KeyRight:
+		a.resizeDir(ctx, layout.NavRight)
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case 'q':
+			a.state.Mode = state.ModeNormal
+		case 'h':
+			a.resizeDir(ctx, layout.NavLeft)
+		case 'j':
+			a.resizeDir(ctx, layout.NavDown)
+		case 'k':
+			a.resizeDir(ctx, layout.NavUp)
+		case 'l':
+			a.resizeDir(ctx, layout.NavRight)
+		}
+	}
+}
+
+// --- Copy Mode (`prefix+[`) ---
+
+func (a *App) enterCopyMode() {
+	_, _, pane := a.state.FocusedPane()
+	if pane == nil {
+		return
+	}
+	pvt := a.PaneVT(pane.ID)
+	if pvt == nil {
+		return
+	}
+	cx, cy, _, _ := pvt.Cursor()
+	sbLen := pvt.ScrollbackLen()
+	a.state.CopyMode = &state.CopyModeState{
+		PaneID:    pane.ID,
+		CursorRow: sbLen + cy,
+		CursorCol: cx,
+	}
+	a.state.Mode = state.ModeCopy
+}
+
+func (a *App) exitCopyMode() {
+	if a.state.CopyMode != nil {
+		if pvt := a.PaneVT(a.state.CopyMode.PaneID); pvt != nil {
+			pvt.ScrollToBottom()
+		}
+	}
+	a.state.CopyMode = nil
+	a.state.Mode = state.ModeNormal
+}
+
+func (a *App) handleCopyModeKey(ev *tcell.EventKey) {
+	cm := a.state.CopyMode
+	if cm == nil {
+		a.state.Mode = state.ModeNormal
+		return
+	}
+	pvt := a.PaneVT(cm.PaneID)
+	if pvt == nil {
+		a.exitCopyMode()
+		return
+	}
+	cols, rows := pvt.Size()
+	total := pvt.TotalLines()
+	if total < 1 {
+		total = 1
+	}
+
+	// Search prompt sub-mode (/ or ?).
+	if cm.SearchActive {
+		switch ev.Key() {
+		case tcell.KeyEscape:
+			cm.SearchActive = false
+			cm.SearchQuery = ""
+		case tcell.KeyEnter:
+			cm.SearchActive = false
+			cm.LastSearch = cm.SearchQuery
+			cm.LastForward = cm.SearchForward
+			if r, c, ok := pvt.Search(cm.LastSearch, cm.CursorRow, cm.CursorCol, cm.LastForward); ok {
+				cm.CursorRow, cm.CursorCol = r, c
+				pvt.EnsureRowVisible(cm.CursorRow)
+			} else {
+				a.state.SetToast("Pattern not found: "+cm.LastSearch, false, 2*time.Second)
+			}
+		case tcell.KeyBackspace, tcell.KeyBackspace2:
+			runes := []rune(cm.SearchQuery)
+			if len(runes) > 0 {
+				cm.SearchQuery = string(runes[:len(runes)-1])
+			}
+		case tcell.KeyRune:
+			cm.SearchQuery += string(ev.Rune())
+		}
+		return
+	}
+
+	clamp := func() {
+		if cm.CursorRow < 0 {
+			cm.CursorRow = 0
+		}
+		if cm.CursorRow >= total {
+			cm.CursorRow = total - 1
+		}
+		if cm.CursorCol < 0 {
+			cm.CursorCol = 0
+		}
+		if cols > 0 && cm.CursorCol >= cols {
+			cm.CursorCol = cols - 1
+		}
+		pvt.EnsureRowVisible(cm.CursorRow)
+	}
+
+	halfPage := maxInt(1, rows/2)
+	fullPage := maxInt(1, rows-2)
+
+	yankAndExit := func() {
+		var text string
+		if cm.Visual {
+			text = pvt.ExtractSelection(cm.AnchorRow, cm.AnchorCol, cm.CursorRow, cm.CursorCol, cm.VisualLine)
+		} else {
+			text = pvt.LineText(cm.CursorRow)
+		}
+		if err := ui.CopyToClipboard(text); err != nil {
+			a.state.SetToast(fmt.Sprintf("Copied %d chars (OSC 52)", len(text)), false, 2*time.Second)
+		} else {
+			a.state.SetToast(fmt.Sprintf("Copied %d chars", len(text)), false, 2*time.Second)
+		}
+		a.exitCopyMode()
+	}
+
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		if cm.Visual {
+			cm.Visual = false
+			cm.VisualLine = false
+		} else {
+			a.exitCopyMode()
+		}
+	case tcell.KeyEnter:
+		yankAndExit()
+	case tcell.KeyUp:
+		cm.PendingG = false
+		cm.CursorRow--
+		clamp()
+	case tcell.KeyDown:
+		cm.PendingG = false
+		cm.CursorRow++
+		clamp()
+	case tcell.KeyLeft:
+		cm.PendingG = false
+		cm.CursorCol--
+		clamp()
+	case tcell.KeyRight:
+		cm.PendingG = false
+		cm.CursorCol++
+		clamp()
+	case tcell.KeyPgUp, tcell.KeyCtrlB:
+		cm.PendingG = false
+		cm.CursorRow -= fullPage
+		clamp()
+	case tcell.KeyPgDn, tcell.KeyCtrlF:
+		cm.PendingG = false
+		cm.CursorRow += fullPage
+		clamp()
+	case tcell.KeyCtrlU:
+		cm.PendingG = false
+		cm.CursorRow -= halfPage
+		clamp()
+	case tcell.KeyCtrlD:
+		cm.PendingG = false
+		cm.CursorRow += halfPage
+		clamp()
+	case tcell.KeyCtrlC:
+		a.exitCopyMode()
+	case tcell.KeyRune:
+		r := ev.Rune()
+		if cm.PendingG {
+			cm.PendingG = false
+			if r == 'g' {
+				cm.CursorRow = 0
+				cm.CursorCol = 0
+				clamp()
+				return
+			}
+		}
+		switch r {
+		case 'q':
+			a.exitCopyMode()
+		case 'h':
+			cm.CursorCol--
+			clamp()
+		case 'j':
+			cm.CursorRow++
+			clamp()
+		case 'k':
+			cm.CursorRow--
+			clamp()
+		case 'l':
+			cm.CursorCol++
+			clamp()
+		case '0':
+			cm.CursorCol = 0
+			clamp()
+		case '^':
+			line := pvt.LineText(cm.CursorRow)
+			col := 0
+			for i, ch := range []rune(line) {
+				if !unicode.IsSpace(ch) {
+					col = i
+					break
+				}
+			}
+			cm.CursorCol = col
+			clamp()
+		case '$':
+			line := []rune(pvt.LineText(cm.CursorRow))
+			if len(line) > 0 {
+				cm.CursorCol = len(line) - 1
+			} else {
+				cm.CursorCol = 0
+			}
+			clamp()
+		case 'w':
+			line := []rune(pvt.LineText(cm.CursorRow))
+			c := cm.CursorCol
+			for c < len(line) && !unicode.IsSpace(line[c]) {
+				c++
+			}
+			for c < len(line) && unicode.IsSpace(line[c]) {
+				c++
+			}
+			if c >= len(line) && cm.CursorRow+1 < total {
+				cm.CursorRow++
+				cm.CursorCol = 0
+			} else {
+				cm.CursorCol = c
+			}
+			clamp()
+		case 'b':
+			line := []rune(pvt.LineText(cm.CursorRow))
+			c := cm.CursorCol - 1
+			if c >= len(line) {
+				c = len(line) - 1
+			}
+			for c > 0 && unicode.IsSpace(line[c]) {
+				c--
+			}
+			for c > 0 && !unicode.IsSpace(line[c-1]) {
+				c--
+			}
+			if c < 0 && cm.CursorRow > 0 {
+				cm.CursorRow--
+				prev := []rune(pvt.LineText(cm.CursorRow))
+				cm.CursorCol = maxInt(0, len(prev)-1)
+			} else {
+				cm.CursorCol = maxInt(0, c)
+			}
+			clamp()
+		case 'g':
+			cm.PendingG = true
+		case 'G':
+			cm.CursorRow = total - 1
+			cm.CursorCol = 0
+			clamp()
+		case 'v':
+			if cm.Visual && !cm.VisualLine {
+				cm.Visual = false
+			} else {
+				cm.Visual = true
+				cm.VisualLine = false
+				cm.AnchorRow = cm.CursorRow
+				cm.AnchorCol = cm.CursorCol
+			}
+		case 'V':
+			if cm.Visual && cm.VisualLine {
+				cm.Visual = false
+				cm.VisualLine = false
+			} else {
+				cm.Visual = true
+				cm.VisualLine = true
+				cm.AnchorRow = cm.CursorRow
+				cm.AnchorCol = 0
+			}
+		case 'y':
+			yankAndExit()
+		case '/':
+			cm.SearchActive = true
+			cm.SearchForward = true
+			cm.SearchQuery = ""
+		case '?':
+			cm.SearchActive = true
+			cm.SearchForward = false
+			cm.SearchQuery = ""
+		case 'n':
+			if cm.LastSearch != "" {
+				if row, col, ok := pvt.Search(cm.LastSearch, cm.CursorRow, cm.CursorCol, cm.LastForward); ok {
+					cm.CursorRow, cm.CursorCol = row, col
+					clamp()
+				}
+			}
+		case 'N':
+			if cm.LastSearch != "" {
+				if row, col, ok := pvt.Search(cm.LastSearch, cm.CursorRow, cm.CursorCol, !cm.LastForward); ok {
+					cm.CursorRow, cm.CursorCol = row, col
+					clamp()
+				}
+			}
+		}
+	}
+}
+
+// --- Modal Input Handlers ---
+
+func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
+	m := a.state.Modal
+	if m == nil {
+		return
+	}
+	switch m.Kind {
+	case state.ModalNavigator:
+		a.handleNavigatorModalKey(ctx, m, ev)
+	case state.ModalHelp:
+		a.handleHelpModalKey(m, ev)
+	case state.ModalSettings:
+		a.handleSettingsModalKey(ctx, m, ev)
+	case state.ModalInput:
+		a.handleInputModalKey(ctx, m, ev)
+	case state.ModalConfirm:
+		a.handleConfirmModalKey(ctx, m, ev)
+	case state.ModalMachines:
+		a.handleMachinesModalKey(ctx, m, ev)
+	case state.ModalTemplates:
+		a.handleTemplatesModalKey(ctx, m, ev)
+	}
+}
+
+func (a *App) handleNavigatorModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	items := a.state.BuildNavigatorItems(m.Query)
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = nil
+	case tcell.KeyUp, tcell.KeyCtrlP:
+		if m.Selected > 0 {
+			m.Selected--
+		}
+	case tcell.KeyDown, tcell.KeyCtrlN:
+		if m.Selected+1 < len(items) {
+			m.Selected++
+		}
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		runes := []rune(m.Query)
+		if len(runes) > 0 {
+			m.Query = string(runes[:len(runes)-1])
+			m.Selected = 0
+		}
+	case tcell.KeyEnter:
+		if len(items) > 0 {
+			idx := m.Selected
+			if idx >= len(items) {
+				idx = len(items) - 1
+			}
+			it := items[idx]
+			a.state.Modal = nil
+			switch it.Kind {
+			case "workspace":
+				a.state.SwitchWorkspace(it.WorkspaceIdx)
+			case "pane":
+				a.state.FocusLocation(state.PaneLocation{
+					WorkspaceIdx: it.WorkspaceIdx,
+					TabIdx:       it.TabIdx,
+					PaneID:       it.PaneID,
+					TerminalAddr: it.TerminalAddr,
+				})
+			case "terminal":
+				// Adopt unmounted live terminal into a new tab in current workspace.
+				if len(a.state.Workspaces) == 0 {
+					a.state.AddWorkspace("adopted", a.opts.InitialCwd, "", it.TerminalAddr)
+				} else {
+					a.state.AddTab(a.state.ActiveWorkspace, it.TerminalAddr, it.TerminalAddr)
+				}
+			}
+			a.recomputeAndSync(ctx)
+		} else {
+			a.state.Modal = nil
+		}
+	case tcell.KeyRune:
+		m.Query += string(ev.Rune())
+		m.Selected = 0
+	}
+}
+
+func (a *App) handleHelpModalKey(m *state.ModalState, ev *tcell.EventKey) {
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = nil
+	case tcell.KeyUp, tcell.KeyCtrlP:
+		if m.Scroll > 0 {
+			m.Scroll--
+		}
+	case tcell.KeyDown, tcell.KeyCtrlN:
+		m.Scroll++
+	case tcell.KeyPgUp:
+		m.Scroll = maxInt(0, m.Scroll-10)
+	case tcell.KeyPgDn:
+		m.Scroll += 10
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		runes := []rune(m.Query)
+		if len(runes) > 0 {
+			m.Query = string(runes[:len(runes)-1])
+			m.Scroll = 0
+		}
+	case tcell.KeyRune:
+		m.Query += string(ev.Rune())
+		m.Scroll = 0
+	}
+}
+
+func (a *App) handleSettingsModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	rows := ui.BuildSettingsRows(a.cfg)
+	adjust := func(delta int) {
+		if m.Selected < 0 || m.Selected >= len(rows) {
+			return
+		}
+		switch rows[m.Selected].Key {
+		case "theme":
+			cur := 0
+			for i, name := range config.BuiltinThemes {
+				if name == a.cfg.Theme {
+					cur = i
+					break
+				}
+			}
+			next := (cur + delta + len(config.BuiltinThemes)) % len(config.BuiltinThemes)
+			a.cfg.Theme = config.BuiltinThemes[next]
+			a.palette = config.PaletteByName(a.cfg.Theme)
+		case "sidebar_visible":
+			a.cfg.SidebarVisible = !a.cfg.SidebarVisible
+			a.state.SidebarVisible = a.cfg.SidebarVisible
+			a.recomputeAndSync(ctx)
+		case "sidebar_width":
+			a.cfg.SidebarWidth += delta * 2
+			if a.cfg.SidebarWidth < 14 {
+				a.cfg.SidebarWidth = 14
+			}
+			if a.cfg.SidebarWidth > 60 {
+				a.cfg.SidebarWidth = 60
+			}
+			a.state.SidebarWidth = a.cfg.SidebarWidth
+			a.recomputeAndSync(ctx)
+		case "show_tab_bar":
+			a.cfg.ShowTabBar = !a.cfg.ShowTabBar
+			a.state.TabBarVisible = a.cfg.ShowTabBar
+			a.recomputeAndSync(ctx)
+		case "show_status_bar":
+			a.cfg.ShowStatusBar = !a.cfg.ShowStatusBar
+			a.state.StatusBarVisible = a.cfg.ShowStatusBar
+			a.recomputeAndSync(ctx)
+		case "mouse":
+			a.cfg.Mouse = !a.cfg.Mouse
+			if a.cfg.Mouse {
+				a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
+			} else {
+				a.screen.DisableMouse()
+			}
+		case "confirm_close":
+			a.cfg.ConfirmClose = !a.cfg.ConfirmClose
+		case "keep_terminals":
+			a.cfg.KeepTerminals = !a.cfg.KeepTerminals
+		case "scrollback_lines":
+			a.cfg.ScrollbackLines += delta * 1000
+			if a.cfg.ScrollbackLines < 1000 {
+				a.cfg.ScrollbackLines = 1000
+			}
+			if a.cfg.ScrollbackLines > 100000 {
+				a.cfg.ScrollbackLines = 100000
+			}
+		case "save":
+			if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+				a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)
+			} else {
+				a.state.SetToast("Saved config.toml", false, 2*time.Second)
+			}
+		}
+	}
+
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = nil
+	case tcell.KeyUp:
+		if m.Selected > 0 {
+			m.Selected--
+		}
+	case tcell.KeyDown:
+		if m.Selected+1 < len(rows) {
+			m.Selected++
+		}
+	case tcell.KeyLeft:
+		adjust(-1)
+	case tcell.KeyRight, tcell.KeyEnter:
+		adjust(+1)
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case 'q':
+			a.state.Modal = nil
+		case 'j':
+			if m.Selected+1 < len(rows) {
+				m.Selected++
+			}
+		case 'k':
+			if m.Selected > 0 {
+				m.Selected--
+			}
+		case 'h':
+			adjust(-1)
+		case 'l', ' ':
+			adjust(+1)
+		}
+	}
+}
+
+func (a *App) handleInputModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = nil
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		runes := []rune(m.Query)
+		if len(runes) > 0 {
+			m.Query = string(runes[:len(runes)-1])
+		}
+	case tcell.KeyCtrlU:
+		m.Query = ""
+	case tcell.KeyEnter:
+		val := strings.TrimSpace(m.Query)
+		action := m.InputAction
+		targetWS, targetTab, targetPane := m.TargetWS, m.TargetTab, m.TargetPane
+		a.state.Modal = nil
+		switch action {
+		case state.InputRenameWorkspace:
+			if val != "" && targetWS >= 0 && targetWS < len(a.state.Workspaces) {
+				a.state.Workspaces[targetWS].Name = val
+				a.state.StateDirty = true
+			}
+		case state.InputRenameTab:
+			if val != "" && targetWS >= 0 && targetWS < len(a.state.Workspaces) {
+				ws := a.state.Workspaces[targetWS]
+				if targetTab >= 0 && targetTab < len(ws.Tabs) {
+					ws.Tabs[targetTab].Name = val
+					a.state.StateDirty = true
+				}
+			}
+		case state.InputRenamePane:
+			if tab := a.state.CurrentTab(); tab != nil {
+				if p := tab.Panes[targetPane]; p != nil {
+					p.CustomName = val
+					a.state.StateDirty = true
+				}
+			}
+		case state.InputNewWorkspacePath:
+			a.createWorkspace(ctx, val, "")
+		case state.InputAddMachine:
+			if val != "" && a.client != nil {
+				go func() {
+					mctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					err := a.client.AddMachine(mctx, hc.MachineAddParams{Target: val})
+					ms, _ := a.client.ListMachines(mctx)
+					a.post(func() {
+						if err != nil {
+							a.state.SetToast("machine add failed: "+err.Error(), true, 4*time.Second)
+						} else {
+							a.state.Machines = ms
+							a.state.SetToast("Added machine "+val, false, 3*time.Second)
+						}
+						a.markDirty()
+					})
+				}()
+			}
+		case state.InputRunCommand:
+			if val != "" {
+				a.splitFocused(ctx, layout.SplitVertical, nil, val)
+			}
+		}
+	case tcell.KeyRune:
+		m.Query += string(ev.Rune())
+	}
+}
+
+func (a *App) handleConfirmModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	confirm := false
+	cancel := false
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		cancel = true
+	case tcell.KeyEnter:
+		confirm = true
+	case tcell.KeyRune:
+		if ev.Rune() == 'y' || ev.Rune() == 'Y' {
+			confirm = true
+		} else if ev.Rune() == 'n' || ev.Rune() == 'N' || ev.Rune() == 'q' {
+			cancel = true
+		}
+	}
+	if !confirm && !cancel {
+		return
+	}
+	action := m.ConfirmAction
+	targetWS, targetTab, targetAddr := m.TargetWS, m.TargetTab, m.TargetAddr
+	a.state.Modal = nil
+	if !confirm {
+		return
+	}
+	switch action {
+	case state.ConfirmCloseWorkspace:
+		a.closeWorkspaceNow(ctx, targetWS, true)
+	case state.ConfirmCloseTab:
+		a.closeTabNow(ctx, targetWS, targetTab, true)
+	case state.ConfirmClosePane:
+		a.closeFocusedPaneNow(ctx, true)
+	case state.ConfirmRemoveMachine:
+		if targetAddr != "" && a.client != nil {
+			if err := a.client.RemoveMachine(ctx, targetAddr); err != nil {
+				a.state.SetToast("remove machine failed: "+err.Error(), true, 3*time.Second)
+			} else {
+				a.state.Machines, _ = a.client.ListMachines(ctx)
+				a.state.SetToast("Removed machine "+targetAddr, false, 2*time.Second)
+			}
+		}
+	}
+}
+
+func (a *App) handleMachinesModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	total := 1 + len(a.state.Machines)
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = nil
+	case tcell.KeyUp:
+		if m.Selected > 0 {
+			m.Selected--
+		}
+	case tcell.KeyDown:
+		if m.Selected+1 < total {
+			m.Selected++
+		}
+	case tcell.KeyEnter:
+		idx := m.Selected
+		a.state.Modal = nil
+		if idx == 0 {
+			a.createWorkspace(ctx, a.opts.InitialCwd, "")
+		} else if idx-1 < len(a.state.Machines) {
+			mc := a.state.Machines[idx-1]
+			a.createWorkspace(ctx, "", mc.Name)
+		}
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case 'q':
+			a.state.Modal = nil
+		case 'j':
+			if m.Selected+1 < total {
+				m.Selected++
+			}
+		case 'k':
+			if m.Selected > 0 {
+				m.Selected--
+			}
+		case 'a':
+			a.state.Modal = &state.ModalState{
+				Kind:        state.ModalInput,
+				Title:       "Add Remote Machine (SSH)",
+				Prompt:      "SSH host (e.g. box, user@host, user@host:2222):",
+				InputAction: state.InputAddMachine,
+			}
+		case 'c':
+			if m.Selected > 0 && m.Selected-1 < len(a.state.Machines) && a.client != nil {
+				name := a.state.Machines[m.Selected-1].Name
+				go func() {
+					cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					err := a.client.ConnectMachine(cctx, name)
+					ms, _ := a.client.ListMachines(cctx)
+					a.post(func() {
+						a.state.Machines = ms
+						if err != nil {
+							a.state.SetToast("reconnect failed: "+err.Error(), true, 3*time.Second)
+						} else {
+							a.state.SetToast("Reconnected "+name, false, 2*time.Second)
+						}
+						a.markDirty()
+					})
+				}()
+			}
+		case 'd':
+			if m.Selected > 0 && m.Selected-1 < len(a.state.Machines) {
+				name := a.state.Machines[m.Selected-1].Name
+				a.state.Modal = &state.ModalState{
+					Kind:           state.ModalConfirm,
+					Title:          "Remove Machine",
+					ConfirmAction:  state.ConfirmRemoveMachine,
+					ConfirmMessage: fmt.Sprintf("Forget remote machine %q? (Its terminals keep running)", name),
+					TargetAddr:     name,
+				}
+			}
+		}
+	}
+}
+
+func (a *App) handleTemplatesModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = nil
+	case tcell.KeyUp:
+		if m.Selected > 0 {
+			m.Selected--
+		}
+	case tcell.KeyDown:
+		if m.Selected+1 < len(a.state.Templates) {
+			m.Selected++
+		}
+	case tcell.KeyEnter:
+		if m.Selected >= 0 && m.Selected < len(a.state.Templates) {
+			tpl := a.state.Templates[m.Selected]
+			a.state.Modal = nil
+			a.splitFocused(ctx, layout.SplitVertical, []string{tpl.Name}, "")
+		} else {
+			a.state.Modal = nil
+		}
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case 'q':
+			a.state.Modal = nil
+		case 'j':
+			if m.Selected+1 < len(a.state.Templates) {
+				m.Selected++
+			}
+		case 'k':
+			if m.Selected > 0 {
+				m.Selected--
+			}
+		}
+	}
+}
