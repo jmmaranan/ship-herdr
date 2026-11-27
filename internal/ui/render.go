@@ -454,8 +454,13 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	connLabel := fmt.Sprintf(" hc %s · %d live ", st.CoreVersion, liveCount)
 	connColor := pal.Green
 	if !st.CoreConnected {
-		connLabel = " hc disconnected "
-		connColor = pal.Red
+		if st.Reconnecting {
+			connLabel = fmt.Sprintf(" hc reconnecting (#%d)… ", maxInt(1, st.ReconnectAttempt))
+			connColor = pal.Yellow
+		} else {
+			connLabel = " hc disconnected "
+			connColor = pal.Red
+		}
 	}
 	rw := runewidth.StringWidth(connLabel)
 	avail := (area.X + area.W) - x - rw - 1

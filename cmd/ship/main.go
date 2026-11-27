@@ -68,6 +68,7 @@ func main() {
 		ConfigPath:    *configFlag,
 		ThemeOverride: *themeFlag,
 	})
+	defer application.CloseClient()
 	if err := application.Run(ctx); err != nil {
 		screen.Fini()
 		fmt.Fprintf(os.Stderr, "ship-herdr: %v\n", err)

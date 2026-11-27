@@ -78,7 +78,7 @@ type Status struct {
 	Progress *uint8 `json:"progress,omitempty"` // 0..100
 	App      string `json:"app,omitempty"`
 	Title    string `json:"title,omitempty"`
-	Message  string `json:"message,omitempty"`
+	Message  string `json:"msg,omitempty"`
 }
 
 // Foreground describes the foreground process currently running in a terminal.

@@ -66,6 +66,8 @@ const (
 	ActionOpenTemplates
 	ActionRunCommand
 	ActionKeepToggle
+	ActionTogglePinAgent
+	ActionMarkUnread
 )
 
 // KeyCombo is a normalized (Key, Rune, Modifiers) tuple.
@@ -149,6 +151,8 @@ func DefaultKeyBindings() KeysConfig {
 		OpenTemplates:          []string{"prefix+t"},
 		RunCommand:             []string{"prefix+:"},
 		KeepToggle:             []string{"prefix+shift+k"},
+		TogglePinAgent:         []string{"prefix+*"},
+		MarkUnread:             []string{"prefix+u"},
 	}
 }
 
@@ -255,6 +259,8 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("open_templates", ActionOpenTemplates, cfg.OpenTemplates, false)
 	addList("run_command", ActionRunCommand, cfg.RunCommand, false)
 	addList("keep_toggle", ActionKeepToggle, cfg.KeepToggle, false)
+	addList("toggle_pin_agent", ActionTogglePinAgent, cfg.TogglePinAgent, false)
+	addList("mark_unread", ActionMarkUnread, cfg.MarkUnread, false)
 
 	for i := range cfg.Commands {
 		cc := cfg.Commands[i]
@@ -569,6 +575,8 @@ func (km *Keymap) HelpGroups() []HelpGroup {
 				{lbl(ActionCopyMode), "copy mode (vim nav, v/V, y, / ?)"},
 				{lbl(ActionEditScrollback), "open scrollback in $EDITOR"},
 				{lbl(ActionKeepToggle), "toggle keep-alive on loss"},
+				{lbl(ActionTogglePinAgent), "pin / unpin agent (shared via herdr.pinned)"},
+				{lbl(ActionMarkUnread), "mark focused agent unread (herdr.seen)"},
 			},
 		},
 	}

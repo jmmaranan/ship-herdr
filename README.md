@@ -6,9 +6,9 @@ All terminals live inside `herdr-core`'s persistent holders—detaching or resta
 
 ## Features
 
-- **Persistent headless backend (`herdr-core`):** Connects over `hc connect` (or direct Unix socket) using `herdr-core`'s multiplexed framed protocol (`hello {framed:true}`, `events.subscribe`, `terminal.attach` with credit flow control and `AUTOMATIC_INPUT`).
-- **Workspaces, Tabs & BSP Splits:** Create/rename/switch/close workspaces and tabs, vertical/horizontal BSP splits, directional focus (`h/j/k/l`), pane swapping, zoom, resize mode, and `last_pane` jumping. Automatically inherits spaces, tab names, tab ordering, and split layouts from `herdr-app` (plus `herdr.space`/`herdr.tab`/`where` labels and live agent titles) and syncs `herdr-app` renames live.
-- **Agent Icons & Two-Section Sidebar:** Recognizes 25+ coding agents and tools (Claude Code, Codex, Gemini, OpenCode, Pi, Cursor, Copilot, Amp, Aider, Neovim, shells, etc.) with brand-colored Unicode or Nerd Font icons across the tab bar, Agents sidebar, pane headers, and Session Navigator, paired with attention-ranked **OSC 7501** status (`blocked`, `error`, `working` + progress, unseen `done`, `idle`).
+- **Persistent headless backend (`herdr-core`):** Connects over `hc connect` (or direct Unix socket) using `herdr-core`'s multiplexed framed protocol (`hello {framed:true}`, `events.subscribe`, `terminal.attach` with credit flow control and `AUTOMATIC_INPUT`), with automatic exponential-backoff reconnect on core restart or socket drop.
+- **Workspaces, Tabs & BSP Splits:** Create/rename/switch/close workspaces and tabs, vertical/horizontal BSP splits, directional focus (`h/j/k/l`), pane swapping, zoom, resize mode, and `last_pane` jumping. Automatically inherits spaces, tab names, tab ordering, and split layouts from `herdr-app`, live-adopts `herdr.space`/`herdr.tab`-labeled terminals, and syncs `herdr.seen`, `herdr.pinned`, `where`, and `herdr-app` renames bidirectionally.
+- **Agent Icons, Sub-Agent Trees & Two-Section Sidebar:** Recognizes 25+ coding agents and tools (Claude Code, Codex, Gemini, OpenCode, Pi, Cursor, Copilot, Amp, Aider, Neovim, shells, etc.) with brand-colored Unicode or Nerd Font icons across the tab bar, Agents sidebar, pane headers, and Session Navigator, paired with nested sub-agent trees (click to split beside parent), pinned agents (`★`), and attention-ranked **OSC 7501** status (`blocked`, `error`, `working` + progress, unseen `done`, `idle`).
 - **Multi-Machine & Templates:** Manage local and SSH remote machines (`prefix+m`) and launch `hc` agent templates (`prefix+t`) directly into panes.
 - **Keyboard & Mouse First-Class:** Full `herdr`-compatible prefix (`ctrl+b`) + direct + custom command keybindings, click-to-focus, split-border & sidebar drag-resize, scrollback wheel, and drag-to-select auto-copy.
 - **Vim Copy Mode (`prefix+[`) & Scrollback Editor (`prefix+e`):** Navigate scrollback + screen (`h/j/k/l`, `w/b`, `0/^/$`, `gg/G`, `Ctrl+u/d/b/f`), visual/line selection (`v`/`V`), yank (`y` via system clipboard + OSC 52), incremental search (`/` `?` `n` `N`), or open full scrollback in `$EDITOR`.
@@ -53,6 +53,7 @@ ship --version
 | `ctrl+b b` | Toggle sidebar |
 | `ctrl+b m` / `t` / `:` | Machines / Templates / Run custom command |
 | `ctrl+b o` | Jump to latest agent notification |
+| `ctrl+b *` / `ctrl+b u` | Pin/unpin agent (`herdr.pinned`) / mark agent unread (`herdr.seen`) |
 | `ctrl+b q` | Detach (all terminals keep running in `herdr-core`) |
 
 ## Testing

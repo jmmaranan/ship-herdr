@@ -169,3 +169,49 @@ func TestRenderAgentIconsAndInheritedTabNames(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderSubAgentTreePinnedAndReconnectBadge(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 34)
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteByName("catppuccin")
+
+	st := state.NewAppState()
+	st.CoreConnected = false
+	st.Reconnecting = true
+	st.ReconnectAttempt = 3
+	parent := "t1"
+	subName := "researcher"
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1",
+		State:   "live",
+		Cwd:     "/srv/api",
+		Status:  &hc.Status{State: "working", App: "claude"},
+		Labels:  map[string]string{"herdr.pinned": "1"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2",
+		State:   "live",
+		Cwd:     "/srv/api",
+		Name:    &subName,
+		Parent:  &parent,
+		Status:  &hc.Status{State: "working", App: "codex"},
+	}
+	_, _, p1 := st.AddWorkspace("api", "/srv/api", "", "t1")
+
+	vt1 := vt.NewPaneVT(40, 28, 100)
+	defer vt1.Close()
+	Render(sim, st, mapVT{p1.ID: vt1}, cfg, pal, km, time.Now())
+	txt := screenText(sim)
+	for _, want := range []string{"★", "└ ", "researcher", "hc reconnecting (#3)…"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("expected %q in rendered frame\nscreen:\n%s", want, txt)
+		}
+	}
+}

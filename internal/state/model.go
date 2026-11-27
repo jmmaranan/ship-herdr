@@ -1,6 +1,8 @@
 package state
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"time"
 
 	"github.com/herdrdev/ship-herdr/internal/hc"
@@ -105,6 +107,11 @@ type AgentEntry struct {
 	Parent       string
 	Cwd          string
 	StatusSeq    uint64
+	Pinned       bool
+	IsSubAgent   bool
+	Depth        int
+	TreePrefix   string
+	Mounted      bool
 }
 
 // Toast is a transient floating feedback banner.
@@ -240,12 +247,15 @@ type AppState struct {
 	Notifications    []Notification
 	ConfigDiagnostic string
 
-	CoreInfo      hc.CoreInfo
-	CoreVersion   string
-	CoreConnected bool
-	EventSeq      uint64
-	DocVersion    uint64
-	StateDirty    bool
+	CoreInfo         hc.CoreInfo
+	CoreVersion      string
+	CoreConnected    bool
+	Reconnecting     bool
+	ReconnectAttempt int
+	ReconnectError   string
+	EventSeq         uint64
+	DocVersion       uint64
+	StateDirty       bool
 
 	statusSeq uint64
 	idCounter uint64
@@ -272,6 +282,27 @@ func (s *AppState) NextStatusSeq() uint64 {
 func (s *AppState) nextID(prefix string) string {
 	s.idCounter++
 	return prefix + "-" + itoa(s.idCounter)
+}
+
+// NewSharedSpaceID generates a collision-free space ID for `herdr.space` labels.
+func (s *AppState) NewSharedSpaceID(machine string) string {
+	return s.newSharedID("ship-sp", machine)
+}
+
+// NewSharedTabID generates a collision-free tab ID for `herdr.tab` labels.
+func (s *AppState) NewSharedTabID(machine string) string {
+	return s.newSharedID("ship-tb", machine)
+}
+
+// newSharedID generates a collision-free space/tab ID for herdr.space / herdr.tab labels,
+// qualified by machine if non-empty.
+func (s *AppState) newSharedID(prefix, machine string) string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		id := prefix + "-" + hex.EncodeToString(b[:])
+		return qualifyAddr(id, machine)
+	}
+	return qualifyAddr(s.nextID(prefix), machine)
 }
 
 func itoa(n uint64) string {

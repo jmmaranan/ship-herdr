@@ -3,6 +3,7 @@ package state
 import (
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,19 +33,21 @@ func (s *AppState) AddWorkspace(name, cwd, machine, termAddr string) (*Workspace
 		LastKnownCwd: cwd,
 	}
 	tab := &Tab{
-		ID:         s.nextID("tab"),
-		Name:       "",
-		CustomName: false,
-		Layout:     tl,
-		Panes:      map[layout.PaneID]*Pane{paneID: pane},
+		ID:          s.nextID("tab"),
+		Name:        "",
+		CustomName:  false,
+		SourceTabID: s.newSharedID("ship-tb", machine),
+		Layout:      tl,
+		Panes:       map[layout.PaneID]*Pane{paneID: pane},
 	}
 	ws := &Workspace{
-		ID:        s.nextID("ws"),
-		Name:      name,
-		Cwd:       cwd,
-		Machine:   machine,
-		Tabs:      []*Tab{tab},
-		ActiveTab: 0,
+		ID:            s.nextID("ws"),
+		Name:          name,
+		Cwd:           cwd,
+		Machine:       machine,
+		SourceSpaceID: s.newSharedID("ship-sp", machine),
+		Tabs:          []*Tab{tab},
+		ActiveTab:     0,
 	}
 	s.recordLastFocused()
 	s.Workspaces = append(s.Workspaces, ws)
@@ -69,11 +72,12 @@ func (s *AppState) AddTab(wsIdx int, name, termAddr string) (*Tab, *Pane) {
 		LastKnownCwd: ws.Cwd,
 	}
 	tab := &Tab{
-		ID:         s.nextID("tab"),
-		Name:       trimmed,
-		CustomName: trimmed != "",
-		Layout:     tl,
-		Panes:      map[layout.PaneID]*Pane{paneID: pane},
+		ID:          s.nextID("tab"),
+		Name:        trimmed,
+		CustomName:  trimmed != "",
+		SourceTabID: s.newSharedID("ship-tb", ws.Machine),
+		Layout:      tl,
+		Panes:       map[layout.PaneID]*Pane{paneID: pane},
 	}
 	s.recordLastFocused()
 	ws.Tabs = append(ws.Tabs, tab)
@@ -174,6 +178,89 @@ func (s *AppState) TabDisplayName(tab *Tab) string {
 	return base
 }
 
+// TabWhereName formats a tab's label for herdr-core's `where` label, matching herdr-app's
+// Model::tab_name convention (explicit custom name, else 1-based tab index) so both clients agree.
+func TabWhereName(ws *Workspace, tabIdx int) string {
+	if ws == nil || tabIdx < 0 || tabIdx >= len(ws.Tabs) {
+		return "1"
+	}
+	tab := ws.Tabs[tabIdx]
+	if tab != nil && tab.CustomName && strings.TrimSpace(tab.Name) != "" {
+		return strings.TrimSpace(tab.Name)
+	}
+	return strconv.Itoa(tabIdx + 1)
+}
+
+// WhereLabelForTab returns "<workspace> / <tab>" for herdr-core's `where` terminal label.
+func WhereLabelForTab(ws *Workspace, tabIdx int) string {
+	if ws == nil {
+		return ""
+	}
+	return ws.Name + " / " + TabWhereName(ws, tabIdx)
+}
+
+// ParseSeenTurn parses `labels["herdr.seen"]` as a uint64 turn number.
+// Per herdr-app/docs/labels.md, a missing label is NOT 0 and returns ok=false.
+func ParseSeenTurn(t *hc.Terminal) (uint64, bool) {
+	if t == nil || t.Labels == nil {
+		return 0, false
+	}
+	raw := strings.TrimSpace(t.Labels["herdr.seen"])
+	if raw == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+// IsTerminalPinned reports whether the terminal carries a non-empty `herdr.pinned` label.
+func IsTerminalPinned(t *hc.Terminal) bool {
+	if t == nil || t.Labels == nil {
+		return false
+	}
+	return strings.TrimSpace(t.Labels["herdr.pinned"]) != ""
+}
+
+// EffectiveTerminalStatus resolves the user-visible status and unseen flag for a terminal,
+// honoring herdr-app/docs/labels.md (`herdr.seen` vs `turn`) when present and falling back
+// to local pane sequence tracking when absent.
+func EffectiveTerminalStatus(t *hc.Terminal, pane *Pane) (word, kind, msg string, progress *uint8, unseen bool) {
+	if t == nil {
+		return "", "", "", nil, false
+	}
+	if t.State == "finished" {
+		return "finished", "", "", nil, false
+	}
+	if t.IsLost() {
+		return "lost", "", "recovering", nil, false
+	}
+	if t.Status == nil {
+		return "", "", "", nil, false
+	}
+	rawState := t.Status.State
+	kind = t.Status.Kind
+	msg = t.Status.Message
+	progress = t.Status.Progress
+	switch rawState {
+	case "blocked", "error":
+		u := pane != nil && pane.LastStatusChangeSeq > pane.SeenSeq
+		return rawState, kind, msg, progress, u
+	case "working":
+		return "working", kind, msg, progress, false
+	}
+	if seenTurn, ok := ParseSeenTurn(t); ok {
+		if t.Turn > seenTurn {
+			return "done", kind, msg, progress, true
+		}
+		return "idle", kind, msg, progress, false
+	}
+	u := pane != nil && pane.LastStatusChangeSeq > pane.SeenSeq && rawState == "done"
+	return rawState, kind, msg, progress, u
+}
+
 // TabStatus aggregates the highest-priority OSC 7501 status and unseen marker across a tab's panes.
 func (s *AppState) TabStatus(tab *Tab) (bestStatus string, unseen bool) {
 	if tab == nil {
@@ -181,12 +268,13 @@ func (s *AppState) TabStatus(tab *Tab) (bestStatus string, unseen bool) {
 	}
 	bestPrio := -1
 	for _, pane := range tab.Panes {
-		st, _, _, _ := s.TerminalStatus(pane.TerminalAddr)
+		t := s.Terminals[pane.TerminalAddr]
+		st, _, _, _, u := EffectiveTerminalStatus(t, pane)
 		if p := StatusPriority(st); p > bestPrio && st != "" {
 			bestPrio = p
 			bestStatus = st
 		}
-		if pane.LastStatusChangeSeq > pane.SeenSeq && (st == "done" || st == "blocked" || st == "error") {
+		if u {
 			unseen = true
 		}
 	}
@@ -516,19 +604,12 @@ func StatusPriority(status string) int {
 // TerminalStatus returns the normalized status word for a terminal address.
 func (s *AppState) TerminalStatus(addr string) (word, kind, msg string, progress *uint8) {
 	t := s.Terminals[addr]
-	if t == nil {
-		return "", "", "", nil
+	var pane *Pane
+	if _, p, ok := s.FindPaneByTerminal(addr); ok {
+		pane = p
 	}
-	if t.State == "finished" {
-		return "finished", "", "", nil
-	}
-	if t.IsLost() {
-		return "lost", "", "recovering", nil
-	}
-	if t.Status != nil {
-		return t.Status.State, t.Status.Kind, t.Status.Message, t.Status.Progress
-	}
-	return "", "", "", nil
+	word, kind, msg, progress, _ = EffectiveTerminalStatus(t, pane)
+	return word, kind, msg, progress
 }
 
 // WorkspaceStatus returns the highest-priority status and unseen flag across all panes in ws.
@@ -536,12 +617,13 @@ func (s *AppState) WorkspaceStatus(ws *Workspace) (bestStatus string, unseen boo
 	bestPrio := -1
 	for _, tab := range ws.Tabs {
 		for _, pane := range tab.Panes {
-			st, _, _, _ := s.TerminalStatus(pane.TerminalAddr)
+			t := s.Terminals[pane.TerminalAddr]
+			st, _, _, _, u := EffectiveTerminalStatus(t, pane)
 			if p := StatusPriority(st); p > bestPrio && st != "" {
 				bestPrio = p
 				bestStatus = st
 			}
-			if pane.LastStatusChangeSeq > pane.SeenSeq && (st == "done" || st == "blocked" || st == "error") {
+			if u {
 				unseen = true
 			}
 		}
@@ -549,10 +631,23 @@ func (s *AppState) WorkspaceStatus(ws *Workspace) (bestStatus string, unseen boo
 	return bestStatus, unseen
 }
 
-// AgentEntries builds the ordered list of agent/terminal entries for the sidebar Agents panel.
+// AgentEntries builds the ordered list of agent/terminal entries for the sidebar Agents panel,
+// honoring shared `herdr.pinned` / `herdr.seen` labels and nesting live child sub-agents
+// under their parent agent with urgency bubbling.
 func (s *AppState) AgentEntries() []AgentEntry {
-	var entries []AgentEntry
+	type mountedRecord struct {
+		wsIdx      int
+		tabIdx     int
+		paneID     layout.PaneID
+		ws         *Workspace
+		tab        *Tab
+		tabDisplay string
+		pane       *Pane
+	}
+
 	_, _, focused := s.FocusedPane()
+	mountedByAddr := make(map[string]mountedRecord)
+	var mountedOrder []mountedRecord
 	for wi, ws := range s.Workspaces {
 		for ti, tab := range ws.Tabs {
 			tabDisplay := s.TabDisplayName(tab)
@@ -561,79 +656,256 @@ func (s *AppState) AgentEntries() []AgentEntry {
 				if pane == nil {
 					continue
 				}
-				t := s.Terminals[pane.TerminalAddr]
-				prog := programs.Resolve(t)
-				st, kind, msg, progPct := s.TerminalStatus(pane.TerminalAddr)
-
-				name := pane.CustomName
-				title := ""
-				parent := ""
-				cwd := pane.LastKnownCwd
-				machine := ws.Machine
-				if t != nil {
-					title = t.Title
-					if t.Parent != nil {
-						parent = *t.Parent
-					}
-					if c := t.EffectiveCwd(); c != "" {
-						cwd = c
-					}
-					if idx := strings.IndexByte(t.Address, '/'); idx > 0 {
-						machine = t.Address[:idx]
-					}
-					if name == "" {
-						if tab.Layout.PaneCount() == 1 && tab.CustomName && tab.Name != "" {
-							name = tabDisplay
-						} else if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok && prog.IsAgent {
-							name = live
-						} else if prog.Name != "" {
-							name = prog.Name
-						} else {
-							name = t.DisplayName()
-						}
-					}
+				rec := mountedRecord{
+					wsIdx:      wi,
+					tabIdx:     ti,
+					paneID:     pid,
+					ws:         ws,
+					tab:        tab,
+					tabDisplay: tabDisplay,
+					pane:       pane,
 				}
-				if name == "" {
-					name = pane.TerminalAddr
-				}
-				unseen := pane.LastStatusChangeSeq > pane.SeenSeq && (st == "done" || st == "blocked" || st == "error")
-				entries = append(entries, AgentEntry{
-					WorkspaceIdx: wi,
-					TabIdx:       ti,
-					PaneID:       pid,
-					TerminalAddr: pane.TerminalAddr,
-					Machine:      machine,
-					Workspace:    ws.Name,
-					TabName:      tabDisplay,
-					PaneName:     name,
-					Title:        title,
-					Program:      prog,
-					Status:       st,
-					StatusKind:   kind,
-					Message:      msg,
-					Progress:     progPct,
-					Unseen:       unseen,
-					Active:       focused != nil && focused.ID == pid,
-					Parent:       parent,
-					Cwd:          cwd,
-					StatusSeq:    pane.LastStatusChangeSeq,
-				})
+				mountedByAddr[pane.TerminalAddr] = rec
+				mountedOrder = append(mountedOrder, rec)
 			}
 		}
 	}
-	// Prioritize blocked > error > working > unseen done > agents > shells, preserving stable order.
-	sort.SliceStable(entries, func(i, j int) bool {
-		pi := agentSortWeight(entries[i])
-		pj := agentSortWeight(entries[j])
-		if pi != pj {
-			return pi > pj
+
+	buildMountedEntry := func(rec mountedRecord) AgentEntry {
+		pane := rec.pane
+		t := s.Terminals[pane.TerminalAddr]
+		prog := programs.Resolve(t)
+		st, kind, msg, progPct, unseen := EffectiveTerminalStatus(t, pane)
+
+		name := pane.CustomName
+		title := ""
+		parent := ""
+		cwd := pane.LastKnownCwd
+		machine := rec.ws.Machine
+		if t != nil {
+			title = t.Title
+			if t.Parent != nil {
+				parent = *t.Parent
+			}
+			if c := t.EffectiveCwd(); c != "" {
+				cwd = c
+			}
+			if idx := strings.IndexByte(t.Address, '/'); idx > 0 {
+				machine = t.Address[:idx]
+			}
+			if name == "" {
+				if rec.tab.Layout.PaneCount() == 1 && rec.tab.CustomName && rec.tab.Name != "" {
+					name = rec.tabDisplay
+				} else if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok && prog.IsAgent {
+					name = live
+				} else if prog.Name != "" {
+					name = prog.Name
+				} else {
+					name = t.DisplayName()
+				}
+			}
 		}
-		if entries[i].WorkspaceIdx != entries[j].WorkspaceIdx {
-			return entries[i].WorkspaceIdx < entries[j].WorkspaceIdx
+		if name == "" {
+			name = pane.TerminalAddr
 		}
-		return entries[i].TabIdx < entries[j].TabIdx
+		return AgentEntry{
+			WorkspaceIdx: rec.wsIdx,
+			TabIdx:       rec.tabIdx,
+			PaneID:       rec.paneID,
+			TerminalAddr: pane.TerminalAddr,
+			Machine:      machine,
+			Workspace:    rec.ws.Name,
+			TabName:      rec.tabDisplay,
+			PaneName:     name,
+			Title:        title,
+			Program:      prog,
+			Status:       st,
+			StatusKind:   kind,
+			Message:      msg,
+			Progress:     progPct,
+			Unseen:       unseen,
+			Active:       focused != nil && focused.ID == rec.paneID,
+			Parent:       parent,
+			Cwd:          cwd,
+			StatusSeq:    pane.LastStatusChangeSeq,
+			Pinned:       IsTerminalPinned(t),
+			Mounted:      true,
+		}
+	}
+
+	// Build parent -> live children index across all terminals.
+	childrenByParent := make(map[string][]*hc.Terminal)
+	for _, t := range s.Terminals {
+		if t == nil || !t.IsLive() || t.Parent == nil || *t.Parent == "" || *t.Parent == t.Address {
+			continue
+		}
+		childrenByParent[*t.Parent] = append(childrenByParent[*t.Parent], t)
+	}
+	for p := range childrenByParent {
+		kids := childrenByParent[p]
+		sort.Slice(kids, func(i, j int) bool {
+			if kids[i].CreatedMs != kids[j].CreatedMs {
+				return kids[i].CreatedMs < kids[j].CreatedMs
+			}
+			return kids[i].Address < kids[j].Address
+		})
+	}
+
+	buildUnmountedSubEntry := func(k *hc.Terminal) AgentEntry {
+		prog := programs.Resolve(k)
+		st, kind, msg, progPct, _ := EffectiveTerminalStatus(k, nil)
+		// Per herdr-app/defaults/mods/agents/main.js: an unmounted sub-agent's error
+		// counts as blocked; its done counts as idle (it reports to its parent).
+		if st == "error" {
+			st = "blocked"
+		} else if st == "done" {
+			st = "idle"
+		}
+		name := ""
+		if k.Name != nil && *k.Name != "" {
+			name = *k.Name
+		} else if k.Template != nil && *k.Template != "" {
+			name = *k.Template
+		} else if live, ok := programs.IsTellingTitle(k.Title, k.Address, prog); ok && prog.IsAgent {
+			name = live
+		} else if prog.Name != "" {
+			name = prog.Name
+		} else {
+			name = k.DisplayName()
+		}
+		machine := ""
+		if idx := strings.IndexByte(k.Address, '/'); idx > 0 {
+			machine = k.Address[:idx]
+		}
+		parent := ""
+		if k.Parent != nil {
+			parent = *k.Parent
+		}
+		return AgentEntry{
+			WorkspaceIdx: -1,
+			TabIdx:       -1,
+			PaneID:       0,
+			TerminalAddr: k.Address,
+			Machine:      machine,
+			PaneName:     name,
+			Title:        k.Title,
+			Program:      prog,
+			Status:       st,
+			StatusKind:   kind,
+			Message:      msg,
+			Progress:     progPct,
+			Parent:       parent,
+			Cwd:          k.EffectiveCwd(),
+			Pinned:       IsTerminalPinned(k),
+			Mounted:      false,
+		}
+	}
+
+	var collectSubTree func(parentAddr string, lead []string, visited map[string]bool) []AgentEntry
+	collectSubTree = func(parentAddr string, lead []string, visited map[string]bool) []AgentEntry {
+		if len(lead) >= 8 {
+			return nil
+		}
+		kids := childrenByParent[parentAddr]
+		if len(kids) == 0 {
+			return nil
+		}
+		var out []AgentEntry
+		for i, k := range kids {
+			if visited[k.Address] {
+				continue
+			}
+			visited[k.Address] = true
+			last := i == len(kids)-1
+			connector := "├ "
+			nextSeg := "│ "
+			if last {
+				connector = "└ "
+				nextSeg = "  "
+			}
+			prefix := strings.Join(lead, "") + connector
+
+			var e AgentEntry
+			if rec, ok := mountedByAddr[k.Address]; ok {
+				e = buildMountedEntry(rec)
+			} else {
+				e = buildUnmountedSubEntry(k)
+			}
+			e.IsSubAgent = true
+			e.Depth = len(lead) + 1
+			e.TreePrefix = prefix
+			out = append(out, e)
+
+			nextLead := make([]string, len(lead)+1)
+			copy(nextLead, lead)
+			nextLead[len(lead)] = nextSeg
+			out = append(out, collectSubTree(k.Address, nextLead, visited)...)
+		}
+		return out
+	}
+
+	// Collect all mounted entries first to detect which mounted sub-agents are nested under another mounted parent.
+	mountedEntries := make([]AgentEntry, 0, len(mountedOrder))
+	nestedAddrs := make(map[string]bool)
+	for _, rec := range mountedOrder {
+		e := buildMountedEntry(rec)
+		mountedEntries = append(mountedEntries, e)
+		visited := map[string]bool{e.TerminalAddr: true}
+		for _, sub := range collectSubTree(e.TerminalAddr, nil, visited) {
+			nestedAddrs[sub.TerminalAddr] = true
+		}
+	}
+
+	type topNode struct {
+		entry    AgentEntry
+		children []AgentEntry
+		weight   int
+	}
+	nodes := make([]topNode, 0, len(mountedEntries))
+	for _, e := range mountedEntries {
+		// Deduplicate mounted sub-agents already nested under their parent (unless pinned).
+		if nestedAddrs[e.TerminalAddr] && !e.Pinned {
+			continue
+		}
+		visited := map[string]bool{e.TerminalAddr: true}
+		kids := collectSubTree(e.TerminalAddr, nil, visited)
+		w := agentSortWeight(e)
+		for _, c := range kids {
+			if cw := subAgentUrgencyWeight(c); cw > w {
+				w = cw
+			}
+		}
+		nodes = append(nodes, topNode{entry: e, children: kids, weight: w})
+	}
+
+	// Prioritize pinned > blocked > error > working > unseen done > agents > shells.
+	sort.SliceStable(nodes, func(i, j int) bool {
+		if nodes[i].entry.Pinned != nodes[j].entry.Pinned {
+			return nodes[i].entry.Pinned
+		}
+		if nodes[i].weight != nodes[j].weight {
+			return nodes[i].weight > nodes[j].weight
+		}
+		if nodes[i].entry.WorkspaceIdx != nodes[j].entry.WorkspaceIdx {
+			return nodes[i].entry.WorkspaceIdx < nodes[j].entry.WorkspaceIdx
+		}
+		return nodes[i].entry.TabIdx < nodes[j].entry.TabIdx
 	})
+
+	entries := make([]AgentEntry, 0, len(mountedEntries))
+	for _, n := range nodes {
+		entries = append(entries, n.entry)
+		entries = append(entries, n.children...)
+	}
 	return entries
+}
+
+func subAgentUrgencyWeight(c AgentEntry) int {
+	// A helper's done is its own row's news: it doesn't pull a working parent out of working.
+	if c.Status == "done" {
+		return 50
+	}
+	return agentSortWeight(c)
 }
 
 func agentSortWeight(e AgentEntry) int {
@@ -661,13 +933,26 @@ func agentSortWeight(e AgentEntry) int {
 	}
 }
 
-// FocusAgent focuses the index-th entry in AgentEntries (0-based).
-func (s *AppState) FocusAgent(idx int) bool {
+// AgentEntryAt returns the idx-th entry in AgentEntries (0-based).
+func (s *AppState) AgentEntryAt(idx int) (AgentEntry, bool) {
 	entries := s.AgentEntries()
 	if idx < 0 || idx >= len(entries) {
+		return AgentEntry{}, false
+	}
+	return entries[idx], true
+}
+
+// FocusAgent focuses the index-th entry in AgentEntries (0-based).
+// If the entry is an unmounted live sub-agent, it splits it vertically beside its parent pane.
+func (s *AppState) FocusAgent(idx int) bool {
+	e, ok := s.AgentEntryAt(idx)
+	if !ok {
 		return false
 	}
-	e := entries[idx]
+	if !e.Mounted {
+		_, mounted := s.MountSubAgent(e.Parent, e.TerminalAddr)
+		return mounted
+	}
 	return s.FocusLocation(PaneLocation{
 		WorkspaceIdx: e.WorkspaceIdx,
 		TabIdx:       e.TabIdx,

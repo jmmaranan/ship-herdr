@@ -43,14 +43,27 @@ type Stream struct {
 	ResizeNotifications bool
 	AutomaticInput      bool
 
-	client *Client
-	events chan StreamEvent
-	closed atomic.Bool
+	client    *Client
+	events    chan StreamEvent
+	done      chan struct{}
+	closeOnce sync.Once
+	closed    atomic.Bool
 }
 
 // Events returns the channel receiving output, resize, and close frames.
 func (s *Stream) Events() <-chan StreamEvent {
 	return s.events
+}
+
+// Done is closed when the stream detaches locally or remotely.
+func (s *Stream) Done() <-chan struct{} {
+	return s.done
+}
+
+func (s *Stream) markDone() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+	})
 }
 
 // SendInput writes human typing/key bytes to the terminal.
@@ -119,6 +132,7 @@ func (s *Stream) Close() error {
 	if s.closed.Swap(true) {
 		return nil
 	}
+	s.markDone()
 	s.client.removeStream(s.Channel)
 	return s.client.writeFrame(s.Channel, FrameClose, nil)
 }
@@ -129,6 +143,8 @@ type EventStream struct {
 	Initial   SubscribeResult
 	client    *Client
 	events    chan EventNotification
+	done      chan struct{}
+	closeOnce sync.Once
 	closed    atomic.Bool
 	lineBuf   bytes.Buffer
 	lineMu    sync.Mutex
@@ -138,10 +154,22 @@ func (e *EventStream) Events() <-chan EventNotification {
 	return e.events
 }
 
+// Done is closed when the event stream closes locally or when the underlying client disconnects.
+func (e *EventStream) Done() <-chan struct{} {
+	return e.done
+}
+
+func (e *EventStream) markDone() {
+	e.closeOnce.Do(func() {
+		close(e.done)
+	})
+}
+
 func (e *EventStream) Close() error {
 	if e.closed.Swap(true) {
 		return nil
 	}
+	e.markDone()
 	e.client.removeEventStream(e.Channel)
 	return e.client.writeFrame(e.Channel, FrameClose, nil)
 }
@@ -439,11 +467,13 @@ func (c *Client) readLoop() {
 		c.streamsMu.Lock()
 		for ch, s := range c.streams {
 			s.closed.Store(true)
+			s.markDone()
 			close(s.events)
 			delete(c.streams, ch)
 		}
 		for ch, e := range c.eventStreams {
 			e.closed.Store(true)
+			e.markDone()
 			close(e.events)
 			delete(c.eventStreams, ch)
 		}
@@ -510,16 +540,17 @@ func (c *Client) deliverStreamFrame(s *Stream, frame Frame) {
 		ev := StreamEvent{Kind: FrameData, Data: frame.Payload}
 		select {
 		case s.events <- ev:
-		default:
-			// Backpressure: send blocking only if still open.
-			if !s.closed.Load() {
-				s.events <- ev
-			}
+		case <-s.done:
+		case <-c.done:
 		}
 	case FrameResize:
 		cols, rows, err := DecodeResizePayload(frame.Payload)
 		if err == nil {
-			s.events <- StreamEvent{Kind: FrameResize, Cols: cols, Rows: rows}
+			select {
+			case s.events <- StreamEvent{Kind: FrameResize, Cols: cols, Rows: rows}:
+			case <-s.done:
+			case <-c.done:
+			}
 		}
 	case FrameClose:
 		var reason CloseReason
@@ -528,7 +559,12 @@ func (c *Client) deliverStreamFrame(s *Stream, frame Frame) {
 		}
 		if !s.closed.Swap(true) {
 			c.removeStream(s.Channel)
-			s.events <- StreamEvent{Kind: FrameClose, CloseReason: &reason}
+			select {
+			case s.events <- StreamEvent{Kind: FrameClose, CloseReason: &reason}:
+			case <-s.done:
+			case <-c.done:
+			}
+			s.markDone()
 			close(s.events)
 		}
 	}
@@ -559,10 +595,8 @@ func (c *Client) deliverEventFrame(es *EventStream, frame Frame) {
 			if notif, ok := parseEventNotification(line); ok {
 				select {
 				case es.events <- notif:
-				default:
-					if !es.closed.Load() {
-						es.events <- notif
-					}
+				case <-es.done:
+				case <-c.done:
 				}
 			}
 		}
@@ -570,6 +604,7 @@ func (c *Client) deliverEventFrame(es *EventStream, frame Frame) {
 	case FrameClose:
 		if !es.closed.Swap(true) {
 			c.removeEventStream(es.Channel)
+			es.markDone()
 			close(es.events)
 		}
 	}
@@ -763,6 +798,7 @@ func (c *Client) Attach(ctx context.Context, params AttachParams) (*Stream, erro
 		AutomaticInput:      res.AutomaticInput,
 		client:              c,
 		events:              make(chan StreamEvent, 256),
+		done:                make(chan struct{}),
 	}
 	c.streamsMu.Lock()
 	c.streams[res.Channel] = s
@@ -795,6 +831,7 @@ func (c *Client) Subscribe(ctx context.Context, params SubscribeParams) (*EventS
 		Initial: res,
 		client:  c,
 		events:  make(chan EventNotification, 256),
+		done:    make(chan struct{}),
 	}
 	c.streamsMu.Lock()
 	c.eventStreams[ch] = es

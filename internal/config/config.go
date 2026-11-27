@@ -90,6 +90,8 @@ type KeysConfig struct {
 	OpenTemplates          []string              `toml:"open_templates"`
 	RunCommand             []string              `toml:"run_command"`
 	KeepToggle             []string              `toml:"keep_toggle"`
+	TogglePinAgent         []string              `toml:"toggle_pin_agent"`
+	MarkUnread             []string              `toml:"mark_unread"`
 	Commands               []CustomCommandConfig `toml:"command"`
 }
 

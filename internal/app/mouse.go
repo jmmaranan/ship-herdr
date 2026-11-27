@@ -70,17 +70,23 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		}
 	}
 
-	// 5. Sidebar agent rows.
+	// 5. Sidebar agent rows (mounted panes + unmounted child sub-agents).
 	for _, hit := range a.geom.AgentRows {
 		if hit.Rect.Contains(x, y) && hit.Index < len(a.geom.AgentEntries) {
 			a.state.Mode = state.ModeNormal
 			e := a.geom.AgentEntries[hit.Index]
-			a.state.FocusLocation(state.PaneLocation{
-				WorkspaceIdx: e.WorkspaceIdx,
-				TabIdx:       e.TabIdx,
-				PaneID:       e.PaneID,
-				TerminalAddr: e.TerminalAddr,
-			})
+			if !e.Mounted {
+				if _, ok := a.state.MountSubAgent(e.Parent, e.TerminalAddr); ok {
+					a.syncWhereLabels()
+				}
+			} else {
+				a.state.FocusLocation(state.PaneLocation{
+					WorkspaceIdx: e.WorkspaceIdx,
+					TabIdx:       e.TabIdx,
+					PaneID:       e.PaneID,
+					TerminalAddr: e.TerminalAddr,
+				})
+			}
 			a.recomputeAndSync(ctx)
 			return
 		}

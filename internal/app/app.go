@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ type Options struct {
 	Session       string
 	Socket        string
 	HCBinary      string
+	ExtraEnv      []string
 	ConfigPath    string
 	ThemeOverride string
 	InitialCwd    string
@@ -68,26 +70,35 @@ type mouseDragState struct {
 
 // App is the top-level controller bridging tcell, herdr-core, PaneVT, and the UI renderer.
 type App struct {
-	opts    Options
-	screen  tcell.Screen
-	client  *hc.Client
-	evSub   *hc.EventStream
-	state   *state.AppState
-	cfg     config.Config
-	keymap  *config.Keymap
-	palette config.Palette
-	geom    ui.ViewGeometry
+	opts     Options
+	screen   tcell.Screen
+	clientMu sync.RWMutex
+	client   *hc.Client
+	evSub    *hc.EventStream
+	state    *state.AppState
+	cfg      config.Config
+	keymap   *config.Keymap
+	palette  config.Palette
+	geom     ui.ViewGeometry
 
 	runtimesMu sync.RWMutex
 	runtimes   map[layout.PaneID]*paneRuntime
 
-	actions    chan func()
-	dirty      atomic.Bool
-	quit       bool
-	drag       mouseDragState
-	pasteBuf   strings.Builder
-	inPaste    bool
-	lastSaveAt time.Time
+	// Shared label sync & live adoption tracking (UI loop goroutine only).
+	herdrAppDocs map[string]json.RawMessage
+	lookedTurn   map[string]uint64
+	writtenSeen  map[string]uint64
+	writtenWhere map[string]string
+	closingAddrs map[string]bool
+
+	actions      chan func()
+	dirty        atomic.Bool
+	reconnecting atomic.Bool
+	quit         bool
+	drag         mouseDragState
+	pasteBuf     strings.Builder
+	inPaste      bool
+	lastSaveAt   time.Time
 }
 
 // New creates a configured App using the supplied tcell.Screen and connected hc.Client.
@@ -116,15 +127,40 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 	}
 
 	return &App{
-		opts:     opts,
-		screen:   screen,
-		client:   client,
-		state:    st,
-		cfg:      cfg,
-		keymap:   km,
-		palette:  config.PaletteByName(cfg.Theme),
-		runtimes: make(map[layout.PaneID]*paneRuntime),
-		actions:  make(chan func(), 512),
+		opts:         opts,
+		screen:       screen,
+		client:       client,
+		state:        st,
+		cfg:          cfg,
+		keymap:       km,
+		palette:      config.PaletteByName(cfg.Theme),
+		runtimes:     make(map[layout.PaneID]*paneRuntime),
+		herdrAppDocs: make(map[string]json.RawMessage),
+		lookedTurn:   make(map[string]uint64),
+		writtenSeen:  make(map[string]uint64),
+		writtenWhere: make(map[string]string),
+		closingAddrs: make(map[string]bool),
+		actions:      make(chan func(), 512),
+	}
+}
+
+func (a *App) currentClient() *hc.Client {
+	a.clientMu.RLock()
+	c := a.client
+	a.clientMu.RUnlock()
+	return c
+}
+
+func (a *App) setClient(c *hc.Client) {
+	a.clientMu.Lock()
+	a.client = c
+	a.clientMu.Unlock()
+}
+
+// CloseClient closes whichever herdr-core client is currently active (including after reconnects).
+func (a *App) CloseClient() {
+	if c := a.currentClient(); c != nil {
+		_ = c.Close()
 	}
 }
 
@@ -164,11 +200,12 @@ func (a *App) Run(ctx context.Context) error {
 
 	// Start event stream forwarder.
 	if a.evSub != nil {
-		go a.watchCoreEvents(ctx)
+		go a.watchCoreEvents(ctx, a.evSub)
 	}
 
-	// Render initial frame and attach visible panes.
+	// Render initial frame, attach visible panes, and sync shared labels.
 	a.recomputeAndSync(ctx)
+	a.syncWhereLabels()
 	a.renderNow()
 
 	renderTicker := time.NewTicker(16 * time.Millisecond)
@@ -213,12 +250,13 @@ func (a *App) Run(ctx context.Context) error {
 }
 
 func (a *App) bootstrap(ctx context.Context) error {
-	if a.client == nil {
+	c := a.currentClient()
+	if c == nil {
 		return nil
 	}
 
 	// Subscribe first (per herdr-core docs: subscribe before doc.get so no changes are missed).
-	sub, err := a.client.Subscribe(ctx, hc.SubscribeParams{})
+	sub, err := c.Subscribe(ctx, hc.SubscribeParams{})
 	if err != nil {
 		return fmt.Errorf("events.subscribe: %w", err)
 	}
@@ -226,36 +264,23 @@ func (a *App) bootstrap(ctx context.Context) error {
 	a.state.EventSeq = sub.Initial.Seq
 
 	// Load persisted layout documents: ship-herdr + herdr-app (local & remote machines).
-	docRes, err := a.client.DocGet(ctx, state.DocName, "")
+	docRes, err := c.DocGet(ctx, state.DocName, "")
 	if err == nil {
 		a.state.DocVersion = docRes.Version
 	}
 
 	// Fetch machines & templates (non-fatal if empty/unavailable).
-	if machines, err := a.client.ListMachines(ctx); err == nil {
+	if machines, err := c.ListMachines(ctx); err == nil {
 		a.state.Machines = machines
 	}
-	if templates, err := a.client.ListTemplates(ctx); err == nil {
+	if templates, err := c.ListTemplates(ctx); err == nil {
 		a.state.Templates = templates
 	}
 
 	// Read herdr-app layout documents (read-only) so space names, tab names, tab order,
 	// and split trees created in herdr-app are inherited seamlessly.
-	herdrAppDocs := make(map[string]json.RawMessage)
-	if haLocal, err := a.client.DocGet(ctx, state.HerdrAppDocName, ""); err == nil && len(haLocal.Value) > 0 && string(haLocal.Value) != "null" {
-		herdrAppDocs[""] = haLocal.Value
-	}
-	for _, mc := range a.state.Machines {
-		if mc.Name == "" {
-			continue
-		}
-		mctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		haRemote, err := a.client.DocGet(mctx, state.HerdrAppDocName, mc.Name)
-		cancel()
-		if err == nil && len(haRemote.Value) > 0 && string(haRemote.Value) != "null" {
-			herdrAppDocs[mc.Name] = haRemote.Value
-		}
-	}
+	herdrAppDocs := a.fetchAllHerdrAppDocs(ctx, c, a.state.Machines)
+	a.herdrAppDocs = herdrAppDocs
 
 	// Reconcile persisted workspaces, herdr-app docs, and live core terminals.
 	a.state.RestoreAndReconcileWithHerdrApp(docRes.Value, herdrAppDocs, sub.Initial.Terminals)
@@ -264,18 +289,46 @@ func (a *App) bootstrap(ctx context.Context) error {
 	if len(a.state.Workspaces) == 0 {
 		w, h := a.screen.Size()
 		cols, rows := a.defaultPaneSize(w, h)
-		term, err := a.client.RunTerminal(ctx, hc.RunParams{
-			Cwd:  a.opts.InitialCwd,
-			Keep: a.cfg.KeepTerminals,
-			Size: &hc.InitialSize{Cols: uint16(cols), Rows: uint16(rows)},
-		})
+		spaceID := a.state.NewSharedSpaceID("")
+		tabID := a.state.NewSharedTabID("")
+		term, err := a.spawnTerminalFor(ctx, a.opts.InitialCwd, "", spaceID, tabID, nil, "", cols, rows)
 		if err != nil {
 			return fmt.Errorf("start initial terminal: %w", err)
 		}
-		a.state.Terminals[term.Address] = &term
-		a.state.AddWorkspace(filepath.Base(a.opts.InitialCwd), a.opts.InitialCwd, "", term.Address)
+		ws, tab, _ := a.state.AddWorkspace(filepath.Base(a.opts.InitialCwd), a.opts.InitialCwd, "", term.Address)
+		if ws != nil {
+			ws.SourceSpaceID = spaceID
+		}
+		if tab != nil {
+			tab.SourceTabID = tabID
+		}
 	}
 	return nil
+}
+
+func (a *App) fetchAllHerdrAppDocs(ctx context.Context, c *hc.Client, machines []hc.MachineView) map[string]json.RawMessage {
+	docs := make(map[string]json.RawMessage)
+	if c == nil {
+		return docs
+	}
+	lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	haLocal, err := c.DocGet(lctx, state.HerdrAppDocName, "")
+	cancel()
+	if err == nil && len(haLocal.Value) > 0 && string(haLocal.Value) != "null" {
+		docs[""] = haLocal.Value
+	}
+	for _, mc := range machines {
+		if mc.Name == "" {
+			continue
+		}
+		mctx, mcancel := context.WithTimeout(ctx, 2*time.Second)
+		haRemote, err := c.DocGet(mctx, state.HerdrAppDocName, mc.Name)
+		mcancel()
+		if err == nil && len(haRemote.Value) > 0 && string(haRemote.Value) != "null" {
+			docs[mc.Name] = haRemote.Value
+		}
+	}
+	return docs
 }
 
 func (a *App) defaultPaneSize(w, h int) (cols, rows int) {
@@ -366,6 +419,8 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 		}
 	}
 	a.runtimesMu.RUnlock()
+
+	a.syncSeenLabels()
 }
 
 func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr string, cols, rows int, focused bool) {
@@ -415,7 +470,8 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 	}
 	a.runtimesMu.Unlock()
 
-	if a.client == nil {
+	c := a.currentClient()
+	if c == nil || !a.state.CoreConnected {
 		return
 	}
 	t := a.state.Terminals[addr]
@@ -427,7 +483,7 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 	go func() {
 		attachCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		stream, err := a.client.Attach(attachCtx, hc.AttachParams{
+		stream, err := c.Attach(attachCtx, hc.AttachParams{
 			Terminal: addr,
 			History:  2000,
 			Cols:     uint16(cols),
@@ -463,44 +519,54 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 }
 
 func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
-	for ev := range stream.Events() {
-		switch ev.Kind {
-		case hc.FrameData:
-			rt.vt.Write(ev.Data)
-			_ = stream.SendCredit(uint32(len(ev.Data)))
-			a.markDirty()
-		case hc.FrameResize:
-			rt.vt.Resize(int(ev.Cols), int(ev.Rows))
-			a.markDirty()
-		case hc.FrameClose:
-			a.runtimesMu.Lock()
-			if cur := a.runtimes[rt.paneID]; cur == rt && cur.stream == stream {
-				cur.stream = nil
-			}
-			a.runtimesMu.Unlock()
-			a.markDirty()
+	detach := func() {
+		a.runtimesMu.Lock()
+		if cur := a.runtimes[rt.paneID]; cur == rt && cur.stream == stream {
+			cur.stream = nil
+		}
+		a.runtimesMu.Unlock()
+		a.markDirty()
+	}
+	for {
+		select {
+		case <-stream.Done():
+			detach()
 			return
+		case ev, ok := <-stream.Events():
+			if !ok {
+				detach()
+				return
+			}
+			switch ev.Kind {
+			case hc.FrameData:
+				rt.vt.Write(ev.Data)
+				_ = stream.SendCredit(uint32(len(ev.Data)))
+				a.markDirty()
+			case hc.FrameResize:
+				rt.vt.Resize(int(ev.Cols), int(ev.Rows))
+				a.markDirty()
+			case hc.FrameClose:
+				detach()
+				return
+			}
 		}
 	}
-	a.runtimesMu.Lock()
-	if cur := a.runtimes[rt.paneID]; cur == rt && cur.stream == stream {
-		cur.stream = nil
-	}
-	a.runtimesMu.Unlock()
-	a.markDirty()
 }
 
-func (a *App) watchCoreEvents(ctx context.Context) {
+func (a *App) watchCoreEvents(ctx context.Context, evSub *hc.EventStream) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case notif, ok := <-a.evSub.Events():
+		case <-evSub.Done():
+			a.post(func() {
+				a.handleCoreDisconnected(ctx, evSub)
+			})
+			return
+		case notif, ok := <-evSub.Events():
 			if !ok {
 				a.post(func() {
-					a.state.CoreConnected = false
-					a.state.SetToast("Disconnected from herdr-core", true, 5*time.Second)
-					a.markDirty()
+					a.handleCoreDisconnected(ctx, evSub)
 				})
 				return
 			}
@@ -511,6 +577,207 @@ func (a *App) watchCoreEvents(ctx context.Context) {
 			})
 		}
 	}
+}
+
+func (a *App) handleCoreDisconnected(ctx context.Context, deadSub *hc.EventStream) {
+	if a.quit || ctx.Err() != nil || a.evSub != deadSub {
+		return
+	}
+	a.evSub = nil
+	a.state.CoreConnected = false
+	a.state.Reconnecting = true
+	a.state.ReconnectAttempt = 1
+	a.state.ReconnectError = ""
+	a.state.SetToast("Disconnected from herdr-core — reconnecting…", true, 5*time.Second)
+
+	// Detach stale streams while keeping PaneVT buffers readable during reconnect.
+	a.runtimesMu.Lock()
+	for _, rt := range a.runtimes {
+		if rt.stream != nil {
+			_ = rt.stream.Close()
+			rt.stream = nil
+		}
+	}
+	a.runtimesMu.Unlock()
+
+	if oldClient := a.currentClient(); oldClient != nil {
+		go func() { _ = oldClient.Close() }()
+	}
+	a.markDirty()
+
+	if a.reconnecting.CompareAndSwap(false, true) {
+		go a.reconnectLoop(ctx)
+	}
+}
+
+func (a *App) reconnectLoop(ctx context.Context) {
+	defer a.reconnecting.Store(false)
+
+	connectOpts := hc.ConnectOptions{
+		Socket:   a.opts.Socket,
+		Session:  a.opts.Session,
+		HCBinary: a.opts.HCBinary,
+		ExtraEnv: a.opts.ExtraEnv,
+	}
+	backoff := 250 * time.Millisecond
+	maxBackoff := 5 * time.Second
+
+	for attempt := 1; ; attempt++ {
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		// Stop if the user detached while waiting.
+		quitCh := make(chan bool, 1)
+		a.post(func() {
+			if !a.quit {
+				a.state.ReconnectAttempt = attempt
+				a.markDirty()
+			}
+			quitCh <- a.quit
+		})
+		select {
+		case q := <-quitCh:
+			if q {
+				return
+			}
+		case <-ctx.Done():
+			return
+		}
+
+		attemptCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		newClient, err := hc.Connect(attemptCtx, connectOpts)
+		if err != nil {
+			cancel()
+			errMsg := err.Error()
+			a.post(func() {
+				a.state.ReconnectError = errMsg
+				a.markDirty()
+			})
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+			continue
+		}
+
+		newSub, err := newClient.Subscribe(attemptCtx, hc.SubscribeParams{})
+		if err != nil {
+			cancel()
+			_ = newClient.Close()
+			errMsg := err.Error()
+			a.post(func() {
+				a.state.ReconnectError = errMsg
+				a.markDirty()
+			})
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+			continue
+		}
+
+		docRes, docErr := newClient.DocGet(attemptCtx, state.DocName, "")
+		machines, _ := newClient.ListMachines(attemptCtx)
+		templates, _ := newClient.ListTemplates(attemptCtx)
+		herdrAppDocs := a.fetchAllHerdrAppDocs(attemptCtx, newClient, machines)
+		cancel()
+
+		done := make(chan struct{})
+		a.post(func() {
+			defer close(done)
+			if a.quit {
+				_ = newSub.Close()
+				_ = newClient.Close()
+				return
+			}
+			a.onReconnected(ctx, newClient, newSub, docRes, docErr == nil, machines, templates, herdrAppDocs)
+		})
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+		return
+	}
+}
+
+func (a *App) onReconnected(
+	ctx context.Context,
+	newClient *hc.Client,
+	newSub *hc.EventStream,
+	docRes hc.DocGetResult,
+	haveDoc bool,
+	machines []hc.MachineView,
+	templates []hc.TemplateInfo,
+	herdrAppDocs map[string]json.RawMessage,
+) {
+	a.setClient(newClient)
+	a.evSub = newSub
+	h := newClient.Hello()
+	a.state.CoreInfo = h.Core
+	a.state.CoreVersion = h.Version
+	a.state.CoreConnected = true
+	a.state.Reconnecting = false
+	a.state.ReconnectAttempt = 0
+	a.state.ReconnectError = ""
+	a.state.EventSeq = newSub.Initial.Seq
+	if haveDoc {
+		a.state.DocVersion = docRes.Version
+	}
+	if machines != nil {
+		a.state.Machines = machines
+	}
+	if templates != nil {
+		a.state.Templates = templates
+	}
+	a.herdrAppDocs = herdrAppDocs
+	a.lookedTurn = make(map[string]uint64)
+	a.writtenSeen = make(map[string]uint64)
+	a.writtenWhere = make(map[string]string)
+	a.closingAddrs = make(map[string]bool)
+
+	// Reconcile existing workspaces/tabs against the fresh live snapshot.
+	a.state.ReconcileAfterReconnect(newSub.Initial.Terminals, herdrAppDocs)
+
+	// Dispose old pane runtimes so fresh PaneVTs receive clean replay on re-attach.
+	a.runtimesMu.Lock()
+	for id, rt := range a.runtimes {
+		if rt.stream != nil {
+			_ = rt.stream.Close()
+		}
+		if rt.vt != nil {
+			_ = rt.vt.Close()
+		}
+		delete(a.runtimes, id)
+	}
+	a.runtimesMu.Unlock()
+
+	// If every terminal ended while disconnected, spawn a fresh initial workspace shell.
+	if len(a.state.Workspaces) == 0 {
+		w, h := a.screen.Size()
+		cols, rows := a.defaultPaneSize(w, h)
+		spaceID := a.state.NewSharedSpaceID("")
+		tabID := a.state.NewSharedTabID("")
+		if term, err := a.spawnTerminalFor(ctx, a.opts.InitialCwd, "", spaceID, tabID, nil, "", cols, rows); err == nil {
+			ws, tab, _ := a.state.AddWorkspace(filepath.Base(a.opts.InitialCwd), a.opts.InitialCwd, "", term.Address)
+			if ws != nil {
+				ws.SourceSpaceID = spaceID
+			}
+			if tab != nil {
+				tab.SourceTabID = tabID
+			}
+		}
+	}
+
+	go a.watchCoreEvents(ctx, newSub)
+	a.recomputeAndSync(ctx)
+	a.syncWhereLabels()
+	a.state.SetToast("Reconnected to herdr-core", false, 3*time.Second)
+	a.markDirty()
 }
 
 func (a *App) applyCoreEvent(ctx context.Context, n hc.EventNotification) {
@@ -524,8 +791,10 @@ func (a *App) applyCoreEvent(ctx context.Context, n hc.EventNotification) {
 		for i := range n.Terminals {
 			t := n.Terminals[i]
 			a.state.Terminals[t.Address] = &t
+			a.tryAdoptTerminal(ctx, &t)
 		}
 		a.recomputeAndSync(ctx)
+		a.syncWhereLabels()
 		a.refreshHerdrAppDocs()
 		return
 	case "event":
@@ -545,6 +814,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			addr = n.Terminal
 		}
 		t.Address = addr
+		delete(a.closingAddrs, addr)
 		a.state.Terminals[addr] = &t
 		if n.Type == "restarted" {
 			if _, pane, ok := a.state.FindPaneByTerminal(addr); ok {
@@ -553,6 +823,8 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 				_ = pane
 			}
 		}
+		a.tryAdoptTerminal(ctx, &t)
+		a.syncWhereLabels()
 
 	case "lost":
 		var d struct {
@@ -605,6 +877,10 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 
 	case "removed":
 		delete(a.state.Terminals, n.Terminal)
+		delete(a.lookedTurn, n.Terminal)
+		delete(a.writtenSeen, n.Terminal)
+		delete(a.writtenWhere, n.Terminal)
+		delete(a.closingAddrs, n.Terminal)
 
 	case "status":
 		var d struct {
@@ -633,12 +909,17 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			newState = d.Status.State
 			msg = d.Status.Message
 		}
-		if newState != prevState && (newState == "done" || newState == "blocked" || newState == "error") {
+		isSubAgent := t.Parent != nil && *t.Parent != ""
+		_, hasSeenLabel := state.ParseSeenTurn(t)
+		// For terminals using herdr.seen, `done` alerts are decided on the subsequent `turn` event
+		// (per herdr-app/docs/labels.md). Blocked and error always alert immediately.
+		shouldAlert := !isSubAgent && newState != prevState &&
+			(newState == "blocked" || newState == "error" || (newState == "done" && !hasSeenLabel))
+		if shouldAlert {
 			if loc, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok {
 				seq := a.state.NextStatusSeq()
 				pane.LastStatusChangeSeq = seq
-				_, _, focused := a.state.FocusedPane()
-				if focused == nil || focused.ID != pane.ID {
+				if !a.isTerminalVisible(n.Terminal) {
 					summary := fmt.Sprintf("%s: %s", t.DisplayName(), newState)
 					if msg != "" {
 						summary += " — " + msg
@@ -650,14 +931,36 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 				}
 			}
 		}
+		a.syncSeenLabels()
 
 	case "turn":
 		var d struct {
-			Turn uint64 `json:"turn"`
+			Turn  uint64 `json:"turn"`
+			State string `json:"state"`
 		}
 		_ = json.Unmarshal(n.Data, &d)
-		if t := a.state.Terminals[n.Terminal]; t != nil {
-			t.Turn = d.Turn
+		t := a.state.Terminals[n.Terminal]
+		if t == nil {
+			return
+		}
+		prevTurn := t.Turn
+		t.Turn = d.Turn
+		if a.isTerminalVisible(n.Terminal) {
+			a.syncSeenLabels()
+			return
+		}
+		// Unfocused mounted non-sub-agent finished a new turn -> push done notification.
+		isSubAgent := t.Parent != nil && *t.Parent != ""
+		if !isSubAgent && d.Turn > prevTurn {
+			if loc, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok {
+				seenTurn, hasSeen := state.ParseSeenTurn(t)
+				if !hasSeen || d.Turn > seenTurn {
+					pane.LastStatusChangeSeq = a.state.NextStatusSeq()
+					summary := fmt.Sprintf("%s: done", t.DisplayName())
+					a.state.PushNotification(loc, "done", summary)
+					a.state.SetToast(summary, false, time.Duration(a.cfg.ToastDurationMs)*time.Millisecond)
+				}
+			}
 		}
 
 	case "title":
@@ -672,11 +975,30 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 	case "labels":
 		var d struct {
 			Labels map[string]string `json:"labels"`
+			Record *hc.Terminal      `json:"record"`
 		}
 		_ = json.Unmarshal(n.Data, &d)
-		if t := a.state.Terminals[n.Terminal]; t != nil {
+		if d.Record != nil {
+			rec := *d.Record
+			if rec.Address == "" {
+				rec.Address = n.Terminal
+			}
+			a.state.Terminals[rec.Address] = &rec
+			a.tryAdoptTerminal(ctx, &rec)
+		} else if t := a.state.Terminals[n.Terminal]; t != nil {
 			t.Labels = d.Labels
+			a.tryAdoptTerminal(ctx, t)
 		}
+		// Keep writtenSeen monotonic with echoed herdr.seen values from other clients.
+		if t := a.state.Terminals[n.Terminal]; t != nil {
+			if echoed, ok := state.ParseSeenTurn(t); ok {
+				if prev, exists := a.writtenSeen[n.Terminal]; exists && echoed < prev {
+					// Another client explicitly marked unread (lower write) -> honor it!
+					a.writtenSeen[n.Terminal] = echoed
+				}
+			}
+		}
+		a.syncSeenLabels()
 
 	case "size":
 		var d struct {
@@ -709,26 +1031,29 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		if err := json.Unmarshal(n.Data, &d); err != nil {
 			return
 		}
-		if d.Name == state.HerdrAppDocName && a.client != nil {
+		if d.Name == state.HerdrAppDocName && a.currentClient() != nil {
 			a.fetchHerdrAppDocAsync(n.Machine)
 		}
 	}
 }
 
 func (a *App) fetchHerdrAppDocAsync(machine string) {
-	if a.client == nil {
+	c := a.currentClient()
+	if c == nil {
 		return
 	}
 	go func() {
 		dctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		res, err := a.client.DocGet(dctx, state.HerdrAppDocName, machine)
+		res, err := c.DocGet(dctx, state.HerdrAppDocName, machine)
 		if err != nil || len(res.Value) == 0 || string(res.Value) == "null" {
 			return
 		}
 		a.post(func() {
+			a.herdrAppDocs[machine] = res.Value
 			if a.state.SyncHerdrAppNames(machine, res.Value) {
 				a.state.StateDirty = true
+				a.syncWhereLabels()
 				a.markDirty()
 			}
 		})
@@ -736,7 +1061,7 @@ func (a *App) fetchHerdrAppDocAsync(machine string) {
 }
 
 func (a *App) refreshHerdrAppDocs() {
-	if a.client == nil {
+	if a.currentClient() == nil {
 		return
 	}
 	a.fetchHerdrAppDocAsync("")
@@ -745,6 +1070,280 @@ func (a *App) refreshHerdrAppDocs() {
 			a.fetchHerdrAppDocAsync(mc.Name)
 		}
 	}
+}
+
+func (a *App) isTerminalVisible(addr string) bool {
+	if addr == "" {
+		return false
+	}
+	tab := a.state.CurrentTab()
+	if tab == nil {
+		return false
+	}
+	for _, pr := range a.geom.Panes {
+		if p := tab.Panes[pr.ID]; p != nil && p.TerminalAddr == addr {
+			return true
+		}
+	}
+	return false
+}
+
+// syncSeenLabels writes `herdr.seen=<turn>` for visible agent terminals (once per turn while
+// continuously visible, only raising it or populating when missing) per herdr-app/docs/labels.md.
+func (a *App) syncSeenLabels() {
+	c := a.currentClient()
+	if c == nil || !a.state.CoreConnected {
+		return
+	}
+	tab := a.state.CurrentTab()
+	looking := make(map[string]bool)
+	if tab != nil {
+		for _, pr := range a.geom.Panes {
+			if p := tab.Panes[pr.ID]; p != nil && p.TerminalAddr != "" {
+				looking[p.TerminalAddr] = true
+			}
+		}
+	}
+	for addr := range a.lookedTurn {
+		if !looking[addr] {
+			delete(a.lookedTurn, addr)
+		}
+	}
+	for addr := range looking {
+		t := a.state.Terminals[addr]
+		if t == nil || !t.IsLive() {
+			continue
+		}
+		if t.Status == nil && !t.Reported && t.Turn == 0 {
+			continue
+		}
+		turn := t.Turn
+		if prevLooked, ok := a.lookedTurn[addr]; ok && prevLooked == turn {
+			continue
+		}
+		a.lookedTurn[addr] = turn
+
+		labelSeen, hasLabel := state.ParseSeenTurn(t)
+		knownSeen := labelSeen
+		if w, ok := a.writtenSeen[addr]; ok && (!hasLabel || w > knownSeen) {
+			knownSeen = w
+			hasLabel = true
+		}
+		if hasLabel && knownSeen >= turn {
+			continue
+		}
+
+		// Optimistically update local label & cache so UI transitions immediately.
+		a.writtenSeen[addr] = turn
+		if t.Labels == nil {
+			t.Labels = make(map[string]string)
+		}
+		turnStr := strconv.FormatUint(turn, 10)
+		t.Labels["herdr.seen"] = turnStr
+		a.markDirty()
+
+		addrCopy := addr
+		go func() {
+			lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := c.LabelTerminal(lctx, addrCopy, map[string]string{"herdr.seen": turnStr}); err != nil {
+				a.post(func() {
+					if a.writtenSeen[addrCopy] == turn {
+						delete(a.writtenSeen, addrCopy)
+						delete(a.lookedTurn, addrCopy)
+					}
+				})
+			}
+		}()
+	}
+}
+
+// syncWhereLabels maintains the `where` label ("<space> / <tab>") on every mounted terminal
+// and its descendant sub-agents, writing only when the value actually changes.
+func (a *App) syncWhereLabels() {
+	c := a.currentClient()
+	if c == nil || !a.state.CoreConnected {
+		return
+	}
+	want := make(map[string]string)
+	for _, ws := range a.state.Workspaces {
+		for ti, tab := range ws.Tabs {
+			place := state.WhereLabelForTab(ws, ti)
+			for _, pane := range tab.Panes {
+				if pane != nil && pane.TerminalAddr != "" {
+					want[pane.TerminalAddr] = place
+				}
+			}
+		}
+	}
+	// Sub-agents inherit their mounted parent's `where` label.
+	for addr, t := range a.state.Terminals {
+		if t == nil || !t.IsLive() {
+			continue
+		}
+		if _, ok := want[addr]; ok {
+			continue
+		}
+		cur := addr
+		for hop := 0; hop < 32; hop++ {
+			rec := a.state.Terminals[cur]
+			if rec == nil || rec.Parent == nil || *rec.Parent == "" || *rec.Parent == cur {
+				break
+			}
+			if place, ok := want[*rec.Parent]; ok {
+				want[addr] = place
+				break
+			}
+			cur = *rec.Parent
+		}
+	}
+	for addr := range a.writtenWhere {
+		if t := a.state.Terminals[addr]; t == nil || !t.IsLive() {
+			delete(a.writtenWhere, addr)
+		}
+	}
+	for addr, place := range want {
+		t := a.state.Terminals[addr]
+		if t == nil || !t.IsLive() {
+			continue
+		}
+		if a.writtenWhere[addr] == place {
+			continue
+		}
+		if t.Labels != nil && t.Labels["where"] == place {
+			a.writtenWhere[addr] = place
+			continue
+		}
+		a.writtenWhere[addr] = place
+		addrCopy, placeCopy := addr, place
+		go func() {
+			lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := c.LabelTerminal(lctx, addrCopy, map[string]string{"where": placeCopy}); err != nil {
+				a.post(func() {
+					if a.writtenWhere[addrCopy] == placeCopy {
+						delete(a.writtenWhere, addrCopy)
+					}
+				})
+			}
+		}()
+	}
+}
+
+// tryAdoptTerminal adopts live terminals labeled with `herdr.space` without stealing focus.
+func (a *App) tryAdoptTerminal(ctx context.Context, t *hc.Terminal) {
+	if t == nil || !t.IsLive() || a.closingAddrs[t.Address] {
+		return
+	}
+	adopted, wsIdx, tabIdx, _ := a.state.AdoptLiveTerminal(t, a.herdrAppDocs)
+	if !adopted {
+		return
+	}
+	if a.cfg.KeepTerminals && !t.Keep {
+		if c := a.currentClient(); c != nil {
+			addrCopy := t.Address
+			go func() {
+				kctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				_ = c.KeepTerminal(kctx, addrCopy, true)
+			}()
+		}
+	}
+	// Only re-attach/recompute panes if the adopted terminal landed in the currently active tab.
+	if wsIdx == a.state.ActiveWorkspace {
+		if ws := a.state.CurrentWorkspace(); ws != nil && tabIdx == ws.ActiveTab {
+			a.recomputeAndSync(ctx)
+		}
+	}
+	a.syncWhereLabels()
+}
+
+// togglePinFocusedAgent toggles the shared `herdr.pinned` label on the focused pane's terminal.
+func (a *App) togglePinFocusedAgent() {
+	_, _, pane := a.state.FocusedPane()
+	if pane == nil || pane.TerminalAddr == "" {
+		return
+	}
+	t := a.state.Terminals[pane.TerminalAddr]
+	if t == nil {
+		return
+	}
+	c := a.currentClient()
+	if c == nil || !a.state.CoreConnected {
+		a.state.SetToast("Not connected to herdr-core", true, 2*time.Second)
+		return
+	}
+	nextPinned := !state.IsTerminalPinned(t)
+	val := ""
+	if nextPinned {
+		val = "1"
+	}
+	if t.Labels == nil {
+		t.Labels = make(map[string]string)
+	}
+	if nextPinned {
+		t.Labels["herdr.pinned"] = "1"
+		a.state.SetToast("Pinned "+t.DisplayName(), false, 2*time.Second)
+	} else {
+		delete(t.Labels, "herdr.pinned")
+		a.state.SetToast("Unpinned "+t.DisplayName(), false, 2*time.Second)
+	}
+	addrCopy := pane.TerminalAddr
+	go func() {
+		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := c.LabelTerminal(lctx, addrCopy, map[string]string{"herdr.pinned": val}); err != nil {
+			a.post(func() {
+				a.state.SetToast("pin failed: "+err.Error(), true, 3*time.Second)
+				a.markDirty()
+			})
+		}
+	}()
+}
+
+// markFocusedUnread lowers `herdr.seen` to `turn - 1` (per herdr-app/docs/labels.md) so the
+// focused agent shows as unread/done across ship and herdr-app.
+func (a *App) markFocusedUnread() {
+	_, _, pane := a.state.FocusedPane()
+	if pane == nil || pane.TerminalAddr == "" {
+		return
+	}
+	t := a.state.Terminals[pane.TerminalAddr]
+	if t == nil {
+		return
+	}
+	if t.Turn == 0 {
+		a.state.SetToast("Nothing finished yet (turn 0)", false, 2*time.Second)
+		return
+	}
+	c := a.currentClient()
+	if c == nil || !a.state.CoreConnected {
+		a.state.SetToast("Not connected to herdr-core", true, 2*time.Second)
+		return
+	}
+	wantSeen := t.Turn - 1
+	seenStr := strconv.FormatUint(wantSeen, 10)
+	// Keep lookedTurn pinned to t.Turn so syncSeenLabels does not immediately undo mark-unread
+	// while the pane stays visible.
+	a.lookedTurn[pane.TerminalAddr] = t.Turn
+	a.writtenSeen[pane.TerminalAddr] = wantSeen
+	if t.Labels == nil {
+		t.Labels = make(map[string]string)
+	}
+	t.Labels["herdr.seen"] = seenStr
+	a.state.SetToast("Marked "+t.DisplayName()+" unread", false, 2*time.Second)
+
+	addrCopy := pane.TerminalAddr
+	go func() {
+		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := c.LabelTerminal(lctx, addrCopy, map[string]string{"herdr.seen": seenStr}); err != nil {
+			a.post(func() {
+				a.state.SetToast("mark unread failed: "+err.Error(), true, 3*time.Second)
+				a.markDirty()
+			})
+		}
+	}()
 }
 
 func (a *App) closePaneByLocation(ctx context.Context, loc state.PaneLocation, paneID layout.PaneID) {
@@ -784,7 +1383,8 @@ func (a *App) disposePaneRuntime(paneID layout.PaneID) {
 }
 
 func (a *App) persistDoc(ctx context.Context) {
-	if a.client == nil {
+	c := a.currentClient()
+	if c == nil {
 		return
 	}
 	var doc state.PersistedDoc
@@ -801,13 +1401,13 @@ func (a *App) persistDoc(ctx context.Context) {
 		return
 	}
 
-	newVer, err := a.client.DocSet(ctx, state.DocName, doc, version, "")
+	newVer, err := c.DocSet(ctx, state.DocName, doc, version, "")
 	if err != nil {
 		// Retry once on optimistic concurrency conflict.
 		var rpcErr *hc.RPCError
 		if errors.As(err, &rpcErr) && rpcErr.Data.Kind == "conflict" {
-			if cur, gerr := a.client.DocGet(ctx, state.DocName, ""); gerr == nil {
-				if nv, serr := a.client.DocSet(ctx, state.DocName, doc, cur.Version, ""); serr == nil {
+			if cur, gerr := c.DocGet(ctx, state.DocName, ""); gerr == nil {
+				if nv, serr := c.DocSet(ctx, state.DocName, doc, cur.Version, ""); serr == nil {
 					newVer = nv
 					err = nil
 				}
@@ -823,8 +1423,9 @@ func (a *App) persistDoc(ctx context.Context) {
 
 // Spawn helpers wired to herdr-core
 
-func (a *App) spawnTerminalFor(ctx context.Context, cwd, machine string, argv []string, line string, cols, rows int) (hc.Terminal, error) {
-	if a.client == nil {
+func (a *App) spawnTerminalFor(ctx context.Context, cwd, machine, spaceID, tabID string, argv []string, line string, cols, rows int) (hc.Terminal, error) {
+	c := a.currentClient()
+	if c == nil {
 		return hc.Terminal{}, errors.New("not connected to herdr-core")
 	}
 	if cols < 1 {
@@ -833,15 +1434,23 @@ func (a *App) spawnTerminalFor(ctx context.Context, cwd, machine string, argv []
 	if rows < 1 {
 		rows = 24
 	}
-	params := hc.RunParams{
-		Argv: argv,
-		Line: line,
-		Cwd:  cwd,
-		On:   machine,
-		Keep: a.cfg.KeepTerminals,
-		Size: &hc.InitialSize{Cols: uint16(cols), Rows: uint16(rows)},
+	labels := map[string]string{"herdr.seen": "0"}
+	if localSp := state.LocalLabelID(spaceID, machine); localSp != "" {
+		labels["herdr.space"] = localSp
 	}
-	t, err := a.client.RunTerminal(ctx, params)
+	if localTb := state.LocalLabelID(tabID, machine); localTb != "" {
+		labels["herdr.tab"] = localTb
+	}
+	params := hc.RunParams{
+		Argv:   argv,
+		Line:   line,
+		Cwd:    cwd,
+		On:     machine,
+		Keep:   a.cfg.KeepTerminals,
+		Labels: labels,
+		Size:   &hc.InitialSize{Cols: uint16(cols), Rows: uint16(rows)},
+	}
+	t, err := c.RunTerminal(ctx, params)
 	if err != nil {
 		return hc.Terminal{}, err
 	}
@@ -861,7 +1470,9 @@ func (a *App) createWorkspace(ctx context.Context, path, machine string) {
 	}
 	w, h := a.screen.Size()
 	cols, rows := a.defaultPaneSize(w, h)
-	t, err := a.spawnTerminalFor(ctx, cwd, machine, nil, "", cols, rows)
+	spaceID := a.state.NewSharedSpaceID(machine)
+	tabID := a.state.NewSharedTabID(machine)
+	t, err := a.spawnTerminalFor(ctx, cwd, machine, spaceID, tabID, nil, "", cols, rows)
 	if err != nil {
 		a.state.SetToast("new workspace failed: "+err.Error(), true, 4*time.Second)
 		return
@@ -874,8 +1485,15 @@ func (a *App) createWorkspace(ctx context.Context, path, machine string) {
 			name = "workspace"
 		}
 	}
-	a.state.AddWorkspace(name, cwd, machine, t.Address)
+	ws, tab, _ := a.state.AddWorkspace(name, cwd, machine, t.Address)
+	if ws != nil {
+		ws.SourceSpaceID = spaceID
+	}
+	if tab != nil {
+		tab.SourceTabID = tabID
+	}
 	a.recomputeAndSync(ctx)
+	a.syncWhereLabels()
 }
 
 func (a *App) createTab(ctx context.Context) {
@@ -884,21 +1502,35 @@ func (a *App) createTab(ctx context.Context) {
 		a.createWorkspace(ctx, a.opts.InitialCwd, "")
 		return
 	}
+	if ws.SourceSpaceID == "" {
+		ws.SourceSpaceID = a.state.NewSharedSpaceID(ws.Machine)
+	}
+	tabID := a.state.NewSharedTabID(ws.Machine)
 	w, h := a.screen.Size()
 	cols, rows := a.defaultPaneSize(w, h)
-	t, err := a.spawnTerminalFor(ctx, ws.Cwd, ws.Machine, nil, "", cols, rows)
+	t, err := a.spawnTerminalFor(ctx, ws.Cwd, ws.Machine, ws.SourceSpaceID, tabID, nil, "", cols, rows)
 	if err != nil {
 		a.state.SetToast("new tab failed: "+err.Error(), true, 4*time.Second)
 		return
 	}
-	a.state.AddTab(a.state.ActiveWorkspace, "", t.Address)
+	tab, _ := a.state.AddTab(a.state.ActiveWorkspace, "", t.Address)
+	if tab != nil {
+		tab.SourceTabID = tabID
+	}
 	a.recomputeAndSync(ctx)
+	a.syncWhereLabels()
 }
 
 func (a *App) splitFocused(ctx context.Context, dir layout.SplitDir, argv []string, line string) {
-	ws, _, cur := a.state.FocusedPane()
-	if ws == nil {
+	ws, tab, cur := a.state.FocusedPane()
+	if ws == nil || tab == nil {
 		return
+	}
+	if ws.SourceSpaceID == "" {
+		ws.SourceSpaceID = a.state.NewSharedSpaceID(ws.Machine)
+	}
+	if tab.SourceTabID == "" {
+		tab.SourceTabID = a.state.NewSharedTabID(ws.Machine)
 	}
 	cwd := ws.Cwd
 	if cur != nil && cur.LastKnownCwd != "" {
@@ -917,13 +1549,14 @@ func (a *App) splitFocused(ctx context.Context, dir layout.SplitDir, argv []stri
 			break
 		}
 	}
-	t, err := a.spawnTerminalFor(ctx, cwd, ws.Machine, argv, line, cols, rows)
+	t, err := a.spawnTerminalFor(ctx, cwd, ws.Machine, ws.SourceSpaceID, tab.SourceTabID, argv, line, cols, rows)
 	if err != nil {
 		a.state.SetToast("split failed: "+err.Error(), true, 4*time.Second)
 		return
 	}
 	a.state.SplitFocusedPane(dir, t.Address)
 	a.recomputeAndSync(ctx)
+	a.syncWhereLabels()
 }
 
 func (a *App) closeFocusedPaneNow(ctx context.Context, killTerminal bool) {
@@ -937,14 +1570,18 @@ func (a *App) closeFocusedPaneNow(ctx context.Context, killTerminal bool) {
 		return
 	}
 	a.disposePaneRuntime(paneID)
-	if killTerminal && addr != "" && a.client != nil {
-		go func() {
-			kctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = a.client.KillTerminal(kctx, addr)
-			cancel()
-		}()
+	if killTerminal && addr != "" {
+		a.closingAddrs[addr] = true
+		if c := a.currentClient(); c != nil {
+			go func() {
+				kctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = c.KillTerminal(kctx, addr)
+				cancel()
+			}()
+		}
 	}
 	a.recomputeAndSync(ctx)
+	a.syncWhereLabels()
 }
 
 func (a *App) closeTabNow(ctx context.Context, wsIdx, tabIdx int, killTerminals bool) {
@@ -964,16 +1601,22 @@ func (a *App) closeTabNow(ctx context.Context, wsIdx, tabIdx int, killTerminals 
 		}
 	}
 	a.state.CloseTab(wsIdx, tabIdx)
-	if killTerminals && a.client != nil {
-		go func() {
-			for _, addr := range addrs {
-				kctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				_ = a.client.KillTerminal(kctx, addr)
-				cancel()
-			}
-		}()
+	if killTerminals {
+		for _, addr := range addrs {
+			a.closingAddrs[addr] = true
+		}
+		if c := a.currentClient(); c != nil {
+			go func() {
+				for _, addr := range addrs {
+					kctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					_ = c.KillTerminal(kctx, addr)
+					cancel()
+				}
+			}()
+		}
 	}
 	a.recomputeAndSync(ctx)
+	a.syncWhereLabels()
 }
 
 func (a *App) closeWorkspaceNow(ctx context.Context, wsIdx int, killTerminals bool) {
@@ -991,16 +1634,22 @@ func (a *App) closeWorkspaceNow(ctx context.Context, wsIdx int, killTerminals bo
 		}
 	}
 	a.state.CloseWorkspace(wsIdx)
-	if killTerminals && a.client != nil {
-		go func() {
-			for _, addr := range addrs {
-				kctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				_ = a.client.KillTerminal(kctx, addr)
-				cancel()
-			}
-		}()
+	if killTerminals {
+		for _, addr := range addrs {
+			a.closingAddrs[addr] = true
+		}
+		if c := a.currentClient(); c != nil {
+			go func() {
+				for _, addr := range addrs {
+					kctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					_ = c.KillTerminal(kctx, addr)
+					cancel()
+				}
+			}()
+		}
 	}
 	a.recomputeAndSync(ctx)
+	a.syncWhereLabels()
 }
 
 func (a *App) editScrollback() {

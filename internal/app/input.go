@@ -193,14 +193,17 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 	case config.ActionPreviousAgent:
 		if a.state.CycleAgent(-1) {
 			a.recomputeAndSync(ctx)
+			a.syncWhereLabels()
 		}
 	case config.ActionNextAgent:
 		if a.state.CycleAgent(+1) {
 			a.recomputeAndSync(ctx)
+			a.syncWhereLabels()
 		}
 	case config.ActionFocusAgent:
 		if a.state.FocusAgent(b.Index) {
 			a.recomputeAndSync(ctx)
+			a.syncWhereLabels()
 		}
 	case config.ActionNewTab:
 		a.createTab(ctx)
@@ -229,9 +232,13 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 			a.recomputeAndSync(ctx)
 		}
 	case config.ActionMoveTabPrevious:
-		a.state.MoveTab(-1)
+		if a.state.MoveTab(-1) {
+			a.syncWhereLabels()
+		}
 	case config.ActionMoveTabNext:
-		a.state.MoveTab(+1)
+		if a.state.MoveTab(+1) {
+			a.syncWhereLabels()
+		}
 	case config.ActionSwitchTab:
 		if a.state.SwitchTab(b.Index) {
 			a.recomputeAndSync(ctx)
@@ -348,15 +355,15 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 			a.sendToFocused([]byte{0x0c}) // Ctrl+L
 		}
 	case config.ActionOpenMachines:
-		if a.client != nil {
-			if ms, err := a.client.ListMachines(ctx); err == nil {
+		if c := a.currentClient(); c != nil {
+			if ms, err := c.ListMachines(ctx); err == nil {
 				a.state.Machines = ms
 			}
 		}
 		a.state.Modal = &state.ModalState{Kind: state.ModalMachines, Title: "Machines"}
 	case config.ActionOpenTemplates:
-		if a.client != nil {
-			if tpls, err := a.client.ListTemplates(ctx); err == nil {
+		if c := a.currentClient(); c != nil {
+			if tpls, err := c.ListTemplates(ctx); err == nil {
 				a.state.Templates = tpls
 			}
 		}
@@ -369,17 +376,23 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 			InputAction: state.InputRunCommand,
 		}
 	case config.ActionKeepToggle:
-		if _, _, pane := a.state.FocusedPane(); pane != nil && a.client != nil {
-			nextKeep := true
-			if t := a.state.Terminals[pane.TerminalAddr]; t != nil {
-				nextKeep = !t.Keep
-			}
-			if err := a.client.KeepTerminal(ctx, pane.TerminalAddr, nextKeep); err != nil {
-				a.state.SetToast("keep failed: "+err.Error(), true, 3*time.Second)
-			} else {
-				a.state.SetToast(fmt.Sprintf("%s keep=%v", pane.TerminalAddr, nextKeep), false, 2*time.Second)
+		if _, _, pane := a.state.FocusedPane(); pane != nil {
+			if c := a.currentClient(); c != nil {
+				nextKeep := true
+				if t := a.state.Terminals[pane.TerminalAddr]; t != nil {
+					nextKeep = !t.Keep
+				}
+				if err := c.KeepTerminal(ctx, pane.TerminalAddr, nextKeep); err != nil {
+					a.state.SetToast("keep failed: "+err.Error(), true, 3*time.Second)
+				} else {
+					a.state.SetToast(fmt.Sprintf("%s keep=%v", pane.TerminalAddr, nextKeep), false, 2*time.Second)
+				}
 			}
 		}
+	case config.ActionTogglePinAgent:
+		a.togglePinFocusedAgent()
+	case config.ActionMarkUnread:
+		a.markFocusedUnread()
 	}
 }
 
@@ -391,7 +404,8 @@ func (a *App) executeCustomCommand(ctx context.Context, cc config.CustomCommandC
 	case "pane":
 		a.splitFocused(ctx, layout.SplitVertical, nil, cc.Command)
 	default:
-		if a.client == nil {
+		c := a.currentClient()
+		if c == nil {
 			return
 		}
 		ws := a.state.CurrentWorkspace()
@@ -402,7 +416,7 @@ func (a *App) executeCustomCommand(ctx context.Context, cc config.CustomCommandC
 		go func() {
 			ectx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			res, err := a.client.Exec(ectx, hc.ExecParams{Line: cc.Command, Cwd: cwd, On: machine})
+			res, err := c.Exec(ectx, hc.ExecParams{Line: cc.Command, Cwd: cwd, On: machine})
 			a.post(func() {
 				if err != nil {
 					a.state.SetToast("command failed: "+err.Error(), true, 3*time.Second)
@@ -905,8 +919,9 @@ func (a *App) handleNavigatorModalKey(ctx context.Context, m *state.ModalState, 
 				if len(a.state.Workspaces) == 0 {
 					a.state.AddWorkspace("adopted", a.opts.InitialCwd, "", it.TerminalAddr)
 				} else {
-					a.state.AddTab(a.state.ActiveWorkspace, it.TerminalAddr, it.TerminalAddr)
+					a.state.AddTab(a.state.ActiveWorkspace, "", it.TerminalAddr)
 				}
+				a.syncWhereLabels()
 			}
 			a.recomputeAndSync(ctx)
 		} else {
@@ -1085,9 +1100,12 @@ func (a *App) handleInputModalKey(ctx context.Context, m *state.ModalState, ev *
 			if val != "" && targetWS >= 0 && targetWS < len(a.state.Workspaces) {
 				a.state.Workspaces[targetWS].Name = val
 				a.state.StateDirty = true
+				a.syncWhereLabels()
 			}
 		case state.InputRenameTab:
-			a.state.RenameTab(targetWS, targetTab, val)
+			if a.state.RenameTab(targetWS, targetTab, val) {
+				a.syncWhereLabels()
+			}
 		case state.InputRenamePane:
 			if tab := a.state.CurrentTab(); tab != nil {
 				if p := tab.Panes[targetPane]; p != nil {
@@ -1098,22 +1116,24 @@ func (a *App) handleInputModalKey(ctx context.Context, m *state.ModalState, ev *
 		case state.InputNewWorkspacePath:
 			a.createWorkspace(ctx, val, "")
 		case state.InputAddMachine:
-			if val != "" && a.client != nil {
-				go func() {
-					mctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-					defer cancel()
-					err := a.client.AddMachine(mctx, hc.MachineAddParams{Target: val})
-					ms, _ := a.client.ListMachines(mctx)
-					a.post(func() {
-						if err != nil {
-							a.state.SetToast("machine add failed: "+err.Error(), true, 4*time.Second)
-						} else {
-							a.state.Machines = ms
-							a.state.SetToast("Added machine "+val, false, 3*time.Second)
-						}
-						a.markDirty()
-					})
-				}()
+			if val != "" {
+				if c := a.currentClient(); c != nil {
+					go func() {
+						mctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+						defer cancel()
+						err := c.AddMachine(mctx, hc.MachineAddParams{Target: val})
+						ms, _ := c.ListMachines(mctx)
+						a.post(func() {
+							if err != nil {
+								a.state.SetToast("machine add failed: "+err.Error(), true, 4*time.Second)
+							} else {
+								a.state.Machines = ms
+								a.state.SetToast("Added machine "+val, false, 3*time.Second)
+							}
+							a.markDirty()
+						})
+					}()
+				}
 			}
 		case state.InputRunCommand:
 			if val != "" {
@@ -1157,12 +1177,14 @@ func (a *App) handleConfirmModalKey(ctx context.Context, m *state.ModalState, ev
 	case state.ConfirmClosePane:
 		a.closeFocusedPaneNow(ctx, true)
 	case state.ConfirmRemoveMachine:
-		if targetAddr != "" && a.client != nil {
-			if err := a.client.RemoveMachine(ctx, targetAddr); err != nil {
-				a.state.SetToast("remove machine failed: "+err.Error(), true, 3*time.Second)
-			} else {
-				a.state.Machines, _ = a.client.ListMachines(ctx)
-				a.state.SetToast("Removed machine "+targetAddr, false, 2*time.Second)
+		if targetAddr != "" {
+			if c := a.currentClient(); c != nil {
+				if err := c.RemoveMachine(ctx, targetAddr); err != nil {
+					a.state.SetToast("remove machine failed: "+err.Error(), true, 3*time.Second)
+				} else {
+					a.state.Machines, _ = c.ListMachines(ctx)
+					a.state.SetToast("Removed machine "+targetAddr, false, 2*time.Second)
+				}
 			}
 		}
 	}
@@ -1210,23 +1232,25 @@ func (a *App) handleMachinesModalKey(ctx context.Context, m *state.ModalState, e
 				InputAction: state.InputAddMachine,
 			}
 		case 'c':
-			if m.Selected > 0 && m.Selected-1 < len(a.state.Machines) && a.client != nil {
-				name := a.state.Machines[m.Selected-1].Name
-				go func() {
-					cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-					defer cancel()
-					err := a.client.ConnectMachine(cctx, name)
-					ms, _ := a.client.ListMachines(cctx)
-					a.post(func() {
-						a.state.Machines = ms
-						if err != nil {
-							a.state.SetToast("reconnect failed: "+err.Error(), true, 3*time.Second)
-						} else {
-							a.state.SetToast("Reconnected "+name, false, 2*time.Second)
-						}
-						a.markDirty()
-					})
-				}()
+			if m.Selected > 0 && m.Selected-1 < len(a.state.Machines) {
+				if c := a.currentClient(); c != nil {
+					name := a.state.Machines[m.Selected-1].Name
+					go func() {
+						cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+						defer cancel()
+						err := c.ConnectMachine(cctx, name)
+						ms, _ := c.ListMachines(cctx)
+						a.post(func() {
+							a.state.Machines = ms
+							if err != nil {
+								a.state.SetToast("reconnect failed: "+err.Error(), true, 3*time.Second)
+							} else {
+								a.state.SetToast("Reconnected "+name, false, 2*time.Second)
+							}
+							a.markDirty()
+						})
+					}()
+				}
 			}
 		case 'd':
 			if m.Selected > 0 && m.Selected-1 < len(a.state.Machines) {

@@ -308,3 +308,220 @@ func TestTabDisplayNameDynamicAndExplicitRename(t *testing.T) {
 		t.Fatalf("expected reset to dynamic title 'Fix login race', got %q", got)
 	}
 }
+
+func TestSharedSeenAndPinnedLabels(t *testing.T) {
+	st := NewAppState()
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1",
+		State:   "live",
+		Cwd:     "/srv/app",
+		Status:  &hc.Status{State: "idle", App: "claude"},
+		Turn:    3,
+		Labels:  map[string]string{"herdr.seen": "2"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2",
+		State:   "live",
+		Cwd:     "/srv/app",
+		Status:  &hc.Status{State: "done", App: "codex"},
+		Turn:    4,
+		Labels:  map[string]string{"herdr.seen": "4", "herdr.pinned": "1"},
+	}
+	st.Terminals["t3"] = &hc.Terminal{
+		Address: "t3",
+		State:   "live",
+		Cwd:     "/srv/app",
+		Status:  &hc.Status{State: "blocked", App: "gemini"},
+		Turn:    1,
+		Labels:  map[string]string{"herdr.seen": "1"},
+	}
+
+	st.AddWorkspace("app", "/srv/app", "", "t1")
+	st.AddTab(0, "Codex", "t2")
+	st.AddTab(0, "Gemini", "t3")
+
+	// t1 has turn=3 > herdr.seen=2 -> shows as done (unseen).
+	word1, _, _, _, unseen1 := EffectiveTerminalStatus(st.Terminals["t1"], nil)
+	if word1 != "done" || !unseen1 {
+		t.Fatalf("expected t1 done+unseen when turn>seen, got word=%q unseen=%v", word1, unseen1)
+	}
+	// t2 has turn=4 == herdr.seen=4 -> transitions from done to idle (seen).
+	word2, _, _, _, unseen2 := EffectiveTerminalStatus(st.Terminals["t2"], nil)
+	if word2 != "idle" || unseen2 {
+		t.Fatalf("expected t2 idle+seen when turn==seen, got word=%q unseen=%v", word2, unseen2)
+	}
+	// t3 is blocked -> blocked stays blocked regardless of herdr.seen.
+	word3, _, _, _, _ := EffectiveTerminalStatus(st.Terminals["t3"], nil)
+	if word3 != "blocked" {
+		t.Fatalf("expected t3 blocked, got %q", word3)
+	}
+
+	// Pinned t2 sorts ahead of blocked t3, followed by unseen-done t1.
+	entries := st.AgentEntries()
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 entries, got %d", len(entries))
+	}
+	if entries[0].TerminalAddr != "t2" || !entries[0].Pinned {
+		t.Fatalf("expected pinned t2 first, got %+v", entries[0])
+	}
+	if entries[1].TerminalAddr != "t3" || entries[1].Status != "blocked" {
+		t.Fatalf("expected blocked t3 second, got %+v", entries[1])
+	}
+	if entries[2].TerminalAddr != "t1" || entries[2].Status != "done" || !entries[2].Unseen {
+		t.Fatalf("expected unseen done t1 third, got %+v", entries[2])
+	}
+
+	// Clearing status (`state=clear` -> Status == nil) clears displayed status even if Turn > 0.
+	st.Terminals["t1"].Status = nil
+	if w, _, _, _, u := EffectiveTerminalStatus(st.Terminals["t1"], nil); w != "" || u {
+		t.Fatalf("expected empty status after clear, got word=%q unseen=%v", w, u)
+	}
+
+	// Verify herdr-core's `msg` wire key decodes into hc.Status.Message.
+	var decoded hc.Status
+	if err := json.Unmarshal([]byte(`{"state":"blocked","kind":"permission","msg":"Approve plan?"}`), &decoded); err != nil {
+		t.Fatalf("unmarshal Status: %v", err)
+	}
+	if decoded.Message != "Approve plan?" {
+		t.Fatalf("expected decoded msg 'Approve plan?', got %q", decoded.Message)
+	}
+}
+
+func TestSubAgentTreeHierarchyAndMountSplit(t *testing.T) {
+	st := NewAppState()
+	p1 := "t1"
+	p2 := "t2"
+	c1 := "t3"
+	st.Terminals[p1] = &hc.Terminal{
+		Address: p1,
+		State:   "live",
+		Cwd:     "/srv/app",
+		Status:  &hc.Status{State: "working", App: "claude"},
+	}
+	st.Terminals[p2] = &hc.Terminal{
+		Address: p2,
+		State:   "live",
+		Cwd:     "/srv/app",
+		Status:  &hc.Status{State: "idle", App: "codex"},
+	}
+	// Unmounted child of p2 is blocked -> should bubble urgency so p2 sorts above working p1!
+	st.Terminals[c1] = &hc.Terminal{
+		Address:   c1,
+		State:     "live",
+		Cwd:       "/srv/app",
+		Parent:    &p2,
+		CreatedMs: 10,
+		Status:    &hc.Status{State: "error", App: "claude"},
+	}
+	// Grandchild of p2 (child of c1), status=done -> normalized to idle.
+	st.Terminals["t4"] = &hc.Terminal{
+		Address:   "t4",
+		State:     "live",
+		Cwd:       "/srv/app",
+		Parent:    &c1,
+		CreatedMs: 20,
+		Status:    &hc.Status{State: "done", App: "pi"},
+	}
+
+	st.AddWorkspace("app", "/srv/app", "", p1)
+	st.AddTab(0, "", p2)
+
+	entries := st.AgentEntries()
+	if len(entries) != 4 {
+		t.Fatalf("expected 4 rows (p2, c1, t4, p1), got %d: %+v", len(entries), entries)
+	}
+	if entries[0].TerminalAddr != p2 {
+		t.Fatalf("expected p2 bubbled first due to blocked sub-agent, got %s", entries[0].TerminalAddr)
+	}
+	if entries[1].TerminalAddr != c1 || !entries[1].IsSubAgent || entries[1].Mounted || entries[1].TreePrefix != "└ " || entries[1].Status != "blocked" {
+		t.Fatalf("unexpected child row: %+v", entries[1])
+	}
+	if entries[2].TerminalAddr != "t4" || entries[2].Depth != 2 || entries[2].TreePrefix != "  └ " || entries[2].Status != "idle" {
+		t.Fatalf("unexpected grandchild row: %+v", entries[2])
+	}
+	if entries[3].TerminalAddr != p1 {
+		t.Fatalf("expected p1 last, got %s", entries[3].TerminalAddr)
+	}
+
+	// Focusing unmounted sub-agent c1 mounts it as a vertical split next to parent p2.
+	if !st.FocusAgent(1) {
+		t.Fatalf("expected FocusAgent(1) to mount unmounted sub-agent c1")
+	}
+	_, tab, focused := st.FocusedPane()
+	if focused == nil || focused.TerminalAddr != c1 {
+		t.Fatalf("expected focused pane to be newly mounted %s, got %+v", c1, focused)
+	}
+	if tab.Layout.PaneCount() != 2 {
+		t.Fatalf("expected parent tab to have 2 split panes, got %d", tab.Layout.PaneCount())
+	}
+	// Now c1 is mounted & nested under p2 -> should still not duplicate as a top-level row!
+	entries2 := st.AgentEntries()
+	if len(entries2) != 4 {
+		t.Fatalf("expected deduplicated 4 rows after mounting sub-agent, got %d", len(entries2))
+	}
+}
+
+func TestLiveAdoptionNonDisruptiveAndReconcileAfterReconnect(t *testing.T) {
+	st := NewAppState()
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/a"}
+	ws, tab, pane1 := st.AddWorkspace("alpha", "/srv/a", "", "t1")
+	ws.SourceSpaceID = "sp-alpha"
+	tab.SourceTabID = "tb-alpha"
+
+	// Terminal without herdr.space is NOT adopted.
+	plain := &hc.Terminal{Address: "t-plain", State: "live", Cwd: "/srv/a"}
+	if adopted, _, _, _ := st.AdoptLiveTerminal(plain, nil); adopted {
+		t.Fatalf("plain terminal without herdr.space should not be auto-adopted")
+	}
+
+	// Terminal with matching herdr.tab splits into tab without stealing focus.
+	tSplit := &hc.Terminal{
+		Address: "t2",
+		State:   "live",
+		Cwd:     "/srv/a",
+		Labels:  map[string]string{"herdr.space": "sp-alpha", "herdr.tab": "tb-alpha"},
+	}
+	st.Terminals["t2"] = tSplit
+	if adopted, wi, ti, _ := st.AdoptLiveTerminal(tSplit, nil); !adopted || wi != 0 || ti != 0 {
+		t.Fatalf("expected t2 adopted into ws 0 tab 0, got adopted=%v wi=%d ti=%d", adopted, wi, ti)
+	}
+	if tab.Layout.PaneCount() != 2 || tab.Layout.Focus != pane1.ID {
+		t.Fatalf("expected 2 panes with focus preserved on pane1, count=%d focus=%d", tab.Layout.PaneCount(), tab.Layout.Focus)
+	}
+
+	// Terminal with matching herdr.space & new herdr.tab appends tab without changing ActiveTab.
+	tTab := &hc.Terminal{
+		Address: "t3",
+		State:   "live",
+		Cwd:     "/srv/a",
+		Labels:  map[string]string{"herdr.space": "sp-alpha", "herdr.tab": "tb-2", "where": "alpha / Tests"},
+	}
+	st.Terminals["t3"] = tTab
+	if adopted, wi, ti, _ := st.AdoptLiveTerminal(tTab, nil); !adopted || wi != 0 || ti != 1 {
+		t.Fatalf("expected t3 adopted as tab 1 in ws 0, got adopted=%v wi=%d ti=%d", adopted, wi, ti)
+	}
+	if ws.ActiveTab != 0 || st.TabDisplayName(ws.Tabs[1]) != "Tests" {
+		t.Fatalf("expected ActiveTab=0 and inherited tab name 'Tests', got active=%d name=%q", ws.ActiveTab, st.TabDisplayName(ws.Tabs[1]))
+	}
+
+	// ReconcileAfterReconnect keeps live/lost terminals, prunes gone t2, and adopts new labeled t4.
+	reasonLost := "stopped_by_restart"
+	st.ReconcileAfterReconnect([]hc.Terminal{
+		{Address: "t1", State: "live", Cwd: "/srv/a", Reason: &reasonLost}, // lost/kept stays mounted!
+		{Address: "t3", State: "live", Cwd: "/srv/a"},
+		{Address: "t4", State: "live", Cwd: "/srv/beta", Labels: map[string]string{"herdr.space": "sp-beta", "where": "Beta / Deploy"}},
+	}, nil)
+
+	if _, _, ok := st.FindPaneByTerminal("t1"); !ok {
+		t.Fatalf("expected kept/lost terminal t1 to stay mounted after reconnect")
+	}
+	if _, _, ok := st.FindPaneByTerminal("t2"); ok {
+		t.Fatalf("expected gone terminal t2 to be pruned after reconnect")
+	}
+	if len(st.Workspaces) != 2 || st.Workspaces[1].Name != "Beta" {
+		t.Fatalf("expected newly adopted Beta workspace, got %d workspaces", len(st.Workspaces))
+	}
+	if st.ActiveWorkspace != 0 {
+		t.Fatalf("expected ActiveWorkspace preserved at 0, got %d", st.ActiveWorkspace)
+	}
+}

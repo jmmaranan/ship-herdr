@@ -70,6 +70,15 @@ func qualifyAddr(id, machine string) string {
 	return machine + "/" + id
 }
 
+// LocalLabelID strips a leading "<machine>/" prefix so a qualified space/tab ID
+// can be written as a local herdr.space / herdr.tab label on that machine.
+func LocalLabelID(qualified, machine string) string {
+	if machine == "" || qualified == "" {
+		return qualified
+	}
+	return strings.TrimPrefix(qualified, machine+"/")
+}
+
 // herdrAppMeta caches space/tab names and IDs indexed by terminal address and herdr.tab/herdr.space IDs.
 type herdrAppMeta struct {
 	tabNameByAddr   map[string]string
@@ -359,4 +368,347 @@ func fallbackWorkspaceName(cwd, machine string) string {
 		return "workspace"
 	}
 	return name
+}
+
+// AdoptLiveTerminal adopts a live terminal that opted in via `labels["herdr.space"]`
+// without stealing focus from the currently active workspace, tab, or pane.
+func (s *AppState) AdoptLiveTerminal(t *hc.Terminal, herdrAppByMachine map[string]json.RawMessage) (adopted bool, wsIdx, tabIdx int, paneID layout.PaneID) {
+	if t == nil || !t.IsLive() || t.Address == "" || t.Labels == nil {
+		return false, -1, -1, 0
+	}
+	if _, _, mounted := s.FindPaneByTerminal(t.Address); mounted {
+		return false, -1, -1, 0
+	}
+	rawSpace := strings.TrimSpace(t.Labels["herdr.space"])
+	if rawSpace == "" {
+		return false, -1, -1, 0
+	}
+	machine := ""
+	if idx := strings.IndexByte(t.Address, '/'); idx > 0 {
+		machine = t.Address[:idx]
+	}
+	spaceID := qualifyAddr(rawSpace, machine)
+	tabID := ""
+	if rawTab := strings.TrimSpace(t.Labels["herdr.tab"]); rawTab != "" {
+		tabID = qualifyAddr(rawTab, machine)
+	}
+
+	var meta *herdrAppMeta
+	if len(herdrAppByMachine) > 0 {
+		meta = buildHerdrAppMeta(herdrAppByMachine)
+	}
+	whereSpace, whereTab := parseWhereLabel(t.Labels["where"])
+	cwd := t.EffectiveCwd()
+
+	// Case 1: Matching herdr.tab already exists -> split vertically preserving focus & zoom.
+	if tabID != "" {
+		if wi, ti := s.findTabBySourceID(tabID); wi >= 0 && ti >= 0 {
+			tab := s.Workspaces[wi].Tabs[ti]
+			prevFocus := tab.Layout.Focus
+			prevZoom := tab.Zoomed
+			ids := tab.Layout.PaneIDs()
+			if len(ids) > 0 {
+				tab.Layout.Focus = ids[len(ids)-1]
+			}
+			newID := tab.Layout.SplitFocused(layout.SplitVertical, 0.5)
+			if newID != 0 {
+				tab.Panes[newID] = &Pane{
+					ID:           newID,
+					TerminalAddr: t.Address,
+					LastKnownCwd: cwd,
+				}
+				if prevFocus != 0 && tab.Layout.Contains(prevFocus) {
+					tab.Layout.Focus = prevFocus
+				}
+				tab.Zoomed = prevZoom
+				s.StateDirty = true
+				return true, wi, ti, newID
+			}
+			tab.Layout.Focus = prevFocus
+		}
+	}
+
+	tabName := ""
+	if meta != nil {
+		if tabID != "" {
+			tabName = meta.tabNameByID[tabID]
+		}
+		if tabName == "" {
+			tabName = meta.tabNameByAddr[t.Address]
+		}
+	}
+	if tabName == "" {
+		tabName = whereTab
+	}
+
+	// Case 2: Matching workspace exists -> append tab without stealing ActiveWorkspace or ActiveTab.
+	wi := s.findWorkspaceBySourceID(spaceID)
+	if wi < 0 {
+		for i, ws := range s.Workspaces {
+			if ws.Machine == machine && ws.ID == rawSpace {
+				wi = i
+				break
+			}
+		}
+	}
+	if wi >= 0 {
+		ws := s.Workspaces[wi]
+		tl, pid := layout.NewTileLayout()
+		if cwd == "" {
+			cwd = ws.Cwd
+		}
+		pane := &Pane{
+			ID:           pid,
+			TerminalAddr: t.Address,
+			LastKnownCwd: cwd,
+		}
+		trimmed := strings.TrimSpace(tabName)
+		srcTab := tabID
+		if srcTab == "" {
+			srcTab = s.newSharedID("ship-tb", machine)
+		}
+		tab := &Tab{
+			ID:          s.nextID("tab"),
+			Name:        trimmed,
+			CustomName:  trimmed != "",
+			SourceTabID: srcTab,
+			Layout:      tl,
+			Panes:       map[layout.PaneID]*Pane{pid: pane},
+		}
+		ws.Tabs = append(ws.Tabs, tab)
+		s.StateDirty = true
+		return true, wi, len(ws.Tabs) - 1, pid
+	}
+
+	// Case 3: Create a new workspace without stealing ActiveWorkspace (unless none existed).
+	wsName := ""
+	if meta != nil {
+		wsName = meta.spaceNameByID[spaceID]
+		if wsName == "" {
+			wsName = meta.spaceNameByAddr[t.Address]
+		}
+	}
+	if wsName == "" && whereSpace != "" {
+		wsName = whereSpace
+	}
+	if wsName == "" {
+		wsName = fallbackWorkspaceName(cwd, machine)
+	}
+
+	tl, pid := layout.NewTileLayout()
+	pane := &Pane{
+		ID:           pid,
+		TerminalAddr: t.Address,
+		LastKnownCwd: cwd,
+	}
+	trimmed := strings.TrimSpace(tabName)
+	srcTab := tabID
+	if srcTab == "" {
+		srcTab = s.newSharedID("ship-tb", machine)
+	}
+	tab := &Tab{
+		ID:          s.nextID("tab"),
+		Name:        trimmed,
+		CustomName:  trimmed != "",
+		SourceTabID: srcTab,
+		Layout:      tl,
+		Panes:       map[layout.PaneID]*Pane{pid: pane},
+	}
+	ws := &Workspace{
+		ID:            s.nextID("ws"),
+		Name:          wsName,
+		Cwd:           cwd,
+		Machine:       machine,
+		SourceSpaceID: spaceID,
+		Tabs:          []*Tab{tab},
+		ActiveTab:     0,
+	}
+	hadWS := len(s.Workspaces) > 0
+	s.Workspaces = append(s.Workspaces, ws)
+	if !hadWS {
+		s.ActiveWorkspace = 0
+		s.SelectedWorkspace = 0
+	}
+	s.StateDirty = true
+	return true, len(s.Workspaces) - 1, 0, pid
+}
+
+// MountSubAgent opens an unmounted live child sub-agent in a vertical split next to its
+// nearest mounted ancestor pane (or in a new tab of the active workspace if no ancestor is mounted)
+// and focuses it.
+func (s *AppState) MountSubAgent(parentAddr, childAddr string) (PaneLocation, bool) {
+	if childAddr == "" {
+		return PaneLocation{}, false
+	}
+	if loc, _, ok := s.FindPaneByTerminal(childAddr); ok {
+		s.FocusLocation(loc)
+		return loc, true
+	}
+	child := s.Terminals[childAddr]
+	cwd := ""
+	machine := ""
+	if child != nil {
+		cwd = child.EffectiveCwd()
+	}
+	if idx := strings.IndexByte(childAddr, '/'); idx > 0 {
+		machine = childAddr[:idx]
+	}
+
+	// Walk up the Parent chain to locate the nearest mounted ancestor pane.
+	cur := parentAddr
+	if cur == "" && child != nil && child.Parent != nil {
+		cur = *child.Parent
+	}
+	for hop := 0; hop < 32 && cur != ""; hop++ {
+		if loc, ancestorPane, ok := s.FindPaneByTerminal(cur); ok {
+			ws := s.Workspaces[loc.WorkspaceIdx]
+			tab := ws.Tabs[loc.TabIdx]
+			s.recordLastFocused()
+			s.ActiveWorkspace = loc.WorkspaceIdx
+			s.SelectedWorkspace = loc.WorkspaceIdx
+			ws.ActiveTab = loc.TabIdx
+			tab.Zoomed = false
+			tab.Layout.SetFocus(loc.PaneID)
+			newID := tab.Layout.SplitFocused(layout.SplitVertical, 0.5)
+			if newID == 0 {
+				return PaneLocation{}, false
+			}
+			if cwd == "" && ancestorPane != nil {
+				cwd = ancestorPane.LastKnownCwd
+			}
+			tab.Panes[newID] = &Pane{
+				ID:           newID,
+				TerminalAddr: childAddr,
+				LastKnownCwd: cwd,
+			}
+			tab.Layout.SetFocus(newID)
+			s.MarkFocusedSeen()
+			s.StateDirty = true
+			return PaneLocation{
+				WorkspaceIdx: loc.WorkspaceIdx,
+				TabIdx:       loc.TabIdx,
+				PaneID:       newID,
+				TerminalAddr: childAddr,
+			}, true
+		}
+		if pt := s.Terminals[cur]; pt != nil && pt.Parent != nil && *pt.Parent != cur {
+			cur = *pt.Parent
+		} else {
+			break
+		}
+	}
+
+	// Fallback if no ancestor is mounted: open in active workspace (or create one).
+	if len(s.Workspaces) == 0 {
+		wsName := fallbackWorkspaceName(cwd, machine)
+		_, _, pane := s.AddWorkspace(wsName, cwd, machine, childAddr)
+		return PaneLocation{
+			WorkspaceIdx: s.ActiveWorkspace,
+			TabIdx:       0,
+			PaneID:       pane.ID,
+			TerminalAddr: childAddr,
+		}, true
+	}
+	tab, pane := s.AddTab(s.ActiveWorkspace, "", childAddr)
+	if tab == nil || pane == nil {
+		return PaneLocation{}, false
+	}
+	return PaneLocation{
+		WorkspaceIdx: s.ActiveWorkspace,
+		TabIdx:       s.Workspaces[s.ActiveWorkspace].ActiveTab,
+		PaneID:       pane.ID,
+		TerminalAddr: childAddr,
+	}, true
+}
+
+// ReconcileAfterReconnect refreshes Terminals from a post-reconnect snapshot while preserving
+// existing in-memory workspaces, tabs, splits, and focus. Permanently finished/removed panes
+// are pruned, kept/lost terminals stay mounted to recover, herdr-app names sync, and newly
+// labeled herdr.space terminals are adopted non-disruptively.
+func (s *AppState) ReconcileAfterReconnect(live []hc.Terminal, herdrAppByMachine map[string]json.RawMessage) bool {
+	s.Terminals = make(map[string]*hc.Terminal, len(live))
+	liveSet := make(map[string]*hc.Terminal, len(live))
+	for i := range live {
+		t := live[i]
+		s.Terminals[t.Address] = &t
+		if t.IsLive() {
+			liveSet[t.Address] = &t
+		}
+	}
+
+	changed := false
+	keptWS := s.Workspaces[:0]
+	for wi, ws := range s.Workspaces {
+		keptTabs := ws.Tabs[:0]
+		for ti, tab := range ws.Tabs {
+			if tab.Layout == nil {
+				continue
+			}
+			for _, pid := range tab.Layout.PaneIDs() {
+				p := tab.Panes[pid]
+				if p == nil || liveSet[p.TerminalAddr] == nil {
+					delete(tab.Panes, pid)
+					if tab.Layout.PaneCount() == 1 {
+						tab.Layout = nil
+						changed = true
+						break
+					}
+					tab.Layout.ClosePane(pid)
+					tab.Zoomed = false
+					changed = true
+				}
+			}
+			if tab.Layout == nil || len(tab.Panes) == 0 {
+				if wi == s.ActiveWorkspace && ti < ws.ActiveTab && ws.ActiveTab > 0 {
+					ws.ActiveTab--
+				}
+				changed = true
+				continue
+			}
+			if !tab.Layout.Contains(tab.Layout.Focus) {
+				ids := tab.Layout.PaneIDs()
+				if len(ids) > 0 {
+					tab.Layout.Focus = ids[0]
+				}
+			}
+			keptTabs = append(keptTabs, tab)
+		}
+		ws.Tabs = keptTabs
+		if len(ws.Tabs) == 0 {
+			if wi < s.ActiveWorkspace && s.ActiveWorkspace > 0 {
+				s.ActiveWorkspace--
+			}
+			changed = true
+			continue
+		}
+		if ws.ActiveTab < 0 || ws.ActiveTab >= len(ws.Tabs) {
+			ws.ActiveTab = len(ws.Tabs) - 1
+		}
+		keptWS = append(keptWS, ws)
+	}
+	s.Workspaces = keptWS
+	if len(s.Workspaces) == 0 {
+		s.ActiveWorkspace = 0
+		s.SelectedWorkspace = 0
+	} else {
+		if s.ActiveWorkspace < 0 || s.ActiveWorkspace >= len(s.Workspaces) {
+			s.ActiveWorkspace = len(s.Workspaces) - 1
+		}
+		s.SelectedWorkspace = s.ActiveWorkspace
+	}
+
+	for machine, raw := range herdrAppByMachine {
+		if s.SyncHerdrAppNames(machine, raw) {
+			changed = true
+		}
+	}
+
+	// Non-disruptively adopt any live terminals labeled with herdr.space that aren't mounted yet.
+	for i := range live {
+		t := &live[i]
+		if adopted, _, _, _ := s.AdoptLiveTerminal(t, herdrAppByMachine); adopted {
+			changed = true
+		}
+	}
+	return changed
 }

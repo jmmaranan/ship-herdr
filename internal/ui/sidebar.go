@@ -145,17 +145,35 @@ func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, c
 
 		x := hit.Rect.X
 		y := hit.Rect.Y
+		maxX := hit.Rect.X + hit.Rect.W
 		if entry.Active {
 			screen.SetContent(x, y, '▎', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
 		}
 		x++
 
+		// Nested sub-agent tree connectors (e.g. "├ ", "└ ", "│ └ ").
+		if entry.IsSubAgent && entry.TreePrefix != "" {
+			pw := runewidth.StringWidth(entry.TreePrefix)
+			if x+pw < maxX-4 {
+				drawText(screen, x, y, pw, entry.TreePrefix, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+				x += pw
+			}
+		}
+
+		// Shared pinned badge (`herdr.pinned`).
+		if entry.Pinned && x+2 < maxX {
+			screen.SetContent(x, y, '★', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow))
+			x += 2
+		}
+
 		dot, dotCol := StatusDotForWordStyled(entry.Status, entry.Unseen, cfg.StatusIndicators, pal)
-		screen.SetContent(x, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
-		x += 2
+		if x < maxX {
+			screen.SetContent(x, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+			x += 2
+		}
 
 		// Agent / program icon with brand accent color.
-		if icon := entry.Program.Icon(iconStyle); icon != 0 && x+2 < hit.Rect.X+hit.Rect.W {
+		if icon := entry.Program.Icon(iconStyle); icon != 0 && x+2 < maxX {
 			iconCol := entry.Program.Color
 			if iconCol == tcell.ColorDefault {
 				iconCol = pal.Overlay1
@@ -172,24 +190,27 @@ func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, c
 			statusTag = "done!"
 		}
 		tw := runewidth.StringWidth(statusTag)
-		avail := (hit.Rect.X + hit.Rect.W) - x - tw - 1
+		avail := maxX - x - tw - 1
 		if tw > 0 {
 			avail-- // leave a 1-cell gap before the right-aligned status tag
 		}
 
 		label := entry.PaneName
-		if entry.Workspace != "" {
+		if !entry.IsSubAgent && entry.Workspace != "" {
 			label = entry.PaneName + " · " + entry.Workspace
 		}
 		if avail > 0 {
 			lblStyle := rowStyle
+			if !entry.Mounted {
+				lblStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1)
+			}
 			if entry.Active || entry.Status == "blocked" || entry.Unseen {
 				lblStyle = lblStyle.Bold(true)
 			}
 			drawText(screen, x, y, avail, label, lblStyle)
 		}
-		if tw > 0 && hit.Rect.X+hit.Rect.W-tw-1 >= x {
-			drawText(screen, hit.Rect.X+hit.Rect.W-tw-1, y, tw, statusTag, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+		if tw > 0 && maxX-tw-1 >= x {
+			drawText(screen, maxX-tw-1, y, tw, statusTag, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 		}
 	}
 
