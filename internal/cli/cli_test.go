@@ -155,4 +155,26 @@ func TestCLISubcommandDispatchAgainstMockControlServer(t *testing.T) {
 	if lastReq.Command != "ui.toast" || lastReq.Args["message"] != "All green" || lastReq.Args["ms"] != float64(1500) {
 		t.Fatalf("unexpected toast request: %+v", lastReq)
 	}
+
+	// `ship sidebar --group agent --sort updated --dir asc --attention-only` omits mode so visibility is preserved.
+	out.Reset()
+	if code := Run(context.Background(), []string{"sidebar", "--group", "agent", "--sort", "updated", "--dir", "asc", "--attention-only"}, baseOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("sidebar view flags failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "ui.sidebar" || lastReq.Args["group"] != "agent" || lastReq.Args["sort"] != "updated" ||
+		lastReq.Args["dir"] != "asc" || lastReq.Args["attention_only"] != true {
+		t.Fatalf("unexpected sidebar request: %+v", lastReq)
+	}
+	if _, hasMode := lastReq.Args["mode"]; hasMode {
+		t.Fatalf("sidebar view flags should not send mode toggle, got %+v", lastReq.Args)
+	}
+
+	// `ship layout mobile` dispatches ui.layout with mode=mobile.
+	out.Reset()
+	if code := Run(context.Background(), []string{"layout", "mobile"}, baseOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("layout mobile failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "ui.layout" || lastReq.Args["mode"] != "mobile" {
+		t.Fatalf("unexpected layout request: %+v", lastReq)
+	}
 }

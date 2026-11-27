@@ -12,8 +12,39 @@ import (
 	"github.com/herdrdev/ship-herdr/internal/state"
 )
 
+func sidebarDividerBadgeLabels(st *state.AppState) (groupLbl, sortLbl, filterLbl string) {
+	switch st.SidebarGroupBy {
+	case "agent":
+		groupLbl = "A"
+	case "none":
+		groupLbl = "≡"
+	default:
+		groupLbl = "T"
+	}
+
+	arrow := "↓"
+	if st.SidebarSortDir == "asc" {
+		arrow = "↑"
+	}
+	switch st.SidebarSortBy {
+	case "updated":
+		sortLbl = "upd" + arrow
+	case "name":
+		if st.SidebarSortDir == "desc" {
+			sortLbl = "za↓"
+		} else {
+			sortLbl = "az↑"
+		}
+	default:
+		sortLbl = "att" + arrow
+	}
+
+	filterLbl = "!"
+	return groupLbl, sortLbl, filterLbl
+}
+
 // RenderSidebar draws the two-section sidebar: Workspaces on top, draggable divider,
-// and attention-ranked Agents/Terminals (with agent/program icons) on bottom.
+// and attention-ranked / grouped / sortable Agents & Terminals on bottom.
 func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cfg config.Config, pal config.Palette) {
 	RenderSidebarAt(screen, st, geom, cfg, pal, time.Now())
 }
@@ -32,6 +63,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	if st.Mode == state.ModeNavigate {
 		borderStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Accent)
 	}
+	scrollCueStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
 
 	wsRect := geom.SidebarWSRect
 	agRect := geom.SidebarAgentRect
@@ -43,9 +75,30 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		return
 	}
 
+	wsFirstRowY := wsRect.Y + 1
+	wsLastRowY := wsRect.Y + wsRect.H - 1
+	agFirstRowY := agRect.Y
+	agLastRowY := agRect.Y + agRect.H - 1
+
 	var lb lineBuf
 	flushSidebarRow := func(y int) {
-		lb.setRune(area.W-1, '│', borderStyle)
+		ch := '│'
+		stBorder := borderStyle
+		if geom.MobileInboxOpen {
+			ch = ' '
+			stBorder = baseStyle
+		}
+		switch {
+		case geom.SidebarWSHasAbove && y == wsFirstRowY && wsRect.H >= 2:
+			ch, stBorder = '▲', scrollCueStyle
+		case geom.SidebarWSHasBelow && y == wsLastRowY && wsRect.H >= 2:
+			ch, stBorder = '▼', scrollCueStyle
+		case geom.SidebarAgentHasAbove && y == agFirstRowY && agRect.H >= 1:
+			ch, stBorder = '▲', scrollCueStyle
+		case geom.SidebarAgentHasBelow && y == agLastRowY && agRect.H >= 1:
+			ch, stBorder = '▼', scrollCueStyle
+		}
+		lb.setRune(area.W-1, ch, stBorder)
 		lb.flush(screen, area.X, y)
 	}
 	drawnRows := make([]bool, area.H)
@@ -58,22 +111,27 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	// --- Workspaces Header ---
 	if wsRect.H > 0 {
 		lb.reset(area.W, " ", baseStyle)
-		hdrStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true)
-		lb.drawText(1, contentW-5, "WORKSPACES", hdrStyle)
+		hdrCol := pal.Overlay1
+		if st.Mode == state.ModeNavigate && st.NavigateSection == 0 {
+			hdrCol = pal.Accent
+		}
+		hdrStyle := tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true)
+		lb.drawText(1, contentW-5, "SPACES", hdrStyle)
 		btnStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
 		lb.drawText(contentW-4, 4, "[+]", btnStyle)
 		flushSidebarRow(wsRect.Y)
 		markRow(wsRect.Y)
 	}
 
-	// --- Workspaces Rows ---
-	for i, hit := range geom.WorkspaceRows {
-		if i >= len(st.Workspaces) {
-			break
+	// --- Workspaces Rows (scrollable) ---
+	for _, hit := range geom.WorkspaceRows {
+		i := hit.Index
+		if i < 0 || i >= len(st.Workspaces) {
+			continue
 		}
 		ws := st.Workspaces[i]
 		isActive := i == st.ActiveWorkspace
-		isSelected := st.Mode == state.ModeNavigate && i == st.SelectedWorkspace
+		isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && i == st.SelectedWorkspace
 
 		rowBg := bg
 		rowFg := pal.Subtext0
@@ -129,30 +187,113 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		markRow(hit.Rect.Y)
 	}
 
-	// --- Divider between Workspaces and Agents ---
+	// --- Divider between Workspaces and Agents/Terminals ---
 	div := geom.SidebarDividerRect
 	if !div.Empty() {
 		divStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
 		lb.reset(area.W, "─", divStyle)
-		label := fmt.Sprintf(" AGENTS (%d) ", len(geom.AgentEntries))
-		lw := runewidth.StringWidth(label)
-		if lw < div.W {
-			lb.drawText(1, div.W-1, label, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+
+		gLbl, sLbl, fLbl := sidebarDividerBadgeLabels(st)
+		badgeStart := contentW
+		if !geom.SidebarGroupRect.Empty() {
+			badgeStart = geom.SidebarGroupRect.X - 1
+		} else if !geom.SidebarSortRect.Empty() {
+			badgeStart = geom.SidebarSortRect.X - 1
+		}
+
+		lblPrefix := " HERD"
+		if st.SidebarAttentionOnly {
+			lblPrefix = " ATTN"
+		}
+		label := fmt.Sprintf("%s (%d) ", lblPrefix, len(geom.AgentEntries))
+		lblMax := badgeStart - 1
+		if lblMax < 1 {
+			lblMax = div.W - 1
+		}
+		hdrCol := pal.Overlay1
+		if st.Mode == state.ModeNavigate && st.NavigateSection == 1 {
+			hdrCol = pal.Accent
+		}
+		if lblMax > 0 {
+			lb.drawText(1, lblMax, label, tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
+		}
+
+		if !geom.SidebarGroupRect.Empty() {
+			gCol := pal.Overlay1
+			if st.SidebarGroupBy != "none" {
+				gCol = pal.Accent
+			}
+			lb.drawText(geom.SidebarGroupRect.X, geom.SidebarGroupRect.W, gLbl, tcell.StyleDefault.Background(bg).Foreground(gCol).Bold(true))
+		}
+		if !geom.SidebarSortRect.Empty() {
+			sCol := pal.Subtext0
+			if st.SidebarSortBy != "attention" || st.SidebarSortDir != "desc" {
+				sCol = pal.Accent
+			}
+			lb.drawText(geom.SidebarSortRect.X, geom.SidebarSortRect.W, sLbl, tcell.StyleDefault.Background(bg).Foreground(sCol).Bold(true))
+		}
+		if !geom.SidebarFilterRect.Empty() {
+			fCol := pal.Overlay0
+			if st.SidebarAttentionOnly {
+				fCol = pal.Yellow
+			}
+			lb.drawText(geom.SidebarFilterRect.X, geom.SidebarFilterRect.W, fLbl, tcell.StyleDefault.Background(bg).Foreground(fCol).Bold(true))
 		}
 		flushSidebarRow(div.Y)
 		markRow(div.Y)
 	}
 
-	// --- Agents Rows ---
+	// --- Lower Sidebar Rows (group headers + scrollable entries) ---
 	iconStyle := programs.IconStyle(cfg.IconStyle)
-	for i, hit := range geom.AgentRows {
-		if i >= len(geom.AgentEntries) {
-			break
+	for _, hit := range geom.SidebarVisibleRows {
+		rowIdx := hit.Index
+		if rowIdx < 0 || rowIdx >= len(geom.SidebarLowerRows) {
+			continue
 		}
-		entry := geom.AgentEntries[i]
+		row := geom.SidebarLowerRows[rowIdx]
+		isNavSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 1 && rowIdx == st.SelectedAgentRow
+
+		if row.Kind == state.SidebarRowGroupHeader {
+			rowBg := bg
+			if isNavSelected {
+				rowBg = pal.SelectionBg
+			}
+			lb.reset(area.W, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+			col := 1
+			chevron := '▾'
+			if row.Collapsed {
+				chevron = '▸'
+			}
+			lb.setRune(col, chevron, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+			col += 2
+			if row.HasProgram {
+				if icon := row.GroupProgram.Icon(iconStyle); icon != 0 && col+2 < contentW {
+					ic := row.GroupProgram.Color
+					if ic == tcell.ColorDefault {
+						ic = pal.Accent
+					}
+					lb.setRune(col, icon, tcell.StyleDefault.Background(rowBg).Foreground(ic))
+					col += 2
+				}
+			}
+			hdrText := fmt.Sprintf("%s (%d)", row.GroupTitle, row.GroupCount)
+			hdrCol := pal.Subtext0
+			if isNavSelected {
+				hdrCol = pal.Text
+			}
+			lb.drawText(col, contentW-col-1, hdrText, tcell.StyleDefault.Background(rowBg).Foreground(hdrCol).Bold(true))
+			flushSidebarRow(hit.Rect.Y)
+			markRow(hit.Rect.Y)
+			continue
+		}
+
+		entry := row.Entry
 		rowBg := bg
 		rowFg := pal.Subtext0
-		if entry.Active {
+		if isNavSelected {
+			rowBg = pal.SelectionBg
+			rowFg = pal.Text
+		} else if entry.Active {
 			rowBg = pal.ActiveRowBg
 			rowFg = pal.Text
 		}
@@ -216,7 +357,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			if !entry.Mounted {
 				lblStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1)
 			}
-			if entry.Active || entry.Status == "blocked" || entry.Unseen {
+			if entry.Active || isNavSelected || entry.Status == "blocked" || entry.Unseen {
 				lblStyle = lblStyle.Bold(true)
 			}
 			lb.drawText(col, avail, label, lblStyle)
@@ -229,9 +370,13 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	}
 
 	// Footer hint if agents section is empty.
-	if len(geom.AgentEntries) == 0 && !agRect.Empty() && agRect.H > 0 {
+	if len(geom.SidebarLowerRows) == 0 && !agRect.Empty() && agRect.H > 0 {
 		lb.reset(area.W, " ", baseStyle)
-		lb.drawText(2, agRect.W-2, "no live terminals", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		emptyMsg := "no live terminals"
+		if st.SidebarAttentionOnly {
+			emptyMsg = "no agents need attention"
+		}
+		lb.drawText(2, agRect.W-2, emptyMsg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
 		flushSidebarRow(agRect.Y)
 		markRow(agRect.Y)
 	}

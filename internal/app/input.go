@@ -102,6 +102,11 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 	}
 
 	// 2. Mode-specific handlers.
+	if a.geom.MobileInboxOpen && a.state.Mode == state.ModeNormal && ev.Key() == tcell.KeyEscape {
+		a.state.MobileInboxOpen = false
+		a.recomputeAndSync(ctx)
+		return true
+	}
 	switch a.state.Mode {
 	case state.ModeCopy:
 		a.handleCopyModeKey(ev)
@@ -174,10 +179,16 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 			a.state.SetToast("No pending notifications", false, 2*time.Second)
 		}
 	case config.ActionWorkspacePicker:
-		a.state.SidebarVisible = true
+		if a.geom.IsMobile {
+			a.state.MobileInboxOpen = true
+		} else {
+			a.state.SidebarVisible = true
+		}
+		a.state.NavigateSection = 0
 		a.state.SelectedWorkspace = a.state.ActiveWorkspace
 		a.state.Mode = state.ModeNavigate
 		a.recomputeAndSync(ctx)
+		a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
 	case config.ActionOpenNavigator:
 		a.state.Modal = &state.ModalState{Kind: state.ModalNavigator, Title: "Session Navigator"}
 	case config.ActionNewWorkspace:
@@ -215,14 +226,17 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 		}
 	case config.ActionPreviousWorkspace:
 		if a.state.PrevWorkspace() {
+			a.ensureWorkspaceVisibleInSidebar(a.state.ActiveWorkspace)
 			a.recomputeAndSync(ctx)
 		}
 	case config.ActionNextWorkspace:
 		if a.state.NextWorkspace() {
+			a.ensureWorkspaceVisibleInSidebar(a.state.ActiveWorkspace)
 			a.recomputeAndSync(ctx)
 		}
 	case config.ActionSwitchWorkspace:
 		if a.state.SwitchWorkspace(b.Index) {
+			a.ensureWorkspaceVisibleInSidebar(a.state.ActiveWorkspace)
 			a.recomputeAndSync(ctx)
 		}
 	case config.ActionPreviousAgent:
@@ -375,9 +389,24 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 	case config.ActionResizePaneRight:
 		a.resizeDir(ctx, layout.NavRight)
 	case config.ActionToggleSidebar:
-		a.state.SidebarVisible = !a.state.SidebarVisible
-		a.state.StateDirty = true
-		a.recomputeAndSync(ctx)
+		if a.geom.IsMobile {
+			a.state.MobileInboxOpen = !a.state.MobileInboxOpen
+			if a.state.MobileInboxOpen {
+				a.state.NavigateSection = 0
+				a.state.SelectedWorkspace = a.state.ActiveWorkspace
+				a.state.Mode = state.ModeNavigate
+			} else if a.state.Mode == state.ModeNavigate {
+				a.state.Mode = state.ModeNormal
+			}
+			a.recomputeAndSync(ctx)
+			if a.state.MobileInboxOpen {
+				a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+			}
+		} else {
+			a.state.SidebarVisible = !a.state.SidebarVisible
+			a.state.StateDirty = true
+			a.recomputeAndSync(ctx)
+		}
 	case config.ActionCopyMode:
 		a.enterCopyMode()
 	case config.ActionEditScrollback:
@@ -506,44 +535,142 @@ func (a *App) resizeDir(ctx context.Context, dir layout.NavDir) {
 
 // --- Navigate Mode (`prefix+w`) ---
 
+func (a *App) ensureWorkspaceVisibleInSidebar(idx int) {
+	wsListH := a.geom.SidebarWSRect.H - 1
+	if wsListH <= 0 || idx < 0 {
+		return
+	}
+	if idx < a.state.SidebarWSScroll {
+		a.state.SidebarWSScroll = idx
+	} else if idx >= a.state.SidebarWSScroll+wsListH {
+		a.state.SidebarWSScroll = idx - wsListH + 1
+	}
+}
+
+func (a *App) ensureAgentRowVisibleInSidebar(rowIdx int) {
+	agH := a.geom.SidebarAgentRect.H
+	if agH <= 0 || rowIdx < 0 {
+		return
+	}
+	if rowIdx < a.state.SidebarAgentScroll {
+		a.state.SidebarAgentScroll = rowIdx
+	} else if rowIdx >= a.state.SidebarAgentScroll+agH {
+		a.state.SidebarAgentScroll = rowIdx - agH + 1
+	}
+}
+
 func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
+	lowerRows := func() []state.SidebarRow {
+		if len(a.geom.SidebarLowerRows) > 0 {
+			return a.geom.SidebarLowerRows
+		}
+		rows, _ := a.state.SidebarLowerRows()
+		return rows
+	}
+
 	switch ev.Key() {
 	case tcell.KeyEscape:
 		a.state.Mode = state.ModeNormal
+		if a.state.MobileInboxOpen {
+			a.state.MobileInboxOpen = false
+			a.recomputeAndSync(ctx)
+		}
+	case tcell.KeyTab, tcell.KeyBacktab:
+		a.state.NavigateSection = 1 - a.state.NavigateSection
+		if a.state.NavigateSection == 1 {
+			rows := lowerRows()
+			if len(rows) == 0 {
+				a.state.SelectedAgentRow = 0
+			} else if a.state.SelectedAgentRow < 0 || a.state.SelectedAgentRow >= len(rows) {
+				a.state.SelectedAgentRow = 0
+			}
+			a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
+		} else {
+			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+		}
 	case tcell.KeyUp:
-		if len(a.state.Workspaces) > 0 {
+		if a.state.NavigateSection == 1 {
+			rows := lowerRows()
+			if len(rows) > 0 {
+				a.state.SelectedAgentRow = (a.state.SelectedAgentRow - 1 + len(rows)) % len(rows)
+				a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
+			}
+		} else if len(a.state.Workspaces) > 0 {
 			a.state.SelectedWorkspace = (a.state.SelectedWorkspace - 1 + len(a.state.Workspaces)) % len(a.state.Workspaces)
 			a.state.SwitchWorkspace(a.state.SelectedWorkspace)
+			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
 			a.recomputeAndSync(ctx)
 		}
 	case tcell.KeyDown:
-		if len(a.state.Workspaces) > 0 {
+		if a.state.NavigateSection == 1 {
+			rows := lowerRows()
+			if len(rows) > 0 {
+				a.state.SelectedAgentRow = (a.state.SelectedAgentRow + 1) % len(rows)
+				a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
+			}
+		} else if len(a.state.Workspaces) > 0 {
 			a.state.SelectedWorkspace = (a.state.SelectedWorkspace + 1) % len(a.state.Workspaces)
 			a.state.SwitchWorkspace(a.state.SelectedWorkspace)
+			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
 			a.recomputeAndSync(ctx)
 		}
 	case tcell.KeyLeft:
 		a.focusDir(ctx, layout.NavLeft)
 	case tcell.KeyRight:
 		a.focusDir(ctx, layout.NavRight)
-	case tcell.KeyTab:
-		if tab := a.state.CurrentTab(); tab != nil {
-			tab.Layout.CycleNext()
-			a.recomputeAndSync(ctx)
-		}
-	case tcell.KeyBacktab:
-		if tab := a.state.CurrentTab(); tab != nil {
-			tab.Layout.CyclePrev()
-			a.recomputeAndSync(ctx)
-		}
 	case tcell.KeyEnter:
+		if a.state.NavigateSection == 1 {
+			rows := lowerRows()
+			if a.state.SelectedAgentRow >= 0 && a.state.SelectedAgentRow < len(rows) {
+				row := rows[a.state.SelectedAgentRow]
+				if row.Kind == state.SidebarRowGroupHeader {
+					a.state.ToggleSidebarGroupCollapse(row.GroupKey)
+					a.recomputeAndSync(ctx)
+					return
+				}
+				e := row.Entry
+				if !e.Mounted {
+					if _, ok := a.state.MountSubAgent(e.Parent, e.TerminalAddr); ok {
+						a.syncWhereLabels()
+					}
+				} else {
+					a.state.FocusLocation(state.PaneLocation{
+						WorkspaceIdx: e.WorkspaceIdx,
+						TabIdx:       e.TabIdx,
+						PaneID:       e.PaneID,
+						TerminalAddr: e.TerminalAddr,
+					})
+				}
+			}
+			a.state.Mode = state.ModeNormal
+			a.state.MobileInboxOpen = false
+			a.recomputeAndSync(ctx)
+			return
+		}
 		a.state.SwitchWorkspace(a.state.SelectedWorkspace)
 		a.state.Mode = state.ModeNormal
+		a.state.MobileInboxOpen = false
 		a.recomputeAndSync(ctx)
 	case tcell.KeyRune:
 		switch ev.Rune() {
 		case 'q':
 			a.state.Mode = state.ModeNormal
+			if a.state.MobileInboxOpen {
+				a.state.MobileInboxOpen = false
+				a.recomputeAndSync(ctx)
+			}
+		case 'g':
+			a.cfg.SidebarGroupBy = a.state.CycleSidebarGroupBy()
+			a.recomputeAndSync(ctx)
+		case 's':
+			a.cfg.SidebarSortBy, a.cfg.SidebarSortDir = a.state.CycleSidebarSort()
+			a.recomputeAndSync(ctx)
+		case 'S':
+			a.cfg.SidebarSortDir = a.state.ToggleSidebarSortDir()
+			a.recomputeAndSync(ctx)
+		case 'f':
+			a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
+			a.recomputeAndSync(ctx)
 		case 'h':
 			a.focusDir(ctx, layout.NavLeft)
 		case 'j':
@@ -554,17 +681,22 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 			a.focusDir(ctx, layout.NavRight)
 		case 'n':
 			a.state.Mode = state.ModeNormal
+			a.state.MobileInboxOpen = false
 			a.executeBinding(ctx, config.Binding{Action: config.ActionNewWorkspace})
 		case 'r':
 			a.state.Mode = state.ModeNormal
+			a.state.MobileInboxOpen = false
 			a.executeBinding(ctx, config.Binding{Action: config.ActionRenameWorkspace})
 		case 'd':
 			a.state.Mode = state.ModeNormal
+			a.state.MobileInboxOpen = false
 			a.executeBinding(ctx, config.Binding{Action: config.ActionCloseWorkspace})
 		case '1', '2', '3', '4', '5', '6', '7', '8', '9':
 			idx := int(ev.Rune() - '1')
 			if a.state.SwitchWorkspace(idx) {
 				a.state.Mode = state.ModeNormal
+				a.state.MobileInboxOpen = false
+				a.ensureWorkspaceVisibleInSidebar(idx)
 				a.recomputeAndSync(ctx)
 			}
 		}
@@ -1049,6 +1181,22 @@ func (a *App) handleSettingsModalKey(ctx context.Context, m *state.ModalState, e
 			a.cfg.Notifications = modes[(cur+delta+len(modes))%len(modes)]
 		case "bell_on_alert":
 			a.cfg.BellOnAlert = !a.cfg.BellOnAlert
+		case "layout_mode":
+			modes := []string{"auto", "desktop", "mobile"}
+			cur := 0
+			for i, mode := range modes {
+				if mode == a.cfg.LayoutMode {
+					cur = i
+					break
+				}
+			}
+			next := modes[(cur+delta+len(modes))%len(modes)]
+			a.cfg.LayoutMode = next
+			a.state.LayoutMode = next
+			if next == "desktop" {
+				a.state.MobileInboxOpen = false
+			}
+			a.recomputeAndSync(ctx)
 		case "sidebar_visible":
 			a.cfg.SidebarVisible = !a.cfg.SidebarVisible
 			a.state.SidebarVisible = a.cfg.SidebarVisible
@@ -1062,6 +1210,47 @@ func (a *App) handleSettingsModalKey(ctx context.Context, m *state.ModalState, e
 				a.cfg.SidebarWidth = 60
 			}
 			a.state.SidebarWidth = a.cfg.SidebarWidth
+			a.recomputeAndSync(ctx)
+		case "sidebar_group_by":
+			modes := []string{"type", "agent", "none"}
+			cur := 0
+			for i, mode := range modes {
+				if mode == a.cfg.SidebarGroupBy {
+					cur = i
+					break
+				}
+			}
+			a.cfg.SidebarGroupBy = modes[(cur+delta+len(modes))%len(modes)]
+			a.state.SidebarGroupBy = a.cfg.SidebarGroupBy
+			a.state.SidebarAgentScroll = 0
+			a.state.SelectedAgentRow = 0
+			a.recomputeAndSync(ctx)
+		case "sidebar_sort_by":
+			modes := []string{"attention", "updated", "name"}
+			cur := 0
+			for i, mode := range modes {
+				if mode == a.cfg.SidebarSortBy {
+					cur = i
+					break
+				}
+			}
+			next := modes[(cur+delta+len(modes))%len(modes)]
+			a.cfg.SidebarSortBy = next
+			a.state.SidebarSortBy = next
+			if next == "name" {
+				a.cfg.SidebarSortDir = "asc"
+			} else {
+				a.cfg.SidebarSortDir = "desc"
+			}
+			a.state.SidebarSortDir = a.cfg.SidebarSortDir
+			a.state.SidebarAgentScroll = 0
+			a.state.SelectedAgentRow = 0
+			a.recomputeAndSync(ctx)
+		case "sidebar_sort_dir":
+			a.cfg.SidebarSortDir = a.state.ToggleSidebarSortDir()
+			a.recomputeAndSync(ctx)
+		case "sidebar_attention_only":
+			a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
 			a.recomputeAndSync(ctx)
 		case "show_tab_bar":
 			a.cfg.ShowTabBar = !a.cfg.ShowTabBar

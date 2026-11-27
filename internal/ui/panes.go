@@ -109,7 +109,7 @@ func RenderPanesAt(
 		if vts != nil {
 			pvt = vts.PaneVT(pr.ID)
 		}
-		renderSinglePane(screen, st, tab, pane, pr, pvt, multiPane, cfg, pal, now)
+		renderSinglePane(screen, st, tab, pane, pr, pvt, geom, multiPane, cfg, pal, now)
 	}
 
 	// Draw split dividers on top of boundaries.
@@ -152,6 +152,7 @@ func renderSinglePane(
 	pane *state.Pane,
 	pr layout.PaneRect,
 	pvt *vt.PaneVT,
+	geom ViewGeometry,
 	multiPane bool,
 	cfg config.Config,
 	pal config.Palette,
@@ -165,7 +166,7 @@ func renderSinglePane(
 	// Draw compact pane header bar when multi-pane, zoomed, in copy mode, or scrolled back.
 	showHeader := pr.Inner.Y > pr.Rect.Y
 	if showHeader {
-		renderPaneHeader(screen, st, tab, pane, pr, pvt, cfg, pal, now)
+		renderPaneHeader(screen, st, tab, pane, pr, pvt, geom, cfg, pal, now)
 	}
 
 	if content.Empty() {
@@ -301,6 +302,7 @@ func renderPaneHeader(
 	pane *state.Pane,
 	pr layout.PaneRect,
 	pvt *vt.PaneVT,
+	geom ViewGeometry,
 	cfg config.Config,
 	pal config.Palette,
 	now time.Time,
@@ -319,10 +321,24 @@ func renderPaneHeader(
 		lb.flush(screen, pr.Rect.X, pr.Rect.Y)
 		return
 	}
-	word, _, _, progress := st.TerminalStatus(pane.TerminalAddr)
+	word, _, msg, progress := st.TerminalStatus(pane.TerminalAddr)
 	dot, dotColor := StatusDotForWordAt(word, false, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
 	col := 0
 	maxCol := pr.Rect.W
+
+	// Reserve clickable [1/N] pane-cycle badge at the right edge when multi-pane is zoomed/auto-zoomed.
+	cycleW := 0
+	cycleBadge := ""
+	if pr.IsFocused && !geom.PaneCycleRect.Empty() && geom.PaneCycleRect.Y == pr.Rect.Y {
+		cycleBadge = paneCycleBadgeText(geom.PaneIndex, geom.PaneCount, pr.Rect.W)
+		cycleW = geom.PaneCycleRect.W
+		if cycleW > 0 && cycleW < maxCol {
+			maxCol -= cycleW
+		} else {
+			cycleW = 0
+			cycleBadge = ""
+		}
+	}
 
 	// Focus bar indicator.
 	if pr.IsFocused {
@@ -364,23 +380,42 @@ func renderPaneHeader(
 			title += " · " + live
 		}
 	}
-	if t != nil && t.Keep {
+	if t != nil && t.Keep && !geom.IsMobile {
 		title += " [keep]"
 	}
 	if tab.Zoomed && pr.IsFocused {
-		title += " [ZOOM]"
-	}
-
-	// Right-aligned address + status label.
-	rightParts := []string{pane.TerminalAddr}
-	if word != "" {
-		if progress != nil {
-			rightParts = append(rightParts, fmt.Sprintf("%s %d%%", word, *progress))
+		if geom.IsMobile {
+			title += " [Z]"
 		} else {
-			rightParts = append(rightParts, word)
+			title += " [ZOOM]"
 		}
 	}
-	rightText := " " + strings.Join(rightParts, " · ") + " "
+
+	// Right-aligned address + status label (+ truncated OSC 7501 msg when space allows).
+	var rightParts []string
+	if !geom.IsMobile || maxCol >= 38 {
+		rightParts = append(rightParts, pane.TerminalAddr)
+	}
+	if word != "" {
+		stText := word
+		if progress != nil {
+			stText = fmt.Sprintf("%s %d%%", word, *progress)
+		}
+		if msg != "" && maxCol >= 46 {
+			maxMsg := maxCol / 3
+			if maxMsg > 32 {
+				maxMsg = 32
+			}
+			if maxMsg >= 8 {
+				stText += " — " + truncateRunewidth(msg, maxMsg)
+			}
+		}
+		rightParts = append(rightParts, stText)
+	}
+	rightText := ""
+	if len(rightParts) > 0 {
+		rightText = " " + strings.Join(rightParts, " · ") + " "
+	}
 	rw := runewidth.StringWidth(rightText)
 
 	availLeft := (maxCol - col) - rw
@@ -391,8 +426,14 @@ func renderPaneHeader(
 		}
 		lb.drawText(col, availLeft, title, nameStyle)
 	}
-	if maxCol-rw >= col {
+	if rw > 0 && maxCol-rw >= col {
 		lb.drawText(maxCol-rw, rw, rightText, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+	}
+	if cycleW > 0 && cycleBadge != "" {
+		cx := geom.PaneCycleRect.X - pr.Rect.X
+		badgeStyle := tcell.StyleDefault.Background(pal.Surface1).Foreground(pal.Accent).Bold(true)
+		lb.fillRange(cx, cycleW, " ", badgeStyle)
+		lb.drawText(cx, cycleW, cycleBadge, badgeStyle)
 	}
 	lb.flush(screen, pr.Rect.X, pr.Rect.Y)
 	_ = pvt

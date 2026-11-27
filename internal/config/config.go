@@ -17,10 +17,15 @@ type Config struct {
 	AnimateSpinner    bool       `toml:"animate_spinner"`
 	Notifications     string     `toml:"notifications"` // "auto", "osc", "desktop", "off"
 	BellOnAlert       bool       `toml:"bell_on_alert"`
-	SidebarVisible    bool       `toml:"sidebar_visible"`
-	SidebarWidth      int        `toml:"sidebar_width"`
-	SidebarSplitRatio float64    `toml:"sidebar_split_ratio"`
-	ShowTabBar        bool       `toml:"show_tab_bar"`
+	LayoutMode        string     `toml:"layout_mode"` // "auto", "desktop", "mobile"
+	SidebarVisible       bool       `toml:"sidebar_visible"`
+	SidebarWidth         int        `toml:"sidebar_width"`
+	SidebarSplitRatio    float64    `toml:"sidebar_split_ratio"`
+	SidebarGroupBy       string     `toml:"sidebar_group_by"`       // "type", "agent", "none"
+	SidebarSortBy        string     `toml:"sidebar_sort_by"`        // "attention", "updated", "name"
+	SidebarSortDir       string     `toml:"sidebar_sort_dir"`       // "desc", "asc"
+	SidebarAttentionOnly bool       `toml:"sidebar_attention_only"` // filter to active/attention entries
+	ShowTabBar           bool       `toml:"show_tab_bar"`
 	ShowStatusBar     bool       `toml:"show_status_bar"`
 	ScrollbackLines   int        `toml:"scrollback_lines"`
 	ConfirmClose      bool       `toml:"confirm_close"`
@@ -109,10 +114,15 @@ func Default() Config {
 		AnimateSpinner:    true,
 		Notifications:     "auto",
 		BellOnAlert:       false,
-		SidebarVisible:    true,
-		SidebarWidth:      28,
-		SidebarSplitRatio: 0.45,
-		ShowTabBar:        true,
+		LayoutMode:        "auto",
+		SidebarVisible:       true,
+		SidebarWidth:         28,
+		SidebarSplitRatio:    0.45,
+		SidebarGroupBy:       "type",
+		SidebarSortBy:        "attention",
+		SidebarSortDir:       "desc",
+		SidebarAttentionOnly: false,
+		ShowTabBar:           true,
 		ShowStatusBar:     true,
 		ScrollbackLines:   10000,
 		ConfirmClose:      false,
@@ -179,6 +189,30 @@ func Load(path string) (Config, *Keymap, []string) {
 		cfg.Notifications = strings.ToLower(strings.TrimSpace(cfg.Notifications))
 	default:
 		cfg.Notifications = "auto"
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.LayoutMode)) {
+	case "auto", "desktop", "mobile":
+		cfg.LayoutMode = strings.ToLower(strings.TrimSpace(cfg.LayoutMode))
+	default:
+		cfg.LayoutMode = "auto"
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.SidebarGroupBy)) {
+	case "type", "agent", "none":
+		cfg.SidebarGroupBy = strings.ToLower(strings.TrimSpace(cfg.SidebarGroupBy))
+	default:
+		cfg.SidebarGroupBy = "type"
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.SidebarSortBy)) {
+	case "attention", "updated", "name":
+		cfg.SidebarSortBy = strings.ToLower(strings.TrimSpace(cfg.SidebarSortBy))
+	default:
+		cfg.SidebarSortBy = "attention"
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.SidebarSortDir)) {
+	case "asc", "desc":
+		cfg.SidebarSortDir = strings.ToLower(strings.TrimSpace(cfg.SidebarSortDir))
+	default:
+		cfg.SidebarSortDir = "desc"
 	}
 
 	km, kdiags := BuildKeymap(cfg.Keys)

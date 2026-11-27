@@ -120,6 +120,9 @@ type StatusSnapshot struct {
 	Reconnecting    bool   `json:"reconnecting,omitempty"`
 	Mode            string `json:"mode"`
 	Modal           string `json:"modal,omitempty"`
+	LayoutMode      string `json:"layout_mode,omitempty"`
+	MobileActive    bool   `json:"mobile_active,omitempty"`
+	MobileInboxOpen bool   `json:"mobile_inbox_open,omitempty"`
 	SidebarVisible  bool   `json:"sidebar_visible"`
 	SidebarWidth    int    `json:"sidebar_width"`
 	WindowFocused   bool   `json:"window_focused"`
@@ -319,8 +322,21 @@ func BuiltinCommands() []CommandSpec {
 		},
 		{
 			Name:        "ui.sidebar",
-			Description: "Show, hide, or toggle the sidebar",
-			Args:        []CommandArg{{Name: "mode", Type: "string", Description: "toggle (default), show/on, or hide/off"}},
+			Description: "Show, hide, toggle, or configure sidebar (or mobile Inbox) grouping, sorting, and filtering",
+			Args: []CommandArg{
+				{Name: "mode", Type: "string", Description: "toggle (default when no view args), show/on, or hide/off"},
+				{Name: "group", Type: "string", Description: "Sidebar grouping: type (Agents/Terminals), agent (by agent type), or none"},
+				{Name: "sort", Type: "string", Description: "Sidebar sort mode: attention, updated, or name"},
+				{Name: "dir", Type: "string", Description: "Sort direction: desc or asc"},
+				{Name: "attention_only", Type: "bool", Description: "Show only pinned, unseen, working, blocked, error, done, or lost entries"},
+			},
+		},
+		{
+			Name:        "ui.layout",
+			Description: "Get or set the responsive layout mode (auto, desktop, or mobile)",
+			Args: []CommandArg{
+				{Name: "mode", Type: "string", Description: "auto (default), desktop, or mobile (omit to cycle)"},
+			},
 		},
 		{
 			Name:        "ui.toast",

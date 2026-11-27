@@ -90,8 +90,11 @@ func (a *App) buildStatusSnapshot() control.StatusSnapshot {
 		CoreVersion:    a.state.CoreVersion,
 		CoreConnected:  a.state.CoreConnected,
 		Reconnecting:   a.state.Reconnecting,
-		Mode:           modeString(a.state.Mode),
-		SidebarVisible: a.state.SidebarVisible,
+		Mode:            modeString(a.state.Mode),
+		LayoutMode:      a.state.LayoutMode,
+		MobileActive:    a.geom.IsMobile,
+		MobileInboxOpen: a.state.MobileInboxOpen,
+		SidebarVisible:  a.state.SidebarVisible,
 		SidebarWidth:   a.state.SidebarWidth,
 		WindowFocused:  a.windowFocused,
 		WorkspaceCount: len(a.state.Workspaces),
@@ -473,19 +476,140 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 
 	case "ui.sidebar":
 		mode := strings.ToLower(strings.TrimSpace(argString(args, "mode")))
-		switch mode {
-		case "", "toggle":
-			a.state.SidebarVisible = !a.state.SidebarVisible
-		case "show", "on", "true", "1":
-			a.state.SidebarVisible = true
-		case "hide", "off", "false", "0":
-			a.state.SidebarVisible = false
-		default:
-			return control.Response{OK: false, Error: fmt.Sprintf("invalid sidebar mode %q (want show|hide|toggle)", mode)}
+		_, hasGroup := args["group"]
+		_, hasSort := args["sort"]
+		_, hasDir := args["dir"]
+		_, hasAtt := args["attention_only"]
+		hasViewArg := hasGroup || hasSort || hasDir || hasAtt
+
+		// Validate all arguments before mutating state.
+		nextVisible := a.state.SidebarVisible
+		nextInbox := a.state.MobileInboxOpen
+		if mode != "" || !hasViewArg {
+			switch mode {
+			case "", "toggle":
+				if a.geom.IsMobile {
+					nextInbox = !a.state.MobileInboxOpen
+				} else {
+					nextVisible = !a.state.SidebarVisible
+				}
+			case "show", "on", "true", "1":
+				if a.geom.IsMobile {
+					nextInbox = true
+				} else {
+					nextVisible = true
+				}
+			case "hide", "off", "false", "0":
+				if a.geom.IsMobile {
+					nextInbox = false
+				} else {
+					nextVisible = false
+				}
+			default:
+				return control.Response{OK: false, Error: fmt.Sprintf("invalid sidebar mode %q (want show|hide|toggle)", mode)}
+			}
+		}
+		nextGroup := a.state.SidebarGroupBy
+		if hasGroup {
+			g := strings.ToLower(strings.TrimSpace(argString(args, "group")))
+			if g != "type" && g != "agent" && g != "none" {
+				return control.Response{OK: false, Error: fmt.Sprintf("invalid sidebar group %q (want type|agent|none)", g)}
+			}
+			nextGroup = g
+		}
+		nextSort := a.state.SidebarSortBy
+		nextDir := a.state.SidebarSortDir
+		if hasSort {
+			s := strings.ToLower(strings.TrimSpace(argString(args, "sort")))
+			if s != "attention" && s != "updated" && s != "name" {
+				return control.Response{OK: false, Error: fmt.Sprintf("invalid sidebar sort %q (want attention|updated|name)", s)}
+			}
+			nextSort = s
+			if !hasDir {
+				if s == "name" {
+					nextDir = "asc"
+				} else {
+					nextDir = "desc"
+				}
+			}
+		}
+		if hasDir {
+			d := strings.ToLower(strings.TrimSpace(argString(args, "dir")))
+			if d != "asc" && d != "desc" {
+				return control.Response{OK: false, Error: fmt.Sprintf("invalid sidebar dir %q (want asc|desc)", d)}
+			}
+			nextDir = d
+		}
+		nextAtt := a.state.SidebarAttentionOnly
+		if hasAtt {
+			nextAtt = argBool(args, "attention_only", false)
+		}
+
+		if a.geom.IsMobile {
+			a.state.MobileInboxOpen = nextInbox
+			if nextInbox {
+				a.state.NavigateSection = 0
+				a.state.SelectedWorkspace = a.state.ActiveWorkspace
+				a.state.Mode = state.ModeNavigate
+			} else if a.state.Mode == state.ModeNavigate {
+				a.state.Mode = state.ModeNormal
+			}
+		} else {
+			a.state.SidebarVisible = nextVisible
+		}
+		if hasViewArg {
+			a.state.SidebarGroupBy = nextGroup
+			a.cfg.SidebarGroupBy = nextGroup
+			a.state.SidebarSortBy = nextSort
+			a.cfg.SidebarSortBy = nextSort
+			a.state.SidebarSortDir = nextDir
+			a.cfg.SidebarSortDir = nextDir
+			a.state.SidebarAttentionOnly = nextAtt
+			a.cfg.SidebarAttentionOnly = nextAtt
+			a.state.SidebarAgentScroll = 0
+			a.state.SelectedAgentRow = 0
 		}
 		a.state.StateDirty = true
 		a.recomputeAndSync(ctx)
-		return control.Response{OK: true, Data: map[string]any{"sidebar_visible": a.state.SidebarVisible}}
+		return control.Response{OK: true, Data: map[string]any{
+			"sidebar_visible":   a.state.SidebarVisible,
+			"mobile_active":     a.geom.IsMobile,
+			"mobile_inbox_open": a.state.MobileInboxOpen,
+			"group":             a.state.SidebarGroupBy,
+			"sort":              a.state.SidebarSortBy,
+			"dir":               a.state.SidebarSortDir,
+			"attention_only":    a.state.SidebarAttentionOnly,
+		}}
+
+	case "ui.layout":
+		mode := strings.ToLower(strings.TrimSpace(argString(args, "mode")))
+		switch mode {
+		case "":
+			switch a.state.LayoutMode {
+			case "auto":
+				mode = "mobile"
+			case "mobile":
+				mode = "desktop"
+			default:
+				mode = "auto"
+			}
+		case "auto", "desktop", "mobile":
+		default:
+			return control.Response{OK: false, Error: fmt.Sprintf("invalid layout mode %q (want auto|desktop|mobile)", mode)}
+		}
+		a.cfg.LayoutMode = mode
+		a.state.LayoutMode = mode
+		if mode == "desktop" {
+			a.state.MobileInboxOpen = false
+			if a.state.Mode == state.ModeNavigate {
+				a.state.Mode = state.ModeNormal
+			}
+		}
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: map[string]any{
+			"layout_mode":   a.state.LayoutMode,
+			"mobile_active": a.geom.IsMobile,
+		}}
 
 	case "ui.toast":
 		msg := strings.TrimSpace(argString(args, "message"))

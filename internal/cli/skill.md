@@ -57,7 +57,8 @@ ship focus tab:2             # switch tab by 1-based index or name
 ship focus alert             # jump to latest pending notification
 ship rename tab "API Logs"   # rename current/caller tab (ws | tab | pane)
 ship zoom                    # toggle pane zoom (on | off | toggle)
-ship sidebar toggle          # show | hide | toggle
+ship sidebar toggle          # show|hide|toggle, --group type|agent|none, --sort attention|updated|name, --dir asc|desc, --attention-only
+ship layout auto             # auto | desktop | mobile (responsive mobile Inbox & auto-zoom)
 ship toast "Build passed"    # floating toast banner (--error, --ms 4000)
 ship pin t7                  # pin agent (--off to unpin)
 ship unread t7               # mark agent unread (herdr.seen = turn - 1)

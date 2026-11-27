@@ -52,14 +52,26 @@ func RenderModal(
 }
 
 func centeredRect(full layout.Rect, maxW, maxH int) layout.Rect {
-	w := full.W - 6
+	hMargin := 6
+	if full.W <= 36 {
+		hMargin = 0
+	} else if full.W <= 68 {
+		hMargin = 2
+	}
+	vMargin := 4
+	if full.H <= 14 {
+		vMargin = 0
+	} else if full.H <= 24 {
+		vMargin = 2
+	}
+	w := full.W - hMargin
 	if w > maxW {
 		w = maxW
 	}
 	if w < 24 {
 		w = minInt(full.W, 24)
 	}
-	h := full.H - 4
+	h := full.H - vMargin
 	if h > maxH {
 		h = maxH
 	}
@@ -72,6 +84,13 @@ func centeredRect(full layout.Rect, maxW, maxH int) layout.Rect {
 		W: w,
 		H: h,
 	}
+}
+
+func modalFooter(boxW int, wide, compact string) string {
+	if boxW < 64 && compact != "" {
+		return compact
+	}
+	return wide
 }
 
 func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal config.Palette) layout.Rect {
@@ -116,7 +135,7 @@ func renderNavigatorModal(
 	pal config.Palette,
 ) (int, int, bool) {
 	box := centeredRect(full, 78, 24)
-	inner := drawBox(screen, box, "Session Navigator", "↑↓ move  enter jump/adopt  esc close", pal)
+	inner := drawBox(screen, box, "Session Navigator", modalFooter(box.W, "↑↓ move  enter jump/adopt  esc close", "↑↓ · enter · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false
 	}
@@ -190,14 +209,25 @@ func renderNavigatorModal(
 			}
 		}
 
+		kindW := 5
 		kindTag := fmt.Sprintf("%-4s", it.Kind)
-		if it.Kind == "workspace" {
+		if inner.W < 46 {
+			kindW = 3
+			switch it.Kind {
+			case "workspace":
+				kindTag = "ws"
+			case "terminal":
+				kindTag = "lv"
+			default:
+				kindTag = "pn"
+			}
+		} else if it.Kind == "workspace" {
 			kindTag = "ws  "
 		} else if it.Kind == "terminal" {
 			kindTag = "live"
 		}
-		drawText(screen, x, y, 5, kindTag, tcell.StyleDefault.Background(rowBg).Foreground(pal.Mauve))
-		x += 5
+		drawText(screen, x, y, kindW, kindTag, tcell.StyleDefault.Background(rowBg).Foreground(pal.Mauve))
+		x += kindW
 
 		sub := ""
 		if it.Sublabel != "" {
@@ -226,7 +256,7 @@ func renderHelpModal(
 	km *config.Keymap,
 ) (int, int, bool) {
 	box := centeredRect(full, 82, 28)
-	inner := drawBox(screen, box, "Keybindings", "type to filter  ↑↓ scroll  esc close", pal)
+	inner := drawBox(screen, box, "Keybindings", modalFooter(box.W, "type to filter  ↑↓ scroll  esc close", "/ filter · ↑↓ · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false
 	}
@@ -270,8 +300,8 @@ func renderHelpModal(
 	}
 
 	keyColW := 28
-	if inner.W < 50 {
-		keyColW = inner.W / 2
+	if inner.W < 64 {
+		keyColW = maxInt(10, minInt(22, inner.W*2/5))
 	}
 	for row := 0; row < listH && top+row < len(lines); row++ {
 		ln := lines[top+row]
@@ -280,7 +310,10 @@ func renderHelpModal(
 			drawText(screen, inner.X+1, y, inner.W-2, ln.left, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
 		} else if ln.left != "" || ln.right != "" {
 			drawText(screen, inner.X+2, y, keyColW, ln.left, tcell.StyleDefault.Background(bg).Foreground(pal.Yellow))
-			drawText(screen, inner.X+2+keyColW+1, y, inner.W-keyColW-4, ln.right, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+			rightW := inner.W - keyColW - 4
+			if rightW > 0 {
+				drawText(screen, inner.X+2+keyColW+1, y, rightW, ln.right, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+			}
 		}
 	}
 	return curX, inner.Y, true
@@ -307,8 +340,13 @@ func BuildSettingsRows(cfg config.Config) []SettingsRow {
 		{"animate_spinner", "Working spinner", boolStr(cfg.AnimateSpinner)},
 		{"notifications", "Desktop alerts", cfg.Notifications},
 		{"bell_on_alert", "Alert bell", boolStr(cfg.BellOnAlert)},
+		{"layout_mode", "Layout mode", cfg.LayoutMode},
 		{"sidebar_visible", "Sidebar visible", boolStr(cfg.SidebarVisible)},
 		{"sidebar_width", "Sidebar width", fmt.Sprintf("%d cols", cfg.SidebarWidth)},
+		{"sidebar_group_by", "Sidebar group", cfg.SidebarGroupBy},
+		{"sidebar_sort_by", "Sidebar sort", cfg.SidebarSortBy},
+		{"sidebar_sort_dir", "Sort order", cfg.SidebarSortDir},
+		{"sidebar_attention_only", "Attention filter", boolStr(cfg.SidebarAttentionOnly)},
 		{"show_tab_bar", "Tab bar", boolStr(cfg.ShowTabBar)},
 		{"show_status_bar", "Status bar", boolStr(cfg.ShowStatusBar)},
 		{"mouse", "Mouse support", boolStr(cfg.Mouse)},
@@ -326,8 +364,8 @@ func renderSettingsModal(
 	cfg config.Config,
 	pal config.Palette,
 ) (int, int, bool) {
-	box := centeredRect(full, 68, 19)
-	inner := drawBox(screen, box, "Settings", "↑↓ select  ←→/enter change  esc close", pal)
+	box := centeredRect(full, 68, 24)
+	inner := drawBox(screen, box, "Settings", modalFooter(box.W, "↑↓ select  ←→/enter change  esc close", "↑↓ · ←→/enter · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false
 	}
@@ -340,12 +378,25 @@ func renderSettingsModal(
 	if sel >= len(rows) {
 		sel = len(rows) - 1
 	}
+	top := m.Scroll
+	if sel < top {
+		top = sel
+	}
+	if sel >= top+inner.H {
+		top = sel - inner.H + 1
+	}
+	if top > len(rows)-inner.H {
+		top = len(rows) - inner.H
+	}
+	if top < 0 {
+		top = 0
+	}
+	m.Scroll = top
 
-	for i, r := range rows {
-		if i >= inner.H {
-			break
-		}
-		y := inner.Y + i
+	for row := 0; row < inner.H && top+row < len(rows); row++ {
+		i := top + row
+		r := rows[i]
+		y := inner.Y + row
 		rowBg := bg
 		if i == sel {
 			rowBg = pal.SelectionBg
@@ -356,18 +407,22 @@ func renderSettingsModal(
 			lblStyle = lblStyle.Bold(true)
 			screen.SetContent(inner.X, y, '▎', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
 		}
-		drawText(screen, inner.X+2, y, inner.W/2, r.Label, lblStyle)
 
 		valStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent)
 		if r.Key == "save" {
 			valStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Green).Bold(true)
 		}
-		vw := runewidth.StringWidth(r.Value)
-		vx := inner.X + inner.W - vw - 2
-		if vx < inner.X+inner.W/2+2 {
-			vx = inner.X + inner.W/2 + 2
+		maxValW := maxInt(8, inner.W*45/100)
+		vw := minInt(runewidth.StringWidth(r.Value), maxValW)
+		lblW := maxInt(6, inner.W-vw-4)
+		drawText(screen, inner.X+2, y, lblW, r.Label, lblStyle)
+		vx := inner.X + inner.W - vw - 1
+		if vx < inner.X+2+lblW+1 {
+			vx = inner.X + 2 + lblW + 1
 		}
-		drawText(screen, vx, y, inner.X+inner.W-vx-1, r.Value, valStyle)
+		if availVal := inner.X + inner.W - vx - 1; availVal > 0 {
+			drawText(screen, vx, y, availVal, r.Value, valStyle)
+		}
 	}
 	return 0, 0, false
 }
@@ -379,7 +434,7 @@ func renderInputModal(
 	pal config.Palette,
 ) (int, int, bool) {
 	box := centeredRect(full, 66, 7)
-	inner := drawBox(screen, box, m.Title, "enter confirm  esc cancel", pal)
+	inner := drawBox(screen, box, m.Title, modalFooter(box.W, "enter confirm  esc cancel", "enter ok · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false
 	}
@@ -402,17 +457,72 @@ func renderInputModal(
 
 func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalState, pal config.Palette) {
 	box := centeredRect(full, 58, 7)
-	inner := drawBox(screen, box, m.Title, "y / enter confirm  n / esc cancel", pal)
+	inner := drawBox(screen, box, m.Title, modalFooter(box.W, "y / enter confirm  n / esc cancel", "y/enter · n/esc"), pal)
 	if inner.Empty() {
 		return
 	}
 	bg := pal.PanelBg
-	drawText(screen, inner.X+2, inner.Y+1, inner.W-4, m.ConfirmMessage, tcell.StyleDefault.Background(bg).Foreground(pal.Text).Bold(true))
+	avail := inner.W - 4
+	if avail < 8 {
+		avail = inner.W - 2
+	}
+	lines := wrapTextLines(m.ConfirmMessage, avail, maxInt(1, inner.H-1))
+	startY := inner.Y
+	if len(lines) == 1 && inner.H >= 3 {
+		startY = inner.Y + 1
+	}
+	x := inner.X + 2
+	if inner.W < 24 {
+		x = inner.X + 1
+	}
+	for i, line := range lines {
+		if startY+i >= inner.Y+inner.H {
+			break
+		}
+		drawText(screen, x, startY+i, inner.X+inner.W-x-1, line, tcell.StyleDefault.Background(bg).Foreground(pal.Text).Bold(true))
+	}
+}
+
+func wrapTextLines(s string, maxW, maxLines int) []string {
+	if maxW <= 0 || maxLines <= 0 {
+		return nil
+	}
+	if runewidth.StringWidth(s) <= maxW || maxLines == 1 {
+		return []string{s}
+	}
+	words := strings.Fields(s)
+	if len(words) == 0 {
+		return nil
+	}
+	var out []string
+	cur := words[0]
+	for _, w := range words[1:] {
+		if runewidth.StringWidth(cur)+1+runewidth.StringWidth(w) <= maxW {
+			cur += " " + w
+			continue
+		}
+		out = append(out, cur)
+		cur = w
+		if len(out) == maxLines-1 {
+			break
+		}
+	}
+	if len(out) < maxLines {
+		// Append any remaining words onto the last line so drawText can ellipsize cleanly.
+		used := 0
+		for _, ln := range out {
+			used += len(strings.Fields(ln))
+		}
+		if used < len(words) {
+			out = append(out, strings.Join(words[used:], " "))
+		}
+	}
+	return out
 }
 
 func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppState, m *state.ModalState, pal config.Palette) {
 	box := centeredRect(full, 74, 20)
-	inner := drawBox(screen, box, "Machines (Local & SSH)", "enter open workspace  a add  c reconnect  d remove  esc close", pal)
+	inner := drawBox(screen, box, "Machines (Local & SSH)", modalFooter(box.W, "enter open workspace  a add  c reconnect  d remove  esc close", "enter · a/c/d · esc"), pal)
 	if inner.Empty() {
 		return
 	}
@@ -468,15 +578,36 @@ func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppSta
 			dotCol = pal.Yellow
 		}
 		screen.SetContent(inner.X+1, y, '●', nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
-		drawText(screen, inner.X+3, y, 22, r.name, tcell.StyleDefault.Background(rowBg).Foreground(pal.Text).Bold(i == sel))
-		drawText(screen, inner.X+26, y, 14, r.state, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
-		drawText(screen, inner.X+41, y, inner.W-42, r.info, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+
+		if inner.W >= 58 {
+			nameW := minInt(22, maxInt(12, inner.W*32/100))
+			stateW := 12
+			nameX := inner.X + 3
+			stateX := nameX + nameW + 1
+			infoX := stateX + stateW + 1
+			infoW := inner.X + inner.W - infoX - 1
+			drawText(screen, nameX, y, nameW, r.name, tcell.StyleDefault.Background(rowBg).Foreground(pal.Text).Bold(i == sel))
+			drawText(screen, stateX, y, stateW, r.state, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+			if infoW > 0 {
+				drawText(screen, infoX, y, infoW, r.info, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+			}
+		} else {
+			// Compact narrow layout: name on left, right-aligned status badge.
+			stateW := minInt(runewidth.StringWidth(r.state), maxInt(6, inner.W/3))
+			nameW := inner.W - stateW - 5
+			if nameW > 0 {
+				drawText(screen, inner.X+3, y, nameW, r.name, tcell.StyleDefault.Background(rowBg).Foreground(pal.Text).Bold(i == sel))
+			}
+			if stateW > 0 {
+				drawText(screen, inner.X+inner.W-stateW-1, y, stateW, r.state, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+			}
+		}
 	}
 }
 
 func renderTemplatesModal(screen tcell.Screen, full layout.Rect, st *state.AppState, m *state.ModalState, pal config.Palette) {
 	box := centeredRect(full, 74, 20)
-	inner := drawBox(screen, box, "Agent Templates (hc templates)", "↑↓ select  enter launch in new pane  esc close", pal)
+	inner := drawBox(screen, box, "Agent Templates", modalFooter(box.W, "↑↓ select  enter launch in new pane  esc close", "↑↓ · enter · esc"), pal)
 	if inner.Empty() {
 		return
 	}
@@ -492,6 +623,7 @@ func renderTemplatesModal(screen tcell.Screen, full layout.Rect, st *state.AppSt
 	if sel >= len(st.Templates) {
 		sel = len(st.Templates) - 1
 	}
+	nameW := minInt(22, maxInt(10, inner.W*38/100))
 	for i, tpl := range st.Templates {
 		if i >= inner.H {
 			break
@@ -502,12 +634,16 @@ func renderTemplatesModal(screen tcell.Screen, full layout.Rect, st *state.AppSt
 			rowBg = pal.SelectionBg
 		}
 		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(rowBg))
-		drawText(screen, inner.X+2, y, 22, tpl.Name, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(i == sel))
+		drawText(screen, inner.X+2, y, nameW, tpl.Name, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(i == sel))
 		desc := tpl.Description
 		if desc == "" {
 			desc = tpl.Command
 		}
-		drawText(screen, inner.X+25, y, inner.W-26, desc, tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
+		descX := inner.X + 2 + nameW + 1
+		descW := inner.X + inner.W - descX - 1
+		if descW > 2 {
+			drawText(screen, descX, y, descW, desc, tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
+		}
 	}
 }
 
@@ -523,11 +659,11 @@ func renderLauncherModal(
 	if ws := st.CurrentWorkspace(); ws != nil && ws.Machine != "" {
 		title += " @" + ws.Machine
 	}
-	footer := "1-9/enter tab  ctrl+v split-v  ctrl+s split-h  tab +prompt  esc close"
-	if m.PromptMode {
-		footer = "enter launch tab  ctrl+v split-v  ctrl+s split-h  tab/esc back"
-	}
 	box := centeredRect(full, 76, 22)
+	footer := modalFooter(box.W, "1-9/enter tab  ctrl+v split-v  ctrl+s split-h  tab +prompt  esc close", "1-9/enter · tab prompt · esc")
+	if m.PromptMode {
+		footer = modalFooter(box.W, "enter launch tab  ctrl+v split-v  ctrl+s split-h  tab/esc back", "enter · ^v/^s · esc")
+	}
 	inner := drawBox(screen, box, title, footer, pal)
 	if inner.Empty() {
 		return 0, 0, false
@@ -618,28 +754,34 @@ func renderLauncherModal(
 			x += 2
 		}
 
-		// Kind badge.
-		badge := "agent"
-		badgeCol := pal.Accent
-		switch it.Kind {
-		case "shell":
-			badge = "shell"
-			badgeCol = pal.Green
-		case "template":
-			badge = "tpl  "
-			badgeCol = pal.Mauve
+		// Kind badge (omitted on very narrow viewports so agent names & hotkeys stay readable).
+		if inner.W >= 48 {
+			badge := "agent"
+			badgeCol := pal.Accent
+			switch it.Kind {
+			case "shell":
+				badge = "shell"
+				badgeCol = pal.Green
+			case "template":
+				badge = "tpl  "
+				badgeCol = pal.Mauve
+			}
+			if !it.Installed {
+				badgeCol = pal.Overlay0
+			}
+			drawText(screen, x, y, 6, badge, tcell.StyleDefault.Background(rowBg).Foreground(badgeCol))
+			x += 6
 		}
-		if !it.Installed {
-			badgeCol = pal.Overlay0
-		}
-		drawText(screen, x, y, 6, badge, tcell.StyleDefault.Background(rowBg).Foreground(badgeCol))
-		x += 6
 
 		// Right-aligned hotkey or "not installed" badge.
 		right := ""
 		rightCol := pal.Yellow
 		if !it.Installed {
-			right = "not installed"
+			if inner.W < 48 {
+				right = "n/a"
+			} else {
+				right = "not installed"
+			}
 			rightCol = pal.Overlay0
 		} else if it.Hotkey != 0 && !m.PromptMode && m.Query == "" {
 			right = string(it.Hotkey)
@@ -687,10 +829,13 @@ func RenderToast(screen tcell.Screen, area layout.Rect, toast *state.Toast, pal 
 		return
 	}
 	r := layout.Rect{
-		X: area.X + area.W - w - 1,
+		X: area.X + area.W - w,
 		Y: area.Y,
 		W: w,
 		H: 3,
+	}
+	if area.W >= 52 && r.X > area.X {
+		r.X--
 	}
 	if r.X < area.X {
 		r.X = area.X

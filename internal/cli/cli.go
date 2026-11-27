@@ -44,7 +44,7 @@ type GlobalOptions struct {
 func IsSubcommand(arg string) bool {
 	switch arg {
 	case "ls", "status", "tab", "split", "ws", "workspace",
-		"focus", "rename", "close", "zoom", "sidebar", "toast",
+		"focus", "rename", "close", "zoom", "sidebar", "layout", "toast",
 		"pin", "unread", "do", "commands", "help":
 		return true
 	default:
@@ -141,6 +141,8 @@ func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr 
 		return runZoom(ctx, rest, opts, stdout, stderr)
 	case "sidebar":
 		return runSidebar(ctx, rest, opts, stdout, stderr)
+	case "layout":
+		return runLayout(ctx, rest, opts, stdout, stderr)
 	case "toast":
 		return runToast(ctx, rest, opts, stdout, stderr)
 	case "pin":
@@ -729,14 +731,85 @@ func runZoom(ctx context.Context, args []string, opts GlobalOptions, stdout, std
 func runSidebar(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
 	if hasHelpFlag(args) {
-		fmt.Fprintln(stdout, "usage: ship sidebar [show|hide|toggle]")
+		fmt.Fprintln(stdout, "usage: ship sidebar [show|hide|toggle] [--group type|agent|none] [--sort attention|updated|name] [--dir asc|desc] [--attention-only[=true|false]]")
 		return 0
 	}
-	mode := "toggle"
-	if len(args) > 0 {
-		mode = args[0]
+	cmdArgs := map[string]any{}
+	mode := ""
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--group":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintln(stderr, "ship sidebar: --group requires a value")
+				return 2
+			}
+			cmdArgs["group"], i = val, next
+		case strings.HasPrefix(a, "--group="):
+			cmdArgs["group"] = strings.TrimPrefix(a, "--group=")
+		case a == "--sort":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintln(stderr, "ship sidebar: --sort requires a value")
+				return 2
+			}
+			cmdArgs["sort"], i = val, next
+		case strings.HasPrefix(a, "--sort="):
+			cmdArgs["sort"] = strings.TrimPrefix(a, "--sort=")
+		case a == "--dir":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintln(stderr, "ship sidebar: --dir requires a value")
+				return 2
+			}
+			cmdArgs["dir"], i = val, next
+		case strings.HasPrefix(a, "--dir="):
+			cmdArgs["dir"] = strings.TrimPrefix(a, "--dir=")
+		case a == "--attention-only" || a == "--attention_only":
+			cmdArgs["attention_only"] = true
+		case strings.HasPrefix(a, "--attention-only="):
+			b, err := strconv.ParseBool(strings.TrimPrefix(a, "--attention-only="))
+			if err != nil {
+				fmt.Fprintf(stderr, "ship sidebar: invalid boolean %q\n", a)
+				return 2
+			}
+			cmdArgs["attention_only"] = b
+		case strings.HasPrefix(a, "--attention_only="):
+			b, err := strconv.ParseBool(strings.TrimPrefix(a, "--attention_only="))
+			if err != nil {
+				fmt.Fprintf(stderr, "ship sidebar: invalid boolean %q\n", a)
+				return 2
+			}
+			cmdArgs["attention_only"] = b
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(stderr, "ship sidebar: unknown flag %q\n", a)
+			return 2
+		default:
+			if mode == "" {
+				mode = a
+			}
+		}
 	}
-	return execDo(ctx, "ui.sidebar", map[string]any{"mode": mode}, opts, stdout, stderr)
+	if mode != "" {
+		cmdArgs["mode"] = mode
+	} else if len(cmdArgs) == 0 {
+		cmdArgs["mode"] = "toggle"
+	}
+	return execDo(ctx, "ui.sidebar", cmdArgs, opts, stdout, stderr)
+}
+
+func runLayout(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship layout [auto|desktop|mobile]")
+		return 0
+	}
+	cmdArgs := map[string]any{}
+	if len(args) > 0 {
+		cmdArgs["mode"] = args[0]
+	}
+	return execDo(ctx, "ui.layout", cmdArgs, opts, stdout, stderr)
 }
 
 func runToast(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
@@ -1130,8 +1203,8 @@ func formatStatus(w io.Writer, st control.StatusSnapshot) {
 		focusDesc += " [" + st.FocusedStatus + "]"
 	}
 	fmt.Fprintf(w, "  pane:      %s\n", focusDesc)
-	fmt.Fprintf(w, "  ui:        mode=%s sidebar=%v(%d) window_focused=%v alerts=%d\n",
-		st.Mode, st.SidebarVisible, st.SidebarWidth, st.WindowFocused, st.Notifications)
+	fmt.Fprintf(w, "  ui:        mode=%s layout=%s(mobile=%v) sidebar=%v(%d) window_focused=%v alerts=%d\n",
+		st.Mode, st.LayoutMode, st.MobileActive, st.SidebarVisible, st.SidebarWidth, st.WindowFocused, st.Notifications)
 	if st.Modal != "" {
 		fmt.Fprintf(w, "  modal:     %s\n", st.Modal)
 	}
@@ -1171,7 +1244,10 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 	case "pane.zoom":
 		fmt.Fprintf(w, "zoomed: %v\n", m["zoomed"])
 	case "ui.sidebar":
-		fmt.Fprintf(w, "sidebar_visible: %v\n", m["sidebar_visible"])
+		fmt.Fprintf(w, "sidebar: visible=%v group=%v sort=%v(%v) attention_only=%v\n",
+			m["sidebar_visible"], m["group"], m["sort"], m["dir"], m["attention_only"])
+	case "ui.layout":
+		fmt.Fprintf(w, "layout: mode=%v mobile_active=%v\n", m["layout_mode"], m["mobile_active"])
 	case "ui.toast":
 		fmt.Fprintf(w, "toast: %v\n", m["message"])
 	case "agent.pin":
@@ -1197,7 +1273,8 @@ Usage:
   ship rename <ws|tab|pane> [target] <name>    Rename workspace, tab, or pane
   ship close [pane|tab|ws] [target] [--keep]   Close pane, tab, or workspace
   ship zoom [on|off|toggle]                    Zoom or unzoom the active pane
-  ship sidebar [show|hide|toggle]              Control sidebar visibility
+  ship sidebar [show|hide|toggle] [flags]      Control sidebar visibility, grouping, sorting & filter
+  ship layout [auto|desktop|mobile]            Set or cycle responsive layout mode
   ship toast <message> [--error] [--ms N]      Show a floating toast banner in the TUI
   ship pin [target] [--off]                    Pin or unpin an agent (herdr.pinned)
   ship unread [target]                         Mark an agent unread (herdr.seen = turn - 1)
@@ -1213,6 +1290,7 @@ Global Flags:
   --hc <path>               Path to hc executable
   --config <path>           Path to config.toml
   --theme <name>            Override UI theme
+  --layout <mode>           Override responsive layout mode (auto, desktop, mobile)
   --json                    Force JSON output on TTY (piped output is JSON automatically)
   --nested                  Allow launching TUI inside an existing ship pane
 `)

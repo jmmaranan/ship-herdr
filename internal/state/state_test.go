@@ -525,3 +525,150 @@ func TestLiveAdoptionNonDisruptiveAndReconcileAfterReconnect(t *testing.T) {
 		t.Fatalf("expected ActiveWorkspace preserved at 0, got %d", st.ActiveWorkspace)
 	}
 }
+
+func TestSidebarGroupingSortingAndAttentionFilter(t *testing.T) {
+	st := NewAppState()
+	claudeParent := "t1"
+	claudeChild := "t6"
+	nameAlpha := "alpha-claude"
+	nameZulu := "zulu-gemini"
+	nameBeta := "beta-codex"
+	nameShell := "shell-zsh"
+	nameVim := "editor-nvim"
+	statusOld := uint64(1000)
+	statusMid := uint64(2000)
+	statusNew := uint64(3000)
+
+	st.Terminals[claudeParent] = &hc.Terminal{
+		Address: claudeParent, State: "live", Cwd: "/srv/app", Name: &nameAlpha,
+		CreatedMs: 100, StatusMs: &statusOld,
+		Status: &hc.Status{State: "working", App: "claude"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2", State: "live", Cwd: "/srv/app", Name: &nameZulu,
+		CreatedMs: 200, StatusMs: &statusNew,
+		Status: &hc.Status{State: "idle", App: "gemini"},
+	}
+	st.Terminals["t3"] = &hc.Terminal{
+		Address: "t3", State: "live", Cwd: "/srv/app", Name: &nameBeta,
+		CreatedMs: 150, StatusMs: &statusMid,
+		Status: &hc.Status{State: "blocked", App: "codex"},
+		Labels: map[string]string{"herdr.pinned": "1"},
+	}
+	st.Terminals["t4"] = &hc.Terminal{
+		Address: "t4", State: "live", Cwd: "/srv/app", Name: &nameShell,
+		CreatedMs: 500, Argv: []string{"/bin/zsh"},
+	}
+	st.Terminals["t5"] = &hc.Terminal{
+		Address: "t5", State: "live", Cwd: "/srv/app", Name: &nameVim,
+		CreatedMs: 900, Foreground: &hc.Foreground{Name: "nvim", Argv: []string{"nvim", "main.go"}},
+	}
+	// Sub-agent under t1 with live activity timestamp > all others -> should bubble up to t1!
+	st.Terminals[claudeChild] = &hc.Terminal{
+		Address: claudeChild, State: "live", Cwd: "/srv/app", Parent: &claudeParent,
+		CreatedMs: 250, Status: &hc.Status{State: "working", App: "claude"},
+	}
+	st.TouchTerminalActivity(claudeChild, 9999)
+
+	st.AddWorkspace("app", "/srv/app", "", claudeParent)
+	st.AddTab(0, "", "t2")
+	st.AddTab(0, "", "t3")
+	st.AddTab(0, "", "t4")
+	st.AddTab(0, "", "t5")
+
+	// 1. Default grouping = "type" -> AGENTS (3) + TERMINALS (2) headers, pinned Codex first.
+	rows, entries := st.SidebarLowerRows()
+	if len(entries) != 6 { // t3, t1, t6(sub), t2, t5, t4
+		t.Fatalf("expected 6 entries in type mode, got %d", len(entries))
+	}
+	var headers []string
+	for _, r := range rows {
+		if r.Kind == SidebarRowGroupHeader {
+			headers = append(headers, r.GroupKey+":"+r.GroupTitle)
+		}
+	}
+	if len(headers) != 2 || headers[0] != "agents:AGENTS" || headers[1] != "terminals:TERMINALS" {
+		t.Fatalf("unexpected type group headers: %v", headers)
+	}
+	if entries[0].TerminalAddr != "t3" || entries[1].TerminalAddr != "t1" || entries[2].TerminalAddr != claudeChild || entries[3].TerminalAddr != "t2" {
+		t.Fatalf("unexpected attention order in agents group: %v %v %v %v",
+			entries[0].TerminalAddr, entries[1].TerminalAddr, entries[2].TerminalAddr, entries[3].TerminalAddr)
+	}
+
+	// Collapsing "agents" hides agent entries while preserving header and terminals.
+	st.ToggleSidebarGroupCollapse("agents")
+	rowsCol, entriesCol := st.SidebarLowerRows()
+	if len(entriesCol) != 2 || entriesCol[0].IsAgent || entriesCol[1].IsAgent {
+		t.Fatalf("expected only 2 terminal entries when agents collapsed, got %d", len(entriesCol))
+	}
+	if !rowsCol[0].Collapsed || rowsCol[0].GroupKey != "agents" {
+		t.Fatalf("expected first row to be collapsed agents header, got %+v", rowsCol[0])
+	}
+	st.ToggleSidebarGroupCollapse("agents") // expand again
+
+	// 2. Grouping = "agent" -> separate Claude Code, Codex, Gemini headers (with program icon) + Terminals.
+	st.SidebarGroupBy = "agent"
+	rowsAg, _ := st.SidebarLowerRows()
+	headers = nil
+	for _, r := range rowsAg {
+		if r.Kind == SidebarRowGroupHeader {
+			if r.GroupKey != "terminals" && !r.HasProgram {
+				t.Errorf("agent group header %q missing program metadata", r.GroupKey)
+			}
+			headers = append(headers, r.GroupKey)
+		}
+	}
+	if len(headers) != 4 || headers[len(headers)-1] != "terminals" {
+		t.Fatalf("expected 3 agent groups + terminals at bottom, got %v", headers)
+	}
+
+	// 3. Grouping = "none" + Sort by "updated" desc -> pinned t3 first, then t1 (bubbled 9999 from child t6!), then t2 (3000), then t5 (900), then t4 (500).
+	st.SidebarGroupBy = "none"
+	st.SidebarSortBy = "updated"
+	st.SidebarSortDir = "desc"
+	rowsNone, entriesUpd := st.SidebarLowerRows()
+	for _, r := range rowsNone {
+		if r.Kind == SidebarRowGroupHeader {
+			t.Fatalf("group_by=none must not emit group headers, got %+v", r)
+		}
+	}
+	if entriesUpd[0].TerminalAddr != "t3" || entriesUpd[1].TerminalAddr != "t1" || entriesUpd[2].TerminalAddr != claudeChild || entriesUpd[3].TerminalAddr != "t2" || entriesUpd[4].TerminalAddr != "t5" || entriesUpd[5].TerminalAddr != "t4" {
+		t.Fatalf("unexpected updated desc order: %v", []string{
+			entriesUpd[0].TerminalAddr, entriesUpd[1].TerminalAddr, entriesUpd[2].TerminalAddr,
+			entriesUpd[3].TerminalAddr, entriesUpd[4].TerminalAddr, entriesUpd[5].TerminalAddr,
+		})
+	}
+
+	// Sort by "updated" asc -> pinned t3 still first, then oldest non-pinned t4 (500) before t5 (900), t2 (3000), t1 (9999).
+	st.SidebarSortDir = "asc"
+	_, entriesUpdAsc := st.SidebarLowerRows()
+	if entriesUpdAsc[0].TerminalAddr != "t3" || entriesUpdAsc[1].TerminalAddr != "t4" || entriesUpdAsc[2].TerminalAddr != "t5" {
+		t.Fatalf("unexpected updated asc order: %v %v %v",
+			entriesUpdAsc[0].TerminalAddr, entriesUpdAsc[1].TerminalAddr, entriesUpdAsc[2].TerminalAddr)
+	}
+
+	// 4. Sort by "name" asc (A->Z) vs desc (Z->A) among non-pinned items.
+	// Mounted display names: Codex (pinned t3), Claude Code (t1+t6), Gemini (t2), Neovim (t5), zsh (t4).
+	st.SidebarSortBy = "name"
+	st.SidebarSortDir = "asc"
+	_, entriesAZ := st.SidebarLowerRows()
+	if entriesAZ[0].TerminalAddr != "t3" || entriesAZ[1].TerminalAddr != "t1" || entriesAZ[3].TerminalAddr != "t2" || entriesAZ[4].TerminalAddr != "t5" || entriesAZ[5].TerminalAddr != "t4" {
+		t.Fatalf("unexpected name asc order: %v %v %v %v %v",
+			entriesAZ[0].PaneName, entriesAZ[1].PaneName, entriesAZ[3].PaneName, entriesAZ[4].PaneName, entriesAZ[5].PaneName)
+	}
+
+	st.SidebarSortDir = "desc"
+	_, entriesZA := st.SidebarLowerRows()
+	// Pinned t3 first, then zsh (t4), Neovim (t5), Gemini (t2), Claude Code (t1 + t6).
+	if entriesZA[0].TerminalAddr != "t3" || entriesZA[1].TerminalAddr != "t4" || entriesZA[2].TerminalAddr != "t5" || entriesZA[3].TerminalAddr != "t2" || entriesZA[4].TerminalAddr != "t1" {
+		t.Fatalf("unexpected name desc order: %v %v %v %v %v",
+			entriesZA[0].PaneName, entriesZA[1].PaneName, entriesZA[2].PaneName, entriesZA[3].PaneName, entriesZA[4].PaneName)
+	}
+
+	// 5. Attention-only filter hides idle t2 and plain terminals t4/t5, keeping pinned t3 and working t1+t6.
+	st.SidebarAttentionOnly = true
+	_, entriesAtt := st.SidebarLowerRows()
+	if len(entriesAtt) != 3 {
+		t.Fatalf("expected 3 entries under attention_only (t3, t1, t6), got %d: %+v", len(entriesAtt), entriesAtt)
+	}
+}

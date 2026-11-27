@@ -101,6 +101,7 @@ func (s *AppState) AddTabWithFocus(wsIdx int, name, termAddr string, focus bool)
 	ws.Tabs = append(ws.Tabs, tab)
 	if focus {
 		ws.ActiveTab = len(ws.Tabs) - 1
+		ws.TabScrollManual = false
 		s.ActiveWorkspace = wsIdx
 		s.SelectedWorkspace = wsIdx
 	}
@@ -391,6 +392,7 @@ func (s *AppState) CloseTab(wsIdx, tabIdx int) bool {
 	if ws.ActiveTab >= len(ws.Tabs) {
 		ws.ActiveTab = len(ws.Tabs) - 1
 	}
+	ws.TabScrollManual = false
 	s.StateDirty = true
 	return true
 }
@@ -458,6 +460,7 @@ func (s *AppState) SwitchTab(idx int) bool {
 		ws.ActiveTab = idx
 		s.StateDirty = true
 	}
+	ws.TabScrollManual = false
 	s.MarkFocusedSeen()
 	return true
 }
@@ -490,6 +493,7 @@ func (s *AppState) MoveTab(delta int) bool {
 	}
 	ws.Tabs[from], ws.Tabs[to] = ws.Tabs[to], ws.Tabs[from]
 	ws.ActiveTab = to
+	ws.TabScrollManual = false
 	s.StateDirty = true
 	return true
 }
@@ -511,6 +515,7 @@ func (s *AppState) FocusLocation(loc PaneLocation) bool {
 	s.ActiveWorkspace = loc.WorkspaceIdx
 	s.SelectedWorkspace = loc.WorkspaceIdx
 	ws.ActiveTab = loc.TabIdx
+	ws.TabScrollManual = false
 	tab.Layout.SetFocus(loc.PaneID)
 	s.MarkFocusedSeen()
 	s.StateDirty = true
@@ -1041,10 +1046,168 @@ func (s *AppState) WorkspaceStatus(ws *Workspace) (bestStatus string, unseen boo
 	return bestStatus, unseen
 }
 
-// AgentEntries builds the ordered list of agent/terminal entries for the sidebar Agents panel,
-// honoring shared `herdr.pinned` / `herdr.seen` labels and nesting live child sub-agents
-// under their parent agent with urgency bubbling.
+// AttentionSummary counts live terminals needing attention (blocked, error, or unseen done)
+// across all workspaces and returns the highest-urgency status word.
+func (s *AppState) AttentionSummary() (count int, topStatus string) {
+	bestPrio := -1
+	seen := make(map[string]bool)
+	check := func(t *hc.Terminal, pane *Pane) {
+		if t == nil || !t.IsLive() || seen[t.Address] {
+			return
+		}
+		seen[t.Address] = true
+		word, _, _, _, unseen := EffectiveTerminalStatus(t, pane)
+		if word == "blocked" || word == "error" || unseen {
+			count++
+			if p := StatusPriority(word); p > bestPrio {
+				bestPrio = p
+				topStatus = word
+			}
+		}
+	}
+	for _, ws := range s.Workspaces {
+		for _, tab := range ws.Tabs {
+			for _, pane := range tab.Panes {
+				if pane != nil && pane.TerminalAddr != "" {
+					check(s.Terminals[pane.TerminalAddr], pane)
+				}
+			}
+		}
+	}
+	for _, t := range s.Terminals {
+		if t != nil && t.IsLive() && t.Parent != nil && *t.Parent != "" {
+			check(t, nil)
+		}
+	}
+	return count, topStatus
+}
+
+// TouchTerminalActivity records the latest activity timestamp (Unix ms) for addr.
+func (s *AppState) TouchTerminalActivity(addr string, ms uint64) {
+	if addr == "" || ms == 0 {
+		return
+	}
+	if s.LastActivityMs == nil {
+		s.LastActivityMs = make(map[string]uint64)
+	}
+	if ms > s.LastActivityMs[addr] {
+		s.LastActivityMs[addr] = ms
+	}
+}
+
+// TerminalLastUpdatedMs resolves the most recent activity/status/creation timestamp for t.
+func (s *AppState) TerminalLastUpdatedMs(t *hc.Terminal) uint64 {
+	if t == nil {
+		return 0
+	}
+	best := t.CreatedMs
+	if t.StatusMs != nil && *t.StatusMs > best {
+		best = *t.StatusMs
+	}
+	if t.FinishedMs != nil && *t.FinishedMs > best {
+		best = *t.FinishedMs
+	}
+	if s.LastActivityMs != nil {
+		if live := s.LastActivityMs[t.Address]; live > best {
+			best = live
+		}
+	}
+	return best
+}
+
+// CycleSidebarGroupBy cycles sidebar grouping: type -> agent -> none -> type.
+func (s *AppState) CycleSidebarGroupBy() string {
+	switch s.SidebarGroupBy {
+	case "type":
+		s.SidebarGroupBy = "agent"
+	case "agent":
+		s.SidebarGroupBy = "none"
+	default:
+		s.SidebarGroupBy = "type"
+	}
+	s.SidebarAgentScroll = 0
+	s.SelectedAgentRow = 0
+	return s.SidebarGroupBy
+}
+
+// CycleSidebarSort cycles sidebar sort mode using each mode's natural default direction:
+// attention (desc) -> updated (desc) -> name (asc) -> attention (desc).
+func (s *AppState) CycleSidebarSort() (sortBy, sortDir string) {
+	switch s.SidebarSortBy {
+	case "updated":
+		s.SidebarSortBy = "name"
+		s.SidebarSortDir = "asc"
+	case "name":
+		s.SidebarSortBy = "attention"
+		s.SidebarSortDir = "desc"
+	default:
+		s.SidebarSortBy = "updated"
+		s.SidebarSortDir = "desc"
+	}
+	s.SidebarAgentScroll = 0
+	s.SelectedAgentRow = 0
+	return s.SidebarSortBy, s.SidebarSortDir
+}
+
+// ToggleSidebarSortDir flips the active sidebar sort direction between desc and asc.
+func (s *AppState) ToggleSidebarSortDir() string {
+	if s.SidebarSortDir == "asc" {
+		s.SidebarSortDir = "desc"
+	} else {
+		s.SidebarSortDir = "asc"
+	}
+	s.SidebarAgentScroll = 0
+	s.SelectedAgentRow = 0
+	return s.SidebarSortDir
+}
+
+// ToggleSidebarAttentionOnly toggles filtering the lower sidebar to attention/active items.
+func (s *AppState) ToggleSidebarAttentionOnly() bool {
+	s.SidebarAttentionOnly = !s.SidebarAttentionOnly
+	s.SidebarAgentScroll = 0
+	s.SelectedAgentRow = 0
+	return s.SidebarAttentionOnly
+}
+
+// ToggleSidebarGroupCollapse collapses or expands a sidebar group header.
+func (s *AppState) ToggleSidebarGroupCollapse(groupKey string) bool {
+	if groupKey == "" {
+		return false
+	}
+	if s.SidebarCollapsedGroups == nil {
+		s.SidebarCollapsedGroups = make(map[string]bool)
+	}
+	next := !s.SidebarCollapsedGroups[groupKey]
+	if next {
+		s.SidebarCollapsedGroups[groupKey] = true
+	} else {
+		delete(s.SidebarCollapsedGroups, groupKey)
+	}
+	return next
+}
+
+func isEntryAttention(e AgentEntry) bool {
+	if e.Pinned || e.Unseen {
+		return true
+	}
+	switch e.Status {
+	case "blocked", "error", "working", "done", "lost":
+		return true
+	}
+	return false
+}
+
+// AgentEntries builds the ordered list of visible selectable agent/terminal entries
+// for the sidebar Agents panel, honoring grouping, sorting, filtering, shared labels,
+// and nested live child sub-agents.
 func (s *AppState) AgentEntries() []AgentEntry {
+	_, entries := s.SidebarLowerRows()
+	return entries
+}
+
+// SidebarLowerRows returns the ordered renderable rows (including collapsible group headers
+// when SidebarGroupBy is "type" or "agent") alongside the flat slice of selectable entries.
+func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 	type mountedRecord struct {
 		wsIdx      int
 		tabIdx     int
@@ -1086,6 +1249,7 @@ func (s *AppState) AgentEntries() []AgentEntry {
 		t := s.Terminals[pane.TerminalAddr]
 		prog := programs.Resolve(t)
 		st, kind, msg, progPct, unseen := EffectiveTerminalStatus(t, pane)
+		isAgent := prog.IsAgent || (t != nil && (t.Reported || t.Status != nil))
 
 		name := pane.CustomName
 		title := ""
@@ -1119,27 +1283,29 @@ func (s *AppState) AgentEntries() []AgentEntry {
 			name = pane.TerminalAddr
 		}
 		return AgentEntry{
-			WorkspaceIdx: rec.wsIdx,
-			TabIdx:       rec.tabIdx,
-			PaneID:       rec.paneID,
-			TerminalAddr: pane.TerminalAddr,
-			Machine:      machine,
-			Workspace:    rec.ws.Name,
-			TabName:      rec.tabDisplay,
-			PaneName:     name,
-			Title:        title,
-			Program:      prog,
-			Status:       st,
-			StatusKind:   kind,
-			Message:      msg,
-			Progress:     progPct,
-			Unseen:       unseen,
-			Active:       focused != nil && focused.ID == rec.paneID,
-			Parent:       parent,
-			Cwd:          cwd,
-			StatusSeq:    pane.LastStatusChangeSeq,
-			Pinned:       IsTerminalPinned(t),
-			Mounted:      true,
+			WorkspaceIdx:  rec.wsIdx,
+			TabIdx:        rec.tabIdx,
+			PaneID:        rec.paneID,
+			TerminalAddr:  pane.TerminalAddr,
+			Machine:       machine,
+			Workspace:     rec.ws.Name,
+			TabName:       rec.tabDisplay,
+			PaneName:      name,
+			Title:         title,
+			Program:       prog,
+			Status:        st,
+			StatusKind:    kind,
+			Message:       msg,
+			Progress:      progPct,
+			Unseen:        unseen,
+			Active:        focused != nil && focused.ID == rec.paneID,
+			Parent:        parent,
+			Cwd:           cwd,
+			StatusSeq:     pane.LastStatusChangeSeq,
+			LastUpdatedMs: s.TerminalLastUpdatedMs(t),
+			IsAgent:       isAgent,
+			Pinned:        IsTerminalPinned(t),
+			Mounted:       true,
 		}
 	}
 
@@ -1164,6 +1330,7 @@ func (s *AppState) AgentEntries() []AgentEntry {
 	buildUnmountedSubEntry := func(k *hc.Terminal) AgentEntry {
 		prog := programs.Resolve(k)
 		st, kind, msg, progPct, _ := EffectiveTerminalStatus(k, nil)
+		isAgent := prog.IsAgent || k.Reported || k.Status != nil
 		// Per herdr-app/defaults/mods/agents/main.js: an unmounted sub-agent's error
 		// counts as blocked; its done counts as idle (it reports to its parent).
 		if st == "error" {
@@ -1192,22 +1359,24 @@ func (s *AppState) AgentEntries() []AgentEntry {
 			parent = *k.Parent
 		}
 		return AgentEntry{
-			WorkspaceIdx: -1,
-			TabIdx:       -1,
-			PaneID:       0,
-			TerminalAddr: k.Address,
-			Machine:      machine,
-			PaneName:     name,
-			Title:        k.Title,
-			Program:      prog,
-			Status:       st,
-			StatusKind:   kind,
-			Message:      msg,
-			Progress:     progPct,
-			Parent:       parent,
-			Cwd:          k.EffectiveCwd(),
-			Pinned:       IsTerminalPinned(k),
-			Mounted:      false,
+			WorkspaceIdx:  -1,
+			TabIdx:        -1,
+			PaneID:        0,
+			TerminalAddr:  k.Address,
+			Machine:       machine,
+			PaneName:      name,
+			Title:         k.Title,
+			Program:       prog,
+			Status:        st,
+			StatusKind:    kind,
+			Message:       msg,
+			Progress:      progPct,
+			Parent:        parent,
+			Cwd:           k.EffectiveCwd(),
+			LastUpdatedMs: s.TerminalLastUpdatedMs(k),
+			IsAgent:       isAgent,
+			Pinned:        IsTerminalPinned(k),
+			Mounted:       false,
 		}
 	}
 
@@ -1267,9 +1436,12 @@ func (s *AppState) AgentEntries() []AgentEntry {
 	}
 
 	type topNode struct {
-		entry    AgentEntry
-		children []AgentEntry
-		weight   int
+		entry      AgentEntry
+		children   []AgentEntry
+		weight     int
+		updatedMs  uint64
+		isAgent    bool
+		hasAttent  bool
 	}
 	nodes := make([]topNode, 0, len(mountedEntries))
 	for _, e := range mountedEntries {
@@ -1280,34 +1452,250 @@ func (s *AppState) AgentEntries() []AgentEntry {
 		visited := map[string]bool{e.TerminalAddr: true}
 		kids := collectSubTree(e.TerminalAddr, nil, visited)
 		w := agentSortWeight(e)
+		upd := e.LastUpdatedMs
+		hasAtt := isEntryAttention(e)
 		for _, c := range kids {
 			if cw := subAgentUrgencyWeight(c); cw > w {
 				w = cw
 			}
+			if c.LastUpdatedMs > upd {
+				upd = c.LastUpdatedMs
+			}
+			if isEntryAttention(c) {
+				hasAtt = true
+			}
 		}
-		nodes = append(nodes, topNode{entry: e, children: kids, weight: w})
+		if s.SidebarAttentionOnly && !hasAtt {
+			continue
+		}
+		nodes = append(nodes, topNode{
+			entry:     e,
+			children:  kids,
+			weight:    w,
+			updatedMs: upd,
+			isAgent:   e.IsAgent,
+			hasAttent: hasAtt,
+		})
 	}
 
-	// Prioritize pinned > blocked > error > working > unseen done > agents > shells.
-	sort.SliceStable(nodes, func(i, j int) bool {
-		if nodes[i].entry.Pinned != nodes[j].entry.Pinned {
-			return nodes[i].entry.Pinned
-		}
-		if nodes[i].weight != nodes[j].weight {
-			return nodes[i].weight > nodes[j].weight
-		}
-		if nodes[i].entry.WorkspaceIdx != nodes[j].entry.WorkspaceIdx {
-			return nodes[i].entry.WorkspaceIdx < nodes[j].entry.WorkspaceIdx
-		}
-		return nodes[i].entry.TabIdx < nodes[j].entry.TabIdx
-	})
+	sortBy := s.SidebarSortBy
+	if sortBy == "" {
+		sortBy = "attention"
+	}
+	asc := s.SidebarSortDir == "asc"
 
-	entries := make([]AgentEntry, 0, len(mountedEntries))
-	for _, n := range nodes {
+	sortTopNodes := func(list []topNode) {
+		sort.SliceStable(list, func(i, j int) bool {
+			a, b := list[i], list[j]
+			if a.entry.Pinned != b.entry.Pinned {
+				return a.entry.Pinned
+			}
+			switch sortBy {
+			case "updated":
+				if a.updatedMs != b.updatedMs {
+					if asc {
+						return a.updatedMs < b.updatedMs
+					}
+					return a.updatedMs > b.updatedMs
+				}
+				na, nb := strings.ToLower(a.entry.PaneName), strings.ToLower(b.entry.PaneName)
+				if na != nb {
+					return na < nb
+				}
+				return a.entry.TerminalAddr < b.entry.TerminalAddr
+			case "name":
+				na, nb := strings.ToLower(a.entry.PaneName), strings.ToLower(b.entry.PaneName)
+				if na != nb {
+					if asc {
+						return na < nb
+					}
+					return na > nb
+				}
+				wa, wb := strings.ToLower(a.entry.Workspace), strings.ToLower(b.entry.Workspace)
+				if wa != wb {
+					if asc {
+						return wa < wb
+					}
+					return wa > wb
+				}
+				return a.entry.TabIdx < b.entry.TabIdx
+			default: // "attention"
+				if a.weight != b.weight {
+					if asc {
+						return a.weight < b.weight
+					}
+					return a.weight > b.weight
+				}
+				if a.updatedMs != b.updatedMs {
+					return a.updatedMs > b.updatedMs
+				}
+				if a.entry.WorkspaceIdx != b.entry.WorkspaceIdx {
+					return a.entry.WorkspaceIdx < b.entry.WorkspaceIdx
+				}
+				return a.entry.TabIdx < b.entry.TabIdx
+			}
+		})
+	}
+
+	var rows []SidebarRow
+	var entries []AgentEntry
+	appendNode := func(n topNode) {
+		idx := len(entries)
 		entries = append(entries, n.entry)
-		entries = append(entries, n.children...)
+		rows = append(rows, SidebarRow{Kind: SidebarRowEntry, EntryIndex: idx, Entry: n.entry})
+		for _, ch := range n.children {
+			cidx := len(entries)
+			entries = append(entries, ch)
+			rows = append(rows, SidebarRow{Kind: SidebarRowEntry, EntryIndex: cidx, Entry: ch})
+		}
 	}
-	return entries
+	countGroupEntries := func(list []topNode) int {
+		total := 0
+		for _, n := range list {
+			total += 1 + len(n.children)
+		}
+		return total
+	}
+	appendGroup := func(key, title string, prog programs.Info, hasProg bool, list []topNode) {
+		if len(list) == 0 {
+			return
+		}
+		sortTopNodes(list)
+		collapsed := s.SidebarCollapsedGroups != nil && s.SidebarCollapsedGroups[key]
+		rows = append(rows, SidebarRow{
+			Kind:         SidebarRowGroupHeader,
+			GroupKey:     key,
+			GroupTitle:   title,
+			GroupProgram: prog,
+			HasProgram:   hasProg,
+			GroupCount:   countGroupEntries(list),
+			Collapsed:    collapsed,
+			EntryIndex:   -1,
+		})
+		if collapsed {
+			return
+		}
+		for _, n := range list {
+			appendNode(n)
+		}
+	}
+
+	groupBy := s.SidebarGroupBy
+	if groupBy == "" {
+		groupBy = "type"
+	}
+
+	switch groupBy {
+	case "none":
+		sortTopNodes(nodes)
+		for _, n := range nodes {
+			appendNode(n)
+		}
+	case "agent":
+		type agentBucket struct {
+			key       string
+			title     string
+			prog      programs.Info
+			nodes     []topNode
+			hasPinned bool
+			maxWeight int
+			maxUpd    uint64
+		}
+		buckets := make(map[string]*agentBucket)
+		var bucketList []*agentBucket
+		var termNodes []topNode
+
+		for _, n := range nodes {
+			if !n.isAgent {
+				termNodes = append(termNodes, n)
+				continue
+			}
+			k := strings.ToLower(strings.TrimSpace(n.entry.Program.Key))
+			title := strings.TrimSpace(n.entry.Program.Name)
+			if k == "" || k == "shell" || k == "prog" {
+				k = "agent"
+				title = "Agents"
+			}
+			if title == "" {
+				title = strings.ToUpper(k)
+			}
+			b, ok := buckets[k]
+			if !ok {
+				b = &agentBucket{
+					key:   "agent:" + k,
+					title: strings.ToUpper(title),
+					prog:  n.entry.Program,
+				}
+				buckets[k] = b
+				bucketList = append(bucketList, b)
+			}
+			b.nodes = append(b.nodes, n)
+			if n.entry.Pinned {
+				b.hasPinned = true
+			}
+			if n.weight > b.maxWeight {
+				b.maxWeight = n.weight
+			}
+			if n.updatedMs > b.maxUpd {
+				b.maxUpd = n.updatedMs
+			}
+		}
+
+		sort.SliceStable(bucketList, func(i, j int) bool {
+			a, b := bucketList[i], bucketList[j]
+			if a.hasPinned != b.hasPinned {
+				return a.hasPinned
+			}
+			switch sortBy {
+			case "updated":
+				if a.maxUpd != b.maxUpd {
+					if asc {
+						return a.maxUpd < b.maxUpd
+					}
+					return a.maxUpd > b.maxUpd
+				}
+				return a.title < b.title
+			case "name":
+				if a.title != b.title {
+					if asc {
+						return a.title < b.title
+					}
+					return a.title > b.title
+				}
+				return a.key < b.key
+			default: // "attention"
+				if a.maxWeight != b.maxWeight {
+					if asc {
+						return a.maxWeight < b.maxWeight
+					}
+					return a.maxWeight > b.maxWeight
+				}
+				if a.maxUpd != b.maxUpd {
+					return a.maxUpd > b.maxUpd
+				}
+				return a.title < b.title
+			}
+		})
+
+		for _, b := range bucketList {
+			appendGroup(b.key, b.title, b.prog, true, b.nodes)
+		}
+		appendGroup("terminals", "TERMINALS", programs.ShellInfo(), false, termNodes)
+
+	default: // "type": AGENTS + TERMINALS
+		var agentNodes, termNodes []topNode
+		for _, n := range nodes {
+			if n.isAgent {
+				agentNodes = append(agentNodes, n)
+			} else {
+				termNodes = append(termNodes, n)
+			}
+		}
+		appendGroup("agents", "AGENTS", programs.Info{}, false, agentNodes)
+		appendGroup("terminals", "TERMINALS", programs.ShellInfo(), false, termNodes)
+	}
+
+	return rows, entries
 }
 
 func subAgentUrgencyWeight(c AgentEntry) int {

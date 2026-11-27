@@ -37,6 +37,7 @@ func main() {
 		hcBinFlag       = fs.String("hc", "hc", "path to herdr-core (hc) executable")
 		configFlag      = fs.String("config", "", "path to ship-herdr config.toml")
 		themeFlag       = fs.String("theme", "", "override UI theme (catppuccin, tokyo_night, dracula, nord, gruvbox, one_dark, solarized, terminal, ...)")
+		layoutFlag      = fs.String("layout", "", "override responsive layout mode (auto, desktop, mobile)")
 		jsonFlag        = fs.Bool("json", false, "force JSON output for CLI subcommands")
 		nestedFlag      = fs.Bool("nested", false, "allow launching TUI inside an existing ship pane")
 		showSkill       = fs.Bool("skill", false, "print the agent skill guide and exit")
@@ -114,8 +115,9 @@ func main() {
 		Socket:        *socketFlag,
 		ControlSocket: *controlSockFlag,
 		HCBinary:      *hcBinFlag,
-		ConfigPath:    *configFlag,
-		ThemeOverride: *themeFlag,
+		ConfigPath:     *configFlag,
+		ThemeOverride:  *themeFlag,
+		LayoutOverride: *layoutFlag,
 	})
 	defer application.CloseClient()
 	if err := application.Run(ctx); err != nil {

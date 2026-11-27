@@ -143,7 +143,7 @@ func TestAppEndToEndWithLiveHerdrCore(t *testing.T) {
 	}
 
 	waitFor("initial workspace rendered", func() bool {
-		return strings.Contains(readScreen(), "WORKSPACES")
+		return strings.Contains(readScreen(), "SPACES")
 	})
 
 	// Split vertically via prefix+v.
@@ -1340,6 +1340,469 @@ func TestDirectionalFocusArrowsStayZoomedAndRapidKeyBurst(t *testing.T) {
 		return strings.Contains(readScreen(), "FASTOK99")
 	})
 
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("App.Run did not exit on detach")
+	}
+}
+
+func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
+	hcPath, tmpDir, session, sockPath, env := startIsolatedHC(t, "sh-sb-")
+	ctrlSock := filepath.Join(tmpDir, "ctrl.sock")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	client, err := hc.Connect(ctx, hc.ConnectOptions{
+		Session:  session,
+		HCBinary: hcPath,
+		ExtraEnv: env,
+	})
+	if err != nil {
+		t.Fatalf("hc.Connect: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	// Compact height (16 rows) so sidebar lower list overflows easily with ~8 tabs.
+	sim.SetSize(110, 16)
+
+	a := New(sim, client, Options{
+		Session:       session,
+		ControlSocket: ctrlSock,
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+		ConfigPath:    filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
+		InitialCwd:    tmpDir,
+	})
+	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
+	defer a.CloseClient()
+
+	runErr := make(chan error, 1)
+	go func() {
+		runErr <- a.Run(ctx)
+	}()
+
+	readState := func(fn func(*state.AppState) bool) bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- fn(a.State()) })
+		select {
+		case v := <-ch:
+			return v
+		case <-time.After(2 * time.Second):
+			return false
+		}
+	}
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+
+	waitFor("control socket ready", func() bool {
+		_, err := os.Stat(ctrlSock)
+		return err == nil && readState(func(st *state.AppState) bool { return len(st.Workspaces) == 1 })
+	})
+
+	runCLI := func(args ...string) (string, string, int) {
+		var out, errBuf bytes.Buffer
+		opts := cli.GlobalOptions{
+			Session:       session,
+			Socket:        sockPath,
+			ControlSocket: ctrlSock,
+			HCBinary:      hcPath,
+			ExtraEnv:      env,
+			StdoutIsTTY:   false,
+		}
+		code := cli.Run(ctx, args, opts, &out, &errBuf)
+		return out.String(), errBuf.String(), code
+	}
+
+	// Open 7 additional tabs (8 total) so both sidebar lower list and tab bar overflow.
+	for i := 0; i < 7; i++ {
+		if _, errStr, code := runCLI("tab", "--name", fmt.Sprintf("Tab-%02d", i+2), "--no-focus"); code != 0 {
+			t.Fatalf("create tab %d failed (%d): %s", i+2, code, errStr)
+		}
+	}
+	waitFor("8 tabs rendered with sidebar overflow", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			ws := a.state.CurrentWorkspace()
+			ch <- ws != nil && len(ws.Tabs) == 8 && a.geom.SidebarAgentHasBelow && !a.geom.SidebarGroupRect.Empty()
+		})
+		return <-ch
+	})
+
+	// 1. Mouse wheel down over SidebarAgentRect scrolls SidebarAgentScroll > 0; wheel up returns to 0.
+	var agX, agY int
+	ptCh := make(chan [2]int, 1)
+	a.post(func() {
+		ptCh <- [2]int{a.geom.SidebarAgentRect.X + 1, a.geom.SidebarAgentRect.Y + 1}
+	})
+	agPt := <-ptCh
+	agX, agY = agPt[0], agPt[1]
+	sim.InjectMouse(agX, agY, tcell.WheelDown, tcell.ModNone)
+	waitFor("sidebar agent section scrolled down", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarAgentScroll > 0 })
+	})
+	sim.InjectMouse(agX, agY, tcell.WheelUp, tcell.ModNone)
+	waitFor("sidebar agent section scrolled back up", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarAgentScroll == 0 })
+	})
+
+	// 2. Click divider badges: group (type -> agent), sort (attention -> updated), filter (false -> true -> false).
+	clickRect := func(getRect func() (int, int)) {
+		ch := make(chan [2]int, 1)
+		a.post(func() {
+			x, y := getRect()
+			ch <- [2]int{x, y}
+		})
+		pt := <-ch
+		sim.InjectMouse(pt[0], pt[1], tcell.Button1, tcell.ModNone)
+		sim.InjectMouse(pt[0], pt[1], tcell.ButtonNone, tcell.ModNone)
+	}
+	clickRect(func() (int, int) { return a.geom.SidebarGroupRect.X, a.geom.SidebarGroupRect.Y })
+	waitFor("group badge cycled to agent", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarGroupBy == "agent" })
+	})
+	clickRect(func() (int, int) { return a.geom.SidebarSortRect.X, a.geom.SidebarSortRect.Y })
+	waitFor("sort badge cycled to updated", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarSortBy == "updated" })
+	})
+	clickRect(func() (int, int) { return a.geom.SidebarFilterRect.X, a.geom.SidebarFilterRect.Y })
+	waitFor("filter badge toggled attention_only=true", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarAttentionOnly })
+	})
+	clickRect(func() (int, int) { return a.geom.SidebarFilterRect.X, a.geom.SidebarFilterRect.Y })
+	waitFor("filter badge toggled attention_only=false", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.SidebarAttentionOnly })
+	})
+
+	// 3. Click first group header row to collapse it, then click again to expand it.
+	var hdrX, hdrY int
+	var hdrKey string
+	waitFor("group header hit row ready", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			for _, hit := range a.geom.SidebarVisibleRows {
+				if hit.Index < len(a.geom.SidebarLowerRows) && a.geom.SidebarLowerRows[hit.Index].Kind == state.SidebarRowGroupHeader {
+					hdrX, hdrY = hit.Rect.X+1, hit.Rect.Y
+					hdrKey = a.geom.SidebarLowerRows[hit.Index].GroupKey
+					ch <- true
+					return
+				}
+			}
+			ch <- false
+		})
+		return <-ch
+	})
+	sim.InjectMouse(hdrX, hdrY, tcell.Button1, tcell.ModNone)
+	sim.InjectMouse(hdrX, hdrY, tcell.ButtonNone, tcell.ModNone)
+	waitFor("group collapsed on click", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarCollapsedGroups[hdrKey] })
+	})
+	sim.InjectMouse(hdrX, hdrY, tcell.Button1, tcell.ModNone)
+	sim.InjectMouse(hdrX, hdrY, tcell.ButtonNone, tcell.ModNone)
+	waitFor("group expanded on second click", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.SidebarCollapsedGroups[hdrKey] })
+	})
+
+	// 4. Navigate mode (`ctrl+b w`): Tab switches to lower section, `S` flips sort dir, Esc exits.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
+	waitFor("navigate mode entered", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNavigate && st.NavigateSection == 0 })
+	})
+	sim.InjectKey(tcell.KeyTab, 0, tcell.ModNone)
+	sim.InjectKey(tcell.KeyRune, 'S', tcell.ModShift)
+	waitFor("navigate Tab switched section and S flipped sort dir", func() bool {
+		return readState(func(st *state.AppState) bool { return st.NavigateSection == 1 && st.SidebarSortDir == "asc" })
+	})
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	waitFor("navigate mode exited", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNormal })
+	})
+
+	// 5. Middle-click on second tab pill closes that tab (ConfirmClose default is false -> closes immediately).
+	var tabX, tabY int
+	waitFor("second tab hit ready", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			if len(a.geom.TabHits) >= 2 {
+				tabX = a.geom.TabHits[1].Rect.X + 1
+				tabY = a.geom.TabHits[1].Rect.Y
+				ch <- true
+				return
+			}
+			ch <- false
+		})
+		return <-ch
+	})
+	sim.InjectMouse(tabX, tabY, tcell.Button2, tcell.ModNone)
+	sim.InjectMouse(tabX, tabY, tcell.ButtonNone, tcell.ModNone)
+	waitFor("middle-click closed tab (8 -> 7)", func() bool {
+		return readState(func(st *state.AppState) bool {
+			ws := st.CurrentWorkspace()
+			return ws != nil && len(ws.Tabs) == 7
+		})
+	})
+
+	// 6. CLI `ship sidebar --group type --sort name --dir desc` updates live sidebar without hiding it.
+	out, errStr, code := runCLI("sidebar", "--group", "type", "--sort", "name", "--dir", "desc")
+	if code != 0 {
+		t.Fatalf("ship sidebar view flags failed (%d): %s", code, errStr)
+	}
+	var sbRes map[string]any
+	if err := json.Unmarshal([]byte(out), &sbRes); err != nil {
+		t.Fatalf("decode sidebar reply: %v (%s)", err, out)
+	}
+	if sbRes["sidebar_visible"] != true || sbRes["group"] != "type" || sbRes["sort"] != "name" || sbRes["dir"] != "desc" {
+		t.Fatalf("unexpected sidebar CLI reply: %+v", sbRes)
+	}
+
+	// Clean detach.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("App.Run did not exit on detach")
+	}
+}
+
+func TestResponsiveMobileInboxDrawerAutoZoomAndResizeTransitions(t *testing.T) {
+	hcPath, tmpDir, session, sockPath, env := startIsolatedHC(t, "sh-mob-")
+	ctrlSock := filepath.Join(tmpDir, "ctrl.sock")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	client, err := hc.Connect(ctx, hc.ConnectOptions{
+		Session:  session,
+		HCBinary: hcPath,
+		ExtraEnv: env,
+	})
+	if err != nil {
+		t.Fatalf("hc.Connect: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 36)
+
+	a := New(sim, client, Options{
+		Session:       session,
+		ControlSocket: ctrlSock,
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+		ConfigPath:    filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
+		InitialCwd:    tmpDir,
+	})
+	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
+	defer a.CloseClient()
+
+	runErr := make(chan error, 1)
+	go func() {
+		runErr <- a.Run(ctx)
+	}()
+
+	readState := func(fn func(*state.AppState) bool) bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- fn(a.State()) })
+		select {
+		case v := <-ch:
+			return v
+		case <-time.After(2 * time.Second):
+			return false
+		}
+	}
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+	runCLI := func(args ...string) (string, string, int) {
+		var out, errBuf bytes.Buffer
+		opts := cli.GlobalOptions{
+			Session:       session,
+			Socket:        sockPath,
+			ControlSocket: ctrlSock,
+			HCBinary:      hcPath,
+			ExtraEnv:      env,
+			StdoutIsTTY:   false,
+		}
+		code := cli.Run(ctx, args, opts, &out, &errBuf)
+		return out.String(), errBuf.String(), code
+	}
+
+	waitFor("desktop session ready", func() bool {
+		_, err := os.Stat(ctrlSock)
+		return err == nil && readState(func(st *state.AppState) bool { return len(st.Workspaces) == 1 })
+	})
+
+	// Create a second workspace and split workspace 1 into 2 panes (p1, p2).
+	if _, errStr, code := runCLI("ws", "new", tmpDir, "--name", "second", "--no-focus"); code != 0 {
+		t.Fatalf("ws new failed (%d): %s", code, errStr)
+	}
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'v', tcell.ModNone)
+
+	var p1Addr, p2Addr string
+	waitFor("desktop 2 split panes ready", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			tab := a.state.CurrentTab()
+			if tab == nil || len(a.geom.Panes) != 2 || a.geom.IsMobile {
+				ch <- false
+				return
+			}
+			ids := tab.Layout.PaneIDs()
+			p1Addr = tab.Panes[ids[0]].TerminalAddr
+			p2Addr = tab.Panes[ids[1]].TerminalAddr
+			ch <- p1Addr != "" && p2Addr != "" && tab.Panes[tab.Layout.Focus].TerminalAddr == p2Addr
+		})
+		return <-ch
+	})
+
+	// 1. Live resize to phone dimensions (50x28) -> mobile auto-zoom engages non-destructively.
+	sim.SetSize(50, 28)
+	_ = sim.PostEvent(tcell.NewEventResize(50, 28))
+	waitFor("mobile auto-zoom active on 50x28", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			tab := a.state.CurrentTab()
+			ch <- a.geom.IsMobile &&
+				a.geom.SidebarRect.Empty() &&
+				!a.geom.InboxButtonRect.Empty() &&
+				!a.geom.PaneCycleRect.Empty() &&
+				len(a.geom.Panes) == 1 &&
+				tab != nil && !tab.Zoomed && tab.Layout.PaneCount() == 2
+		})
+		return <-ch
+	})
+
+	// 2. Click [2/2] PaneCycleRect badge -> cycles focus to p1 while remaining single-pane auto-zoomed.
+	clickPt := func(get func() (int, int)) {
+		ch := make(chan [2]int, 1)
+		a.post(func() {
+			x, y := get()
+			ch <- [2]int{x, y}
+		})
+		pt := <-ch
+		sim.InjectMouse(pt[0], pt[1], tcell.Button1, tcell.ModNone)
+		sim.InjectMouse(pt[0], pt[1], tcell.ButtonNone, tcell.ModNone)
+	}
+	clickPt(func() (int, int) { return a.geom.PaneCycleRect.X + 1, a.geom.PaneCycleRect.Y })
+	waitFor("clicking [2/2] cycled to p1", func() bool {
+		return readState(func(st *state.AppState) bool {
+			_, tab, p := st.FocusedPane()
+			return tab != nil && !tab.Zoomed && p != nil && p.TerminalAddr == p1Addr
+		})
+	})
+
+	// Directional focus (`ctrl+b Right`) works smoothly under mobile auto-zoom too.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRight, 0, tcell.ModNone)
+	waitFor("ctrl+b Right moved focus back to p2", func() bool {
+		return readState(func(st *state.AppState) bool {
+			_, _, p := st.FocusedPane()
+			return p != nil && p.TerminalAddr == p2Addr
+		})
+	})
+
+	// 3. Click top-bar ☰ Inbox button -> opens full-screen Inbox drawer; click workspace 2 -> switches & auto-closes!
+	clickPt(func() (int, int) { return a.geom.InboxButtonRect.X + 1, a.geom.InboxButtonRect.Y })
+	waitFor("mobile full-screen Inbox opened", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			ch <- a.state.MobileInboxOpen && a.geom.MobileInboxOpen && len(a.geom.WorkspaceRows) >= 2
+		})
+		return <-ch
+	})
+	clickPt(func() (int, int) { return a.geom.WorkspaceRows[1].Rect.X + 2, a.geom.WorkspaceRows[1].Rect.Y })
+	waitFor("selecting workspace 2 closed mobile Inbox", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.ActiveWorkspace == 1 && !st.MobileInboxOpen && st.Mode == state.ModeNormal
+		})
+	})
+
+	// 4. `ctrl+b b` toggles mobile Inbox drawer (preserving desktop SidebarVisible=true) and Esc dismisses it.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'b', tcell.ModNone)
+	waitFor("ctrl+b b opened mobile Inbox", func() bool {
+		return readState(func(st *state.AppState) bool { return st.MobileInboxOpen && st.SidebarVisible })
+	})
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	waitFor("Esc dismissed mobile Inbox", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.MobileInboxOpen && st.Mode == state.ModeNormal && st.SidebarVisible })
+	})
+
+	// 5. CLI `ship layout desktop` overrides narrow viewport; `ship layout auto` returns to mobile.
+	out, errStr, code := runCLI("layout", "desktop")
+	if code != 0 {
+		t.Fatalf("ship layout desktop failed (%d): %s", code, errStr)
+	}
+	var layRes map[string]any
+	if err := json.Unmarshal([]byte(out), &layRes); err != nil || layRes["layout_mode"] != "desktop" || layRes["mobile_active"] != false {
+		t.Fatalf("unexpected layout desktop reply (%v): %s", err, out)
+	}
+	out, errStr, code = runCLI("layout", "auto")
+	if code != 0 {
+		t.Fatalf("ship layout auto failed (%d): %s", code, errStr)
+	}
+	if err := json.Unmarshal([]byte(out), &layRes); err != nil || layRes["layout_mode"] != "auto" || layRes["mobile_active"] != true {
+		t.Fatalf("unexpected layout auto reply (%v): %s", err, out)
+	}
+
+	// 6. Switch back to workspace 1 and resize to desktop (120x36) -> pinned sidebar & 2 BSP split panes restored!
+	if _, errStr, code := runCLI("ws", "select", "1"); code != 0 {
+		t.Fatalf("ws select 1 failed (%d): %s", code, errStr)
+	}
+	sim.SetSize(120, 36)
+	_ = sim.PostEvent(tcell.NewEventResize(120, 36))
+	waitFor("desktop restored with pinned sidebar and 2 split panes", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			tab := a.state.CurrentTab()
+			ch <- !a.geom.IsMobile &&
+				!a.geom.SidebarRect.Empty() &&
+				len(a.geom.Panes) == 2 &&
+				len(a.geom.SplitBorders) == 1 &&
+				tab != nil && !tab.Zoomed
+		})
+		return <-ch
+	})
+
+	// Clean detach.
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
 	select {

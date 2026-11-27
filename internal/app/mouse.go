@@ -37,8 +37,51 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
+	// Middle-click on a tab pill closes that tab (honoring confirm_close).
+	if btn&tcell.Button2 != 0 {
+		for _, hit := range a.geom.TabHits {
+			if hit.Rect.Contains(x, y) {
+				ws := a.state.CurrentWorkspace()
+				if ws != nil && hit.TabIdx >= 0 && hit.TabIdx < len(ws.Tabs) {
+					tab := ws.Tabs[hit.TabIdx]
+					if a.cfg.ConfirmClose {
+						a.state.Modal = &state.ModalState{
+							Kind:           state.ModalConfirm,
+							Title:          "Close Tab",
+							ConfirmAction:  state.ConfirmCloseTab,
+							ConfirmMessage: fmt.Sprintf("Close tab %q and kill its panes?", a.state.TabDisplayName(tab)),
+							TargetWS:       a.state.ActiveWorkspace,
+							TargetTab:      hit.TabIdx,
+						}
+					} else {
+						a.closeTabNow(ctx, a.state.ActiveWorkspace, hit.TabIdx, true)
+					}
+				}
+				return
+			}
+		}
+		return
+	}
+
 	// Only handle primary button press below.
 	if btn&tcell.Button1 == 0 {
+		return
+	}
+
+	// 0. Mobile top-bar ☰ Inbox toggle button.
+	if !a.geom.InboxButtonRect.Empty() && a.geom.InboxButtonRect.Contains(x, y) {
+		a.state.MobileInboxOpen = !a.state.MobileInboxOpen
+		if a.state.MobileInboxOpen {
+			a.state.NavigateSection = 0
+			a.state.SelectedWorkspace = a.state.ActiveWorkspace
+			a.state.Mode = state.ModeNavigate
+		} else if a.state.Mode == state.ModeNavigate {
+			a.state.Mode = state.ModeNormal
+		}
+		a.recomputeAndSync(ctx)
+		if a.state.MobileInboxOpen {
+			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+		}
 		return
 	}
 
@@ -48,7 +91,24 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// 2. Sidebar horizontal divider drag (resize workspaces / agents split).
+	// 2. Sidebar divider clickable badges (group / sort / attention filter) before divider drag.
+	if !a.geom.SidebarGroupRect.Empty() && a.geom.SidebarGroupRect.Contains(x, y) {
+		a.cfg.SidebarGroupBy = a.state.CycleSidebarGroupBy()
+		a.recomputeAndSync(ctx)
+		return
+	}
+	if !a.geom.SidebarSortRect.Empty() && a.geom.SidebarSortRect.Contains(x, y) {
+		a.cfg.SidebarSortBy, a.cfg.SidebarSortDir = a.state.CycleSidebarSort()
+		a.recomputeAndSync(ctx)
+		return
+	}
+	if !a.geom.SidebarFilterRect.Empty() && a.geom.SidebarFilterRect.Contains(x, y) {
+		a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
+		a.recomputeAndSync(ctx)
+		return
+	}
+
+	// 2b. Sidebar horizontal divider drag (resize workspaces / agents split).
 	if a.geom.SidebarDividerRect.Contains(x, y) {
 		a.drag = mouseDragState{kind: dragSidebarDivider}
 		return
@@ -56,6 +116,8 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 
 	// 3. Sidebar `[+]` new workspace button.
 	if a.geom.NewWSRect.Contains(x, y) {
+		a.state.Mode = state.ModeNormal
+		a.state.MobileInboxOpen = false
 		a.executeBinding(ctx, config.Binding{Action: config.ActionNewWorkspace})
 		return
 	}
@@ -64,17 +126,26 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	for _, hit := range a.geom.WorkspaceRows {
 		if hit.Rect.Contains(x, y) {
 			a.state.Mode = state.ModeNormal
+			a.state.MobileInboxOpen = false
 			a.state.SwitchWorkspace(hit.Index)
+			a.ensureWorkspaceVisibleInSidebar(hit.Index)
 			a.recomputeAndSync(ctx)
 			return
 		}
 	}
 
-	// 5. Sidebar agent rows (mounted panes + unmounted child sub-agents).
-	for _, hit := range a.geom.AgentRows {
-		if hit.Rect.Contains(x, y) && hit.Index < len(a.geom.AgentEntries) {
+	// 5. Lower sidebar rows (collapsible group headers + agent/terminal entries + sub-agents).
+	for _, hit := range a.geom.SidebarVisibleRows {
+		if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.geom.SidebarLowerRows) {
+			row := a.geom.SidebarLowerRows[hit.Index]
+			if row.Kind == state.SidebarRowGroupHeader {
+				a.state.ToggleSidebarGroupCollapse(row.GroupKey)
+				a.recomputeAndSync(ctx)
+				return
+			}
 			a.state.Mode = state.ModeNormal
-			e := a.geom.AgentEntries[hit.Index]
+			a.state.MobileInboxOpen = false
+			e := row.Entry
 			if !e.Mounted {
 				if _, ok := a.state.MountSubAgent(e.Parent, e.TerminalAddr); ok {
 					a.syncWhereLabels()
@@ -92,16 +163,52 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		}
 	}
 
-	// 6. Tab bar hits.
+	// 6. Tab bar overflow scroll buttons & tab hits.
+	if !a.geom.TabScrollLeftRect.Empty() && a.geom.TabScrollLeftRect.Contains(x, y) {
+		if ws := a.state.CurrentWorkspace(); ws != nil && ws.TabScroll > 0 {
+			ws.TabScroll--
+			ws.TabScrollManual = true
+			a.recomputeAndSync(ctx)
+		}
+		return
+	}
+	if !a.geom.TabScrollRightRect.Empty() && a.geom.TabScrollRightRect.Contains(x, y) {
+		if ws := a.state.CurrentWorkspace(); ws != nil && a.geom.TabHasRight && ws.TabScroll+1 < len(ws.Tabs) {
+			ws.TabScroll++
+			ws.TabScrollManual = true
+			a.recomputeAndSync(ctx)
+		}
+		return
+	}
 	for _, hit := range a.geom.TabHits {
 		if hit.Rect.Contains(x, y) {
+			a.state.Mode = state.ModeNormal
+			a.state.MobileInboxOpen = false
 			a.state.SwitchTab(hit.TabIdx)
 			a.recomputeAndSync(ctx)
 			return
 		}
 	}
 	if a.geom.NewTabRect.Contains(x, y) {
+		a.state.Mode = state.ModeNormal
+		a.state.MobileInboxOpen = false
 		a.openLauncher(ctx)
+		return
+	}
+
+	// When the full-screen mobile Inbox drawer is open, never click through into underlying panes.
+	if a.geom.MobileInboxOpen {
+		return
+	}
+
+	// 6b. Clickable [1/N] pane-cycle badge in pane header (mobile auto-zoom or desktop zoom).
+	if !a.geom.PaneCycleRect.Empty() && a.geom.PaneCycleRect.Contains(x, y) {
+		if tab := a.state.CurrentTab(); tab != nil && tab.Layout != nil {
+			tab.Layout.CycleNext()
+			a.state.MarkFocusedSeen()
+			a.state.StateDirty = true
+			a.recomputeAndSync(ctx)
+		}
 		return
 	}
 
@@ -249,6 +356,70 @@ func (a *App) finishMouseDrag() {
 }
 
 func (a *App) handleMouseWheel(x, y int, up bool) {
+	// 1. Sidebar Workspaces section scroll.
+	if !a.geom.SidebarWSRect.Empty() && a.geom.SidebarWSRect.Contains(x, y) {
+		wsListH := a.geom.SidebarWSRect.H - 1
+		if wsListH < 0 {
+			wsListH = 0
+		}
+		maxScroll := len(a.state.Workspaces) - wsListH
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		if up {
+			a.state.SidebarWSScroll -= 3
+		} else {
+			a.state.SidebarWSScroll += 3
+		}
+		if a.state.SidebarWSScroll < 0 {
+			a.state.SidebarWSScroll = 0
+		}
+		if a.state.SidebarWSScroll > maxScroll {
+			a.state.SidebarWSScroll = maxScroll
+		}
+		return
+	}
+
+	// 2. Sidebar Agents / Terminals section scroll.
+	if !a.geom.SidebarAgentRect.Empty() && a.geom.SidebarAgentRect.Contains(x, y) {
+		maxScroll := len(a.geom.SidebarLowerRows) - a.geom.SidebarAgentRect.H
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		if up {
+			a.state.SidebarAgentScroll -= 3
+		} else {
+			a.state.SidebarAgentScroll += 3
+		}
+		if a.state.SidebarAgentScroll < 0 {
+			a.state.SidebarAgentScroll = 0
+		}
+		if a.state.SidebarAgentScroll > maxScroll {
+			a.state.SidebarAgentScroll = maxScroll
+		}
+		return
+	}
+
+	// 3. Tab bar horizontal scroll.
+	if !a.geom.TabBarRect.Empty() && a.geom.TabBarRect.Contains(x, y) {
+		if ws := a.state.CurrentWorkspace(); ws != nil && len(ws.Tabs) > 1 {
+			if up {
+				if ws.TabScroll > 0 {
+					ws.TabScroll--
+					ws.TabScrollManual = true
+				}
+			} else if a.geom.TabHasRight && ws.TabScroll+1 < len(ws.Tabs) {
+				ws.TabScroll++
+				ws.TabScrollManual = true
+			}
+		}
+		return
+	}
+
+	if a.geom.MobileInboxOpen {
+		return
+	}
+
 	for _, pr := range a.geom.Panes {
 		if !pr.Inner.Contains(x, y) {
 			continue

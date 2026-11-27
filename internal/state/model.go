@@ -65,7 +65,9 @@ type Workspace struct {
 	Machine       string // empty for local core; remote machine name otherwise
 	SourceSpaceID string // optional herdr-app space ID for live name sync
 	Tabs          []*Tab
-	ActiveTab     int
+	ActiveTab       int
+	TabScroll       int  // first visible tab index in the tab bar when overflowing
+	TabScrollManual bool // true when user manually scrolled tab bar via ◀/▶ or mouse wheel
 }
 
 func (w *Workspace) CurrentTab() *Tab {
@@ -106,12 +108,36 @@ type AgentEntry struct {
 	Active       bool
 	Parent       string
 	Cwd          string
-	StatusSeq    uint64
-	Pinned       bool
-	IsSubAgent   bool
-	Depth        int
-	TreePrefix   string
-	Mounted      bool
+	StatusSeq     uint64
+	LastUpdatedMs uint64
+	IsAgent       bool
+	Pinned        bool
+	IsSubAgent    bool
+	Depth         int
+	TreePrefix    string
+	Mounted       bool
+}
+
+// SidebarRowKind differentiates collapsible group headers from selectable entries
+// in the scrollable lower sidebar list.
+type SidebarRowKind int
+
+const (
+	SidebarRowEntry SidebarRowKind = iota
+	SidebarRowGroupHeader
+)
+
+// SidebarRow is one renderable row in the lower sidebar panel.
+type SidebarRow struct {
+	Kind         SidebarRowKind
+	GroupKey     string        // "agents", "terminals", or "agent:<program_key>"
+	GroupTitle   string        // e.g. "AGENTS", "CLAUDE CODE", "TERMINALS"
+	GroupProgram programs.Info // brand icon/color for "agent" group headers
+	HasProgram   bool
+	GroupCount   int
+	Collapsed    bool
+	EntryIndex   int // index into AgentEntries() when Kind == SidebarRowEntry
+	Entry        AgentEntry
 }
 
 // Toast is a transient floating feedback banner.
@@ -250,11 +276,23 @@ type AppState struct {
 	Machines  []hc.MachineView
 	Templates []hc.TemplateInfo
 
-	SidebarVisible    bool
-	SidebarWidth      int
-	SidebarSplitRatio float64
-	TabBarVisible     bool
-	StatusBarVisible  bool
+	LayoutMode             string // "auto", "desktop", "mobile"
+	MobileInboxOpen        bool   // full-screen Inbox / Spaces & Herd drawer in mobile mode
+	SidebarVisible         bool
+	SidebarWidth           int
+	SidebarSplitRatio      float64
+	SidebarGroupBy         string // "type", "agent", "none"
+	SidebarSortBy          string // "attention", "updated", "name"
+	SidebarSortDir         string // "desc", "asc"
+	SidebarAttentionOnly   bool
+	SidebarCollapsedGroups map[string]bool
+	SidebarWSScroll        int
+	SidebarAgentScroll     int
+	NavigateSection        int // 0 = workspaces, 1 = agents/terminals
+	SelectedAgentRow       int
+	LastActivityMs         map[string]uint64
+	TabBarVisible          bool
+	StatusBarVisible       bool
 
 	Mode     InputMode
 	CopyMode *CopyModeState
@@ -281,13 +319,19 @@ type AppState struct {
 // NewAppState creates an initialized empty AppState with sensible defaults.
 func NewAppState() *AppState {
 	return &AppState{
-		Terminals:         make(map[string]*hc.Terminal),
-		SidebarVisible:    true,
-		SidebarWidth:      28,
-		SidebarSplitRatio: 0.45,
-		TabBarVisible:     true,
-		StatusBarVisible:  true,
-		Mode:              ModeNormal,
+		Terminals:              make(map[string]*hc.Terminal),
+		LayoutMode:             "auto",
+		SidebarVisible:         true,
+		SidebarWidth:           28,
+		SidebarSplitRatio:      0.45,
+		SidebarGroupBy:         "type",
+		SidebarSortBy:          "attention",
+		SidebarSortDir:         "desc",
+		SidebarCollapsedGroups: make(map[string]bool),
+		LastActivityMs:         make(map[string]uint64),
+		TabBarVisible:          true,
+		StatusBarVisible:       true,
+		Mode:                   ModeNormal,
 	}
 }
 

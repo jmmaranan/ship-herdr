@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,7 +72,7 @@ func TestRenderFullFrameAndModals(t *testing.T) {
 		t.Fatalf("expected 2 panes and 1 split border, got %d / %d", len(geom.Panes), len(geom.SplitBorders))
 	}
 	txt := screenText(sim)
-	for _, want := range []string{"WORKSPACES", "AGENTS", "LEFT PANE READY", "RIGHT PANE BLOCKED", "hc 0.1.22"} {
+	for _, want := range []string{"SPACES", "HERD", "AGENTS", "LEFT PANE READY", "RIGHT PANE BLOCKED", "hc 0.1.22"} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("rendered screen missing %q", want)
 		}
@@ -379,5 +380,288 @@ func TestClipboardImageMagicValidationAndSave(t *testing.T) {
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatalf("expected stale clip file >24h old to be pruned")
+	}
+}
+
+func TestSidebarScrollingGroupHeadersStatusMsgAndTabOverflow(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(110, 24)
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteByName("catppuccin")
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.CoreVersion = "0.1.22"
+
+	// Create 12 workspaces and 22 terminals (mix of Claude, Gemini, Codex, and plain shells).
+	for i := 0; i < 12; i++ {
+		addr := fmt.Sprintf("t%d", i+1)
+		switch i % 4 {
+		case 0:
+			st.Terminals[addr] = &hc.Terminal{
+				Address: addr, State: "live", Cwd: fmt.Sprintf("/srv/ws%d", i),
+				Status: &hc.Status{State: "blocked", App: "claude", Message: "Waiting for bash approval"},
+			}
+		case 1:
+			st.Terminals[addr] = &hc.Terminal{
+				Address: addr, State: "live", Cwd: fmt.Sprintf("/srv/ws%d", i),
+				Status: &hc.Status{State: "working", App: "gemini"},
+			}
+		case 2:
+			st.Terminals[addr] = &hc.Terminal{
+				Address: addr, State: "live", Cwd: fmt.Sprintf("/srv/ws%d", i),
+				Status: &hc.Status{State: "idle", App: "codex"},
+			}
+		default:
+			st.Terminals[addr] = &hc.Terminal{
+				Address: addr, State: "live", Cwd: fmt.Sprintf("/srv/ws%d", i),
+				Argv: []string{"/bin/zsh"},
+			}
+		}
+		st.AddWorkspace(fmt.Sprintf("proj-%02d", i+1), fmt.Sprintf("/srv/ws%d", i), "", addr)
+	}
+	st.SwitchWorkspace(0)
+	// Split workspace 0 tab 0 so split pane header is shown, and add 11 more tabs to overflow tab bar!
+	st.Terminals["t99"] = &hc.Terminal{
+		Address: "t99", State: "live", Cwd: "/srv/ws0",
+		Status: &hc.Status{State: "working", App: "claude", Message: "Running unit tests"},
+	}
+	st.SplitFocusedPane(layout.SplitVertical, "t99")
+	for j := 0; j < 11; j++ {
+		addr := fmt.Sprintf("tx%d", j)
+		st.Terminals[addr] = &hc.Terminal{Address: addr, State: "live", Cwd: "/srv/ws0", Argv: []string{"bash"}}
+		st.AddTabWithFocus(0, fmt.Sprintf("feature-tab-%02d", j+2), addr, false)
+	}
+
+	geom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txt := screenText(sim)
+
+	// Overflow indicators on sidebar (▼) and tab bar (▶ + visible '+').
+	if !geom.SidebarWSHasBelow || !geom.SidebarAgentHasBelow {
+		t.Fatalf("expected both sidebar sections to overflow below: wsBelow=%v agBelow=%v",
+			geom.SidebarWSHasBelow, geom.SidebarAgentHasBelow)
+	}
+	if geom.SidebarGroupRect.Empty() || geom.SidebarSortRect.Empty() || geom.SidebarFilterRect.Empty() {
+		t.Fatalf("expected clickable divider badge rects to be populated: g=%+v s=%+v f=%+v",
+			geom.SidebarGroupRect, geom.SidebarSortRect, geom.SidebarFilterRect)
+	}
+	if !geom.TabHasRight || geom.TabScrollRightRect.Empty() || geom.NewTabRect.Empty() {
+		t.Fatalf("expected tab bar overflow right indicator and visible '+' button: hasRight=%v right=%+v plus=%+v",
+			geom.TabHasRight, geom.TabScrollRightRect, geom.NewTabRect)
+	}
+	for _, want := range []string{"AGENTS", "▼", "▶", "Running unit tests"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("initial overflow frame missing %q\nscreen:\n%s", want, txt)
+		}
+	}
+
+	// Scroll both sidebar sections and tab bar manually -> ▲ and ◀ appear, manual tab scroll sticks!
+	st.SidebarWSScroll = 4
+	st.SidebarAgentScroll = 6
+	ws := st.CurrentWorkspace()
+	ws.TabScroll = 4
+	ws.TabScrollManual = true
+	geom2 := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txt2 := screenText(sim)
+	if !geom2.SidebarWSHasAbove || !geom2.SidebarAgentHasAbove {
+		t.Fatalf("expected sidebar scroll-up indicators after scrolling: wsAbove=%v agAbove=%v",
+			geom2.SidebarWSHasAbove, geom2.SidebarAgentHasAbove)
+	}
+	if !geom2.TabHasLeft || geom2.TabScrollLeftRect.Empty() || ws.TabScroll != 4 {
+		t.Fatalf("expected manual tab scroll=4 with left indicator, got hasLeft=%v scroll=%d",
+			geom2.TabHasLeft, ws.TabScroll)
+	}
+	if !strings.Contains(txt2, "▲") || !strings.Contains(txt2, "◀") {
+		t.Errorf("scrolled frame missing ▲ or ◀\nscreen:\n%s", txt2)
+	}
+
+	// Group by agent renders per-agent headers (CLAUDE CODE, GEMINI, CODEX).
+	st.SidebarGroupBy = "agent"
+	st.SidebarAgentScroll = 0
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtAg := screenText(sim)
+	if !strings.Contains(txtAg, "CLAUDE CODE") {
+		t.Errorf("group_by=agent frame missing CLAUDE CODE header\nscreen:\n%s", txtAg)
+	}
+
+	// Settings modal displays all 4 new sidebar controls.
+	sim.SetSize(110, 30)
+	st.Modal = &state.ModalState{Kind: state.ModalSettings}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtSet := screenText(sim)
+	for _, want := range []string{"Layout mode", "Sidebar group", "Sidebar sort", "Sort order", "Attention filter"} {
+		if !strings.Contains(txtSet, want) {
+			t.Errorf("settings modal missing %q\nscreen:\n%s", want, txtSet)
+		}
+	}
+}
+
+func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testing.T) {
+	// 1. Viewport auto-detection and overrides.
+	if IsMobileViewport(120, 40, "auto") {
+		t.Fatalf("120x40 auto should be desktop")
+	}
+	if !IsMobileViewport(45, 30, "auto") || !IsMobileViewport(60, 40, "auto") || !IsMobileViewport(90, 120, "auto") {
+		t.Fatalf("45x30, 60x40, and portrait 90x120 should auto-detect mobile")
+	}
+	if !IsMobileViewport(120, 40, "mobile") {
+		t.Fatalf("explicit mobile override should force mobile on 120x40")
+	}
+	if IsMobileViewport(45, 30, "desktop") {
+		t.Fatalf("explicit desktop override should force desktop on 45x30")
+	}
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim init: %v", err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteByName("catppuccin")
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.CoreVersion = "0.1.22"
+	st.Machines = []hc.MachineView{{Name: "prod-box", State: "connected", Target: "ubuntu@prod.internal"}}
+	st.Templates = []hc.TemplateInfo{{Name: "reviewer", Description: "Code review agent"}}
+
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1", State: "live", Cwd: "/srv/mobile-app",
+		Status: &hc.Status{State: "blocked", App: "claude", Message: "Approve shell?"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2", State: "live", Cwd: "/srv/mobile-app",
+		Status: &hc.Status{State: "working", App: "codex"},
+	}
+	st.Terminals["t3"] = &hc.Terminal{
+		Address: "t3", State: "live", Cwd: "/srv/mobile-app",
+		Argv: []string{"/bin/zsh"},
+	}
+	st.Terminals["t4"] = &hc.Terminal{
+		Address: "t4", State: "live", Cwd: "/srv/backend",
+		Status: &hc.Status{State: "idle", App: "gemini"},
+	}
+
+	_, tab0, p1 := st.AddWorkspace("mobile-app", "/srv/mobile-app", "", "t1")
+	p2 := st.SplitFocusedPane(layout.SplitVertical, "t2")
+	p3 := st.SplitFocusedPane(layout.SplitHorizontal, "t3")
+	for i := 0; i < 4; i++ {
+		addr := fmt.Sprintf("tx%d", i)
+		st.Terminals[addr] = &hc.Terminal{Address: addr, State: "live", Cwd: "/srv/mobile-app", Argv: []string{"bash"}}
+		st.AddTabWithFocus(0, fmt.Sprintf("long-feature-tab-%d", i+2), addr, false)
+	}
+	st.AddWorkspace("backend", "/srv/backend", "", "t4")
+	st.SwitchWorkspace(0)
+	tab0.Layout.SetFocus(p1.ID)
+
+	vt1 := vt.NewPaneVT(45, 26, 100)
+	defer vt1.Close()
+	vt1.Write([]byte("PANE-ONE-BODY\r\n"))
+	vt2 := vt.NewPaneVT(45, 26, 100)
+	defer vt2.Close()
+	vt2.Write([]byte("PANE-TWO-BODY\r\n"))
+	vt3 := vt.NewPaneVT(45, 26, 100)
+	defer vt3.Close()
+	vt3.Write([]byte("PANE-THREE-BODY\r\n"))
+	vts := mapVT{p1.ID: vt1, p2.ID: vt2, p3.ID: vt3}
+
+	// 2. Desktop (120x40): pinned sidebar + all 3 split panes visible.
+	sim.SetSize(120, 40)
+	deskGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
+	if deskGeom.IsMobile || deskGeom.SidebarRect.Empty() || !deskGeom.InboxButtonRect.Empty() {
+		t.Fatalf("desktop geometry invalid: mobile=%v sidebar=%+v inboxBtn=%+v",
+			deskGeom.IsMobile, deskGeom.SidebarRect, deskGeom.InboxButtonRect)
+	}
+	if len(deskGeom.Panes) != 3 || len(deskGeom.SplitBorders) != 2 {
+		t.Fatalf("desktop expected 3 panes and 2 split borders, got %d / %d", len(deskGeom.Panes), len(deskGeom.SplitBorders))
+	}
+
+	// 3. Phone (45x30): unpinned sidebar, non-destructive single-pane auto-zoom, [1/3] badge, ☰•1 button, compact status bar.
+	sim.SetSize(45, 30)
+	mobGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
+	mobTxt := screenText(sim)
+	if !mobGeom.IsMobile || !mobGeom.SidebarRect.Empty() || mobGeom.TerminalArea.W != 45 {
+		t.Fatalf("mobile geometry invalid: mobile=%v sidebar=%+v termArea=%+v",
+			mobGeom.IsMobile, mobGeom.SidebarRect, mobGeom.TerminalArea)
+	}
+	if len(mobGeom.Panes) != 1 || len(mobGeom.SplitBorders) != 0 || tab0.Zoomed || tab0.Layout.PaneCount() != 3 {
+		t.Fatalf("mobile auto-zoom must show 1 pane non-destructively: panes=%d borders=%d zoomed=%v count=%d",
+			len(mobGeom.Panes), len(mobGeom.SplitBorders), tab0.Zoomed, tab0.Layout.PaneCount())
+	}
+	if mobGeom.PaneCycleRect.Empty() || mobGeom.InboxButtonRect.Empty() || mobGeom.NewTabRect.Empty() {
+		t.Fatalf("mobile interactive rects missing: cycle=%+v inbox=%+v plus=%+v",
+			mobGeom.PaneCycleRect, mobGeom.InboxButtonRect, mobGeom.NewTabRect)
+	}
+	for _, want := range []string{"☰", "•1", "[1/3]", "PANE-ONE-BODY", "● 8"} {
+		if !strings.Contains(mobTxt, want) {
+			t.Errorf("mobile frame missing %q\nscreen:\n%s", want, mobTxt)
+		}
+	}
+	if strings.Contains(mobTxt, "PANE-TWO-BODY") || strings.Contains(mobTxt, "/srv/mobile-app") || strings.Contains(mobTxt, "hc 0.1.22") {
+		t.Errorf("mobile frame should auto-zoom single pane and omit desktop cwd/hc banner\nscreen:\n%s", mobTxt)
+	}
+
+	// 4. Full-screen Mobile Inbox drawer on 45x30.
+	st.MobileInboxOpen = true
+	st.Mode = state.ModeNavigate
+	inboxGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
+	inboxTxt := screenText(sim)
+	if !inboxGeom.MobileInboxOpen || inboxGeom.SidebarRect != inboxGeom.TerminalArea || inboxGeom.SidebarResizeX != -1 {
+		t.Fatalf("mobile inbox drawer geometry invalid: open=%v sidebar=%+v term=%+v resizeX=%d",
+			inboxGeom.MobileInboxOpen, inboxGeom.SidebarRect, inboxGeom.TerminalArea, inboxGeom.SidebarResizeX)
+	}
+	if inboxGeom.SidebarGroupRect.Empty() || inboxGeom.SidebarSortRect.Empty() || inboxGeom.SidebarFilterRect.Empty() {
+		t.Fatalf("mobile inbox missing divider badge rects")
+	}
+	for _, want := range []string{"SPACES", "HERD", "AGENTS", "INBOX"} {
+		if !strings.Contains(inboxTxt, want) {
+			t.Errorf("mobile inbox frame missing %q\nscreen:\n%s", want, inboxTxt)
+		}
+	}
+	if strings.Contains(inboxTxt, "PANE-ONE-BODY") {
+		t.Errorf("mobile inbox should cover panes completely")
+	}
+
+	// 5. All modals and toast render cleanly on narrow phone viewport (42x22) without clipping/panics.
+	st.MobileInboxOpen = false
+	st.Mode = state.ModeNormal
+	st.SetToast("Build succeeded on prod", false, 5*time.Second)
+	sim.SetSize(42, 22)
+	modals := []*state.ModalState{
+		{Kind: state.ModalNavigator, Query: "mobile"},
+		{Kind: state.ModalHelp},
+		{Kind: state.ModalSettings, Selected: 12},
+		{Kind: state.ModalInput, Title: "Rename Tab", Prompt: "Tab name:", Query: "api"},
+		{Kind: state.ModalConfirm, Title: "Close Tab", ConfirmMessage: "Close tab 'mobile-app' and kill all 3 panes?"},
+		{Kind: state.ModalMachines},
+		{Kind: state.ModalTemplates},
+		{Kind: state.ModalLauncher, LauncherItems: st.BuildLauncherItems(map[string]bool{"claude": true}, "")},
+	}
+	for _, m := range modals {
+		st.Modal = m
+		Render(sim, st, vts, cfg, pal, km, time.Now())
+	}
+	st.Modal = &state.ModalState{Kind: state.ModalMachines}
+	Render(sim, st, vts, cfg, pal, km, time.Now())
+	machTxt := screenText(sim)
+	if !strings.Contains(machTxt, "prod-box") || !strings.Contains(machTxt, "connected") {
+		t.Errorf("narrow Machines modal missing host/state:\n%s", machTxt)
+	}
+	st.Modal = nil
+
+	// 6. Resize back to Desktop (120x40): all 3 split panes & pinned sidebar return intact!
+	sim.SetSize(120, 40)
+	backGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
+	if backGeom.IsMobile || backGeom.SidebarRect.Empty() || len(backGeom.Panes) != 3 || len(backGeom.SplitBorders) != 2 || tab0.Zoomed {
+		t.Fatalf("desktop restore failed: mobile=%v sidebar=%+v panes=%d borders=%d zoomed=%v",
+			backGeom.IsMobile, backGeom.SidebarRect, len(backGeom.Panes), len(backGeom.SplitBorders), tab0.Zoomed)
 	}
 }

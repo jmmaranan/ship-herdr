@@ -36,22 +36,24 @@ type Options struct {
 	ControlSocket string
 	HCBinary      string
 	ExtraEnv      []string
-	ConfigPath    string
-	ThemeOverride string
-	InitialCwd    string
+	ConfigPath     string
+	ThemeOverride  string
+	LayoutOverride string
+	InitialCwd     string
 }
 
 type paneRuntime struct {
-	paneID    layout.PaneID
-	addr      string
-	vt        *vt.PaneVT
-	stream    *hc.Stream
-	attaching bool
-	attachGen uint64
-	focused   bool
-	cols      int
-	rows      int
-	mu        sync.Mutex
+	paneID       layout.PaneID
+	addr         string
+	vt           *vt.PaneVT
+	stream       *hc.Stream
+	attaching    bool
+	attachGen    uint64
+	focused      bool
+	cols         int
+	rows         int
+	lastTouchSec atomic.Int64
+	mu           sync.Mutex
 }
 
 type mouseDragKind int
@@ -116,16 +118,33 @@ type App struct {
 	lastSaveAt   time.Time
 }
 
+func normalizeLayoutOverride(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "auto", "desktop", "mobile":
+		return strings.ToLower(strings.TrimSpace(s))
+	default:
+		return ""
+	}
+}
+
 // New creates a configured App using the supplied tcell.Screen and connected hc.Client.
 func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 	cfg, km, diags := config.Load(opts.ConfigPath)
 	if opts.ThemeOverride != "" {
 		cfg.Theme = opts.ThemeOverride
 	}
+	if lm := normalizeLayoutOverride(opts.LayoutOverride); lm != "" {
+		cfg.LayoutMode = lm
+	}
 	st := state.NewAppState()
+	st.LayoutMode = cfg.LayoutMode
 	st.SidebarVisible = cfg.SidebarVisible
 	st.SidebarWidth = cfg.SidebarWidth
 	st.SidebarSplitRatio = cfg.SidebarSplitRatio
+	st.SidebarGroupBy = cfg.SidebarGroupBy
+	st.SidebarSortBy = cfg.SidebarSortBy
+	st.SidebarSortDir = cfg.SidebarSortDir
+	st.SidebarAttentionOnly = cfg.SidebarAttentionOnly
 	st.TabBarVisible = cfg.ShowTabBar
 	st.StatusBarVisible = cfg.ShowStatusBar
 	if len(diags) > 0 {
@@ -431,7 +450,7 @@ func (a *App) fetchAllHerdrAppDocs(ctx context.Context, c *hc.Client, machines [
 
 func (a *App) defaultPaneSize(w, h int) (cols, rows int) {
 	cols = w
-	if a.state.SidebarVisible && w >= 36 {
+	if !ui.IsMobileViewport(w, h, a.state.LayoutMode) && a.state.SidebarVisible && w >= 36 {
 		cols -= a.state.SidebarWidth
 	}
 	rows = h
@@ -495,6 +514,13 @@ func (a *App) renderNow() {
 func (a *App) recomputeAndSync(ctx context.Context) {
 	w, h := a.screen.Size()
 	a.geom = ui.ComputeGeometryWithConfig(w, h, a.state, a.cfg)
+	if !a.geom.IsMobile && a.state.MobileInboxOpen {
+		a.state.MobileInboxOpen = false
+		if a.state.Mode == state.ModeNavigate {
+			a.state.Mode = state.ModeNormal
+		}
+		a.geom = ui.ComputeGeometryWithConfig(w, h, a.state, a.cfg)
+	}
 	tab := a.state.CurrentTab()
 	if tab == nil {
 		return
@@ -704,6 +730,11 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 			flushBatch:
 				rt.vt.Write(data)
 				_ = stream.SendCredit(uint32(len(data)))
+				nowMs := uint64(time.Now().UnixMilli())
+				if nowSec := int64(nowMs / 1000); rt.lastTouchSec.Swap(nowSec) != nowSec {
+					addr := rt.addr
+					a.post(func() { a.state.TouchTerminalActivity(addr, nowMs) })
+				}
 				a.markDirty()
 				if pending != nil {
 					switch pending.Kind {
@@ -991,6 +1022,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		t.Address = addr
 		delete(a.closingAddrs, addr)
 		a.state.Terminals[addr] = &t
+		a.state.TouchTerminalActivity(addr, uint64(time.Now().UnixMilli()))
 		if n.Type == "restarted" {
 			if _, pane, ok := a.state.FindPaneByTerminal(addr); ok {
 				a.state.SetToast(fmt.Sprintf("%s recovered", addr), false, 2*time.Second)
@@ -1052,6 +1084,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 
 	case "removed":
 		delete(a.state.Terminals, n.Terminal)
+		delete(a.state.LastActivityMs, n.Terminal)
 		delete(a.lookedTurn, n.Terminal)
 		delete(a.writtenSeen, n.Terminal)
 		delete(a.writtenWhere, n.Terminal)
@@ -1078,6 +1111,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		t.Status = d.Status
 		t.Records = d.Records
 		t.Reported = d.Reported
+		a.state.TouchTerminalActivity(n.Terminal, uint64(time.Now().UnixMilli()))
 
 		newState := ""
 		msg := ""
@@ -1129,6 +1163,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		}
 		prevTurn := t.Turn
 		t.Turn = d.Turn
+		a.state.TouchTerminalActivity(n.Terminal, uint64(time.Now().UnixMilli()))
 		visible := a.isTerminalVisible(n.Terminal)
 		if a.windowFocused && visible {
 			a.syncSeenLabels()
@@ -1158,6 +1193,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		_ = json.Unmarshal(n.Data, &d)
 		if t := a.state.Terminals[n.Terminal]; t != nil {
 			t.Title = d.Title
+			a.state.TouchTerminalActivity(n.Terminal, uint64(time.Now().UnixMilli()))
 		}
 
 	case "labels":
@@ -1204,6 +1240,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		_ = json.Unmarshal(n.Data, &fg)
 		if t := a.state.Terminals[n.Terminal]; t != nil {
 			t.Foreground = fg
+			a.state.TouchTerminalActivity(n.Terminal, uint64(time.Now().UnixMilli()))
 			if fg != nil && fg.Cwd != "" {
 				if _, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok {
 					pane.LastKnownCwd = fg.Cwd
@@ -2114,12 +2151,20 @@ func (a *App) reloadConfig() {
 	if a.opts.ThemeOverride != "" {
 		cfg.Theme = a.opts.ThemeOverride
 	}
+	if lm := normalizeLayoutOverride(a.opts.LayoutOverride); lm != "" {
+		cfg.LayoutMode = lm
+	}
 	a.cfg = cfg
 	a.keymap = km
 	a.palette = config.PaletteByName(cfg.Theme)
+	a.state.LayoutMode = cfg.LayoutMode
 	a.state.SidebarVisible = cfg.SidebarVisible
 	a.state.SidebarWidth = cfg.SidebarWidth
 	a.state.SidebarSplitRatio = cfg.SidebarSplitRatio
+	a.state.SidebarGroupBy = cfg.SidebarGroupBy
+	a.state.SidebarSortBy = cfg.SidebarSortBy
+	a.state.SidebarSortDir = cfg.SidebarSortDir
+	a.state.SidebarAttentionOnly = cfg.SidebarAttentionOnly
 	a.state.TabBarVisible = cfg.ShowTabBar
 	a.state.StatusBarVisible = cfg.ShowStatusBar
 	if len(diags) > 0 {

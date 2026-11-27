@@ -154,7 +154,7 @@ func DefaultKeyBindings() KeysConfig {
 		OpenLauncher:           []string{"prefix+a"},
 		PasteImage:             []string{"prefix+shift+v"},
 		RunCommand:             []string{"prefix+:"},
-		KeepToggle:             []string{"prefix+shift+k"},
+		KeepToggle:             []string{"prefix+ctrl+k"},
 		TogglePinAgent:         []string{"prefix+*"},
 		MarkUnread:             []string{"prefix+u"},
 	}

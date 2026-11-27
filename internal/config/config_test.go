@@ -54,6 +54,16 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 		}
 	}
 
+	// Verify keep_toggle moved to prefix+ctrl+k and no longer collides with swap_pane_up (prefix+shift+k).
+	b, ok = km.MatchPrefix(tcell.NewEventKey(tcell.KeyCtrlK, 0, tcell.ModCtrl))
+	if !ok || b.Action != ActionKeepToggle {
+		t.Fatalf("expected prefix+ctrl+k -> KeepToggle, got %+v ok=%v", b, ok)
+	}
+	b, ok = km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'K', tcell.ModShift))
+	if !ok || b.Action != ActionSwapPaneUp {
+		t.Fatalf("expected prefix+shift+k -> SwapPaneUp, got %+v ok=%v", b, ok)
+	}
+
 	// All built-in themes resolve cleanly.
 	for _, name := range BuiltinThemes {
 		pal := PaletteByName(name)
@@ -62,10 +72,18 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 		}
 	}
 
-	// Save & Load round-trip.
+	// Save & Load round-trip including layout_mode and sidebar grouping, sorting, and attention filter.
+	if cfg.LayoutMode != "auto" {
+		t.Fatalf("expected default LayoutMode='auto', got %q", cfg.LayoutMode)
+	}
 	path := filepath.Join(t.TempDir(), "config.toml")
 	cfg.Theme = "tokyo_night"
+	cfg.LayoutMode = "mobile"
 	cfg.SidebarWidth = 34
+	cfg.SidebarGroupBy = "agent"
+	cfg.SidebarSortBy = "updated"
+	cfg.SidebarSortDir = "asc"
+	cfg.SidebarAttentionOnly = true
 	if err := Save(path, cfg); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -73,7 +91,9 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	if len(loadDiags) != 0 {
 		t.Fatalf("Load diagnostics: %v", loadDiags)
 	}
-	if loaded.Theme != "tokyo_night" || loaded.SidebarWidth != 34 {
+	if loaded.Theme != "tokyo_night" || loaded.LayoutMode != "mobile" || loaded.SidebarWidth != 34 ||
+		loaded.SidebarGroupBy != "agent" || loaded.SidebarSortBy != "updated" ||
+		loaded.SidebarSortDir != "asc" || !loaded.SidebarAttentionOnly {
 		t.Fatalf("round-trip mismatch: %+v", loaded)
 	}
 }

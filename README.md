@@ -12,7 +12,9 @@ All terminals live inside `herdr-core`'s persistent holders—detaching or resta
 - **Quick Agent Launcher (`ctrl+b a` or tab-bar `+`):** Fuzzy launcher listing plain `Terminal`, locally/remotely installed coding agents (`1..9` instant launch), and `hc` templates—launch into a new tab (`Enter`), vertical split (`Ctrl+V`), or horizontal split (`Ctrl+S`), optionally attach an initial task prompt (`Tab`), and drop into an interactive shell automatically when an agent exits.
 - **Agent-Ready Terminal Ergonomics:** Full Kitty keyboard protocol (`CSI u`) and XTerm `modifyOtherKeys` tracking/encoding so `Shift+Enter` newlines, `Ctrl+Enter`, `Alt+Enter`, and `Shift+Tab` work cleanly in Claude Code, Codex, Gemini, OpenCode, and Pi; automatic & explicit (`ctrl+b V`) clipboard image paste for both local and remote SSH panes.
 - **Animated Working Spinner & Focus-Aware Host Alerts:** Smooth Braille spinner for `working` agents (0% idle CPU when no agents are active), plus outer-terminal focus tracking (`tcell` focus events) that pauses `herdr.seen` updates while the terminal window is unfocused and emits desktop/OSC 9/OSC 99 notifications (with tmux passthrough and optional bell) when an unfocused agent finishes, blocks, or errors.
-- **Agent Icons, Sub-Agent Trees & Two-Section Sidebar:** Recognizes 25+ coding agents and tools (Claude Code, Codex, Gemini, OpenCode, Pi, Cursor, Copilot, Amp, Aider, Neovim, shells, etc.) with brand-colored Unicode or Nerd Font icons across the tab bar, Agents sidebar, pane headers, and Session Navigator, paired with nested sub-agent trees (click to split beside parent), pinned agents (`★`), and attention-ranked **OSC 7501** status (`blocked`, `error`, `working` + progress, unseen `done`, `idle`).
+- **Scalable Sidebar Grouping, Sorting & Filtering:** Independently scrollable Workspaces and Agents/Terminals sections (mouse wheel + `ctrl+b w` Navigate mode `Tab` / `↑↓`), 3-way collapsible grouping (`type`: Agents vs Terminals, `agent`: per-agent-type like Claude Code / Gemini / Codex + Terminals, or `none`: flat), 3-way sorting (`attention`, `updated` from both `hc` events & live PTY activity, `name`) × `asc`/`desc`, attention-only filter (`!`), clickable divider badges, recognizable icons for 25+ coding agents/tools, nested sub-agent trees (click to split beside parent), pinned agents (`★`), and OSC 7501 status messages surfaced in the status bar and split pane headers.
+- **Tab-Bar Overflow Scaling & Middle-Click Close:** Horizontal tab scrolling with clickable `◀`/`▶` overflow indicators, mouse-wheel scrolling over the tab bar, always-visible `+` launcher button, and middle-click to close tabs.
+- **Responsive Mobile / Narrow Display Mode (`--layout auto|desktop|mobile`):** Automatically adapts on phone/narrow viewports (`cols < 80` or narrow portrait `rows > cols`), switching the pinned sidebar into a full-screen `SPACES` / `HERD` Inbox drawer (toggled via `☰` top-bar button with attention count, `ctrl+b b`, or `ctrl+b w`), non-destructively auto-zooming split tabs to the focused pane with a clickable `[1/N]` pane-cycle badge (preserving desktop BSP splits on wide screens), and condensing tab/status bars, modals, and toasts cleanly down to ~36 cols.
 - **Multi-Machine & Templates:** Manage local and SSH remote machines (`prefix+m`) and launch `hc` agent templates (`prefix+t`) directly into panes.
 - **Keyboard & Mouse First-Class:** Full `herdr`-compatible prefix (`ctrl+b`) + direct + custom command keybindings, click-to-focus, split-border & sidebar drag-resize, scrollback wheel, and drag-to-select auto-copy.
 - **Vim Copy Mode (`prefix+[`) & Scrollback Editor (`prefix+e`):** Navigate scrollback + screen (`h/j/k/l`, `w/b`, `0/^/$`, `gg/G`, `Ctrl+u/d/b/f`), visual/line selection (`v`/`V`), yank (`y` via system clipboard + OSC 52), incremental search (`/` `?` `n` `N`), or open full scrollback in `$EDITOR`.
@@ -34,6 +36,7 @@ ship --session <name>          # target a specific HC_SESSION
 ship --socket <path>           # dial a herdr-core Unix socket directly
 ship --control-socket <path>   # override live control socket (or SHIP_CONTROL_SOCKET)
 ship --theme tokyo_night
+ship --layout auto             # auto | desktop | mobile (responsive phone layout)
 ship --config ~/.config/ship-herdr/config.toml
 ship --skill                   # print the agent skill guide (ship + hc)
 ship --version
@@ -48,7 +51,8 @@ ship focus t7                  # focus addr, terminal name, p<id>, ws:<x>, tab:<
 ship rename tab "API Logs"     # rename ws | tab | pane
 ship close pane --keep         # close pane | tab | ws (--keep leaves terminal running in hc)
 ship zoom [on|off|toggle]
-ship sidebar [show|hide|toggle]
+ship sidebar [show|hide|toggle] [--group type|agent|none] [--sort attention|updated|name] [--dir asc|desc] [--attention-only]
+ship layout [auto|desktop|mobile]
 ship toast "Build passed"      # show floating toast banner (--error, --ms N)
 ship pin t7 [--off]            # pin/unpin agent (herdr.pinned)
 ship unread t7                 # mark agent unread (herdr.seen = turn - 1)
@@ -62,7 +66,7 @@ ship commands                  # list all 'ship do' commands offline
 |---|---|
 | `ctrl+b ?` | Searchable keybind help |
 | `ctrl+b g` | Fuzzy session navigator (workspaces, panes, unmounted live terminals) |
-| `ctrl+b w` | Workspace navigate mode |
+| `ctrl+b w` | Sidebar navigate mode (`Tab` section, `↑↓` select, `Enter` focus/collapse, `g`/`s`/`S`/`f` group/sort/dir/filter) |
 | `ctrl+b s` | Live settings & theme switcher |
 | `ctrl+b v` / `ctrl+b -` | Split vertical / horizontal |
 | `ctrl+b h/j/k/l` or `←/↓/↑/→` | Focus pane left/down/up/right (stays zoomed if zoomed) |
@@ -78,7 +82,7 @@ ship commands                  # list all 'ship do' commands offline
 | `ctrl+b b` | Toggle sidebar |
 | `ctrl+b m` / `t` / `:` | Machines / Templates / Run custom command |
 | `ctrl+b o` | Jump to latest agent notification |
-| `ctrl+b *` / `ctrl+b u` | Pin/unpin agent (`herdr.pinned`) / mark agent unread (`herdr.seen`) |
+| `ctrl+b *` / `ctrl+b u` / `ctrl+b ctrl+k` | Pin/unpin agent (`herdr.pinned`) / mark unread / toggle `--keep` |
 | `ctrl+b q` | Detach (all terminals keep running in `herdr-core`) |
 
 ## Testing
