@@ -54,6 +54,7 @@ const (
 	ActionCyclePanePrevious
 	ActionLastPane
 	ActionZoom
+	ActionZenMode
 	ActionEnterResizeMode
 	ActionResizePaneLeft
 	ActionResizePaneDown
@@ -178,6 +179,7 @@ func DefaultKeyBindings() KeysConfig {
 		CyclePaneNext:          []string{"prefix+tab"},
 		CyclePanePrevious:      []string{"prefix+shift+tab"},
 		Zoom:                   []string{"prefix+z"},
+		ZenMode:                []string{"prefix+shift+z"},
 		ResizeMode:             []string{"prefix+r"},
 		SidebarGroup:           []string{"prefix+shift+g"},
 		SidebarSort:            []string{"prefix+shift+s"},
@@ -291,6 +293,7 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("cycle_pane_previous", ActionCyclePanePrevious, cfg.CyclePanePrevious, false)
 	addList("last_pane", ActionLastPane, cfg.LastPane, false)
 	addList("zoom", ActionZoom, cfg.Zoom, false)
+	addList("zen_mode", ActionZenMode, cfg.ZenMode, false)
 	addList("resize_mode", ActionEnterResizeMode, cfg.ResizeMode, false)
 	addList("resize_pane_left", ActionResizePaneLeft, cfg.ResizePaneLeft, false)
 	addList("resize_pane_down", ActionResizePaneDown, cfg.ResizePaneDown, false)
@@ -629,6 +632,7 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionCyclePanePrevious, Field: "cycle_pane_previous", Group: "panes & sidebar", Label: "cycle pane previous"},
 		{Action: ActionLastPane, Field: "last_pane", Group: "panes & sidebar", Label: "jump to last pane"},
 		{Action: ActionZoom, Field: "zoom", Group: "panes & sidebar", Label: "zoom / unzoom pane"},
+		{Action: ActionZenMode, Field: "zen_mode", Group: "panes & sidebar", Label: "zen mode (focus terminal only)"},
 		{Action: ActionEnterResizeMode, Field: "resize_mode", Group: "panes & sidebar", Label: "interactive resize mode"},
 		{Action: ActionWorkspacePicker, Field: "workspace_picker", Group: "panes & sidebar", Label: "focus / toggle Spaces & HERD panel"},
 		{Action: ActionCycleSidebarGroup, Field: "sidebar_group", Group: "panes & sidebar", Label: "cycle sidebar grouping"},
@@ -738,6 +742,8 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.LastPane
 	case "zoom":
 		return &keys.Zoom
+	case "zen_mode":
+		return &keys.ZenMode
 	case "resize_mode":
 		return &keys.ResizeMode
 	case "resize_pane_left":

@@ -369,6 +369,11 @@ type AppState struct {
 	LastActivityMs         map[string]uint64
 	TabBarVisible          bool
 	StatusBarVisible       bool
+	ZenMode                bool   // hides Spaces & Code panels + zooms splits for distraction-free focus
+	ZenPrevSidebar         bool   // saved SidebarVisible before entering ZenMode
+	ZenPrevDrawer          bool   // saved Drawer.Open before entering ZenMode
+	ZenPrevZoomed          bool   // saved Tab.Zoomed before entering ZenMode
+	ZenZoomedTabID         string // Tab.ID whose Zoomed state was toggled by ZenMode
 
 	Mode     InputMode
 	CopyMode *CopyModeState

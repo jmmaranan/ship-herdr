@@ -1318,6 +1318,10 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			modeBg = pal.Focus
 			modeFg = pal.FocusFg
 			modeText = " INBOX "
+		} else if st.ZenMode {
+			modeBg = pal.Focus
+			modeFg = pal.FocusFg
+			modeText = " ZEN "
 		}
 	}
 	mw := runewidth.StringWidth(modeText)
@@ -1331,9 +1335,9 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	switch st.Mode {
 	case state.ModePrefix:
 		if narrow {
-			hint = "a new · w spaces · f files · d diff · / search · ? help"
+			hint = "a new · w spaces · f files · d diff · Z zen · / search · ? help"
 		} else {
-			hint = "a launch · w spaces · f files · d diff · v/- split · h/j/k/l focus · c tab · g goto · [ copy · / search · z zoom · s settings · ? help · q detach"
+			hint = "a launch · w spaces · f files · d diff · v/- split · h/j/k/l focus · c tab · g goto · [ copy · / search · z/Z zoom/zen · s settings · ? help · q detach"
 		}
 	case state.ModeDrawer:
 		if narrow {

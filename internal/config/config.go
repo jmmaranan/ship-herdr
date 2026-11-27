@@ -96,6 +96,7 @@ type KeysConfig struct {
 	CyclePanePrevious      []string              `toml:"cycle_pane_previous"`
 	LastPane               []string              `toml:"last_pane"`
 	Zoom                   []string              `toml:"zoom"`
+	ZenMode                []string              `toml:"zen_mode"`
 	ResizeMode             []string              `toml:"resize_mode"`
 	ResizePaneLeft         []string              `toml:"resize_pane_left"`
 	ResizePaneDown         []string              `toml:"resize_pane_down"`

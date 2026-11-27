@@ -2014,7 +2014,7 @@ func TestTouchModalsKeybindEditorAndCommandPalette(t *testing.T) {
 		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalHelp })
 	})
 
-	// Filter for "zoom", press Enter to capture, press Shift+Z -> binds live to prefix+shift+z!
+	// Filter for "zoom", press Enter to capture, press Shift+Y -> binds live to prefix+shift+y!
 	for _, r := range "zoom" {
 		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
 	}
@@ -2024,11 +2024,11 @@ func TestTouchModalsKeybindEditorAndCommandPalette(t *testing.T) {
 			return st.Modal != nil && st.Modal.CaptureKey && st.Modal.CaptureField == "zoom"
 		})
 	})
-	sim.InjectKey(tcell.KeyRune, 'Z', tcell.ModShift)
-	waitFor("zoom rebound live to prefix+shift+z", func() bool {
+	sim.InjectKey(tcell.KeyRune, 'Y', tcell.ModShift)
+	waitFor("zoom rebound live to prefix+shift+y", func() bool {
 		ch := make(chan bool, 1)
 		a.post(func() {
-			b, ok := a.keymap.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'Z', tcell.ModShift))
+			b, ok := a.keymap.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'Y', tcell.ModShift))
 			ch <- ok && b.Action == config.ActionZoom && a.state.Modal != nil && a.state.Modal.KeysDirty
 		})
 		return <-ch
@@ -2518,6 +2518,32 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 	click(spacesBtnPt[0], spacesBtnPt[1])
 	waitFor("clicking collapsed Spaces button restored and focused desktop sidebar", func() bool {
 		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate })
+	})
+
+	// 3b2. Zen mode (`ctrl+b Z`): hides both Spaces & Code + zooms splits, then restores everything cleanly!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'v', tcell.ModNone)
+	waitFor("split pane created before testing Zen mode", func() bool {
+		return readState(func(st *state.AppState) bool {
+			tab := st.CurrentTab()
+			return tab != nil && tab.Layout != nil && len(tab.Layout.PaneIDs()) == 2 && !tab.Zoomed
+		})
+	})
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'Z', tcell.ModShift)
+	waitFor("ctrl+b Z entered Zen mode hiding Spaces & Code and zooming split", func() bool {
+		return readState(func(st *state.AppState) bool {
+			tab := st.CurrentTab()
+			return st.ZenMode && !st.SidebarVisible && !st.Drawer.Open && st.Mode == state.ModeNormal && tab != nil && tab.Zoomed
+		})
+	})
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'Z', tcell.ModShift)
+	waitFor("second ctrl+b Z restored Spaces, Code, and unzoomed split", func() bool {
+		return readState(func(st *state.AppState) bool {
+			tab := st.CurrentTab()
+			return !st.ZenMode && st.SidebarVisible && st.Drawer.Open && st.Mode == state.ModeNormal && tab != nil && !tab.Zoomed
+		})
 	})
 
 	// 3c. Swap (ctrl+b B), Rotate (ctrl+b O), and split/tabbed toggle!

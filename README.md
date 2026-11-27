@@ -77,7 +77,7 @@ ship commands                  # list all 'ship do' commands offline
 | `ctrl+b h/j/k/l` or `←/↓/↑/→` | Focus pane left/down/up/right (stays zoomed if zoomed) |
 | `ctrl+b H/J/K/L` | Swap pane left/down/up/right |
 | `ctrl+b r` | Interactive resize mode |
-| `ctrl+b z` | Zoom / unzoom pane |
+| `ctrl+b z` / `ctrl+b Z` | Zoom / unzoom split pane · **Zen mode** (hide `Spaces` & `Code` + zoom active pane, restore on toggle) |
 | `ctrl+b [` | Vim Copy Mode |
 | `ctrl+b e` | Edit focused pane scrollback in `$EDITOR` |
 | `ctrl+b a` | Quick Agent Launcher (also tab-bar `+` click) |

@@ -182,6 +182,10 @@ func (a *App) openDrawerTab(ctx context.Context, tab ui.DrawerTab, toggleIfSame 
 	}
 	wasOpen := d.Open
 	tabChanged := d.Tab != int(tab)
+	if !wasOpen {
+		a.state.ZenMode = false
+		a.state.ZenZoomedTabID = ""
+	}
 	d.Open = true
 	d.Tab = int(tab)
 	d.Focus = int(ui.DrawerFocusList)

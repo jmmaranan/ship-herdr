@@ -176,6 +176,9 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'b', tcell.ModNone)); ok {
 		t.Fatalf("expected prefix+b to be unbound by default (merged into prefix+w), got %+v", b)
 	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'Z', tcell.ModShift)); !ok || b.Action != ActionZenMode {
+		t.Fatalf("expected prefix+shift+z -> ActionZenMode, got %+v ok=%v", b, ok)
+	}
 	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'f', tcell.ModNone)); !ok || b.Action != ActionToggleFiles {
 		t.Fatalf("expected prefix+f -> ActionToggleFiles, got %+v ok=%v", b, ok)
 	}

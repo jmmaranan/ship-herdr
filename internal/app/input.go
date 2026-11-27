@@ -397,9 +397,14 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 	case config.ActionZoom:
 		if tab := a.state.CurrentTab(); tab != nil {
 			tab.Zoomed = !tab.Zoomed
+			if a.state.ZenZoomedTabID == tab.ID {
+				a.state.ZenZoomedTabID = ""
+			}
 			a.state.StateDirty = true
 			a.recomputeAndSync(ctx)
 		}
+	case config.ActionZenMode:
+		a.toggleZenMode(ctx)
 	case config.ActionEnterResizeMode:
 		a.state.Mode = state.ModeResize
 	case config.ActionResizePaneLeft:
@@ -570,6 +575,60 @@ func (a *App) resizeDir(ctx context.Context, dir layout.NavDir) {
 	}
 }
 
+// toggleZenMode toggles distraction-free Zen Mode (`prefix+shift+z`), hiding both Spaces and Code
+// panels and zooming split panes while preserving the prior layout for clean restoration.
+func (a *App) toggleZenMode(ctx context.Context) {
+	prefix := "ctrl+b"
+	if a.keymap != nil && a.keymap.PrefixLB != "" {
+		prefix = a.keymap.PrefixLB
+	}
+	if !a.state.ZenMode {
+		a.state.ZenMode = true
+		a.state.ZenPrevSidebar = a.state.SidebarVisible
+		a.state.ZenPrevDrawer = a.state.Drawer.Open
+		a.state.ZenPrevZoomed = false
+		a.state.ZenZoomedTabID = ""
+
+		a.state.SidebarVisible = false
+		a.state.MobileInboxOpen = false
+		a.state.Drawer.Open = false
+		a.state.Drawer.ShowDetail = false
+		a.state.Drawer.Focus = int(ui.DrawerFocusList)
+		a.state.Mode = state.ModeNormal
+
+		if tab := a.state.CurrentTab(); tab != nil && tab.Layout != nil && len(tab.Layout.PaneIDs()) > 1 {
+			a.state.ZenPrevZoomed = tab.Zoomed
+			a.state.ZenZoomedTabID = tab.ID
+			tab.Zoomed = true
+		}
+		a.state.StateDirty = true
+		a.recomputeAndSync(ctx)
+		a.state.SetToast(fmt.Sprintf("Zen mode on (%s Z to restore)", prefix), false, 1800*time.Millisecond)
+		return
+	}
+
+	a.state.ZenMode = false
+	a.state.SidebarVisible = a.state.ZenPrevSidebar
+	if a.state.ZenPrevDrawer {
+		a.state.Drawer.Open = true
+		a.state.Drawer.Focus = int(ui.DrawerFocusList)
+	}
+	if a.state.ZenZoomedTabID != "" {
+		for _, ws := range a.state.Workspaces {
+			for _, tab := range ws.Tabs {
+				if tab.ID == a.state.ZenZoomedTabID {
+					tab.Zoomed = a.state.ZenPrevZoomed
+				}
+			}
+		}
+		a.state.ZenZoomedTabID = ""
+	}
+	a.state.Mode = state.ModeNormal
+	a.state.StateDirty = true
+	a.recomputeAndSync(ctx)
+	a.state.SetToast("Zen mode off", false, 1500*time.Millisecond)
+}
+
 // --- Navigate Mode (`prefix+w`) ---
 
 // toggleSpacesPanel implements focus-first toggle for the Spaces/HERD panel (symmetric with Code):
@@ -579,6 +638,8 @@ func (a *App) resizeDir(ctx context.Context, dir layout.NavDir) {
 func (a *App) toggleSpacesPanel(ctx context.Context, wasFocused bool) {
 	if a.geom.IsMobile {
 		if !a.state.MobileInboxOpen {
+			a.state.ZenMode = false
+			a.state.ZenZoomedTabID = ""
 			a.state.MobileInboxOpen = true
 			a.state.Drawer.Open = false
 			a.state.Drawer.ShowDetail = false
@@ -605,6 +666,8 @@ func (a *App) toggleSpacesPanel(ctx context.Context, wasFocused bool) {
 		return
 	}
 	if !a.state.SidebarVisible {
+		a.state.ZenMode = false
+		a.state.ZenZoomedTabID = ""
 		a.state.SidebarVisible = true
 		a.cfg.SidebarVisible = true
 		a.state.StateDirty = true
