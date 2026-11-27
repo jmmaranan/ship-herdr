@@ -6,17 +6,23 @@ import (
 	"strings"
 	"time"
 
+	"github.com/herdrdev/ship-herdr/internal/hc"
 	"github.com/herdrdev/ship-herdr/internal/layout"
+	"github.com/herdrdev/ship-herdr/internal/programs"
 )
 
-// AddWorkspace creates a new workspace with one tab and one pane bound to termAddr.
+// AddWorkspace creates a new workspace with one auto-named tab and one pane bound to termAddr.
 func (s *AppState) AddWorkspace(name, cwd, machine, termAddr string) (*Workspace, *Tab, *Pane) {
 	if name == "" {
 		if cwd != "" {
 			name = filepath.Base(cwd)
 		}
 		if name == "" || name == "." || name == "/" {
-			name = "workspace"
+			if machine != "" {
+				name = machine
+			} else {
+				name = "workspace"
+			}
 		}
 	}
 	tl, paneID := layout.NewTileLayout()
@@ -26,10 +32,11 @@ func (s *AppState) AddWorkspace(name, cwd, machine, termAddr string) (*Workspace
 		LastKnownCwd: cwd,
 	}
 	tab := &Tab{
-		ID:     s.nextID("tab"),
-		Name:   "main",
-		Layout: tl,
-		Panes:  map[layout.PaneID]*Pane{paneID: pane},
+		ID:         s.nextID("tab"),
+		Name:       "",
+		CustomName: false,
+		Layout:     tl,
+		Panes:      map[layout.PaneID]*Pane{paneID: pane},
 	}
 	ws := &Workspace{
 		ID:        s.nextID("ws"),
@@ -48,14 +55,13 @@ func (s *AppState) AddWorkspace(name, cwd, machine, termAddr string) (*Workspace
 }
 
 // AddTab adds a new tab to workspace wsIdx with a single pane bound to termAddr.
+// Passing an empty name creates a dynamic tab whose label inherits from its running program/agent.
 func (s *AppState) AddTab(wsIdx int, name, termAddr string) (*Tab, *Pane) {
 	if wsIdx < 0 || wsIdx >= len(s.Workspaces) {
 		return nil, nil
 	}
 	ws := s.Workspaces[wsIdx]
-	if name == "" {
-		name = "tab-" + itoa(uint64(len(ws.Tabs)+1))
-	}
+	trimmed := strings.TrimSpace(name)
 	tl, paneID := layout.NewTileLayout()
 	pane := &Pane{
 		ID:           paneID,
@@ -63,10 +69,11 @@ func (s *AppState) AddTab(wsIdx int, name, termAddr string) (*Tab, *Pane) {
 		LastKnownCwd: ws.Cwd,
 	}
 	tab := &Tab{
-		ID:     s.nextID("tab"),
-		Name:   name,
-		Layout: tl,
-		Panes:  map[layout.PaneID]*Pane{paneID: pane},
+		ID:         s.nextID("tab"),
+		Name:       trimmed,
+		CustomName: trimmed != "",
+		Layout:     tl,
+		Panes:      map[layout.PaneID]*Pane{paneID: pane},
 	}
 	s.recordLastFocused()
 	ws.Tabs = append(ws.Tabs, tab)
@@ -75,6 +82,115 @@ func (s *AppState) AddTab(wsIdx int, name, termAddr string) (*Tab, *Pane) {
 	s.SelectedWorkspace = wsIdx
 	s.StateDirty = true
 	return tab, pane
+}
+
+// RenameTab explicitly sets (or clears when empty) a tab's custom name.
+func (s *AppState) RenameTab(wsIdx, tabIdx int, name string) bool {
+	if wsIdx < 0 || wsIdx >= len(s.Workspaces) {
+		return false
+	}
+	ws := s.Workspaces[wsIdx]
+	if tabIdx < 0 || tabIdx >= len(ws.Tabs) {
+		return false
+	}
+	trimmed := strings.TrimSpace(name)
+	ws.Tabs[tabIdx].Name = trimmed
+	ws.Tabs[tabIdx].CustomName = trimmed != ""
+	s.StateDirty = true
+	return true
+}
+
+// TabLeadPane picks the lead pane for tab display: prefers an agent pane, else the focused/first pane.
+func (s *AppState) TabLeadPane(tab *Tab) (*Pane, *hc.Terminal, programs.Info) {
+	if tab == nil || tab.Layout == nil {
+		return nil, nil, programs.Resolve(nil)
+	}
+	ids := tab.Layout.PaneIDs()
+	// 1. Prefer the first pane running an AI agent.
+	for _, pid := range ids {
+		p := tab.Panes[pid]
+		if p == nil {
+			continue
+		}
+		t := s.Terminals[p.TerminalAddr]
+		prog := programs.Resolve(t)
+		if prog.IsAgent {
+			return p, t, prog
+		}
+	}
+	// 2. Otherwise use the focused pane (or first pane).
+	if p := tab.Panes[tab.Layout.Focus]; p != nil {
+		t := s.Terminals[p.TerminalAddr]
+		return p, t, programs.Resolve(t)
+	}
+	for _, pid := range ids {
+		if p := tab.Panes[pid]; p != nil {
+			t := s.Terminals[p.TerminalAddr]
+			return p, t, programs.Resolve(t)
+		}
+	}
+	return nil, nil, programs.Resolve(nil)
+}
+
+// TabDisplayName resolves a tab's visible label, matching herdr-app's inheritance rules:
+// explicit custom names stick, while auto-named tabs (or tabs named after their program)
+// dynamically inherit their lead agent's cleaned live title, program/agent name, or terminal name.
+func (s *AppState) TabDisplayName(tab *Tab) string {
+	if tab == nil {
+		return "Terminal"
+	}
+	lead, term, prog := s.TabLeadPane(tab)
+	custom := tab.CustomName && strings.TrimSpace(tab.Name) != ""
+
+	base := tab.Name
+	if !custom {
+		switch {
+		case lead != nil && lead.CustomName != "":
+			base = lead.CustomName
+		case term != nil && term.Name != nil && *term.Name != "":
+			base = *term.Name
+		case term != nil && term.Template != nil && *term.Template != "":
+			base = *term.Template
+		case prog.Name != "":
+			base = prog.Name
+		default:
+			base = "Terminal"
+		}
+	}
+
+	if term != nil {
+		if live, ok := programs.IsTellingTitle(term.Title, term.Address, prog); ok {
+			if prog.IsAgent && (!custom || strings.EqualFold(tab.Name, prog.Name)) {
+				return live
+			}
+			if !custom && !prog.IsShell {
+				return live
+			}
+		}
+	}
+	if base == "" {
+		return "Terminal"
+	}
+	return base
+}
+
+// TabStatus aggregates the highest-priority OSC 7501 status and unseen marker across a tab's panes.
+func (s *AppState) TabStatus(tab *Tab) (bestStatus string, unseen bool) {
+	if tab == nil {
+		return "", false
+	}
+	bestPrio := -1
+	for _, pane := range tab.Panes {
+		st, _, _, _ := s.TerminalStatus(pane.TerminalAddr)
+		if p := StatusPriority(st); p > bestPrio && st != "" {
+			bestPrio = p
+			bestStatus = st
+		}
+		if pane.LastStatusChangeSeq > pane.SeenSeq && (st == "done" || st == "blocked" || st == "error") {
+			unseen = true
+		}
+	}
+	return bestStatus, unseen
 }
 
 // SplitFocusedPane splits the focused pane in dir and binds the new pane to termAddr.
@@ -120,7 +236,6 @@ func (s *AppState) CloseFocusedPane() (closedAddr string, closed bool) {
 		}
 		return "", false
 	}
-	// Last pane in tab -> close tab.
 	return closedAddr, s.CloseTab(s.ActiveWorkspace, ws.ActiveTab)
 }
 
@@ -440,22 +555,22 @@ func (s *AppState) AgentEntries() []AgentEntry {
 	_, _, focused := s.FocusedPane()
 	for wi, ws := range s.Workspaces {
 		for ti, tab := range ws.Tabs {
+			tabDisplay := s.TabDisplayName(tab)
 			for _, pid := range tab.Layout.PaneIDs() {
 				pane := tab.Panes[pid]
 				if pane == nil {
 					continue
 				}
 				t := s.Terminals[pane.TerminalAddr]
-				st, kind, msg, prog := s.TerminalStatus(pane.TerminalAddr)
+				prog := programs.Resolve(t)
+				st, kind, msg, progPct := s.TerminalStatus(pane.TerminalAddr)
+
 				name := pane.CustomName
 				title := ""
 				parent := ""
 				cwd := pane.LastKnownCwd
 				machine := ws.Machine
 				if t != nil {
-					if name == "" {
-						name = t.DisplayName()
-					}
 					title = t.Title
 					if t.Parent != nil {
 						parent = *t.Parent
@@ -465,6 +580,17 @@ func (s *AppState) AgentEntries() []AgentEntry {
 					}
 					if idx := strings.IndexByte(t.Address, '/'); idx > 0 {
 						machine = t.Address[:idx]
+					}
+					if name == "" {
+						if tab.Layout.PaneCount() == 1 && tab.CustomName && tab.Name != "" {
+							name = tabDisplay
+						} else if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok && prog.IsAgent {
+							name = live
+						} else if prog.Name != "" {
+							name = prog.Name
+						} else {
+							name = t.DisplayName()
+						}
 					}
 				}
 				if name == "" {
@@ -478,13 +604,14 @@ func (s *AppState) AgentEntries() []AgentEntry {
 					TerminalAddr: pane.TerminalAddr,
 					Machine:      machine,
 					Workspace:    ws.Name,
-					TabName:      tab.Name,
+					TabName:      tabDisplay,
 					PaneName:     name,
 					Title:        title,
+					Program:      prog,
 					Status:       st,
 					StatusKind:   kind,
 					Message:      msg,
-					Progress:     prog,
+					Progress:     progPct,
 					Unseen:       unseen,
 					Active:       focused != nil && focused.ID == pid,
 					Parent:       parent,
@@ -494,7 +621,7 @@ func (s *AppState) AgentEntries() []AgentEntry {
 			}
 		}
 	}
-	// Prioritize blocked > error > working > unseen done > everything else, preserving stable order.
+	// Prioritize blocked > error > working > unseen done > agents > shells, preserving stable order.
 	sort.SliceStable(entries, func(i, j int) bool {
 		pi := agentSortWeight(entries[i])
 		pj := agentSortWeight(entries[j])
@@ -527,6 +654,9 @@ func agentSortWeight(e AgentEntry) int {
 	case "lost":
 		return 40
 	default:
+		if e.Program.IsAgent {
+			return 30
+		}
 		return 10
 	}
 }
@@ -586,21 +716,26 @@ func (s *AppState) BuildNavigatorItems(query string) []NavigatorItem {
 			TabIdx:       ws.ActiveTab,
 		})
 		for ti, tab := range ws.Tabs {
+			tabDisplay := s.TabDisplayName(tab)
 			for _, pid := range tab.Layout.PaneIDs() {
 				pane := tab.Panes[pid]
 				if pane == nil {
 					continue
 				}
+				t := s.Terminals[pane.TerminalAddr]
+				prog := programs.Resolve(t)
 				st, _, msg, _ := s.TerminalStatus(pane.TerminalAddr)
 				label := pane.CustomName
 				if label == "" {
-					if t := s.Terminals[pane.TerminalAddr]; t != nil {
+					if prog.Name != "" {
+						label = prog.Name
+					} else if t != nil {
 						label = t.DisplayName()
 					} else {
 						label = pane.TerminalAddr
 					}
 				}
-				sublabel := ws.Name + " / " + tab.Name + " (" + pane.TerminalAddr + ")"
+				sublabel := ws.Name + " / " + tabDisplay + " (" + pane.TerminalAddr + ")"
 				if msg != "" {
 					sublabel += " — " + msg
 				}
@@ -609,6 +744,8 @@ func (s *AppState) BuildNavigatorItems(query string) []NavigatorItem {
 					Label:        label,
 					Sublabel:     sublabel,
 					Status:       st,
+					Program:      prog,
+					HasProgram:   true,
 					WorkspaceIdx: wi,
 					TabIdx:       ti,
 					PaneID:       pid,
@@ -630,12 +767,15 @@ func (s *AppState) BuildNavigatorItems(query string) []NavigatorItem {
 	sort.Strings(unmounted)
 	for _, addr := range unmounted {
 		t := s.Terminals[addr]
+		prog := programs.Resolve(t)
 		st, _, _, _ := s.TerminalStatus(addr)
 		all = append(all, NavigatorItem{
 			Kind:         "terminal",
-			Label:        t.DisplayName() + " [" + addr + "]",
+			Label:        prog.Name + " [" + addr + "]",
 			Sublabel:     "unmounted · " + t.EffectiveCwd(),
 			Status:       st,
+			Program:      prog,
+			HasProgram:   true,
 			TerminalAddr: addr,
 		})
 	}
@@ -645,7 +785,7 @@ func (s *AppState) BuildNavigatorItems(query string) []NavigatorItem {
 	}
 	var filtered []NavigatorItem
 	for _, item := range all {
-		haystack := item.Kind + " " + item.Label + " " + item.Sublabel + " " + item.Status
+		haystack := item.Kind + " " + item.Label + " " + item.Sublabel + " " + item.Status + " " + item.Program.Key + " " + item.Program.Name
 		if FuzzyMatch(haystack, query) {
 			filtered = append(filtered, item)
 		}

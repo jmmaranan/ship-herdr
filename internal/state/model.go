@@ -5,6 +5,7 @@ import (
 
 	"github.com/herdrdev/ship-herdr/internal/hc"
 	"github.com/herdrdev/ship-herdr/internal/layout"
+	"github.com/herdrdev/ship-herdr/internal/programs"
 )
 
 // InputMode represents the top-level modal input state of the TUI.
@@ -45,21 +46,24 @@ type Pane struct {
 
 // Tab contains a BSP layout and its pane records.
 type Tab struct {
-	ID     string
-	Name   string
-	Layout *layout.TileLayout
-	Panes  map[layout.PaneID]*Pane
-	Zoomed bool
+	ID          string
+	Name        string
+	CustomName  bool   // true when explicitly renamed by the user or inherited from herdr-app
+	SourceTabID string // optional herdr-app tab ID for live name sync
+	Layout      *layout.TileLayout
+	Panes       map[layout.PaneID]*Pane
+	Zoomed      bool
 }
 
 // Workspace groups tabs under a project directory (or remote machine).
 type Workspace struct {
-	ID        string
-	Name      string
-	Cwd       string
-	Machine   string // empty for local core; remote machine name otherwise
-	Tabs      []*Tab
-	ActiveTab int
+	ID            string
+	Name          string
+	Cwd           string
+	Machine       string // empty for local core; remote machine name otherwise
+	SourceSpaceID string // optional herdr-app space ID for live name sync
+	Tabs          []*Tab
+	ActiveTab     int
 }
 
 func (w *Workspace) CurrentTab() *Tab {
@@ -91,6 +95,7 @@ type AgentEntry struct {
 	TabName      string
 	PaneName     string
 	Title        string
+	Program      programs.Info
 	Status       string // blocked, error, working, done, idle, lost, finished, ""
 	StatusKind   string // permission, question, auth
 	Message      string
@@ -180,6 +185,8 @@ type NavigatorItem struct {
 	Label        string
 	Sublabel     string
 	Status       string
+	Program      programs.Info
+	HasProgram   bool
 	WorkspaceIdx int
 	TabIdx       int
 	PaneID       layout.PaneID

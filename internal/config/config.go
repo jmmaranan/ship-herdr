@@ -12,6 +12,8 @@ import (
 // Config is the user configuration stored at ~/.config/ship-herdr/config.toml.
 type Config struct {
 	Theme             string     `toml:"theme"`
+	IconStyle         string     `toml:"icon_style"`        // "unicode", "nerd", "off"
+	StatusIndicators  string     `toml:"status_indicators"` // "dots", "symbols"
 	SidebarVisible    bool       `toml:"sidebar_visible"`
 	SidebarWidth      int        `toml:"sidebar_width"`
 	SidebarSplitRatio float64    `toml:"sidebar_split_ratio"`
@@ -95,6 +97,8 @@ type KeysConfig struct {
 func Default() Config {
 	return Config{
 		Theme:             "catppuccin",
+		IconStyle:         "unicode",
+		StatusIndicators:  "dots",
 		SidebarVisible:    true,
 		SidebarWidth:      28,
 		SidebarSplitRatio: 0.45,

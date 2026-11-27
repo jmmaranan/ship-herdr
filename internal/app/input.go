@@ -206,11 +206,15 @@ func (a *App) executeBinding(ctx context.Context, b config.Binding) {
 		a.createTab(ctx)
 	case config.ActionRenameTab:
 		if tab := a.state.CurrentTab(); tab != nil {
+			initial := ""
+			if tab.CustomName {
+				initial = tab.Name
+			}
 			a.state.Modal = &state.ModalState{
 				Kind:        state.ModalInput,
 				Title:       "Rename Tab",
-				Prompt:      "Tab name:",
-				Query:       tab.Name,
+				Prompt:      "Tab name (leave empty to auto-inherit from agent/title):",
+				Query:       initial,
 				InputAction: state.InputRenameTab,
 				TargetWS:    a.state.ActiveWorkspace,
 				TargetTab:   a.state.CurrentWorkspace().ActiveTab,
@@ -958,6 +962,23 @@ func (a *App) handleSettingsModalKey(ctx context.Context, m *state.ModalState, e
 			next := (cur + delta + len(config.BuiltinThemes)) % len(config.BuiltinThemes)
 			a.cfg.Theme = config.BuiltinThemes[next]
 			a.palette = config.PaletteByName(a.cfg.Theme)
+		case "icon_style":
+			styles := []string{"unicode", "nerd", "off"}
+			cur := 0
+			for i, s := range styles {
+				if s == a.cfg.IconStyle {
+					cur = i
+					break
+				}
+			}
+			a.cfg.IconStyle = styles[(cur+delta+len(styles))%len(styles)]
+			a.recomputeAndSync(ctx)
+		case "status_indicators":
+			if a.cfg.StatusIndicators == "symbols" {
+				a.cfg.StatusIndicators = "dots"
+			} else {
+				a.cfg.StatusIndicators = "symbols"
+			}
 		case "sidebar_visible":
 			a.cfg.SidebarVisible = !a.cfg.SidebarVisible
 			a.state.SidebarVisible = a.cfg.SidebarVisible
@@ -1066,13 +1087,7 @@ func (a *App) handleInputModalKey(ctx context.Context, m *state.ModalState, ev *
 				a.state.StateDirty = true
 			}
 		case state.InputRenameTab:
-			if val != "" && targetWS >= 0 && targetWS < len(a.state.Workspaces) {
-				ws := a.state.Workspaces[targetWS]
-				if targetTab >= 0 && targetTab < len(ws.Tabs) {
-					ws.Tabs[targetTab].Name = val
-					a.state.StateDirty = true
-				}
-			}
+			a.state.RenameTab(targetWS, targetTab, val)
 		case state.InputRenamePane:
 			if tab := a.state.CurrentTab(); tab != nil {
 				if p := tab.Panes[targetPane]; p != nil {

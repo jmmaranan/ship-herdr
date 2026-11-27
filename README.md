@@ -7,12 +7,12 @@ All terminals live inside `herdr-core`'s persistent holders—detaching or resta
 ## Features
 
 - **Persistent headless backend (`herdr-core`):** Connects over `hc connect` (or direct Unix socket) using `herdr-core`'s multiplexed framed protocol (`hello {framed:true}`, `events.subscribe`, `terminal.attach` with credit flow control and `AUTOMATIC_INPUT`).
-- **Workspaces, Tabs & BSP Splits:** Create/rename/switch/close workspaces and tabs, vertical/horizontal BSP splits, directional focus (`h/j/k/l`), pane swapping, zoom, resize mode, and `last_pane` jumping.
-- **Two-Section Sidebar:** Workspaces list on top, draggable divider, and attention-ranked Agents/Terminals panel on bottom powered by **OSC 7501** status (`blocked`, `error`, `working` + progress, unseen `done`, `idle`).
+- **Workspaces, Tabs & BSP Splits:** Create/rename/switch/close workspaces and tabs, vertical/horizontal BSP splits, directional focus (`h/j/k/l`), pane swapping, zoom, resize mode, and `last_pane` jumping. Automatically inherits spaces, tab names, tab ordering, and split layouts from `herdr-app` (plus `herdr.space`/`herdr.tab`/`where` labels and live agent titles) and syncs `herdr-app` renames live.
+- **Agent Icons & Two-Section Sidebar:** Recognizes 25+ coding agents and tools (Claude Code, Codex, Gemini, OpenCode, Pi, Cursor, Copilot, Amp, Aider, Neovim, shells, etc.) with brand-colored Unicode or Nerd Font icons across the tab bar, Agents sidebar, pane headers, and Session Navigator, paired with attention-ranked **OSC 7501** status (`blocked`, `error`, `working` + progress, unseen `done`, `idle`).
 - **Multi-Machine & Templates:** Manage local and SSH remote machines (`prefix+m`) and launch `hc` agent templates (`prefix+t`) directly into panes.
 - **Keyboard & Mouse First-Class:** Full `herdr`-compatible prefix (`ctrl+b`) + direct + custom command keybindings, click-to-focus, split-border & sidebar drag-resize, scrollback wheel, and drag-to-select auto-copy.
 - **Vim Copy Mode (`prefix+[`) & Scrollback Editor (`prefix+e`):** Navigate scrollback + screen (`h/j/k/l`, `w/b`, `0/^/$`, `gg/G`, `Ctrl+u/d/b/f`), visual/line selection (`v`/`V`), yank (`y` via system clipboard + OSC 52), incremental search (`/` `?` `n` `N`), or open full scrollback in `$EDITOR`.
-- **Modals & Live Settings:** Fuzzy Session Navigator (`prefix+g`, also adopts unmounted live `hc` terminals), searchable Keybind Help (`prefix+?`), and live Settings (`prefix+s`) with 12 built-in themes (`catppuccin`, `catppuccin_latte`, `tokyo_night`, `tokyo_night_day`, `dracula`, `nord`, `gruvbox`, `gruvbox_light`, `one_dark`, `one_light`, `solarized`, `terminal`).
+- **Modals & Live Settings:** Fuzzy Session Navigator (`prefix+g`, also adopts unmounted live `hc` terminals), searchable Keybind Help (`prefix+?`), and live Settings (`prefix+s`) with 12 built-in themes (`catppuccin`, `catppuccin_latte`, `tokyo_night`, `tokyo_night_day`, `dracula`, `nord`, `gruvbox`, `gruvbox_light`, `one_dark`, `one_light`, `solarized`, `terminal`), agent icon style (`unicode` / `nerd` / `off`), and status indicators (`dots` / `symbols`).
 
 ## Build & Run
 

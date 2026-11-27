@@ -9,6 +9,7 @@ import (
 
 	"github.com/herdrdev/ship-herdr/internal/config"
 	"github.com/herdrdev/ship-herdr/internal/layout"
+	"github.com/herdrdev/ship-herdr/internal/programs"
 	"github.com/herdrdev/ship-herdr/internal/state"
 )
 
@@ -28,7 +29,7 @@ func RenderModal(
 	}
 	switch m.Kind {
 	case state.ModalNavigator:
-		return renderNavigatorModal(screen, full, st, m, pal)
+		return renderNavigatorModal(screen, full, st, m, cfg, pal)
 	case state.ModalHelp:
 		return renderHelpModal(screen, full, m, pal, km)
 	case state.ModalSettings:
@@ -109,6 +110,7 @@ func renderNavigatorModal(
 	full layout.Rect,
 	st *state.AppState,
 	m *state.ModalState,
+	cfg config.Config,
 	pal config.Palette,
 ) (int, int, bool) {
 	box := centeredRect(full, 78, 24)
@@ -171,9 +173,20 @@ func renderNavigatorModal(
 		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(rowBg))
 		x := inner.X + 1
 
-		dot, dotCol := StatusDotForWord(it.Status, false, pal)
+		dot, dotCol := StatusDotForWordStyled(it.Status, false, cfg.StatusIndicators, pal)
 		screen.SetContent(x, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 		x += 2
+
+		if it.HasProgram {
+			if icon := it.Program.Icon(programs.IconStyle(cfg.IconStyle)); icon != 0 {
+				iconCol := it.Program.Color
+				if iconCol == tcell.ColorDefault {
+					iconCol = pal.Overlay1
+				}
+				screen.SetContent(x, y, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
+				x += 2
+			}
+		}
 
 		kindTag := fmt.Sprintf("%-4s", it.Kind)
 		if it.Kind == "workspace" {
@@ -287,6 +300,8 @@ func BuildSettingsRows(cfg config.Config) []SettingsRow {
 	}
 	return []SettingsRow{
 		{"theme", "Theme", cfg.Theme},
+		{"icon_style", "Agent icons", cfg.IconStyle},
+		{"status_indicators", "Status indicators", cfg.StatusIndicators},
 		{"sidebar_visible", "Sidebar visible", boolStr(cfg.SidebarVisible)},
 		{"sidebar_width", "Sidebar width", fmt.Sprintf("%d cols", cfg.SidebarWidth)},
 		{"show_tab_bar", "Tab bar", boolStr(cfg.ShowTabBar)},

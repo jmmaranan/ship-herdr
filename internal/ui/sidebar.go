@@ -7,12 +7,13 @@ import (
 	"github.com/mattn/go-runewidth"
 
 	"github.com/herdrdev/ship-herdr/internal/config"
+	"github.com/herdrdev/ship-herdr/internal/programs"
 	"github.com/herdrdev/ship-herdr/internal/state"
 )
 
 // RenderSidebar draws the two-section sidebar: Workspaces on top, draggable divider,
-// and attention-ranked Agents/Terminals on bottom.
-func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, pal config.Palette) {
+// and attention-ranked Agents/Terminals (with agent/program icons) on bottom.
+func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cfg config.Config, pal config.Palette) {
 	area := geom.SidebarRect
 	if area.Empty() {
 		return
@@ -83,7 +84,7 @@ func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, p
 
 		// Status dot.
 		wsStatus, unseen := st.WorkspaceStatus(ws)
-		dot, dotCol := StatusDotForWord(wsStatus, unseen, pal)
+		dot, dotCol := StatusDotForWordStyled(wsStatus, unseen, cfg.StatusIndicators, pal)
 		screen.SetContent(x, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 		x += 2
 
@@ -127,6 +128,7 @@ func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, p
 	}
 
 	// --- Agents Rows ---
+	iconStyle := programs.IconStyle(cfg.IconStyle)
 	for i, hit := range geom.AgentRows {
 		if i >= len(geom.AgentEntries) {
 			break
@@ -148,9 +150,19 @@ func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, p
 		}
 		x++
 
-		dot, dotCol := StatusDotForWord(entry.Status, entry.Unseen, pal)
+		dot, dotCol := StatusDotForWordStyled(entry.Status, entry.Unseen, cfg.StatusIndicators, pal)
 		screen.SetContent(x, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 		x += 2
+
+		// Agent / program icon with brand accent color.
+		if icon := entry.Program.Icon(iconStyle); icon != 0 && x+2 < hit.Rect.X+hit.Rect.W {
+			iconCol := entry.Program.Color
+			if iconCol == tcell.ColorDefault {
+				iconCol = pal.Overlay1
+			}
+			screen.SetContent(x, y, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
+			x += 2
+		}
 
 		statusTag := entry.Status
 		if entry.Progress != nil && entry.Status == "working" {
@@ -161,6 +173,9 @@ func RenderSidebar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, p
 		}
 		tw := runewidth.StringWidth(statusTag)
 		avail := (hit.Rect.X + hit.Rect.W) - x - tw - 1
+		if tw > 0 {
+			avail-- // leave a 1-cell gap before the right-aligned status tag
+		}
 
 		label := entry.PaneName
 		if entry.Workspace != "" {

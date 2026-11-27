@@ -12,6 +12,7 @@ import (
 
 	"github.com/herdrdev/ship-herdr/internal/config"
 	"github.com/herdrdev/ship-herdr/internal/layout"
+	"github.com/herdrdev/ship-herdr/internal/programs"
 	"github.com/herdrdev/ship-herdr/internal/state"
 	"github.com/herdrdev/ship-herdr/internal/vt"
 )
@@ -78,6 +79,7 @@ func RenderPanes(
 	st *state.AppState,
 	vts VTProvider,
 	geom ViewGeometry,
+	cfg config.Config,
 	pal config.Palette,
 ) {
 	tab := st.CurrentTab()
@@ -93,7 +95,7 @@ func RenderPanes(
 		if vts != nil {
 			pvt = vts.PaneVT(pr.ID)
 		}
-		renderSinglePane(screen, st, tab, pane, pr, pvt, multiPane, pal)
+		renderSinglePane(screen, st, tab, pane, pr, pvt, multiPane, cfg, pal)
 	}
 
 	// Draw split dividers on top of boundaries.
@@ -137,6 +139,7 @@ func renderSinglePane(
 	pr layout.PaneRect,
 	pvt *vt.PaneVT,
 	multiPane bool,
+	cfg config.Config,
 	pal config.Palette,
 ) {
 	if pr.Rect.Empty() {
@@ -147,7 +150,7 @@ func renderSinglePane(
 	// Draw compact pane header bar when multi-pane, zoomed, in copy mode, or scrolled back.
 	showHeader := pr.Inner.Y > pr.Rect.Y
 	if showHeader {
-		renderPaneHeader(screen, st, tab, pane, pr, pvt, pal)
+		renderPaneHeader(screen, st, tab, pane, pr, pvt, cfg, pal)
 	}
 
 	if content.Empty() {
@@ -278,6 +281,7 @@ func renderPaneHeader(
 	pane *state.Pane,
 	pr layout.PaneRect,
 	pvt *vt.PaneVT,
+	cfg config.Config,
 	pal config.Palette,
 ) {
 	bg := pal.SurfaceDim
@@ -292,7 +296,7 @@ func renderPaneHeader(
 	if pane == nil {
 		return
 	}
-	dot, dotColor := StatusDot(st, pane.TerminalAddr, pal)
+	dot, dotColor := StatusDotStyled(st, pane.TerminalAddr, cfg.StatusIndicators, pal)
 	x := pr.Rect.X
 	maxX := pr.Rect.X + pr.Rect.W
 
@@ -308,18 +312,35 @@ func renderPaneHeader(
 	screen.SetContent(x, pr.Rect.Y, dot, nil, tcell.StyleDefault.Background(bg).Foreground(dotColor))
 	x += 2
 
+	// Agent / program icon.
+	t := st.Terminals[pane.TerminalAddr]
+	prog := programs.Resolve(t)
+	if icon := prog.Icon(programs.IconStyle(cfg.IconStyle)); icon != 0 && x+2 < maxX {
+		iconCol := prog.Color
+		if iconCol == tcell.ColorDefault {
+			iconCol = pal.Overlay1
+		}
+		screen.SetContent(x, pr.Rect.Y, icon, nil, tcell.StyleDefault.Background(bg).Foreground(iconCol))
+		x += 2
+	}
+
 	// Pane name / title.
 	name := pane.CustomName
-	t := st.Terminals[pane.TerminalAddr]
-	if name == "" && t != nil {
-		name = t.DisplayName()
+	if name == "" {
+		if prog.Name != "" {
+			name = prog.Name
+		} else if t != nil {
+			name = t.DisplayName()
+		}
 	}
 	if name == "" {
 		name = pane.TerminalAddr
 	}
 	title := name
-	if t != nil && t.Title != "" && t.Title != name {
-		title += " · " + t.Title
+	if t != nil {
+		if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok && live != name {
+			title += " · " + live
+		}
 	}
 	if t != nil && t.Keep {
 		title += " [keep]"
@@ -330,10 +351,10 @@ func renderPaneHeader(
 
 	// Right-aligned address + status label.
 	rightParts := []string{pane.TerminalAddr}
-	word, _, _, prog := st.TerminalStatus(pane.TerminalAddr)
+	word, _, _, progress := st.TerminalStatus(pane.TerminalAddr)
 	if word != "" {
-		if prog != nil {
-			rightParts = append(rightParts, fmt.Sprintf("%s %d%%", word, *prog))
+		if progress != nil {
+			rightParts = append(rightParts, fmt.Sprintf("%s %d%%", word, *progress))
 		} else {
 			rightParts = append(rightParts, word)
 		}
@@ -448,23 +469,43 @@ func inRange(row, col, r0, c0, r1, c1 int) bool {
 
 // StatusDot returns the glyph and color representing a terminal's OSC 7501 status.
 func StatusDot(st *state.AppState, addr string, pal config.Palette) (rune, tcell.Color) {
+	return StatusDotStyled(st, addr, "dots", pal)
+}
+
+// StatusDotStyled renders status using either "dots" or "symbols" style (matching herdr).
+func StatusDotStyled(st *state.AppState, addr, style string, pal config.Palette) (rune, tcell.Color) {
 	word, _, _, _ := st.TerminalStatus(addr)
-	return StatusDotForWord(word, false, pal)
+	return StatusDotForWordStyled(word, false, style, pal)
 }
 
 func StatusDotForWord(word string, unseen bool, pal config.Palette) (rune, tcell.Color) {
+	return StatusDotForWordStyled(word, unseen, "dots", pal)
+}
+
+func StatusDotForWordStyled(word string, unseen bool, style string, pal config.Palette) (rune, tcell.Color) {
+	symbols := strings.EqualFold(style, "symbols")
 	switch word {
 	case "blocked":
+		if symbols {
+			return '×', pal.Red
+		}
 		return '●', pal.Red
 	case "error":
 		return '✖', pal.Red
 	case "working":
-		return '◐', pal.Yellow
-	case "done":
-		if unseen {
-			return '●', pal.Blue
+		if symbols {
+			return '◐', pal.Yellow
 		}
-		return '●', pal.Green
+		return '●', pal.Yellow
+	case "done":
+		col := pal.Green
+		if unseen {
+			col = pal.Teal
+		}
+		if symbols {
+			return '✓', col
+		}
+		return '●', col
 	case "idle":
 		return '○', pal.Green
 	case "lost":
@@ -475,6 +516,6 @@ func StatusDotForWord(word string, unseen bool, pal config.Palette) (rune, tcell
 		if unseen {
 			return '●', pal.Blue
 		}
-		return '○', pal.Overlay0
+		return '·', pal.Overlay0
 	}
 }

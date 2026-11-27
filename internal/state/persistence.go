@@ -2,7 +2,6 @@ package state
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -24,20 +23,23 @@ type PersistedDoc struct {
 }
 
 type PersistedWorkspace struct {
-	ID        string         `json:"id"`
-	Name      string         `json:"name"`
-	Cwd       string         `json:"cwd"`
-	Machine   string         `json:"machine,omitempty"`
-	ActiveTab int            `json:"active_tab"`
-	Tabs      []PersistedTab `json:"tabs"`
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	Cwd           string         `json:"cwd"`
+	Machine       string         `json:"machine,omitempty"`
+	SourceSpaceID string         `json:"source_space_id,omitempty"`
+	ActiveTab     int            `json:"active_tab"`
+	Tabs          []PersistedTab `json:"tabs"`
 }
 
 type PersistedTab struct {
-	ID     string             `json:"id"`
-	Name   string             `json:"name"`
-	Zoomed bool               `json:"zoomed,omitempty"`
-	Layout *layout.TileLayout `json:"layout"`
-	Panes  []PersistedPane    `json:"panes"`
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	CustomName  bool               `json:"custom_name,omitempty"`
+	SourceTabID string             `json:"source_tab_id,omitempty"`
+	Zoomed      bool               `json:"zoomed,omitempty"`
+	Layout      *layout.TileLayout `json:"layout"`
+	Panes       []PersistedPane    `json:"panes"`
 }
 
 type PersistedPane struct {
@@ -59,18 +61,21 @@ func (s *AppState) ExportDoc() PersistedDoc {
 	}
 	for _, ws := range s.Workspaces {
 		pw := PersistedWorkspace{
-			ID:        ws.ID,
-			Name:      ws.Name,
-			Cwd:       ws.Cwd,
-			Machine:   ws.Machine,
-			ActiveTab: ws.ActiveTab,
-			Tabs:      make([]PersistedTab, 0, len(ws.Tabs)),
+			ID:            ws.ID,
+			Name:          ws.Name,
+			Cwd:           ws.Cwd,
+			Machine:       ws.Machine,
+			SourceSpaceID: ws.SourceSpaceID,
+			ActiveTab:     ws.ActiveTab,
+			Tabs:          make([]PersistedTab, 0, len(ws.Tabs)),
 		}
 		for _, tab := range ws.Tabs {
 			pt := PersistedTab{
-				ID:     tab.ID,
-				Name:   tab.Name,
-				Zoomed: tab.Zoomed,
+				ID:          tab.ID,
+				Name:        tab.Name,
+				CustomName:  tab.CustomName,
+				SourceTabID: tab.SourceTabID,
+				Zoomed:      tab.Zoomed,
 				Layout: &layout.TileLayout{
 					Root:      tab.Layout.Root.Clone(),
 					Focus:     tab.Layout.Focus,
@@ -95,10 +100,26 @@ func (s *AppState) ExportDoc() PersistedDoc {
 	return doc
 }
 
-// RestoreAndReconcile loads a PersistedDoc (if non-empty) and reconciles it against live herdr-core terminals.
-// Dead/vanished panes are pruned from saved tabs; any live terminals not present in the saved doc are
-// adopted into workspaces grouped by machine + working directory so nothing running in core is hidden.
+// RestoreAndReconcile loads a PersistedDoc and reconciles it against live herdr-core terminals.
 func (s *AppState) RestoreAndReconcile(raw json.RawMessage, live []hc.Terminal) {
+	s.RestoreAndReconcileWithHerdrApp(raw, nil, live)
+}
+
+// RestoreAndReconcileWithHerdrApp reconciles persisted ship-herdr state, optional herdr-app
+// layout documents (per machine, "" for local), and live herdr-core terminals.
+//
+// Resolution order for spaces, tab names, and split layouts:
+//  1. Saved `ship-herdr` doc (pruning dead panes; inheriting `herdr-app` tab names when a tab
+//     wasn't explicitly custom-named in `ship-herdr`).
+//  2. `herdr-app` documents (for any live terminals managed by herdr-app, preserving exact
+//     space names, tab names, tab ordering, and split trees).
+//  3. Remaining live terminals grouped by `herdr.space` / `herdr.tab` labels or `(machine, cwd)`
+//     with dynamic auto-inherited tab names.
+func (s *AppState) RestoreAndReconcileWithHerdrApp(
+	shipRaw json.RawMessage,
+	herdrAppByMachine map[string]json.RawMessage,
+	live []hc.Terminal,
+) {
 	s.Terminals = make(map[string]*hc.Terminal, len(live))
 	liveSet := make(map[string]*hc.Terminal, len(live))
 	for i := range live {
@@ -109,12 +130,14 @@ func (s *AppState) RestoreAndReconcile(raw json.RawMessage, live []hc.Terminal) 
 		}
 	}
 
+	meta := buildHerdrAppMeta(herdrAppByMachine)
 	s.Workspaces = nil
 	mounted := make(map[string]bool)
 
-	if len(raw) > 0 && string(raw) != "null" {
+	// 1. Restore saved ship-herdr document (if present).
+	if len(shipRaw) > 0 && string(shipRaw) != "null" {
 		var doc PersistedDoc
-		if err := json.Unmarshal(raw, &doc); err == nil && doc.SchemaVersion == 1 {
+		if err := json.Unmarshal(shipRaw, &doc); err == nil && doc.SchemaVersion == 1 {
 			if doc.SidebarWidth >= 14 && doc.SidebarWidth <= 80 {
 				s.SidebarWidth = doc.SidebarWidth
 			}
@@ -125,11 +148,12 @@ func (s *AppState) RestoreAndReconcile(raw json.RawMessage, live []hc.Terminal) 
 
 			for _, pw := range doc.Workspaces {
 				ws := &Workspace{
-					ID:        pw.ID,
-					Name:      pw.Name,
-					Cwd:       pw.Cwd,
-					Machine:   pw.Machine,
-					ActiveTab: pw.ActiveTab,
+					ID:            pw.ID,
+					Name:          pw.Name,
+					Cwd:           pw.Cwd,
+					Machine:       pw.Machine,
+					SourceSpaceID: pw.SourceSpaceID,
+					ActiveTab:     pw.ActiveTab,
 				}
 				if ws.ID == "" {
 					ws.ID = s.nextID("ws")
@@ -152,7 +176,6 @@ func (s *AppState) RestoreAndReconcile(raw json.RawMessage, live []hc.Terminal) 
 							LastKnownCwd: pp.LastKnownCwd,
 						}
 					}
-					// Prune dead pane IDs from the layout tree.
 					tl := pt.Layout
 					for _, pid := range tl.PaneIDs() {
 						if _, ok := panes[pid]; !ok {
@@ -176,12 +199,94 @@ func (s *AppState) RestoreAndReconcile(raw json.RawMessage, live []hc.Terminal) 
 					if tabID == "" {
 						tabID = s.nextID("tab")
 					}
+					sourceTabID := pt.SourceTabID
+					if sourceTabID == "" {
+						for _, pid := range tl.PaneIDs() {
+							p := panes[pid]
+							if p == nil {
+								continue
+							}
+							if tbID := meta.tabIDByAddr[p.TerminalAddr]; tbID != "" {
+								sourceTabID = tbID
+								break
+							}
+							if term := liveSet[p.TerminalAddr]; term != nil && term.Labels != nil {
+								if lb := strings.TrimSpace(term.Labels["herdr.tab"]); lb != "" {
+									sourceTabID = qualifyAddr(lb, ws.Machine)
+									break
+								}
+							}
+						}
+					}
+					if ws.SourceSpaceID == "" {
+						for _, pid := range tl.PaneIDs() {
+							p := panes[pid]
+							if p == nil {
+								continue
+							}
+							if spID := meta.spaceIDByAddr[p.TerminalAddr]; spID != "" {
+								ws.SourceSpaceID = spID
+								if haSpName := meta.spaceNameByID[spID]; haSpName != "" && ws.Name == fallbackWorkspaceName(ws.Cwd, ws.Machine) {
+									ws.Name = haSpName
+								}
+								break
+							}
+							if term := liveSet[p.TerminalAddr]; term != nil && term.Labels != nil {
+								if lb := strings.TrimSpace(term.Labels["herdr.space"]); lb != "" {
+									ws.SourceSpaceID = qualifyAddr(lb, ws.Machine)
+									if haSpName := meta.spaceNameByID[ws.SourceSpaceID]; haSpName != "" && ws.Name == fallbackWorkspaceName(ws.Cwd, ws.Machine) {
+										ws.Name = haSpName
+									}
+									break
+								}
+							}
+						}
+					}
+
+					tabName := strings.TrimSpace(pt.Name)
+					customName := pt.CustomName
+					// Upgrade legacy ship-herdr docs that saved "main"/"tab-N" without custom_name.
+					if !customName && tabName != "" && !isDefaultAutoTabName(tabName) {
+						customName = true
+					}
+					if !customName {
+						tabName = ""
+						// Inherit tab name from herdr-app doc or `where` label if any terminal in this tab has one.
+						if sourceTabID != "" {
+							if haName := meta.tabNameByID[sourceTabID]; haName != "" {
+								tabName = haName
+								customName = true
+							}
+						}
+						if tabName == "" {
+							for _, pid := range tl.PaneIDs() {
+								p := panes[pid]
+								if p == nil {
+									continue
+								}
+								if haName := meta.tabNameByAddr[p.TerminalAddr]; haName != "" {
+									tabName = haName
+									customName = true
+									break
+								}
+								if term := liveSet[p.TerminalAddr]; term != nil && term.Labels != nil {
+									if _, whereTab := parseWhereLabel(term.Labels["where"]); whereTab != "" {
+										tabName = whereTab
+										customName = true
+										break
+									}
+								}
+							}
+						}
+					}
 					ws.Tabs = append(ws.Tabs, &Tab{
-						ID:     tabID,
-						Name:   pt.Name,
-						Zoomed: pt.Zoomed,
-						Layout: tl,
-						Panes:  panes,
+						ID:          tabID,
+						Name:        tabName,
+						CustomName:  customName,
+						SourceTabID: sourceTabID,
+						Zoomed:      pt.Zoomed,
+						Layout:      tl,
+						Panes:       panes,
 					})
 				}
 				if len(ws.Tabs) > 0 {
@@ -198,7 +303,67 @@ func (s *AppState) RestoreAndReconcile(raw json.RawMessage, live []hc.Terminal) 
 		}
 	}
 
-	// Adopt any live terminals not yet mounted in a workspace.
+	// 2. Inherit spaces, tab names, ordering, and split trees from herdr-app documents.
+	machines := make([]string, 0, len(meta.docs))
+	for m := range meta.docs {
+		machines = append(machines, m)
+	}
+	sort.Strings(machines) // local "" first, then remote machines alphabetically
+
+	for _, machine := range machines {
+		haDoc := meta.docs[machine]
+		for _, sp := range haDoc.Spaces {
+			spID := qualifyAddr(sp.ID, machine)
+			wsIdx := s.findWorkspaceBySourceID(spID)
+			var importedTabs []*Tab
+
+			for _, tb := range sp.Tabs {
+				panes := make(map[layout.PaneID]*Pane)
+				root, _ := convertHerdrAppTree(tb.Root, machine, sp.Folder, liveSet, mounted, panes)
+				if root == nil || len(panes) == 0 {
+					continue
+				}
+				tl := &layout.TileLayout{Root: root}
+				ids := tl.PaneIDs()
+				if len(ids) > 0 {
+					tl.Focus = ids[0]
+				}
+				tbName := strings.TrimSpace(tb.Name)
+				importedTabs = append(importedTabs, &Tab{
+					ID:          s.nextID("tab"),
+					Name:        tbName,
+					CustomName:  tbName != "",
+					SourceTabID: qualifyAddr(tb.ID, machine),
+					Layout:      tl,
+					Panes:       panes,
+				})
+			}
+
+			if len(importedTabs) == 0 {
+				continue
+			}
+
+			if wsIdx >= 0 {
+				s.Workspaces[wsIdx].Tabs = append(s.Workspaces[wsIdx].Tabs, importedTabs...)
+			} else {
+				wsName := strings.TrimSpace(sp.Name)
+				if wsName == "" {
+					wsName = fallbackWorkspaceName(sp.Folder, machine)
+				}
+				s.Workspaces = append(s.Workspaces, &Workspace{
+					ID:            s.nextID("ws"),
+					Name:          wsName,
+					Cwd:           sp.Folder,
+					Machine:       machine,
+					SourceSpaceID: spID,
+					Tabs:          importedTabs,
+					ActiveTab:     0,
+				})
+			}
+		}
+	}
+
+	// 3. Adopt any remaining live terminals using herdr.space/herdr.tab labels or (machine, cwd).
 	var orphans []*hc.Terminal
 	for addr, t := range liveSet {
 		if !mounted[addr] {
@@ -218,20 +383,94 @@ func (s *AppState) RestoreAndReconcile(raw json.RawMessage, live []hc.Terminal) 
 			machine = t.Address[:idx]
 		}
 		cwd := t.EffectiveCwd()
-		wsIdx := s.findWorkspaceByKey(machine, cwd)
-		if wsIdx >= 0 {
-			tabName := t.DisplayName()
-			s.AddTab(wsIdx, tabName, t.Address)
-		} else {
-			name := filepath.Base(cwd)
-			if name == "" || name == "." || name == "/" {
-				if machine != "" {
-					name = machine
-				} else {
-					name = "default"
+
+		var labelSpaceID, labelTabID string
+		if t.Labels != nil {
+			if sp := strings.TrimSpace(t.Labels["herdr.space"]); sp != "" {
+				labelSpaceID = qualifyAddr(sp, machine)
+			}
+			if tb := strings.TrimSpace(t.Labels["herdr.tab"]); tb != "" {
+				labelTabID = qualifyAddr(tb, machine)
+			}
+		}
+
+		// If this terminal shares a herdr.tab ID with an already-created tab, split into that tab!
+		if labelTabID != "" {
+			if wi, ti := s.findTabBySourceID(labelTabID); wi >= 0 && ti >= 0 {
+				tab := s.Workspaces[wi].Tabs[ti]
+				newID := tab.Layout.SplitFocused(layout.SplitVertical, 0.5)
+				if newID != 0 {
+					tab.Panes[newID] = &Pane{
+						ID:           newID,
+						TerminalAddr: t.Address,
+						LastKnownCwd: cwd,
+					}
+					mounted[t.Address] = true
+					continue
 				}
 			}
-			s.AddWorkspace(name, cwd, machine, t.Address)
+		}
+
+		var whereSpace, whereTab string
+		if t.Labels != nil {
+			whereSpace, whereTab = parseWhereLabel(t.Labels["where"])
+		}
+
+		tabName := ""
+		if labelTabID != "" {
+			if n, ok := meta.tabNameByID[labelTabID]; ok && n != "" {
+				tabName = n
+			}
+		}
+		if tabName == "" {
+			if n, ok := meta.tabNameByAddr[t.Address]; ok && n != "" {
+				tabName = n
+			}
+		}
+		if tabName == "" && whereTab != "" {
+			tabName = whereTab
+		}
+
+		wsIdx := -1
+		if labelSpaceID != "" {
+			wsIdx = s.findWorkspaceBySourceID(labelSpaceID)
+		}
+		if wsIdx < 0 {
+			wsIdx = s.findWorkspaceByKey(machine, cwd)
+		}
+
+		if wsIdx >= 0 {
+			tab, _ := s.AddTab(wsIdx, tabName, t.Address)
+			if tab != nil && labelTabID != "" {
+				tab.SourceTabID = labelTabID
+			}
+		} else {
+			wsName := ""
+			if labelSpaceID != "" {
+				wsName = meta.spaceNameByID[labelSpaceID]
+			}
+			if wsName == "" {
+				wsName = meta.spaceNameByAddr[t.Address]
+			}
+			if wsName == "" && whereSpace != "" {
+				wsName = whereSpace
+			}
+			if wsName == "" {
+				wsName = fallbackWorkspaceName(cwd, machine)
+			}
+			ws, tab, _ := s.AddWorkspace(wsName, cwd, machine, t.Address)
+			if ws != nil && labelSpaceID != "" {
+				ws.SourceSpaceID = labelSpaceID
+			}
+			if tab != nil {
+				if tabName != "" {
+					tab.Name = tabName
+					tab.CustomName = true
+				}
+				if labelTabID != "" {
+					tab.SourceTabID = labelTabID
+				}
+			}
 		}
 		mounted[t.Address] = true
 	}
@@ -251,4 +490,30 @@ func (s *AppState) findWorkspaceByKey(machine, cwd string) int {
 		}
 	}
 	return -1
+}
+
+func (s *AppState) findWorkspaceBySourceID(sourceID string) int {
+	if sourceID == "" {
+		return -1
+	}
+	for i, ws := range s.Workspaces {
+		if ws.SourceSpaceID == sourceID {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s *AppState) findTabBySourceID(sourceTabID string) (int, int) {
+	if sourceTabID == "" {
+		return -1, -1
+	}
+	for wi, ws := range s.Workspaces {
+		for ti, tab := range ws.Tabs {
+			if tab.SourceTabID == sourceTabID {
+				return wi, ti
+			}
+		}
+	}
+	return -1, -1
 }

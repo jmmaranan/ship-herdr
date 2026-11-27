@@ -82,3 +82,90 @@ func TestRenderFullFrameAndModals(t *testing.T) {
 		t.Errorf("expected Session Navigator modal on screen")
 	}
 }
+
+func TestRenderAgentIconsAndInheritedTabNames(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(130, 36)
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteByName("catppuccin")
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.CoreVersion = "0.1.22"
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1",
+		State:   "live",
+		Cwd:     "/srv/api",
+		Status:  &hc.Status{State: "working", App: "claude"},
+		Title:   "⠋ Implement icons",
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2",
+		State:   "live",
+		Cwd:     "/srv/api",
+		Status:  &hc.Status{State: "blocked", App: "codex"},
+		Title:   "~/srv/api",
+	}
+	st.Terminals["t3"] = &hc.Terminal{
+		Address:    "t3",
+		State:      "live",
+		Cwd:        "/srv/api",
+		Foreground: &hc.Foreground{Name: "nvim", Argv: []string{"nvim", "main.go"}},
+	}
+
+	_, _, p1 := st.AddWorkspace("api", "/srv/api", "", "t1")
+	p2 := st.SplitFocusedPane(layout.SplitVertical, "t2")
+	st.AddTab(0, "Editor", "t3")
+	st.SwitchTab(0)
+
+	vt1 := vt.NewPaneVT(40, 30, 100)
+	defer vt1.Close()
+	vt2 := vt.NewPaneVT(40, 30, 100)
+	defer vt2.Close()
+	vts := mapVT{p1.ID: vt1, p2.ID: vt2}
+
+	// Unicode icons (default): Claude ✻, Codex ◎, Neovim ✎ + dynamic & explicit tab names.
+	Render(sim, st, vts, cfg, pal, km, time.Now())
+	txt := screenText(sim)
+	for _, want := range []string{"✻", "◎", "✎", "Implement icons", "Editor", "Claude Code", "Codex"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("unicode render missing %q\nscreen:\n%s", want, txt)
+		}
+	}
+
+	// Symbols status indicators mode renders ◐ (working) and × (blocked).
+	cfg.StatusIndicators = "symbols"
+	Render(sim, st, vts, cfg, pal, km, time.Now())
+	txt = screenText(sim)
+	if !strings.Contains(txt, "◐") || !strings.Contains(txt, "×") {
+		t.Errorf("symbols status mode missing ◐ or ×\nscreen:\n%s", txt)
+	}
+
+	// IconStyle = "off" removes agent glyphs while preserving inherited tab titles.
+	cfg.IconStyle = "off"
+	Render(sim, st, vts, cfg, pal, km, time.Now())
+	txt = screenText(sim)
+	if strings.Contains(txt, "✻") || strings.Contains(txt, "◎") {
+		t.Errorf("icon_style=off should not render agent glyphs")
+	}
+	if !strings.Contains(txt, "Implement icons") || !strings.Contains(txt, "Editor") {
+		t.Errorf("icon_style=off should still render tab names")
+	}
+
+	// Settings modal displays Agent icons and Status indicators toggles.
+	cfg.IconStyle = "unicode"
+	st.Modal = &state.ModalState{Kind: state.ModalSettings}
+	Render(sim, st, vts, cfg, pal, km, time.Now())
+	txt = screenText(sim)
+	for _, want := range []string{"Agent icons", "Status indicators"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("settings modal missing %q", want)
+		}
+	}
+}

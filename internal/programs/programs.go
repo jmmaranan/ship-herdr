@@ -1,0 +1,350 @@
+package programs
+
+import (
+	"path"
+	"strings"
+	"unicode"
+
+	"github.com/gdamore/tcell/v2"
+
+	"github.com/herdrdev/ship-herdr/internal/hc"
+)
+
+// IconStyle controls which icon glyph set is rendered in the TUI.
+type IconStyle string
+
+const (
+	IconStyleUnicode IconStyle = "unicode" // Universal single-width Unicode glyphs (works in any font)
+	IconStyleNerd    IconStyle = "nerd"    // Nerd Font glyphs
+	IconStyleOff     IconStyle = "off"     // Hide program/agent icons
+)
+
+// Info describes a recognized agent, shell, or CLI program running in a terminal.
+type Info struct {
+	Key         string      // canonical key, e.g. "claude", "codex", "gemini", "nvim", "shell"
+	Name        string      // display name, e.g. "Claude Code", "Codex", "Gemini"
+	UnicodeIcon rune        // guaranteed 1-cell-wide Unicode icon
+	NerdIcon    rune        // Nerd Font icon
+	Color       tcell.Color // brand accent color (ColorDefault falls back to theme)
+	IsAgent     bool
+	IsShell     bool
+}
+
+// Icon returns the glyph for style (or 0 when disabled).
+func (p Info) Icon(style IconStyle) rune {
+	switch style {
+	case IconStyleOff:
+		return 0
+	case IconStyleNerd:
+		if p.NerdIcon != 0 {
+			return p.NerdIcon
+		}
+		return p.UnicodeIcon
+	default:
+		return p.UnicodeIcon
+	}
+}
+
+type entry struct {
+	info  Info
+	match []string
+}
+
+func rgb(r, g, b int32) tcell.Color {
+	return tcell.NewRGBColor(r, g, b)
+}
+
+var shells = map[string]bool{
+	"zsh": true, "bash": true, "fish": true, "sh": true, "dash": true,
+	"nu": true, "pwsh": true, "powershell": true, "cmd": true, "elvish": true,
+	"xonsh": true, "tcsh": true, "csh": true, "ksh": true, "ion": true,
+}
+
+var interpreters = map[string]bool{
+	"node": true, "bun": true, "bunx": true, "deno": true, "python": true, "python3": true,
+	"npx": true, "pnpm": true, "yarn": true, "uv": true, "uvx": true, "ruby": true,
+	"bundle": true, "env": true, "sudo": true, "nice": true, "time": true, "watch": true,
+	"nodemon": true,
+}
+
+// Built-in agent & program table mirroring herdr-app/defaults/programs.json,
+// using strictly single-cell-width Unicode glyphs + Nerd Font counterparts.
+var catalog = []entry{
+	// --- AI Coding Agents ---
+	{info: Info{Key: "claude", Name: "Claude Code", UnicodeIcon: '✻', NerdIcon: '\U000f06a9', Color: rgb(217, 119, 87), IsAgent: true}, match: []string{"claude-code"}},
+	{info: Info{Key: "codex", Name: "Codex", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(16, 163, 127), IsAgent: true}},
+	{info: Info{Key: "gemini", Name: "Gemini", UnicodeIcon: '✦', NerdIcon: '\U000f04ce', Color: rgb(142, 117, 178), IsAgent: true}, match: []string{"gemini-cli"}},
+	{info: Info{Key: "antigravity", Name: "Antigravity", UnicodeIcon: '✧', NerdIcon: '\U000f04ce', Color: rgb(66, 133, 244), IsAgent: true}, match: []string{"agy"}},
+	{info: Info{Key: "opencode", Name: "OpenCode", UnicodeIcon: '◈', NerdIcon: '\U000f06a9', Color: rgb(96, 165, 250), IsAgent: true}},
+	{info: Info{Key: "pi", Name: "Pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(245, 158, 11), IsAgent: true}},
+	{info: Info{Key: "pig", Name: "PiG", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(244, 114, 182), IsAgent: true}},
+	{info: Info{Key: "omp", Name: "oh-my-pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(251, 191, 36), IsAgent: true}, match: []string{"oh-my-pi"}},
+	{info: Info{Key: "cursor", Name: "Cursor", UnicodeIcon: '▸', NerdIcon: '\U000f06a9', Color: rgb(229, 231, 235), IsAgent: true}, match: []string{"agent", "cursor-agent"}},
+	{info: Info{Key: "copilot", Name: "Copilot", UnicodeIcon: '⌘', NerdIcon: '\uf4b8', Color: rgb(167, 139, 250), IsAgent: true}, match: []string{"github-copilot"}},
+	{info: Info{Key: "amp", Name: "Amp", UnicodeIcon: '↯', NerdIcon: '\uf0e7', Color: rgb(251, 191, 36), IsAgent: true}},
+	{info: Info{Key: "grok", Name: "Grok", UnicodeIcon: '✕', NerdIcon: '\U000f06a9', Color: rgb(226, 232, 240), IsAgent: true}, match: []string{"grok-build"}},
+	{info: Info{Key: "goose", Name: "goose", UnicodeIcon: '❖', NerdIcon: '\U000f06a9', Color: rgb(45, 212, 191), IsAgent: true}},
+	{info: Info{Key: "kimi", Name: "Kimi", UnicodeIcon: '☾', NerdIcon: '\U000f06a9', Color: rgb(56, 189, 248), IsAgent: true}, match: []string{"kimi-code", "kimicodecli"}},
+	{info: Info{Key: "kiro", Name: "Kiro", UnicodeIcon: '◆', NerdIcon: '\U000f06a9', Color: rgb(168, 85, 247), IsAgent: true}, match: []string{"kiro-cli"}},
+	{info: Info{Key: "hermes", Name: "Hermes", UnicodeIcon: '⟐', NerdIcon: '\U000f06a9', Color: rgb(250, 204, 21), IsAgent: true}},
+	{info: Info{Key: "dsh-tui", Name: "DeepSeek", UnicodeIcon: '◉', NerdIcon: '\U000f06a9', Color: rgb(77, 107, 254), IsAgent: true}, match: []string{"deepseek"}},
+	{info: Info{Key: "mastracode", Name: "Mastra Code", UnicodeIcon: '◇', NerdIcon: '\U000f06a9', Color: rgb(129, 140, 248), IsAgent: true}},
+	{info: Info{Key: "qoder", Name: "Qoder", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(52, 211, 153), IsAgent: true}, match: []string{"qodercli"}},
+	{info: Info{Key: "muse", Name: "Muse", UnicodeIcon: '♪', NerdIcon: '\U000f06a9', Color: rgb(244, 114, 182), IsAgent: true}},
+	{info: Info{Key: "crush", Name: "Crush", UnicodeIcon: '♦', NerdIcon: '\U000f06a9', Color: rgb(236, 72, 153), IsAgent: true}},
+	{info: Info{Key: "command-code", Name: "Command Code", UnicodeIcon: '⌘', NerdIcon: '\U000f06a9', Color: rgb(56, 189, 248), IsAgent: true}},
+	{info: Info{Key: "prime-agent", Name: "Prime", UnicodeIcon: '▲', NerdIcon: '\U000f06a9', Color: rgb(99, 102, 241), IsAgent: true}},
+	{info: Info{Key: "ollama", Name: "Ollama", UnicodeIcon: '◉', NerdIcon: '\U000f06a9', Color: rgb(226, 232, 240), IsAgent: true}},
+	{info: Info{Key: "aider", Name: "Aider", UnicodeIcon: '❖', NerdIcon: '\U000f06a9', Color: rgb(74, 222, 128), IsAgent: true}},
+
+	// --- Editors & Tools ---
+	{info: Info{Key: "nvim", Name: "Neovim", UnicodeIcon: '✎', NerdIcon: '\ue6ae', Color: rgb(87, 161, 67)}},
+	{info: Info{Key: "vim", Name: "Vim", UnicodeIcon: '✎', NerdIcon: '\ue62b', Color: rgb(1, 151, 51)}, match: []string{"vi", "view"}},
+	{info: Info{Key: "hx", Name: "Helix", UnicodeIcon: '✎', NerdIcon: '\ue6ae', Color: rgb(167, 139, 250)}, match: []string{"helix"}},
+	{info: Info{Key: "emacs", Name: "Emacs", UnicodeIcon: 'λ', NerdIcon: '\ue632', Color: rgb(127, 90, 182)}},
+	{info: Info{Key: "nano", Name: "nano", UnicodeIcon: '✎', NerdIcon: '\uf044', Color: rgb(214, 216, 219)}},
+	{info: Info{Key: "lazygit", Name: "Lazygit", UnicodeIcon: '⎇', NerdIcon: '\ue702', Color: rgb(63, 143, 79)}, match: []string{"gitui", "tig"}},
+	{info: Info{Key: "git", Name: "Git", UnicodeIcon: '⎇', NerdIcon: '\ue702', Color: rgb(240, 60, 46)}},
+	{info: Info{Key: "gh", Name: "GitHub", UnicodeIcon: '⎇', NerdIcon: '\uf408', Color: rgb(226, 232, 240)}},
+	{info: Info{Key: "htop", Name: "Activity", UnicodeIcon: '▤', NerdIcon: '\uf080', Color: rgb(167, 243, 196)}, match: []string{"btop", "top", "btm", "glances"}},
+	{info: Info{Key: "ssh", Name: "SSH", UnicodeIcon: '⇄', NerdIcon: '\U000f08c0', Color: rgb(91, 75, 214)}, match: []string{"mosh", "et"}},
+	{info: Info{Key: "tmux", Name: "tmux", UnicodeIcon: '⊞', NerdIcon: '\uebc8', Color: rgb(27, 185, 31)}, match: []string{"zellij", "screen"}},
+	{info: Info{Key: "docker", Name: "Docker", UnicodeIcon: '⬡', NerdIcon: '\uf308', Color: rgb(36, 150, 237)}, match: []string{"docker-compose", "lazydocker", "podman"}},
+	{info: Info{Key: "kubectl", Name: "Kubernetes", UnicodeIcon: '☸', NerdIcon: '\U000f10fe', Color: rgb(50, 108, 229)}, match: []string{"k9s", "helm", "minikube", "kind"}},
+
+	// --- Languages & Runtimes ---
+	{info: Info{Key: "go", Name: "Go", UnicodeIcon: '◈', NerdIcon: '\ue65e', Color: rgb(0, 173, 216)}},
+	{info: Info{Key: "cargo", Name: "Cargo", UnicodeIcon: '⚙', NerdIcon: '\ue7a8', Color: rgb(247, 118, 142)}, match: []string{"rustc", "rustup"}},
+	{info: Info{Key: "zig", Name: "Zig", UnicodeIcon: '↯', NerdIcon: '\ue6a9', Color: rgb(247, 164, 29)}},
+	{info: Info{Key: "node", Name: "Node", UnicodeIcon: '⬡', NerdIcon: '\ue718', Color: rgb(95, 160, 78)}},
+	{info: Info{Key: "bun", Name: "Bun", UnicodeIcon: '◉', NerdIcon: '\ue76f', Color: rgb(251, 240, 223)}, match: []string{"bunx"}},
+	{info: Info{Key: "deno", Name: "Deno", UnicodeIcon: '◈', NerdIcon: '\ue7c0', Color: rgb(226, 232, 240)}},
+	{info: Info{Key: "python", Name: "Python", UnicodeIcon: '◈', NerdIcon: '\ue73c', Color: rgb(55, 118, 171)}, match: []string{"python3", "ipython", "pytest", "uv", "uvx"}},
+	{info: Info{Key: "npm", Name: "npm", UnicodeIcon: '▪', NerdIcon: '\ue71e', Color: rgb(203, 56, 55)}, match: []string{"npx", "pnpm", "yarn", "vite", "next", "vitest", "jest"}},
+	{info: Info{Key: "psql", Name: "PostgreSQL", UnicodeIcon: '⛁', NerdIcon: '\ue76e', Color: rgb(65, 105, 225)}, match: []string{"postgres", "mysql", "sqlite3", "mongosh", "redis-cli"}},
+}
+
+var (
+	byKey   map[string]Info
+	byAlias map[string]Info
+
+	genericAgent = Info{Key: "agent", Name: "Agent", UnicodeIcon: '✦', NerdIcon: '\U000f06a9', Color: rgb(137, 180, 250), IsAgent: true}
+	genericShell = Info{Key: "shell", Name: "Shell", UnicodeIcon: '❯', NerdIcon: '\uf489', Color: rgb(78, 201, 95), IsShell: true}
+	genericProg  = Info{Key: "program", Name: "Terminal", UnicodeIcon: '▪', NerdIcon: '\ue795', Color: tcell.ColorDefault}
+)
+
+func init() {
+	byKey = make(map[string]Info, len(catalog))
+	byAlias = make(map[string]Info, len(catalog)*2)
+	for _, e := range catalog {
+		k := strings.ToLower(e.info.Key)
+		byKey[k] = e.info
+		for _, a := range e.match {
+			byAlias[strings.ToLower(a)] = e.info
+		}
+	}
+}
+
+func lookup(name string) (Info, bool) {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return Info{}, false
+	}
+	// Cursor's CLI binary is named `agent`: prefer alias match over generic fallback.
+	if info, ok := byKey[lower]; ok && lower != "agent" {
+		return info, true
+	}
+	if info, ok := byAlias[lower]; ok {
+		return info, true
+	}
+	return Info{}, false
+}
+
+func baseExec(s string) string {
+	s = strings.TrimSpace(s)
+	if idx := strings.LastIndexAny(s, "/\\"); idx >= 0 {
+		s = s[idx+1:]
+	}
+	s = strings.TrimLeft(s, "-")
+	if len(s) > 4 && strings.EqualFold(s[len(s)-4:], ".exe") {
+		s = s[:len(s)-4]
+	}
+	return s
+}
+
+// Resolve identifies the running agent or program for a herdr-core Terminal,
+// following the same resolution priority as herdr-app/src/programs.rs.
+func Resolve(t *hc.Terminal) Info {
+	if t == nil {
+		return genericShell
+	}
+
+	// 1. Authoritative OSC 7501 `app` self-report.
+	if t.Status != nil && strings.TrimSpace(t.Status.App) != "" {
+		appName := strings.TrimSpace(t.Status.App)
+		if info, ok := lookup(appName); ok {
+			return info
+		}
+		out := genericAgent
+		out.Name = appName
+		return out
+	}
+
+	// 2. Template name if it maps to a known agent/program.
+	if t.Template != nil && *t.Template != "" {
+		if info, ok := lookup(*t.Template); ok {
+			return info
+		}
+	}
+
+	// 3. Live foreground process argv / name.
+	if t.Foreground != nil {
+		if len(t.Foreground.Argv) > 0 {
+			if info, ok := resolveArgv(t.Foreground.Argv, t.Reported); ok {
+				return info
+			}
+		}
+		if t.Foreground.Name != "" {
+			if info, ok := resolveArgv([]string{t.Foreground.Name}, t.Reported); ok {
+				return info
+			}
+		}
+	}
+
+	// 4. Terminal launch argv.
+	if len(t.Argv) > 0 {
+		if info, ok := resolveArgv(t.Argv, t.Reported); ok {
+			return info
+		}
+	}
+
+	// 5. If the program ever reported OSC 7501 status, treat it as an agent.
+	if t.Reported {
+		return genericAgent
+	}
+	return genericShell
+}
+
+func resolveArgv(argv []string, reported bool) (Info, bool) {
+	if len(argv) == 0 {
+		return Info{}, false
+	}
+	first := baseExec(argv[0])
+	if first == "" {
+		return Info{}, false
+	}
+
+	// Unwrap herdr-app shell wrappers: `zsh -ic '"$@"; exec "$0" -i' zsh <cmd>...`
+	if len(argv) > 4 && shells[strings.ToLower(first)] && strings.HasPrefix(argv[1], "-") && strings.HasSuffix(argv[1], "c") &&
+		(strings.Contains(argv[2], `"$@"`) || strings.Contains(argv[2], "$argv[2..]")) {
+		return resolveArgv(argv[4:], reported)
+	}
+
+	// Unwrap interpreters (`node .../claude.js`, `npx codex`, `uv run pytest`, `env ...`).
+	if interpreters[strings.ToLower(first)] {
+		for _, arg := range argv[1:] {
+			if strings.HasPrefix(arg, "-") {
+				continue
+			}
+			b := baseExec(arg)
+			stem := stripScriptExt(b)
+			if info, ok := lookup(stem); ok && !interpreters[strings.ToLower(info.Key)] {
+				return info, true
+			}
+			// Check path segments like `.../node_modules/@anthropic-ai/claude-code/...`
+			for _, seg := range strings.Split(strings.ReplaceAll(arg, "\\", "/"), "/") {
+				if info, ok := lookup(stripScriptExt(seg)); ok && info.IsAgent {
+					return info, true
+				}
+			}
+		}
+	}
+
+	if info, ok := lookup(first); ok {
+		return info, true
+	}
+	if shells[strings.ToLower(first)] {
+		if reported {
+			return genericAgent, true
+		}
+		out := genericShell
+		out.Name = first
+		return out, true
+	}
+	if reported {
+		out := genericAgent
+		out.Name = first
+		return out, true
+	}
+	out := genericProg
+	out.Key = strings.ToLower(first)
+	out.Name = first
+	return out, true
+}
+
+func stripScriptExt(name string) string {
+	ext := strings.ToLower(path.Ext(name))
+	switch ext {
+	case ".js", ".mjs", ".cjs", ".ts", ".py", ".rb":
+		return name[:len(name)-len(ext)]
+	default:
+		return name
+	}
+}
+
+// CleanTitle strips leading status/spinner glyphs (Braille spinners, bullets, "[!] ")
+// from an OSC terminal title while preserving brackets and quotes, matching herdr-app.
+func CleanTitle(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	i := 0
+	for i < len(runes) {
+		r := runes[i]
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || r == '[' || r == '(' || r == '"' || r == '\'' || r == '`' {
+			break
+		}
+		i++
+	}
+	s = strings.TrimSpace(string(runes[i:]))
+	if strings.HasPrefix(s, "[ ! ] ") || strings.HasPrefix(s, "[ . ] ") {
+		s = strings.TrimSpace(s[6:])
+	}
+	return s
+}
+
+// IsTellingTitle reports whether a terminal's OSC title adds useful context over a
+// bare path, user@host prompt, terminal address, or bare program name.
+func IsTellingTitle(rawTitle, addr string, prog Info) (string, bool) {
+	cleaned := CleanTitle(rawTitle)
+	if cleaned == "" {
+		return "", false
+	}
+	// Strip only leading spinner/status glyphs (keeping ~/ or /) to detect shell path titles.
+	trimmed := strings.TrimLeftFunc(strings.TrimSpace(rawTitle), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '~' && r != '/'
+	})
+	if strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, "/") ||
+		(len(trimmed) >= 3 && unicode.IsLetter(rune(trimmed[0])) && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/')) {
+		return "", false
+	}
+	if strings.Contains(cleaned, "@") {
+		return "", false
+	}
+	if cleaned == addr || strings.EqualFold(cleaned, prog.Name) || strings.EqualFold(cleaned, prog.Key) {
+		return "", false
+	}
+	return cleaned, true
+}
+
+// AllCatalog returns all built-in program entries (for tests & verification).
+func AllCatalog() []Info {
+	out := make([]Info, 0, len(catalog)+3)
+	for _, e := range catalog {
+		out = append(out, e.info)
+	}
+	out = append(out, genericAgent, genericShell, genericProg)
+	return out
+}

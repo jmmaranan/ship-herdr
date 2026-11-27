@@ -10,6 +10,7 @@ import (
 
 	"github.com/herdrdev/ship-herdr/internal/config"
 	"github.com/herdrdev/ship-herdr/internal/layout"
+	"github.com/herdrdev/ship-herdr/internal/programs"
 	"github.com/herdrdev/ship-herdr/internal/state"
 )
 
@@ -53,6 +54,11 @@ type ViewGeometry struct {
 
 // ComputeGeometry calculates all screen regions and pane/hit rectangles for the frame.
 func ComputeGeometry(w, h int, st *state.AppState) ViewGeometry {
+	return ComputeGeometryWithConfig(w, h, st, config.Default())
+}
+
+// ComputeGeometryWithConfig calculates all screen regions using cfg's icon/status settings.
+func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) ViewGeometry {
 	g := ViewGeometry{
 		Full:           layout.Rect{X: 0, Y: 0, W: w, H: h},
 		SidebarResizeX: -1,
@@ -138,7 +144,7 @@ func ComputeGeometry(w, h int, st *state.AppState) ViewGeometry {
 		g.TabBarRect = layout.Rect{X: mainX, Y: 0, W: mainW, H: 1}
 		termY = 1
 		termH = bodyH - 1
-		g.computeTabBarHits(st)
+		g.computeTabBarHits(st, cfg)
 	}
 	g.TerminalArea = layout.Rect{X: mainX, Y: termY, W: mainW, H: termH}
 
@@ -165,7 +171,51 @@ func ComputeGeometry(w, h int, st *state.AppState) ViewGeometry {
 	return g
 }
 
-func (g *ViewGeometry) computeTabBarHits(st *state.AppState) {
+func tabPillParts(st *state.AppState, tab *state.Tab, idx int, cfg config.Config) (prefix string, icon rune, prog programs.Info, name string, status string, unseen bool) {
+	_, _, prog = st.TabLeadPane(tab)
+	icon = prog.Icon(programs.IconStyle(cfg.IconStyle))
+	name = st.TabDisplayName(tab)
+	if runewidth.StringWidth(name) > 26 {
+		name = truncateRunewidth(name, 26)
+	}
+	if tab.Zoomed {
+		name += " [Z]"
+	}
+	status, unseen = st.TabStatus(tab)
+	prefix = fmt.Sprintf(" %d: ", idx+1)
+	return
+}
+
+func tabPillWidth(prefix string, icon rune, name, status string) int {
+	w := runewidth.StringWidth(prefix)
+	if icon != 0 {
+		w += 2 // icon + space
+	}
+	w += runewidth.StringWidth(name) + 1 // trailing space
+	if status == "working" || status == "blocked" || status == "error" || status == "done" {
+		w += 2 // space + dot
+	}
+	return w
+}
+
+func truncateRunewidth(s string, maxW int) string {
+	if maxW <= 1 {
+		return "…"
+	}
+	var out []rune
+	w := 0
+	for _, r := range s {
+		rw := runewidth.RuneWidth(r)
+		if w+rw > maxW-1 {
+			return string(out) + "…"
+		}
+		out = append(out, r)
+		w += rw
+	}
+	return string(out)
+}
+
+func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) {
 	ws := st.CurrentWorkspace()
 	if ws == nil || g.TabBarRect.Empty() {
 		return
@@ -173,11 +223,8 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState) {
 	x := g.TabBarRect.X + 1
 	maxX := g.TabBarRect.X + g.TabBarRect.W
 	for i, tab := range ws.Tabs {
-		label := fmt.Sprintf(" %d:%s ", i+1, tab.Name)
-		if tab.Zoomed {
-			label = fmt.Sprintf(" %d:%s [Z] ", i+1, tab.Name)
-		}
-		w := runewidth.StringWidth(label)
+		prefix, icon, _, name, status, _ := tabPillParts(st, tab, i, cfg)
+		w := tabPillWidth(prefix, icon, name, status)
 		if x+w > maxX-5 {
 			break
 		}
@@ -203,11 +250,11 @@ func Render(
 	now time.Time,
 ) ViewGeometry {
 	w, h := screen.Size()
-	geom := ComputeGeometry(w, h, st)
+	geom := ComputeGeometryWithConfig(w, h, st, cfg)
 
-	RenderSidebar(screen, st, geom, pal)
-	renderTabBar(screen, st, geom, pal)
-	RenderPanes(screen, st, vts, geom, pal)
+	RenderSidebar(screen, st, geom, cfg, pal)
+	renderTabBar(screen, st, geom, cfg, pal)
+	RenderPanes(screen, st, vts, geom, cfg, pal)
 	renderStatusBar(screen, st, geom, pal, km)
 
 	if st.ConfigDiagnostic != "" {
@@ -262,7 +309,7 @@ func positionPaneCursor(screen tcell.Screen, geom ViewGeometry, vts VTProvider) 
 	screen.HideCursor()
 }
 
-func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, pal config.Palette) {
+func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cfg config.Config, pal config.Palette) {
 	area := geom.TabBarRect
 	if area.Empty() {
 		return
@@ -277,15 +324,48 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, pa
 	for _, hit := range geom.TabHits {
 		tab := ws.Tabs[hit.TabIdx]
 		isActive := hit.TabIdx == ws.ActiveTab
-		label := fmt.Sprintf(" %d:%s ", hit.TabIdx+1, tab.Name)
-		if tab.Zoomed {
-			label = fmt.Sprintf(" %d:%s [Z] ", hit.TabIdx+1, tab.Name)
-		}
-		style := tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1)
+		prefix, icon, prog, name, status, unseen := tabPillParts(st, tab, hit.TabIdx, cfg)
+
+		pillBg := pal.Surface0
+		pillFg := pal.Subtext0
 		if isActive {
-			style = tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
+			pillBg = pal.Accent
+			pillFg = pal.AccentFg
 		}
-		drawText(screen, hit.Rect.X, hit.Rect.Y, hit.Rect.W, label, style)
+		baseStyle := tcell.StyleDefault.Background(pillBg).Foreground(pillFg)
+		if isActive {
+			baseStyle = baseStyle.Bold(true)
+		}
+		fillRect(screen, hit.Rect, ' ', baseStyle)
+
+		x := hit.Rect.X
+		y := hit.Rect.Y
+		endX := hit.Rect.X + hit.Rect.W
+
+		drawText(screen, x, y, endX-x, prefix, baseStyle)
+		x += runewidth.StringWidth(prefix)
+
+		if icon != 0 && x+1 < endX {
+			iconFg := prog.Color
+			if isActive || iconFg == tcell.ColorDefault {
+				iconFg = pillFg
+			}
+			screen.SetContent(x, y, icon, nil, tcell.StyleDefault.Background(pillBg).Foreground(iconFg))
+			x += 2
+		}
+
+		if x < endX {
+			drawText(screen, x, y, endX-x, name, baseStyle)
+			x += runewidth.StringWidth(name)
+		}
+
+		if (status == "working" || status == "blocked" || status == "error" || status == "done") && x+1 < endX {
+			dot, dotCol := StatusDotForWordStyled(status, unseen, cfg.StatusIndicators, pal)
+			if isActive {
+				dotCol = pillFg
+			}
+			screen.SetContent(x+1, y, dot, nil, tcell.StyleDefault.Background(pillBg).Foreground(dotCol))
+		}
 	}
 	if !geom.NewTabRect.Empty() {
 		drawText(screen, geom.NewTabRect.X, geom.NewTabRect.Y, geom.NewTabRect.W, " + ", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))

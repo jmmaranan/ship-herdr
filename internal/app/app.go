@@ -225,7 +225,7 @@ func (a *App) bootstrap(ctx context.Context) error {
 	a.evSub = sub
 	a.state.EventSeq = sub.Initial.Seq
 
-	// Load persisted layout document if present.
+	// Load persisted layout documents: ship-herdr + herdr-app (local & remote machines).
 	docRes, err := a.client.DocGet(ctx, state.DocName, "")
 	if err == nil {
 		a.state.DocVersion = docRes.Version
@@ -239,8 +239,26 @@ func (a *App) bootstrap(ctx context.Context) error {
 		a.state.Templates = templates
 	}
 
-	// Reconcile persisted workspaces with live core terminals.
-	a.state.RestoreAndReconcile(docRes.Value, sub.Initial.Terminals)
+	// Read herdr-app layout documents (read-only) so space names, tab names, tab order,
+	// and split trees created in herdr-app are inherited seamlessly.
+	herdrAppDocs := make(map[string]json.RawMessage)
+	if haLocal, err := a.client.DocGet(ctx, state.HerdrAppDocName, ""); err == nil && len(haLocal.Value) > 0 && string(haLocal.Value) != "null" {
+		herdrAppDocs[""] = haLocal.Value
+	}
+	for _, mc := range a.state.Machines {
+		if mc.Name == "" {
+			continue
+		}
+		mctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		haRemote, err := a.client.DocGet(mctx, state.HerdrAppDocName, mc.Name)
+		cancel()
+		if err == nil && len(haRemote.Value) > 0 && string(haRemote.Value) != "null" {
+			herdrAppDocs[mc.Name] = haRemote.Value
+		}
+	}
+
+	// Reconcile persisted workspaces, herdr-app docs, and live core terminals.
+	a.state.RestoreAndReconcileWithHerdrApp(docRes.Value, herdrAppDocs, sub.Initial.Terminals)
 
 	// If no live terminals / workspaces exist, spawn an initial workspace shell.
 	if len(a.state.Workspaces) == 0 {
@@ -317,7 +335,7 @@ func (a *App) renderNow() {
 // recomputeAndSync updates geometry, ensures all visible panes are attached, and syncs PTY sizes/focus.
 func (a *App) recomputeAndSync(ctx context.Context) {
 	w, h := a.screen.Size()
-	a.geom = ui.ComputeGeometry(w, h, a.state)
+	a.geom = ui.ComputeGeometryWithConfig(w, h, a.state, a.cfg)
 	tab := a.state.CurrentTab()
 	if tab == nil {
 		return
@@ -508,6 +526,7 @@ func (a *App) applyCoreEvent(ctx context.Context, n hc.EventNotification) {
 			a.state.Terminals[t.Address] = &t
 		}
 		a.recomputeAndSync(ctx)
+		a.refreshHerdrAppDocs()
 		return
 	case "event":
 		a.applySingleEvent(ctx, n)
@@ -680,6 +699,50 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 					pane.LastKnownCwd = fg.Cwd
 				}
 			}
+		}
+
+	case "doc":
+		var d struct {
+			Name    string `json:"name"`
+			Version uint64 `json:"version"`
+		}
+		if err := json.Unmarshal(n.Data, &d); err != nil {
+			return
+		}
+		if d.Name == state.HerdrAppDocName && a.client != nil {
+			a.fetchHerdrAppDocAsync(n.Machine)
+		}
+	}
+}
+
+func (a *App) fetchHerdrAppDocAsync(machine string) {
+	if a.client == nil {
+		return
+	}
+	go func() {
+		dctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		res, err := a.client.DocGet(dctx, state.HerdrAppDocName, machine)
+		if err != nil || len(res.Value) == 0 || string(res.Value) == "null" {
+			return
+		}
+		a.post(func() {
+			if a.state.SyncHerdrAppNames(machine, res.Value) {
+				a.state.StateDirty = true
+				a.markDirty()
+			}
+		})
+	}()
+}
+
+func (a *App) refreshHerdrAppDocs() {
+	if a.client == nil {
+		return
+	}
+	a.fetchHerdrAppDocAsync("")
+	for _, mc := range a.state.Machines {
+		if mc.Name != "" {
+			a.fetchHerdrAppDocAsync(mc.Name)
 		}
 	}
 }
