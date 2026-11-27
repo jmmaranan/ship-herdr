@@ -52,6 +52,8 @@ func RenderModal(
 		return renderPaletteModal(screen, full, m, pal)
 	case state.ModalNotifications:
 		return renderNotificationsModal(screen, full, st, m, cfg, pal)
+	case state.ModalPaneTransfer:
+		return renderPaneTransferModal(screen, full, st, m, cfg, pal)
 	}
 	return 0, 0, false, ModalGeometry{}
 }
@@ -140,6 +142,171 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 		drawText(screen, x0+2, y1, r.W-4, f, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 	}
 	return layout.Rect{X: x0 + 1, Y: y0 + 1, W: r.W - 2, H: r.H - 2}, mg
+}
+
+func renderPaneTransferModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	m *state.ModalState,
+	cfg config.Config,
+	pal config.Palette,
+) (int, int, bool, ModalGeometry) {
+	mode := m.Extra
+	if mode != "join" {
+		mode = "move"
+	}
+	title := m.Title
+	if title == "" {
+		if mode == "join" {
+			title = "Join Pane Into Current Tab"
+		} else {
+			title = "Move Pane"
+		}
+	}
+	splitLabel := "vertical"
+	if m.LaunchTarget == "horizontal" {
+		splitLabel = "horizontal"
+	}
+	box := centeredRect(full, 78, 24)
+	footer := modalFooter(box.W, "↑↓ move  tab split:"+splitLabel+"  enter/click apply  esc close", "↑↓ · tab dir · enter · esc")
+	inner, mg := drawBox(screen, box, title, footer, pal)
+	if inner.Empty() {
+		return 0, 0, false, mg
+	}
+	bg := pal.PanelBg
+
+	// Prompt line with clickable split-direction toggle chip on the right.
+	dirChip := HotkeyChip{Label: "split: " + splitLabel, HotkeyIdx: -1, Tone: ChipActive}
+	chipW := dirChip.Width()
+	queryRight := inner.X + inner.W - 1
+	if inner.W >= chipW+14 {
+		cx := inner.X + inner.W - chipW
+		drawModalHotkeyChip(screen, cx, inner.Y, inner.X+inner.W, dirChip, pal, "pane:split_dir", &mg)
+		queryRight = cx - 2
+	}
+	promptPrefix := " › "
+	drawText(screen, inner.X, inner.Y, 3, promptPrefix, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+	maxQ := queryRight - (inner.X + 3)
+	if maxQ > 0 {
+		drawText(screen, inner.X+3, inner.Y, maxQ, m.Query, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+	}
+	curX := inner.X + 3 + runewidth.StringWidth(m.Query)
+	if curX > queryRight {
+		curX = queryRight
+	}
+	if curX < inner.X+3 {
+		curX = inner.X + 3
+	}
+	curY := inner.Y
+
+	if inner.H > 1 {
+		for x := inner.X; x < inner.X+inner.W; x++ {
+			screen.SetContent(x, inner.Y+1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+		}
+	}
+
+	items := st.BuildPaneTransferItems(mode, m.Query)
+	listY := inner.Y + 2
+	listH := inner.H - 2
+	if listH <= 0 {
+		return curX, curY, true, mg
+	}
+	sel := m.Selected
+	if sel >= len(items) {
+		sel = len(items) - 1
+	}
+	if sel < 0 {
+		sel = 0
+	}
+	top := m.Scroll
+	if sel < top {
+		top = sel
+	}
+	if sel >= top+listH {
+		top = sel - listH + 1
+	}
+	if top > len(items)-listH {
+		top = len(items) - listH
+	}
+	if top < 0 {
+		top = 0
+	}
+	m.Scroll = top
+
+	if len(items) == 0 {
+		drawText(screen, inner.X+2, listY, inner.W-4, "no matching targets", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		return curX, curY, true, mg
+	}
+
+	for row := 0; row < listH && top+row < len(items); row++ {
+		idx := top + row
+		it := items[idx]
+		y := listY + row
+		rowBg := bg
+		if idx == sel {
+			rowBg = pal.SelectionBg
+		}
+		rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}
+		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: rowRect})
+		fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg))
+		x := inner.X + 1
+
+		dot, dotCol := StatusDotForWordStyled(it.Status, false, cfg.StatusIndicators, pal)
+		screen.SetContent(x, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+		x += 2
+
+		if it.HasProgram {
+			if icon := it.Program.Icon(programs.IconStyle(cfg.IconStyle)); icon != 0 {
+				iconCol := it.Program.Color
+				if iconCol == tcell.ColorDefault {
+					iconCol = pal.Overlay1
+				}
+				screen.SetContent(x, y, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
+				x += 2
+			}
+		}
+
+		kindW := 5
+		kindTag := fmt.Sprintf("%-4s", it.Kind)
+		switch it.Kind {
+		case "break":
+			kindTag = "brk "
+		case "workspace":
+			kindTag = "ws  "
+		case "tab":
+			kindTag = "tab "
+		case "pane":
+			kindTag = "pane"
+		}
+		if inner.W < 46 {
+			kindW = 3
+			kindTag = strings.TrimSpace(kindTag)
+			if len(kindTag) > 2 {
+				kindTag = kindTag[:2]
+			}
+		}
+		drawText(screen, x, y, kindW, kindTag, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+		x += kindW
+
+		rem := inner.X + inner.W - x - 1
+		if rem > 0 {
+			lblStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text)
+			if idx == sel {
+				lblStyle = lblStyle.Bold(true)
+			}
+			lblW := runewidth.StringWidth(it.Label)
+			drawText(screen, x, y, rem, it.Label, lblStyle)
+			if it.Sublabel != "" && rem-lblW > 3 {
+				subX := x + lblW + 2
+				subMax := inner.X + inner.W - subX - 1
+				if subMax > 0 {
+					drawText(screen, subX, y, subMax, it.Sublabel, tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
+				}
+			}
+		}
+	}
+	return curX, curY, true, mg
 }
 
 func renderNavigatorModal(

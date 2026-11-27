@@ -399,10 +399,10 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	}
 
-	// Final best-effort layout save before detaching.
+	// Final best-effort layout save before detaching (synchronous — main loop has exited).
 	if a.state.StateDirty {
 		saveCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		a.persistDoc(saveCtx)
+		a.persistDocSync(saveCtx)
 		cancel()
 	}
 	return nil
@@ -1541,13 +1541,24 @@ func (a *App) tryAdoptTerminal(ctx context.Context, t *hc.Terminal) {
 	a.syncWhereLabels()
 }
 
-// togglePinFocusedAgent toggles the shared `herdr.pinned` label on the focused pane's terminal.
-func (a *App) togglePinFocusedAgent() {
-	_, _, pane := a.state.FocusedPane()
-	if pane == nil || pane.TerminalAddr == "" {
+// togglePinFocusedAgent toggles the shared `herdr.pinned` label on the focused pane's terminal
+// (or the highlighted HERD agent when invoked from HERD navigation).
+func (a *App) togglePinFocusedAgent(fromHerd bool) {
+	addr := ""
+	if fromHerd {
+		if e, ok := a.selectedHerdAgent(); ok {
+			addr = e.TerminalAddr
+		}
+	}
+	if addr == "" {
+		if _, _, pane := a.state.FocusedPane(); pane != nil {
+			addr = pane.TerminalAddr
+		}
+	}
+	if addr == "" {
 		return
 	}
-	t := a.state.Terminals[pane.TerminalAddr]
+	t := a.state.Terminals[addr]
 	if t == nil {
 		return
 	}
@@ -1571,7 +1582,7 @@ func (a *App) togglePinFocusedAgent() {
 		delete(t.Labels, "herdr.pinned")
 		a.state.SetToast("Unpinned "+t.DisplayName(), false, 2*time.Second)
 	}
-	addrCopy := pane.TerminalAddr
+	addrCopy := addr
 	go func() {
 		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -1584,49 +1595,166 @@ func (a *App) togglePinFocusedAgent() {
 	}()
 }
 
-// markFocusedUnread lowers `herdr.seen` to `turn - 1` (per herdr-app/docs/labels.md) so the
-// focused agent shows as unread/done across ship and herdr-app.
-func (a *App) markFocusedUnread() {
-	_, _, pane := a.state.FocusedPane()
-	if pane == nil || pane.TerminalAddr == "" {
-		return
+// isTerminalCurrentlyUnread reports whether addr currently presents an unread / unseen state
+// via `herdr.seen < turn`, local pane status sequence, or unread Alert Inbox notifications.
+func (a *App) isTerminalCurrentlyUnread(addr string) bool {
+	if addr == "" {
+		return false
 	}
-	t := a.state.Terminals[pane.TerminalAddr]
+	t := a.state.Terminals[addr]
+	_, pane, _ := a.state.FindPaneByTerminal(addr)
+	if _, _, _, _, unseen := state.EffectiveTerminalStatus(t, pane); unseen {
+		return true
+	}
+	if seenTurn, ok := state.ParseSeenTurn(t); ok && t != nil && t.Turn > seenTurn {
+		return true
+	}
+	return a.state.HasUnreadNotification(addr)
+}
+
+// applyTerminalReadUnread applies a "toggle", "unread", or "read" state transition to addr.
+// When syncRPC is true, the `herdr.seen` label write executes synchronously and returns any RPC error.
+func (a *App) applyTerminalReadUnread(addr, mode string, syncRPC bool) (finalUnread bool, msg string, err error) {
+	t := a.state.Terminals[addr]
 	if t == nil {
-		return
-	}
-	if t.Turn == 0 {
-		a.state.SetToast("Nothing finished yet (turn 0)", false, 2*time.Second)
-		return
+		return false, "", fmt.Errorf("terminal %q not found", addr)
 	}
 	c := a.currentClient()
 	if c == nil || !a.state.CoreConnected {
-		a.state.SetToast("Not connected to herdr-core", true, 2*time.Second)
-		return
+		return false, "", errors.New("not connected to herdr-core")
 	}
+	_, pane, _ := a.state.FindPaneByTerminal(addr)
+
+	currentlyUnread := a.isTerminalCurrentlyUnread(addr)
+	var wantUnread bool
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "toggle":
+		wantUnread = !currentlyUnread
+	case "unread", "on", "true", "1":
+		wantUnread = true
+	case "read", "off", "false", "0":
+		wantUnread = false
+	default:
+		return false, "", fmt.Errorf("invalid mode %q (want toggle|unread|read)", mode)
+	}
+
+	if !wantUnread {
+		// Mark read: raise `herdr.seen` to t.Turn, clear local pane unseen seq & alert inbox notifications.
+		wantSeen := t.Turn
+		seenStr := strconv.FormatUint(wantSeen, 10)
+		a.lookedTurn[addr] = t.Turn
+		a.writtenSeen[addr] = wantSeen
+		if t.Labels == nil {
+			t.Labels = make(map[string]string)
+		}
+		t.Labels["herdr.seen"] = seenStr
+		if pane != nil {
+			pane.SeenSeq = pane.LastStatusChangeSeq
+		}
+		a.state.MarkTerminalNotificationsRead(addr)
+		toastMsg := "Marked " + t.DisplayName() + " read"
+
+		if syncRPC {
+			lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if lerr := c.LabelTerminal(lctx, addr, map[string]string{"herdr.seen": seenStr}); lerr != nil {
+				return false, "", lerr
+			}
+			return false, toastMsg, nil
+		}
+		addrCopy := addr
+		go func() {
+			lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if lerr := c.LabelTerminal(lctx, addrCopy, map[string]string{"herdr.seen": seenStr}); lerr != nil {
+				a.post(func() {
+					a.state.SetToast("mark read failed: "+lerr.Error(), true, 3*time.Second)
+					a.markDirty()
+				})
+			}
+		}()
+		return false, toastMsg, nil
+	}
+
+	// Mark unread: lower `herdr.seen` to `turn - 1` (per herdr-app/docs/labels.md) so both ship and
+	// herdr-app reflect unread state. For turn 0 blocked/error/done terminals, fall back to local seq.
+	if t.Turn == 0 {
+		if pane != nil && t.Status != nil && (t.Status.State == "blocked" || t.Status.State == "error" || t.Status.State == "done") {
+			pane.LastStatusChangeSeq = a.state.NextStatusSeq()
+			if pane.SeenSeq >= pane.LastStatusChangeSeq {
+				pane.SeenSeq = 0
+			}
+			return true, "Marked " + t.DisplayName() + " unread", nil
+		}
+		return false, "", errors.New("nothing finished yet (turn 0)")
+	}
+
 	wantSeen := t.Turn - 1
 	seenStr := strconv.FormatUint(wantSeen, 10)
 	// Keep lookedTurn pinned to t.Turn so syncSeenLabels does not immediately undo mark-unread
 	// while the pane stays visible.
-	a.lookedTurn[pane.TerminalAddr] = t.Turn
-	a.writtenSeen[pane.TerminalAddr] = wantSeen
+	a.lookedTurn[addr] = t.Turn
+	a.writtenSeen[addr] = wantSeen
 	if t.Labels == nil {
 		t.Labels = make(map[string]string)
 	}
 	t.Labels["herdr.seen"] = seenStr
-	a.state.SetToast("Marked "+t.DisplayName()+" unread", false, 2*time.Second)
+	if pane != nil && t.Status != nil && (t.Status.State == "blocked" || t.Status.State == "error") {
+		pane.LastStatusChangeSeq = a.state.NextStatusSeq()
+		if pane.SeenSeq >= pane.LastStatusChangeSeq {
+			pane.SeenSeq = 0
+		}
+	}
+	toastMsg := "Marked " + t.DisplayName() + " unread"
 
-	addrCopy := pane.TerminalAddr
+	if syncRPC {
+		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if lerr := c.LabelTerminal(lctx, addr, map[string]string{"herdr.seen": seenStr}); lerr != nil {
+			return false, "", lerr
+		}
+		return true, toastMsg, nil
+	}
+	addrCopy := addr
 	go func() {
 		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if err := c.LabelTerminal(lctx, addrCopy, map[string]string{"herdr.seen": seenStr}); err != nil {
+		if lerr := c.LabelTerminal(lctx, addrCopy, map[string]string{"herdr.seen": seenStr}); lerr != nil {
 			a.post(func() {
-				a.state.SetToast("mark unread failed: "+err.Error(), true, 3*time.Second)
+				a.state.SetToast("mark unread failed: "+lerr.Error(), true, 3*time.Second)
 				a.markDirty()
 			})
 		}
 	}()
+	return true, toastMsg, nil
+}
+
+// toggleFocusedReadUnread toggles unread/read state for the highlighted HERD agent (when fromHerd)
+// or the focused terminal pane.
+func (a *App) toggleFocusedReadUnread(fromHerd bool) {
+	addr := ""
+	if fromHerd {
+		if e, ok := a.selectedHerdAgent(); ok {
+			addr = e.TerminalAddr
+		}
+	}
+	if addr == "" {
+		if _, _, pane := a.state.FocusedPane(); pane != nil {
+			addr = pane.TerminalAddr
+		}
+	}
+	if addr == "" {
+		return
+	}
+	_, msg, err := a.applyTerminalReadUnread(addr, "toggle", false)
+	if err != nil {
+		isErr := !strings.Contains(err.Error(), "turn 0")
+		a.state.SetToast(err.Error(), isErr, 2*time.Second)
+		return
+	}
+	if msg != "" {
+		a.state.SetToast(msg, false, 2*time.Second)
+	}
 }
 
 func (a *App) closePaneByLocation(ctx context.Context, loc state.PaneLocation, paneID layout.PaneID) {
@@ -1684,6 +1812,28 @@ func (a *App) persistDoc(ctx context.Context) {
 		return
 	}
 
+	if newVer, err := a.persistDocSnapshot(ctx, c, doc, version); err == nil {
+		a.post(func() {
+			a.state.DocVersion = newVer
+		})
+	}
+}
+
+// persistDocSync saves layout state directly from the UI loop goroutine (used during clean detach
+// after the event loop has exited so a.post cannot deadlock).
+func (a *App) persistDocSync(ctx context.Context) {
+	c := a.currentClient()
+	if c == nil {
+		return
+	}
+	doc := a.state.ExportDoc()
+	if newVer, err := a.persistDocSnapshot(ctx, c, doc, a.state.DocVersion); err == nil {
+		a.state.DocVersion = newVer
+		a.state.StateDirty = false
+	}
+}
+
+func (a *App) persistDocSnapshot(ctx context.Context, c *hc.Client, doc state.PersistedDoc, version uint64) (uint64, error) {
 	newVer, err := c.DocSet(ctx, state.DocName, doc, version, "")
 	if err != nil {
 		// Retry once on optimistic concurrency conflict.
@@ -1691,17 +1841,13 @@ func (a *App) persistDoc(ctx context.Context) {
 		if errors.As(err, &rpcErr) && rpcErr.Data.Kind == "conflict" {
 			if cur, gerr := c.DocGet(ctx, state.DocName, ""); gerr == nil {
 				if nv, serr := c.DocSet(ctx, state.DocName, doc, cur.Version, ""); serr == nil {
-					newVer = nv
-					err = nil
+					return nv, nil
 				}
 			}
 		}
+		return 0, err
 	}
-	if err == nil {
-		a.post(func() {
-			a.state.DocVersion = newVer
-		})
-	}
+	return newVer, nil
 }
 
 // Spawn helpers wired to herdr-core

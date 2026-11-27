@@ -72,7 +72,7 @@ func (a *App) handlePastedText(text string) bool {
 	if a.state.Modal != nil {
 		clean := strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", "")
 		switch a.state.Modal.Kind {
-		case state.ModalInput, state.ModalNavigator, state.ModalHelp:
+		case state.ModalInput, state.ModalNavigator, state.ModalHelp, state.ModalPaneTransfer:
 			a.state.Modal.Query += clean
 			a.state.Modal.Selected = 0
 			return true
@@ -366,6 +366,12 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 				a.closeFocusedPaneNow(ctx, true)
 			}
 		}
+	case config.ActionBreakPane:
+		a.breakFocusedPane(ctx)
+	case config.ActionMovePane:
+		a.openPaneTransferModal("move")
+	case config.ActionCyclePaneLayout:
+		a.cycleFocusedPaneLayout(ctx)
 	case config.ActionFocusPaneLeft:
 		a.focusDir(ctx, layout.NavLeft)
 	case config.ActionFocusPaneDown:
@@ -506,9 +512,9 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 			}
 		}
 	case config.ActionTogglePinAgent:
-		a.togglePinFocusedAgent()
+		a.togglePinFocusedAgent(prevMode == state.ModeNavigate && a.state.NavigateSection == 1)
 	case config.ActionMarkUnread:
-		a.markFocusedUnread()
+		a.toggleFocusedReadUnread(prevMode == state.ModeNavigate && a.state.NavigateSection == 1)
 	}
 }
 
@@ -949,6 +955,14 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 				} else {
 					a.state.SetToast("Agent peek: off", false, 1500*time.Millisecond)
 				}
+			}
+		case 'u':
+			if a.state.NavigateSection == 1 {
+				a.toggleFocusedReadUnread(true)
+			}
+		case '*':
+			if a.state.NavigateSection == 1 {
+				a.togglePinFocusedAgent(true)
 			}
 		case 'n':
 			if a.state.NavigateSection == 1 {
@@ -1404,6 +1418,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handlePaletteModalKey(ctx, m, ev)
 	case state.ModalNotifications:
 		a.handleNotificationsModalKey(ctx, m, ev)
+	case state.ModalPaneTransfer:
+		a.handlePaneTransferModalKey(ctx, m, ev)
 	}
 }
 
@@ -2372,8 +2388,16 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		}
 	}
 
-	// 2. Direct sidebar & config helpers.
+	// 2. Direct sidebar, pane & config helpers.
 	extras := []state.PaletteItem{
+		{ID: "cmd:join_pane", Category: "Pane", Label: "Join pane from another tab into current tab"},
+		{ID: "pane_layout:equalize", Category: "Pane", Label: "Pane layout: equalize split ratios", Value: layout.PresetEqualize},
+		{ID: "pane_layout:even-horizontal", Category: "Pane", Label: "Pane layout: even-horizontal (columns)", Value: layout.PresetEvenHorizontal},
+		{ID: "pane_layout:even-vertical", Category: "Pane", Label: "Pane layout: even-vertical (rows)", Value: layout.PresetEvenVertical},
+		{ID: "pane_layout:main-left", Category: "Pane", Label: "Pane layout: main-left (60/40 master)", Value: layout.PresetMainLeft},
+		{ID: "pane_layout:main-top", Category: "Pane", Label: "Pane layout: main-top (60/40 master)", Value: layout.PresetMainTop},
+		{ID: "pane_layout:tiled", Category: "Pane", Label: "Pane layout: tiled (2D grid)", Value: layout.PresetTiled},
+		{ID: "pane_layout:rotate-splits", Category: "Pane", Label: "Pane layout: rotate-splits (flip axes)", Value: layout.PresetRotateSplits},
 		{ID: "cmd:flip_sort_dir", Category: "Sidebar", Label: "Flip sidebar sort direction (asc/desc)"},
 		{ID: "cmd:drawer_refresh", Category: "Drawer", Label: "Refresh Files & Changes drawer"},
 		{ID: "cmd:save_recipe", Category: "Recipe", Label: "Save current workspace as recipe"},
@@ -2507,6 +2531,12 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		}
 		a.recomputeAndSync(ctx)
 		a.state.SetToast("Layout: "+it.Value, false, 1500*time.Millisecond)
+	case it.ID == "cmd:join_pane":
+		a.openPaneTransferModal("join")
+	case strings.HasPrefix(it.ID, "pane_layout:"):
+		if _, err := a.applyPaneLayoutPreset(ctx, it.Value); err != nil {
+			a.state.SetToast(err.Error(), false, 2*time.Second)
+		}
 	case it.ID == "cmd:flip_sort_dir":
 		dir := a.state.ToggleSidebarSortDir()
 		a.cfg.SidebarSortDir = dir

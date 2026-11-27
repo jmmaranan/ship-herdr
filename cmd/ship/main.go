@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/gdamore/tcell/v2"
@@ -15,7 +16,25 @@ import (
 	"github.com/herdrdev/ship-herdr/internal/hc"
 )
 
-const version = "0.1.0"
+var (
+	version   = "0.1.0"
+	commit    = "dev"
+	buildDate = ""
+)
+
+func versionString() string {
+	var meta []string
+	if c := strings.TrimSpace(commit); c != "" && c != "dev" {
+		meta = append(meta, c)
+	}
+	if d := strings.TrimSpace(buildDate); d != "" {
+		meta = append(meta, d)
+	}
+	if len(meta) == 0 {
+		return fmt.Sprintf("ship-herdr %s", version)
+	}
+	return fmt.Sprintf("ship-herdr %s (%s)", version, strings.Join(meta, ", "))
+}
 
 func isTerminal(f *os.File) bool {
 	if f == nil {
@@ -43,18 +62,18 @@ func main() {
 		showSkill       = fs.Bool("skill", false, "print the agent skill guide and exit")
 		showVersion     = fs.Bool("version", false, "print version and exit")
 	)
-	fs.Usage = func() {
-		cli.Run(context.Background(), []string{"help"}, cli.GlobalOptions{StdoutIsTTY: true}, os.Stderr, os.Stderr)
-	}
+	fs.Usage = func() {}
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if err == flag.ErrHelp {
+			cli.Run(context.Background(), []string{"help"}, cli.GlobalOptions{StdoutIsTTY: true}, os.Stdout, os.Stderr)
 			os.Exit(0)
 		}
+		cli.Run(context.Background(), []string{"help"}, cli.GlobalOptions{StdoutIsTTY: true}, os.Stderr, os.Stderr)
 		os.Exit(2)
 	}
 
 	if *showVersion {
-		fmt.Printf("ship-herdr %s\n", version)
+		fmt.Println(versionString())
 		return
 	}
 	if *showSkill {

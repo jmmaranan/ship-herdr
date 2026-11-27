@@ -18,7 +18,16 @@ type PersistedDoc struct {
 	ActiveWorkspace   int                  `json:"active_workspace"`
 	SidebarVisible    bool                 `json:"sidebar_visible"`
 	SidebarWidth      int                  `json:"sidebar_width"`
+	SidebarHeight     int                  `json:"sidebar_height,omitempty"`
 	SidebarSplitRatio float64              `json:"sidebar_split_ratio"`
+	SidebarPanelMode  string               `json:"sidebar_panel_mode,omitempty"`
+	PanelOrientation  string               `json:"panel_orientation,omitempty"`
+	PanelSwapped      *bool                `json:"panel_swapped,omitempty"`
+	DrawerOpen        *bool                `json:"drawer_open,omitempty"`
+	DrawerPanelMode   string               `json:"drawer_panel_mode,omitempty"`
+	DrawerWidth       int                  `json:"drawer_width,omitempty"`
+	DrawerHeight      int                  `json:"drawer_height,omitempty"`
+	DrawerSplitRatio  float64              `json:"drawer_split_ratio,omitempty"`
 	Workspaces        []PersistedWorkspace `json:"workspaces"`
 }
 
@@ -51,12 +60,23 @@ type PersistedPane struct {
 
 // ExportDoc builds a PersistedDoc snapshot from current state.
 func (s *AppState) ExportDoc() PersistedDoc {
+	panelSwapped := s.PanelSwapped
+	drawerOpen := s.Drawer.Open
 	doc := PersistedDoc{
 		SchemaVersion:     1,
 		ActiveWorkspace:   s.ActiveWorkspace,
 		SidebarVisible:    s.SidebarVisible,
 		SidebarWidth:      s.SidebarWidth,
+		SidebarHeight:     s.SidebarHeight,
 		SidebarSplitRatio: s.SidebarSplitRatio,
+		SidebarPanelMode:  s.SidebarPanelMode,
+		PanelOrientation:  s.PanelOrientation,
+		PanelSwapped:      &panelSwapped,
+		DrawerOpen:        &drawerOpen,
+		DrawerPanelMode:   s.Drawer.PanelMode,
+		DrawerWidth:       s.Drawer.Width,
+		DrawerHeight:      s.Drawer.Height,
+		DrawerSplitRatio:  s.Drawer.SplitRatio,
 		Workspaces:        make([]PersistedWorkspace, 0, len(s.Workspaces)),
 	}
 	for _, ws := range s.Workspaces {
@@ -141,8 +161,35 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 			if doc.SidebarWidth >= 14 && doc.SidebarWidth <= 80 {
 				s.SidebarWidth = doc.SidebarWidth
 			}
+			if doc.SidebarHeight >= 6 && doc.SidebarHeight <= 40 {
+				s.SidebarHeight = doc.SidebarHeight
+			}
 			if doc.SidebarSplitRatio >= 0.15 && doc.SidebarSplitRatio <= 0.85 {
 				s.SidebarSplitRatio = doc.SidebarSplitRatio
+			}
+			if doc.SidebarPanelMode == "split" || doc.SidebarPanelMode == "tabbed" {
+				s.SidebarPanelMode = doc.SidebarPanelMode
+			}
+			if doc.PanelOrientation == "auto" || doc.PanelOrientation == "horizontal" || doc.PanelOrientation == "vertical" {
+				s.PanelOrientation = doc.PanelOrientation
+			}
+			if doc.PanelSwapped != nil {
+				s.PanelSwapped = *doc.PanelSwapped
+			}
+			if doc.DrawerOpen != nil {
+				s.Drawer.Open = *doc.DrawerOpen
+			}
+			if doc.DrawerPanelMode == "split" || doc.DrawerPanelMode == "tabbed" {
+				s.Drawer.PanelMode = doc.DrawerPanelMode
+			}
+			if doc.DrawerWidth >= 24 && doc.DrawerWidth <= 140 {
+				s.Drawer.Width = doc.DrawerWidth
+			}
+			if doc.DrawerHeight >= 6 && doc.DrawerHeight <= 50 {
+				s.Drawer.Height = doc.DrawerHeight
+			}
+			if doc.DrawerSplitRatio >= 0.15 && doc.DrawerSplitRatio <= 0.85 {
+				s.Drawer.SplitRatio = doc.DrawerSplitRatio
 			}
 			s.SidebarVisible = doc.SidebarVisible
 

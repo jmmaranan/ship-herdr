@@ -184,6 +184,8 @@ func modalString(k state.ModalKind) string {
 		return "palette"
 	case state.ModalNotifications:
 		return "notifications"
+	case state.ModalPaneTransfer:
+		return "pane_transfer"
 	default:
 		return ""
 	}
@@ -482,6 +484,189 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		a.swapDir(ctx, dir)
 		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
 
+	case "pane.break":
+		loc, pane, err := resolvePane()
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		newTab, movedPane, dstLoc, ok := a.state.BreakPaneToTab(loc)
+		if !ok || newTab == nil || movedPane == nil {
+			return control.Response{OK: false, Error: "pane is already in its own tab"}
+		}
+		dstWS := a.state.Workspaces[dstLoc.WorkspaceIdx]
+		a.syncPaneHierarchyLabels(movedPane.TerminalAddr, dstWS, newTab)
+		a.syncWhereLabels()
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: map[string]any{
+			"workspace": dstWS.Name,
+			"tab":       a.state.TabDisplayName(newTab),
+			"tab_index": dstLoc.TabIdx + 1,
+			"pane":      fmt.Sprintf("p%d", pane.ID),
+			"terminal":  pane.TerminalAddr,
+		}}
+
+	case "pane.move":
+		loc, pane, err := resolvePane()
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		splitDir := layout.SplitVertical
+		if d := strings.ToLower(strings.TrimSpace(argString(args, "direction"))); d != "" {
+			switch d {
+			case "v", "vert", "vertical", "right", "left":
+				splitDir = layout.SplitVertical
+			case "h", "horiz", "horizontal", "down", "bottom", "up":
+				splitDir = layout.SplitHorizontal
+			default:
+				return control.Response{OK: false, Error: fmt.Sprintf("invalid direction %q (want vertical|horizontal)", d)}
+			}
+		}
+		newTabFlag := argBool(args, "new_tab", false)
+		spaceArg := strings.TrimSpace(argString(args, "space"))
+		tabArg := strings.TrimSpace(argString(args, "tab"))
+		toArg := strings.TrimSpace(argString(args, "to"))
+
+		dstWSIdx := loc.WorkspaceIdx
+		dstTabIdx := -1
+		if spaceArg != "" {
+			idx, ok := a.state.ResolveWorkspaceIndex(spaceArg)
+			if !ok {
+				return control.Response{OK: false, Error: fmt.Sprintf("workspace %q not found", spaceArg)}
+			}
+			dstWSIdx = idx
+		}
+		if tabArg != "" {
+			idx, ok := a.state.ResolveTabIndex(dstWSIdx, tabArg)
+			if !ok {
+				return control.Response{OK: false, Error: fmt.Sprintf("tab %q not found", tabArg)}
+			}
+			dstTabIdx = idx
+		}
+		if toArg != "" && tabArg == "" {
+			low := strings.ToLower(toArg)
+			switch {
+			case strings.HasPrefix(low, "ws:") || strings.HasPrefix(low, "space:"):
+				rawWS := strings.TrimSpace(toArg[strings.IndexByte(toArg, ':')+1:])
+				idx, ok := a.state.ResolveWorkspaceIndex(rawWS)
+				if !ok {
+					return control.Response{OK: false, Error: fmt.Sprintf("workspace %q not found", rawWS)}
+				}
+				dstWSIdx = idx
+				newTabFlag = true
+			case strings.HasPrefix(low, "tab:"):
+				rawTab := strings.TrimSpace(toArg[4:])
+				idx, ok := a.state.ResolveTabIndex(dstWSIdx, rawTab)
+				if !ok {
+					return control.Response{OK: false, Error: fmt.Sprintf("tab %q not found", rawTab)}
+				}
+				dstTabIdx = idx
+			default:
+				if idx, ok := a.state.ResolveTabIndex(dstWSIdx, toArg); ok && !newTabFlag {
+					dstTabIdx = idx
+				} else if wi, ok := a.state.ResolveWorkspaceIndex(toArg); ok {
+					dstWSIdx = wi
+					if newTabFlag || dstTabIdx < 0 {
+						newTabFlag = true
+					}
+				} else if ploc, _, ok := a.state.ResolvePaneTarget(toArg); ok {
+					dstWSIdx = ploc.WorkspaceIdx
+					dstTabIdx = ploc.TabIdx
+				} else {
+					return control.Response{OK: false, Error: fmt.Sprintf("destination %q not found (expected tab, workspace, or pane)", toArg)}
+				}
+			}
+		}
+
+		if newTabFlag || (spaceArg != "" && dstTabIdx < 0) {
+			newTab, dstLoc, ok := a.state.MovePaneToNewTab(loc, dstWSIdx)
+			if !ok || newTab == nil {
+				return control.Response{OK: false, Error: "cannot move solo pane to new tab in same workspace"}
+			}
+			dstWS := a.state.Workspaces[dstLoc.WorkspaceIdx]
+			a.syncPaneHierarchyLabels(pane.TerminalAddr, dstWS, newTab)
+			a.syncWhereLabels()
+			a.recomputeAndSync(ctx)
+			return control.Response{OK: true, Data: map[string]any{
+				"workspace": dstWS.Name,
+				"tab":       a.state.TabDisplayName(newTab),
+				"tab_index": dstLoc.TabIdx + 1,
+				"pane":      fmt.Sprintf("p%d", pane.ID),
+				"terminal":  pane.TerminalAddr,
+				"new_tab":   true,
+			}}
+		}
+		if dstTabIdx < 0 {
+			return control.Response{OK: false, Error: "pane.move requires --to, --tab, or --space"}
+		}
+		dstLoc, ok := a.state.MovePaneToTab(loc, dstWSIdx, dstTabIdx, splitDir)
+		if !ok {
+			return control.Response{OK: false, Error: "could not move pane into destination tab (already in that tab?)"}
+		}
+		dstWS := a.state.Workspaces[dstLoc.WorkspaceIdx]
+		dstTab := dstWS.Tabs[dstLoc.TabIdx]
+		a.syncPaneHierarchyLabels(pane.TerminalAddr, dstWS, dstTab)
+		a.syncWhereLabels()
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: map[string]any{
+			"workspace": dstWS.Name,
+			"tab":       a.state.TabDisplayName(dstTab),
+			"tab_index": dstLoc.TabIdx + 1,
+			"pane":      fmt.Sprintf("p%d", pane.ID),
+			"terminal":  pane.TerminalAddr,
+			"direction": string(splitDir),
+		}}
+
+	case "pane.join":
+		srcTarget := strings.TrimSpace(argString(args, "source"))
+		if srcTarget == "" {
+			srcTarget = strings.TrimSpace(argString(args, "pane"))
+		}
+		if srcTarget == "" {
+			srcTarget = strings.TrimSpace(argString(args, "terminal"))
+		}
+		if srcTarget == "" {
+			return control.Response{OK: false, Error: "pane.join requires --source <pane|terminal>"}
+		}
+		srcLoc, srcPane, ok := a.state.ResolvePaneTarget(srcTarget)
+		if !ok || srcPane == nil {
+			return control.Response{OK: false, Error: fmt.Sprintf("source pane %q not found", srcTarget)}
+		}
+		splitDir := layout.SplitVertical
+		if d := strings.ToLower(strings.TrimSpace(argString(args, "direction"))); d != "" {
+			switch d {
+			case "v", "vert", "vertical", "right", "left":
+				splitDir = layout.SplitVertical
+			case "h", "horiz", "horizontal", "down", "bottom", "up":
+				splitDir = layout.SplitHorizontal
+			default:
+				return control.Response{OK: false, Error: fmt.Sprintf("invalid direction %q (want vertical|horizontal)", d)}
+			}
+		}
+		dstLoc, ok := a.state.JoinPaneIntoCurrentTab(srcLoc, splitDir)
+		if !ok {
+			return control.Response{OK: false, Error: "cannot join pane (already in current tab?)"}
+		}
+		dstWS := a.state.Workspaces[dstLoc.WorkspaceIdx]
+		dstTab := dstWS.Tabs[dstLoc.TabIdx]
+		a.syncPaneHierarchyLabels(srcPane.TerminalAddr, dstWS, dstTab)
+		a.syncWhereLabels()
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: map[string]any{
+			"workspace": dstWS.Name,
+			"tab":       a.state.TabDisplayName(dstTab),
+			"tab_index": dstLoc.TabIdx + 1,
+			"pane":      fmt.Sprintf("p%d", srcPane.ID),
+			"terminal":  srcPane.TerminalAddr,
+			"direction": string(splitDir),
+		}}
+
+	case "pane.layout":
+		preset, err := a.applyPaneLayoutPreset(ctx, argString(args, "preset"))
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		return control.Response{OK: true, Data: map[string]any{"preset": preset}}
+
 	case "agent.next":
 		if !a.state.CycleAgent(+1) {
 			return control.Response{OK: false, Error: "no agents to cycle"}
@@ -521,10 +706,23 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		if err != nil {
 			return control.Response{OK: false, Error: err.Error()}
 		}
-		if err := a.markTerminalUnread(addr); err != nil {
+		mode := strings.TrimSpace(argString(args, "mode"))
+		if mode == "" {
+			if _, hasUnread := args["unread"]; hasUnread {
+				if argBool(args, "unread", true) {
+					mode = "unread"
+				} else {
+					mode = "read"
+				}
+			} else {
+				mode = "unread"
+			}
+		}
+		finalUnread, _, err := a.applyTerminalReadUnread(addr, mode, true)
+		if err != nil {
 			return control.Response{OK: false, Error: err.Error()}
 		}
-		return control.Response{OK: true, Data: map[string]any{"terminal": addr, "unread": true}}
+		return control.Response{OK: true, Data: map[string]any{"terminal": addr, "unread": finalUnread}}
 
 	case "ui.sidebar":
 		mode := strings.ToLower(strings.TrimSpace(argString(args, "mode")))
@@ -1312,31 +1510,6 @@ func (a *App) setTerminalPinned(addr string, pinned bool) error {
 	lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	return c.LabelTerminal(lctx, addr, map[string]string{"herdr.pinned": val})
-}
-
-func (a *App) markTerminalUnread(addr string) error {
-	t := a.state.Terminals[addr]
-	if t == nil {
-		return fmt.Errorf("terminal %q not found", addr)
-	}
-	if t.Turn == 0 {
-		return errors.New("nothing finished yet (turn 0)")
-	}
-	c := a.currentClient()
-	if c == nil || !a.state.CoreConnected {
-		return errors.New("not connected to herdr-core")
-	}
-	wantSeen := t.Turn - 1
-	seenStr := strconv.FormatUint(wantSeen, 10)
-	a.lookedTurn[addr] = t.Turn
-	a.writtenSeen[addr] = wantSeen
-	if t.Labels == nil {
-		t.Labels = make(map[string]string)
-	}
-	t.Labels["herdr.seen"] = seenStr
-	lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	return c.LabelTerminal(lctx, addr, map[string]string{"herdr.seen": seenStr})
 }
 
 func (a *App) closePaneByLocationWithKill(ctx context.Context, loc state.PaneLocation, paneID layout.PaneID, killTerminal bool) {

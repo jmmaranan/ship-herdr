@@ -88,6 +88,9 @@ type KeysConfig struct {
 	SplitVertical          []string              `toml:"split_vertical"`
 	SplitHorizontal        []string              `toml:"split_horizontal"`
 	ClosePane              []string              `toml:"close_pane"`
+	BreakPane              []string              `toml:"break_pane"`
+	MovePane               []string              `toml:"move_pane"`
+	CyclePaneLayout        []string              `toml:"cycle_pane_layout"`
 	FocusPaneLeft          []string              `toml:"focus_pane_left"`
 	FocusPaneDown          []string              `toml:"focus_pane_down"`
 	FocusPaneUp            []string              `toml:"focus_pane_up"`

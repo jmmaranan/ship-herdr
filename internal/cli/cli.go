@@ -44,10 +44,10 @@ type GlobalOptions struct {
 // IsSubcommand reports whether arg is a recognized ship CLI subcommand.
 func IsSubcommand(arg string) bool {
 	switch arg {
-	case "ls", "status", "tab", "split", "ws", "workspace",
+	case "ls", "status", "tab", "split", "pane", "ws", "workspace",
 		"focus", "rename", "close", "zoom", "broadcast", "sidebar", "layout",
 		"files", "changes", "diff", "drawer", "panels", "recipe",
-		"toast", "pin", "unread", "do", "commands", "help":
+		"toast", "pin", "unread", "do", "commands", "completion", "help":
 		return true
 	default:
 		return false
@@ -123,6 +123,8 @@ func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr 
 		}
 		formatCommands(stdout, cmds)
 		return 0
+	case "completion":
+		return runCompletion(rest, opts, stdout, stderr)
 	case "ls":
 		return runLS(ctx, rest, opts, stdout, stderr)
 	case "status":
@@ -131,6 +133,8 @@ func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr 
 		return runTab(ctx, rest, opts, stdout, stderr)
 	case "split":
 		return runSplit(ctx, rest, opts, stdout, stderr)
+	case "pane":
+		return runPane(ctx, rest, opts, stdout, stderr)
 	case "ws", "workspace":
 		return runWorkspace(ctx, rest, opts, stdout, stderr)
 	case "focus":
@@ -483,6 +487,10 @@ func runWorkspace(ctx context.Context, args []string, opts GlobalOptions, stdout
 	rest := args[1:]
 	switch action {
 	case "new":
+		if hasHelpFlag(rest) {
+			fmt.Fprintln(stdout, "usage: ship ws new [folder] [--name NAME] [--on MACHINE] [--tab TAB] [--cwd DIR] [--task PROMPT] [--raw] [--no-focus] [agent|cmd ...]")
+			return 0
+		}
 		var (
 			name, machine, tabName, task, folder string
 			rawFlag                              bool
@@ -599,6 +607,10 @@ func runWorkspace(ctx context.Context, args []string, opts GlobalOptions, stdout
 		return execDo(ctx, "space.new", cmdArgs, opts, stdout, stderr)
 
 	case "select":
+		if hasHelpFlag(rest) {
+			fmt.Fprintln(stdout, "usage: ship ws select <name|index|id>")
+			return 0
+		}
 		if len(rest) != 1 {
 			fmt.Fprintln(stderr, "usage: ship ws select <name|index|id>")
 			return 2
@@ -606,6 +618,10 @@ func runWorkspace(ctx context.Context, args []string, opts GlobalOptions, stdout
 		return execDo(ctx, "space.select", map[string]any{"id": rest[0]}, opts, stdout, stderr)
 
 	case "rename":
+		if hasHelpFlag(rest) {
+			fmt.Fprintln(stdout, "usage: ship ws rename [target] <name>")
+			return 0
+		}
 		if len(rest) == 1 {
 			return execDo(ctx, "space.rename", map[string]any{"name": rest[0]}, opts, stdout, stderr)
 		}
@@ -616,6 +632,10 @@ func runWorkspace(ctx context.Context, args []string, opts GlobalOptions, stdout
 		return 2
 
 	case "close":
+		if hasHelpFlag(rest) {
+			fmt.Fprintln(stdout, "usage: ship ws close [target] [--keep]")
+			return 0
+		}
 		keep := false
 		var target string
 		for _, a := range rest {
@@ -639,19 +659,24 @@ func runWorkspace(ctx context.Context, args []string, opts GlobalOptions, stdout
 
 func runFocus(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
-	if len(args) != 1 || hasHelpFlag(args) {
+	if hasHelpFlag(args) {
 		fmt.Fprintln(stdout, "usage: ship focus <addr|name|p<id>|ws:<x>|tab:<x>|next|prev|alert>")
-		if len(args) != 1 {
-			return 2
-		}
 		return 0
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(stderr, "usage: ship focus <addr|name|p<id>|ws:<x>|tab:<x>|next|prev|alert>")
+		return 2
 	}
 	return execDo(ctx, "pane.focus", map[string]any{"target": args[0]}, opts, stdout, stderr)
 }
 
 func runRename(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
-	if len(args) < 2 || hasHelpFlag(args) {
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship rename <ws|tab|pane> [target] <name>")
+		return 0
+	}
+	if len(args) < 2 {
 		fmt.Fprintln(stderr, "usage: ship rename <ws|tab|pane> [target] <name>")
 		return 2
 	}
@@ -1213,15 +1238,202 @@ func runPin(ctx context.Context, args []string, opts GlobalOptions, stdout, stde
 	return execDo(ctx, "agent.pin", cmdArgs, opts, stdout, stderr)
 }
 
+func runPane(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if len(args) == 0 || hasLongHelpFlag(args[:1]) || (len(args) == 1 && args[0] == "-h") {
+		fmt.Fprint(stdout, `usage:
+  ship pane break [target]
+  ship pane move [target] --to <tab|ws> [--space <ws>] [--tab <tab>] [-v|-h|--new-tab]
+  ship pane join <source> [-v|-h]
+  ship pane layout [equalize|even-h|even-v|main-left|main-top|tiled|rotate|cycle]
+`)
+		return 0
+	}
+	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	rest := args[1:]
+
+	switch sub {
+	case "break":
+		if hasHelpFlag(rest) {
+			fmt.Fprintln(stdout, "usage: ship pane break [target]")
+			return 0
+		}
+		cmdArgs := map[string]any{}
+		if len(rest) > 1 {
+			fmt.Fprintf(stderr, "ship pane break: unexpected argument %q\n", rest[1])
+			return 2
+		}
+		if len(rest) == 1 {
+			if strings.HasPrefix(rest[0], "-") {
+				fmt.Fprintf(stderr, "ship pane break: unknown flag %q\n", rest[0])
+				return 2
+			}
+			cmdArgs["pane"] = rest[0]
+		}
+		return execDo(ctx, "pane.break", cmdArgs, opts, stdout, stderr)
+
+	case "move":
+		if hasLongHelpFlag(rest) {
+			fmt.Fprintln(stdout, "usage: ship pane move [target] --to <tab|ws> [--space <ws>] [--tab <tab>] [-v|-h|--new-tab]")
+			return 0
+		}
+		cmdArgs := map[string]any{}
+		var source string
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch {
+			case a == "-v" || a == "--vertical" || a == "--right":
+				cmdArgs["direction"] = "vertical"
+			case a == "-h" || a == "--horizontal" || a == "--down":
+				cmdArgs["direction"] = "horizontal"
+			case a == "--new-tab":
+				cmdArgs["new_tab"] = true
+			case a == "--to":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintln(stderr, "ship pane move: --to requires a value")
+					return 2
+				}
+				cmdArgs["to"], i = val, next
+			case strings.HasPrefix(a, "--to="):
+				cmdArgs["to"] = strings.TrimPrefix(a, "--to=")
+			case a == "--space" || a == "--ws":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintf(stderr, "ship pane move: %s requires a value\n", a)
+					return 2
+				}
+				cmdArgs["space"], i = val, next
+			case strings.HasPrefix(a, "--space="):
+				cmdArgs["space"] = strings.TrimPrefix(a, "--space=")
+			case strings.HasPrefix(a, "--ws="):
+				cmdArgs["space"] = strings.TrimPrefix(a, "--ws=")
+			case a == "--tab":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintln(stderr, "ship pane move: --tab requires a value")
+					return 2
+				}
+				cmdArgs["tab"], i = val, next
+			case strings.HasPrefix(a, "--tab="):
+				cmdArgs["tab"] = strings.TrimPrefix(a, "--tab=")
+			case strings.HasPrefix(a, "-"):
+				fmt.Fprintf(stderr, "ship pane move: unknown flag %q\n", a)
+				return 2
+			default:
+				if source == "" {
+					source = a
+				} else if _, hasTo := cmdArgs["to"]; !hasTo {
+					cmdArgs["to"] = a
+				} else {
+					fmt.Fprintf(stderr, "ship pane move: unexpected argument %q\n", a)
+					return 2
+				}
+			}
+		}
+		if source != "" {
+			if _, hasTo := cmdArgs["to"]; !hasTo && cmdArgs["space"] == nil && cmdArgs["tab"] == nil {
+				cmdArgs["to"] = source
+			} else {
+				cmdArgs["pane"] = source
+			}
+		}
+		if cmdArgs["to"] == nil && cmdArgs["space"] == nil && cmdArgs["tab"] == nil {
+			fmt.Fprintln(stderr, "usage: ship pane move [target] --to <tab|ws> [--space <ws>] [--tab <tab>] [-v|-h|--new-tab]")
+			return 2
+		}
+		return execDo(ctx, "pane.move", cmdArgs, opts, stdout, stderr)
+
+	case "join":
+		if hasLongHelpFlag(rest) {
+			fmt.Fprintln(stdout, "usage: ship pane join <source> [-v|-h]")
+			return 0
+		}
+		cmdArgs := map[string]any{}
+		var src string
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch {
+			case a == "-v" || a == "--vertical" || a == "--right":
+				cmdArgs["direction"] = "vertical"
+			case a == "-h" || a == "--horizontal" || a == "--down":
+				cmdArgs["direction"] = "horizontal"
+			case strings.HasPrefix(a, "-"):
+				fmt.Fprintf(stderr, "ship pane join: unknown flag %q\n", a)
+				return 2
+			default:
+				if src == "" {
+					src = a
+				} else {
+					fmt.Fprintf(stderr, "ship pane join: unexpected argument %q\n", a)
+					return 2
+				}
+			}
+		}
+		if src == "" {
+			fmt.Fprintln(stderr, "usage: ship pane join <source> [-v|-h]")
+			return 2
+		}
+		cmdArgs["source"] = src
+		return execDo(ctx, "pane.join", cmdArgs, opts, stdout, stderr)
+
+	case "layout":
+		if hasHelpFlag(rest) {
+			fmt.Fprintln(stdout, "usage: ship pane layout [equalize|even-h|even-v|main-left|main-top|tiled|rotate|cycle]")
+			return 0
+		}
+		preset := "cycle"
+		if len(rest) > 1 {
+			fmt.Fprintf(stderr, "ship pane layout: unexpected argument %q\n", rest[1])
+			return 2
+		}
+		if len(rest) == 1 {
+			if strings.HasPrefix(rest[0], "-") {
+				fmt.Fprintf(stderr, "ship pane layout: unknown flag %q\n", rest[0])
+				return 2
+			}
+			preset = rest[0]
+		}
+		return execDo(ctx, "pane.layout", map[string]any{"preset": preset}, opts, stdout, stderr)
+
+	default:
+		fmt.Fprintf(stderr, "ship pane: unknown subcommand %q (want break|move|join|layout)\n", sub)
+		return 2
+	}
+}
+
 func runUnread(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
 	if hasHelpFlag(args) {
-		fmt.Fprintln(stdout, "usage: ship unread [target]")
+		fmt.Fprintln(stdout, "usage: ship unread [target] [--off|--read|--toggle]")
 		return 0
 	}
-	cmdArgs := map[string]any{}
-	if len(args) > 0 {
-		cmdArgs["terminal"] = args[0]
+	mode := "unread"
+	var target string
+	for _, a := range args {
+		switch a {
+		case "--off", "--read":
+			mode = "read"
+		case "--toggle", "-t":
+			mode = "toggle"
+		case "--on", "--unread":
+			mode = "unread"
+		default:
+			if strings.HasPrefix(a, "-") {
+				fmt.Fprintf(stderr, "ship unread: unknown flag %q\n", a)
+				return 2
+			}
+			if target == "" {
+				target = a
+			} else {
+				fmt.Fprintf(stderr, "ship unread: unexpected argument %q\n", a)
+				return 2
+			}
+		}
+	}
+	cmdArgs := map[string]any{"mode": mode}
+	if target != "" {
+		cmdArgs["terminal"] = target
 	}
 	return execDo(ctx, "agent.unread", cmdArgs, opts, stdout, stderr)
 }
@@ -1233,6 +1445,16 @@ func runDo(ctx context.Context, args []string, opts GlobalOptions, stdout, stder
 	}
 	cmdName := args[0]
 	rest, opts := extractCommonFlags(args[1:], opts)
+	if hasHelpFlag(rest) {
+		for _, spec := range control.BuiltinCommands() {
+			if spec.Name == cmdName {
+				formatCommands(stdout, []control.CommandSpec{spec})
+				return 0
+			}
+		}
+		fmt.Fprintf(stdout, "usage: ship do %s [--arg value ... | '{json}']\n", cmdName)
+		return 0
+	}
 	parsed, err := control.ParseDoArgs(rest)
 	if err != nil {
 		fmt.Fprintf(stderr, "ship do %s: %v\n", cmdName, err)
@@ -1568,6 +1790,14 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 		fmt.Fprintf(w, "focused %v (%v · %v / %v)\n", m["focused_terminal"], m["focused_pane"], m["active_workspace"], m["active_tab"])
 	case "pane.zoom":
 		fmt.Fprintf(w, "zoomed: %v\n", m["zoomed"])
+	case "pane.break":
+		fmt.Fprintf(w, "broke %v (%v) -> %v / %v\n", m["pane"], m["terminal"], m["workspace"], m["tab"])
+	case "pane.move":
+		fmt.Fprintf(w, "moved %v (%v) -> %v / %v\n", m["pane"], m["terminal"], m["workspace"], m["tab"])
+	case "pane.join":
+		fmt.Fprintf(w, "joined %v (%v) -> %v / %v\n", m["pane"], m["terminal"], m["workspace"], m["tab"])
+	case "pane.layout":
+		fmt.Fprintf(w, "pane layout: %v\n", m["preset"])
 	case "ui.sidebar":
 		fmt.Fprintf(w, "sidebar: visible=%v group=%v sort=%v(%v) attention_only=%v\n",
 			m["sidebar_visible"], m["group"], m["sort"], m["dir"], m["attention_only"])
@@ -1585,7 +1815,11 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 	case "agent.pin":
 		fmt.Fprintf(w, "%v pinned=%v\n", m["terminal"], m["pinned"])
 	case "agent.unread":
-		fmt.Fprintf(w, "%v marked unread\n", m["terminal"])
+		if u, ok := m["unread"].(bool); ok && !u {
+			fmt.Fprintf(w, "%v marked read\n", m["terminal"])
+		} else {
+			fmt.Fprintf(w, "%v marked unread\n", m["terminal"])
+		}
 	default:
 		writePrettyJSON(w, m)
 	}
@@ -1653,11 +1887,13 @@ Usage:
   ship status [--json]                         Show live TUI focus, mode & connection status
   ship tab [flags] [agent|template|cmd ...]    Open a new tab (--name, --ws, --cwd, --task, --raw, --no-focus)
   ship split [flags] [agent|template|cmd ...]  Split a pane (-v|-h, --pane, --cwd, --task, --raw, --no-focus)
+  ship pane <break|move|join|layout> [args...] Break, move, join panes or apply BSP layout presets
   ship ws <new|select|rename|close> [args...]  Manage workspaces
   ship focus <target>                          Focus addr, name, p<id>, ws:<x>, tab:<x>, next, prev, or alert
   ship rename <ws|tab|pane> [target] <name>    Rename workspace, tab, or pane
   ship close [pane|tab|ws] [target] [--keep]   Close pane, tab, or workspace
   ship zoom [on|off|toggle]                    Zoom or unzoom the active pane
+  ship broadcast [on|off|toggle]               Sync keystrokes across visible splits in active tab
   ship sidebar [show|hide|toggle] [flags]      Control sidebar visibility, grouping, sorting & filter
   ship layout [auto|desktop|mobile]            Set or cycle responsive layout mode
   ship files [open|close|toggle] [--refresh]   Toggle or refresh the Files & Changes panel
@@ -1666,9 +1902,10 @@ Usage:
   ship recipe [list|run|save] [args...]        List, launch, or capture workspace layout recipes
   ship toast <message> [--error] [--ms N]      Show a floating toast banner in the TUI
   ship pin [target] [--off]                    Pin or unpin an agent (herdr.pinned)
-  ship unread [target]                         Mark an agent unread (herdr.seen = turn - 1)
+  ship unread [target] [--off|--read|--toggle] Mark an agent unread, read, or toggle (herdr.seen)
   ship do <command> [--arg val ... | '{json}'] Run any ship control command
   ship commands [--json]                       List all 'ship do' commands (works offline)
+  ship completion <bash|zsh|fish>              Generate shell completion scripts
   ship --skill                                 Print the agent skill guide (ship + hc)
   ship --version                               Print version
 

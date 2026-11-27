@@ -52,14 +52,15 @@ type Pane struct {
 
 // Tab contains a BSP layout and its pane records.
 type Tab struct {
-	ID          string
-	Name        string
-	CustomName  bool   // true when explicitly renamed by the user or inherited from herdr-app
-	SourceTabID string // optional herdr-app tab ID for live name sync
-	Layout      *layout.TileLayout
-	Panes       map[layout.PaneID]*Pane
-	Zoomed      bool
-	Broadcast   bool // sync keyboard/paste input to all visible split panes in this tab
+	ID               string
+	Name             string
+	CustomName       bool   // true when explicitly renamed by the user or inherited from herdr-app
+	SourceTabID      string // optional herdr-app tab ID for live name sync
+	Layout           *layout.TileLayout
+	Panes            map[layout.PaneID]*Pane
+	Zoomed           bool
+	Broadcast        bool   // sync keyboard/paste input to all visible split panes in this tab
+	LastLayoutPreset string // last applied BSP preset for cycling via ctrl+b E
 }
 
 // Workspace groups tabs under a project directory (or remote machine).
@@ -213,6 +214,7 @@ const (
 	ModalLauncher
 	ModalPalette
 	ModalNotifications
+	ModalPaneTransfer
 )
 
 // InputAction identifies what a text input modal applies to on Enter.

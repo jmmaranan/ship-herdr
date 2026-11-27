@@ -1,0 +1,883 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/herdrdev/ship-herdr/internal/config"
+	"github.com/herdrdev/ship-herdr/internal/control"
+)
+
+const completionUsage = `usage: ship completion <bash|zsh|fish>
+
+Generate shell completion scripts for ship.
+
+Examples:
+  # Bash (add to ~/.bashrc or /usr/share/bash-completion/completions/ship):
+  source <(ship completion bash)
+
+  # Zsh (place in a directory on $fpath as _ship):
+  ship completion zsh > "${fpath[1]}/_ship"
+
+  # Fish:
+  ship completion fish > ~/.config/fish/completions/ship.fish`
+
+func runCompletion(args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, _ = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, completionUsage)
+		return 0
+	}
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "usage: ship completion <bash|zsh|fish>")
+		return 2
+	}
+	if len(args) > 1 {
+		fmt.Fprintf(stderr, "ship completion: unexpected argument %q\n", args[1])
+		return 2
+	}
+	script, err := GenerateCompletion(args[0])
+	if err != nil {
+		fmt.Fprintf(stderr, "ship completion: %v\n", err)
+		return 2
+	}
+	_, _ = io.WriteString(stdout, script)
+	return 0
+}
+
+// GenerateCompletion renders an idiomatic shell completion script for bash, zsh, or fish.
+func GenerateCompletion(shell string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(shell)) {
+	case "bash":
+		return bashCompletionScript(), nil
+	case "zsh":
+		return zshCompletionScript(), nil
+	case "fish":
+		return fishCompletionScript(), nil
+	default:
+		return "", fmt.Errorf("unsupported shell %q (want bash, zsh, or fish)", shell)
+	}
+}
+
+func completionDoCommands() []string {
+	specs := control.BuiltinCommands()
+	out := make([]string, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, s.Name)
+	}
+	return out
+}
+
+func completionThemes() string {
+	return strings.Join(config.BuiltinThemes, " ")
+}
+
+func bashCompletionScript() string {
+	doCmds := strings.Join(completionDoCommands(), " ")
+	themes := completionThemes()
+	return fmt.Sprintf(`# bash completion for ship (ship-herdr)
+# Load with: source <(ship completion bash)
+
+_ship_dynamic_recipes() {
+  ship recipe list --text 2>/dev/null | awk '!/^no recipes / && NF {print $1}'
+}
+
+_ship_dynamic_targets() {
+  ship ls --text 2>/dev/null | awk '
+    /^[[:space:]]*[› ]*p[0-9]+[[:space:]]+t[0-9]+/ {
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^(p[0-9]+|t[0-9]+)$/) print $i
+      }
+    }
+    /^[[:space:]]*└[[:space:]]+t[0-9]+/ { print $2 }
+  '
+}
+
+_ship_dynamic_do_commands() {
+  local cmds
+  cmds="$(ship commands --text 2>/dev/null | awk '/^[a-z]+\.[a-z_]+/ {print $1}')"
+  if [[ -n "$cmds" ]]; then
+    printf '%%s\n' "$cmds"
+  else
+    printf '%%s\n' %s
+  fi
+}
+
+_ship_completions() {
+  local cur prev words cword
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  prev=""
+  if (( COMP_CWORD > 0 )); then
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+  fi
+
+  local global_flags="--session --socket --control-socket --hc --config --theme --layout --json --text --nested --skill --version --help"
+  local subcommands="ls status tab split ws workspace focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread do commands completion help"
+  local agents="claude codex gemini opencode pi agy cursor copilot amp aider"
+  local themes="%s"
+
+  # Complete values for flags taking arguments anywhere on the line.
+  case "$prev" in
+    --theme)
+      COMPREPLY=( $(compgen -W "$themes" -- "$cur") )
+      return 0
+      ;;
+    --layout)
+      COMPREPLY=( $(compgen -W "auto desktop mobile" -- "$cur") )
+      return 0
+      ;;
+    --group)
+      COMPREPLY=( $(compgen -W "type agent none" -- "$cur") )
+      return 0
+      ;;
+    --sort)
+      COMPREPLY=( $(compgen -W "attention updated name" -- "$cur") )
+      return 0
+      ;;
+    --dir)
+      COMPREPLY=( $(compgen -W "asc desc" -- "$cur") )
+      return 0
+      ;;
+    --orientation|-o)
+      COMPREPLY=( $(compgen -W "auto horizontal vertical cycle" -- "$cur") )
+      return 0
+      ;;
+    --sidebar-mode|--drawer-mode)
+      COMPREPLY=( $(compgen -W "split tabbed toggle" -- "$cur") )
+      return 0
+      ;;
+    --cwd|--folder)
+      COMPREPLY=( $(compgen -d -- "$cur") )
+      return 0
+      ;;
+    --config|--socket|--control-socket|--hc)
+      COMPREPLY=( $(compgen -f -- "$cur") )
+      return 0
+      ;;
+    --pane|-p)
+      COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
+      return 0
+      ;;
+  esac
+
+  # Identify the first non-flag subcommand token.
+  local sub="" sub_idx=0 i=1
+  while (( i < COMP_CWORD )); do
+    case "${COMP_WORDS[i]}" in
+      --session|--socket|--control-socket|--hc|--config|--theme|--layout)
+        (( i += 2 ))
+        continue
+        ;;
+      -*)
+        (( i++ ))
+        continue
+        ;;
+      *)
+        sub="${COMP_WORDS[i]}"
+        sub_idx=$i
+        break
+        ;;
+    esac
+  done
+
+  if [[ -z "$sub" ]]; then
+    if [[ "$cur" == -* ]]; then
+      COMPREPLY=( $(compgen -W "$global_flags" -- "$cur") )
+    else
+      COMPREPLY=( $(compgen -W "$subcommands" -- "$cur") )
+    fi
+    return 0
+  fi
+
+  local arg_pos=$(( COMP_CWORD - sub_idx ))
+
+  case "$sub" in
+    ls|status|commands)
+      COMPREPLY=( $(compgen -W "--json --text --session --socket --control-socket --help" -- "$cur") )
+      ;;
+    tab)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--name -n --ws --space --cwd --folder --task --raw --no-focus --focus --json --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "$agents" -- "$cur") )
+      fi
+      ;;
+    split)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "-v -h --vertical --horizontal --right --down --pane -p --cwd --folder --task --raw --no-focus --focus --json --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "$agents" -- "$cur") )
+      fi
+      ;;
+    ws|workspace)
+      if (( arg_pos == 1 )); then
+        COMPREPLY=( $(compgen -W "new select rename close --help" -- "$cur") )
+      else
+        case "${COMP_WORDS[sub_idx+1]}" in
+          new)
+            if [[ "$cur" == -* ]]; then
+              COMPREPLY=( $(compgen -W "--name -n --on --machine --tab --cwd --folder --task --raw --no-focus --focus --json --help" -- "$cur") )
+            else
+              COMPREPLY=( $(compgen -d -- "$cur") )
+            fi
+            ;;
+          close)
+            COMPREPLY=( $(compgen -W "--keep --help" -- "$cur") )
+            ;;
+          *)
+            COMPREPLY=( $(compgen -W "--help" -- "$cur") )
+            ;;
+        esac
+      fi
+      ;;
+    focus)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "next prev alert $(_ship_dynamic_targets)" -- "$cur") )
+      fi
+      ;;
+    rename)
+      if (( arg_pos == 1 )); then
+        COMPREPLY=( $(compgen -W "ws tab pane --help" -- "$cur") )
+      elif [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--help" -- "$cur") )
+      fi
+      ;;
+    close)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--keep --json --help" -- "$cur") )
+      elif (( arg_pos == 1 )); then
+        COMPREPLY=( $(compgen -W "pane tab ws $(_ship_dynamic_targets)" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
+      fi
+      ;;
+    zoom|broadcast)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "on off toggle" -- "$cur") )
+      fi
+      ;;
+    sidebar)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--group --sort --dir --attention-only --json --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "show hide toggle" -- "$cur") )
+      fi
+      ;;
+    layout)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "auto desktop mobile" -- "$cur") )
+      fi
+      ;;
+    files|changes|diff)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--refresh -r --width -w --open --close --toggle --json --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "open close toggle" -- "$cur") )
+      fi
+      ;;
+    drawer)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--refresh -r --width -w --open --close --toggle --json --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "files changes open close toggle" -- "$cur") )
+      fi
+      ;;
+    panels)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--rotate -r --orientation -o --swap -s --sidebar-mode --drawer-mode --json --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "rotate swap auto horizontal vertical" -- "$cur") )
+      fi
+      ;;
+    recipe)
+      if (( arg_pos == 1 )); then
+        COMPREPLY=( $(compgen -W "list run save --help" -- "$cur") )
+      else
+        case "${COMP_WORDS[sub_idx+1]}" in
+          run|launch)
+            if [[ "$cur" == -* ]]; then
+              COMPREPLY=( $(compgen -W "--cwd --folder --machine --on --here --json --help" -- "$cur") )
+            else
+              COMPREPLY=( $(compgen -W "$(_ship_dynamic_recipes)" -- "$cur") )
+            fi
+            ;;
+          save|capture)
+            COMPREPLY=( $(compgen -W "--desc --description -d --json --help" -- "$cur") )
+            ;;
+          *)
+            COMPREPLY=( $(compgen -W "--json --text --help" -- "$cur") )
+            ;;
+        esac
+      fi
+      ;;
+    pane)
+      if (( arg_pos == 1 )); then
+        COMPREPLY=( $(compgen -W "break move join layout --help" -- "$cur") )
+      else
+        case "${COMP_WORDS[sub_idx+1]}" in
+          layout)
+            if [[ "$cur" == -* ]]; then
+              COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
+            else
+              COMPREPLY=( $(compgen -W "equalize even-horizontal even-vertical main-left main-top tiled rotate-splits cycle" -- "$cur") )
+            fi
+            ;;
+          move)
+            if [[ "$cur" == -* ]]; then
+              COMPREPLY=( $(compgen -W "--to --space --ws --tab -v -h --vertical --horizontal --new-tab --json --help" -- "$cur") )
+            else
+              COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
+            fi
+            ;;
+          join)
+            if [[ "$cur" == -* ]]; then
+              COMPREPLY=( $(compgen -W "-v -h --vertical --horizontal --json --help" -- "$cur") )
+            else
+              COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
+            fi
+            ;;
+          break)
+            if [[ "$cur" == -* ]]; then
+              COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
+            else
+              COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
+            fi
+            ;;
+        esac
+      fi
+      ;;
+    toast)
+      COMPREPLY=( $(compgen -W "--error -e --ms --json --help" -- "$cur") )
+      ;;
+    pin)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--off --unpin --json --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
+      fi
+      ;;
+    unread)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--off --read --toggle --json --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
+      fi
+      ;;
+    do)
+      if (( arg_pos == 1 )); then
+        COMPREPLY=( $(compgen -W "$(_ship_dynamic_do_commands)" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
+      fi
+      ;;
+    completion)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") )
+      fi
+      ;;
+  esac
+}
+
+complete -F _ship_completions ship
+`, doCmds, themes)
+}
+
+func zshCompletionScript() string {
+	doCmds := completionDoCommands()
+	doPairs := make([]string, 0, len(doCmds))
+	for _, c := range control.BuiltinCommands() {
+		desc := strings.ReplaceAll(c.Description, "'", "'\\''")
+		desc = strings.ReplaceAll(desc, ":", "\\:")
+		doPairs = append(doPairs, fmt.Sprintf("'%s:%s'", c.Name, desc))
+	}
+	themes := completionThemes()
+	return fmt.Sprintf(`#compdef ship
+# zsh completion for ship (ship-herdr)
+# Install into $fpath as _ship, e.g.: ship completion zsh > "${fpath[1]}/_ship"
+
+_ship_recipes() {
+  local -a recipes
+  recipes=(${(f)"$(ship recipe list --text 2>/dev/null | awk '!/^no recipes / && NF {print $1}')"})
+  if (( ${#recipes[@]} > 0 )); then
+    _describe -t recipes 'recipe' recipes
+  fi
+}
+
+_ship_targets() {
+  local -a targets
+  targets=(${(f)"$(ship ls --text 2>/dev/null | awk '
+    /^[[:space:]]*[› ]*p[0-9]+[[:space:]]+t[0-9]+/ {
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^(p[0-9]+|t[0-9]+)$/) print $i
+      }
+    }
+    /^[[:space:]]*└[[:space:]]+t[0-9]+/ { print $2 }
+  ')"})
+  if (( ${#targets[@]} > 0 )); then
+    _describe -t targets 'pane or terminal' targets
+  fi
+}
+
+_ship_agents() {
+  local -a agents
+  agents=(
+    'claude:Claude Code'
+    'codex:OpenAI Codex'
+    'gemini:Gemini CLI'
+    'opencode:OpenCode'
+    'pi:Pi coding agent'
+    'agy:Antigravity CLI'
+    'cursor:Cursor Agent'
+    'copilot:GitHub Copilot CLI'
+    'amp:Amp'
+    'aider:Aider'
+  )
+  _describe -t agents 'agent' agents
+}
+
+_ship() {
+  local context state state_descr line
+  typeset -A opt_args
+
+  local -a subcommands
+  subcommands=(
+    'ls:List workspaces, tabs, panes, and agents'
+    'status:Show live TUI focus, mode, and hc connection status'
+    'tab:Open a new tab in the active or target workspace'
+    'split:Split a pane vertically or horizontally'
+    'ws:Manage workspaces (new, select, rename, close)'
+    'workspace:Alias for ws'
+    'focus:Focus a pane, terminal, workspace, tab, or alert'
+    'rename:Rename a workspace, tab, or pane'
+    'close:Close a pane, tab, or workspace'
+    'zoom:Zoom or unzoom the active pane'
+    'broadcast:Toggle or set per-tab sync input across visible splits'
+    'sidebar:Control sidebar visibility, grouping, sorting, and filter'
+    'layout:Set or cycle responsive layout mode (auto, desktop, mobile)'
+    'files:Toggle or refresh the Files & Changes panel'
+    'changes:Open or focus the Changes section in the panel'
+    'diff:Alias for changes'
+    'drawer:Control the Files & Changes panel'
+    'panels:Rotate, swap, or switch split/tabbed panel modes'
+    'recipe:List, launch, or capture workspace layout recipes'
+    'pane:Break, move, join panes or apply BSP layout presets'
+    'toast:Show a floating toast banner in the TUI'
+    'pin:Pin or unpin an agent (herdr.pinned)'
+    'unread:Mark or toggle an agent unread state'
+    'do:Execute any ship control command'
+    'commands:List all ship do commands offline'
+    'completion:Generate shell completion scripts (bash, zsh, fish)'
+    'help:Show CLI usage and help'
+  )
+
+  _arguments -C \
+    '--session[Target HC_SESSION]:session:' \
+    '--socket[Direct path to herdr-core Unix socket]:socket:_files' \
+    '--control-socket[Override ship live control Unix socket]:socket:_files' \
+    '--hc[Path to hc executable]:binary:_files' \
+    '--config[Path to config.toml]:config:_files' \
+    '--theme[Override UI theme]:theme:(%s)' \
+    '--layout[Override responsive layout mode]:mode:(auto desktop mobile)' \
+    '--json[Force JSON output on TTY]' \
+    '--text[Force human-readable text output]' \
+    '--nested[Allow launching TUI inside an existing ship pane]' \
+    '--skill[Print the agent skill guide and exit]' \
+    '--version[Print version and exit]' \
+    '(-h --help)'{-h,--help}'[Show help and exit]' \
+    '1:command:->cmd' \
+    '*::arg:->args'
+
+  case "$state" in
+    cmd)
+      _describe -t commands 'ship command' subcommands
+      ;;
+    args)
+      case "$line[1]" in
+        ls|status|commands)
+          _arguments '--json[Force JSON output]' '--text[Force text output]' '(-h --help)'{-h,--help}'[Show help]'
+          ;;
+        tab)
+          _arguments \
+            '(-n --name)'{-n,--name}'[Explicit tab name]:name:' \
+            '(--ws --space)'{--ws,--space}'[Target workspace]:workspace:' \
+            '(--cwd --folder)'{--cwd,--folder}'[Working directory]:dir:_directories' \
+            '--task[Initial prompt for launched agent]:prompt:' \
+            '--raw[Run command without agent wrapper]' \
+            '--no-focus[Keep current focus]' \
+            '--focus[Focus new tab]' \
+            '--json[Force JSON output]' \
+            '(-h --help)'{-h,--help}'[Show help]' \
+            '*:agent or command:_ship_agents'
+          ;;
+        split)
+          _arguments \
+            '(-v --vertical --right)'{-v,--vertical,--right}'[Split vertically (side-by-side)]' \
+            '(-h --horizontal --down)'{-h,--horizontal,--down}'[Split horizontally (stacked)]' \
+            '(-p --pane)'{-p,--pane}'[Target pane or terminal]:target:_ship_targets' \
+            '(--cwd --folder)'{--cwd,--folder}'[Working directory]:dir:_directories' \
+            '--task[Initial prompt for launched agent]:prompt:' \
+            '--raw[Run command without agent wrapper]' \
+            '--no-focus[Keep current focus]' \
+            '--focus[Focus new split]' \
+            '--json[Force JSON output]' \
+            '--help[Show help]' \
+            '*:agent or command:_ship_agents'
+          ;;
+        ws|workspace)
+          local -a ws_cmds
+          ws_cmds=('new:Create a new workspace' 'select:Switch workspace' 'rename:Rename workspace' 'close:Close workspace')
+          if (( CURRENT == 2 )); then
+            _describe -t ws-commands 'workspace action' ws_cmds
+          else
+            case "$words[2]" in
+              new)
+                _arguments \
+                  '(-n --name)'{-n,--name}'[Workspace name]:name:' \
+                  '(--on --machine)'{--on,--machine}'[Remote machine]:machine:' \
+                  '--tab[First tab name]:name:' \
+                  '(--cwd --folder)'{--cwd,--folder}'[Working directory]:dir:_directories' \
+                  '--task[Initial prompt]:prompt:' \
+                  '--raw[Unwrapped command]' \
+                  '--no-focus[Keep current focus]' \
+                  '--json[Force JSON output]' \
+                  '(-h --help)'{-h,--help}'[Show help]' \
+                  '1:directory:_directories'
+                ;;
+              close)
+                _arguments '--keep[Leave terminals running in hc]' '(-h --help)'{-h,--help}'[Show help]'
+                ;;
+            esac
+          fi
+          ;;
+        focus)
+          local -a specials
+          specials=('next:Next agent' 'prev:Previous agent' 'alert:Latest unread alert')
+          _alternative \
+            'specials:special target:_describe -t specials "special" specials' \
+            'targets:pane or terminal:_ship_targets'
+          ;;
+        rename)
+          if (( CURRENT == 2 )); then
+            _values 'target kind' ws tab pane
+          fi
+          ;;
+        close)
+          _arguments '--keep[Leave terminals running in hc]' '(-h --help)'{-h,--help}'[Show help]' \
+            '1:kind or target:(pane tab ws)' '*:target:_ship_targets'
+          ;;
+        zoom|broadcast)
+          _arguments '(-h --help)'{-h,--help}'[Show help]' '1:mode:(on off toggle)'
+          ;;
+        sidebar)
+          _arguments \
+            '--group[Sidebar grouping]:group:(type agent none)' \
+            '--sort[Sidebar sort mode]:sort:(attention updated name)' \
+            '--dir[Sort direction]:dir:(asc desc)' \
+            '--attention-only[Show only agents needing attention]' \
+            '--json[Force JSON output]' \
+            '(-h --help)'{-h,--help}'[Show help]' \
+            '1:mode:(show hide toggle)'
+          ;;
+        layout)
+          _arguments '(-h --help)'{-h,--help}'[Show help]' '1:mode:(auto desktop mobile)'
+          ;;
+        files|changes|diff|drawer)
+          _arguments \
+            '(-r --refresh)'{-r,--refresh}'[Force reload files and git status]' \
+            '(-w --width)'{-w,--width}'[Panel width (28..120)]:width:' \
+            '--open[Open panel]' '--close[Close panel]' '--toggle[Toggle panel]' \
+            '--json[Force JSON output]' \
+            '(-h --help)'{-h,--help}'[Show help]' \
+            '*:mode:(files changes open close toggle)'
+          ;;
+        panels)
+          _arguments \
+            '(-r --rotate)'{-r,--rotate}'[Cycle panel orientation]' \
+            '(-o --orientation)'{-o,--orientation}'[Panel orientation]:orientation:(auto horizontal vertical cycle)' \
+            '(-s --swap)'{-s,--swap}'[Swap panel sides]' \
+            '--sidebar-mode[SPACES/HERD panel mode]:mode:(split tabbed toggle)' \
+            '--drawer-mode[FILES/CHANGES panel mode]:mode:(split tabbed toggle)' \
+            '--json[Force JSON output]' \
+            '(-h --help)'{-h,--help}'[Show help]' \
+            '*:action:(rotate swap auto horizontal vertical)'
+          ;;
+        recipe)
+          local -a rec_cmds
+          rec_cmds=('list:List saved workspace recipes' 'run:Launch a workspace recipe' 'save:Capture active workspace as a recipe')
+          if (( CURRENT == 2 )); then
+            _describe -t recipe-commands 'recipe action' rec_cmds
+          else
+            case "$words[2]" in
+              run|launch)
+                _arguments \
+                  '(--cwd --folder)'{--cwd,--folder}'[Override working directory]:dir:_directories' \
+                  '(--machine --on)'{--machine,--on}'[Override remote machine]:machine:' \
+                  '--here[Append recipe tabs into active workspace]' \
+                  '--json[Force JSON output]' \
+                  '(-h --help)'{-h,--help}'[Show help]' \
+                  '1:recipe:_ship_recipes'
+                ;;
+              save|capture)
+                _arguments \
+                  '(-d --desc --description)'{-d,--desc,--description}'[Recipe description]:description:' \
+                  '--json[Force JSON output]' \
+                  '(-h --help)'{-h,--help}'[Show help]' \
+                  '1:name:'
+                ;;
+              *)
+                _arguments '--json[Force JSON output]' '--text[Force text output]' '(-h --help)'{-h,--help}'[Show help]'
+                ;;
+            esac
+          fi
+          ;;
+        pane)
+          local -a pane_cmds
+          pane_cmds=(
+            'break:Break a split pane out into its own new tab'
+            'move:Move a pane to another tab or workspace'
+            'join:Pull another pane into the active tab as a split'
+            'layout:Apply or cycle a BSP pane layout preset'
+          )
+          if (( CURRENT == 2 )); then
+            _describe -t pane-commands 'pane action' pane_cmds
+          else
+            case "$words[2]" in
+              layout)
+                _arguments '--json[Force JSON output]' '(-h --help)'{-h,--help}'[Show help]' \
+                  '1:preset:(equalize even-horizontal even-vertical main-left main-top tiled rotate-splits cycle)'
+                ;;
+              move)
+                _arguments \
+                  '--to[Destination tab or workspace]:dest:' \
+                  '(--space --ws)'{--space,--ws}'[Destination workspace]:workspace:' \
+                  '--tab[Destination tab]:tab:' \
+                  '(-v --vertical --right)'{-v,--vertical,--right}'[Split vertically]' \
+                  '(-h --horizontal --down)'{-h,--horizontal,--down}'[Split horizontally]' \
+                  '--new-tab[Move into a new tab in destination workspace]' \
+                  '--json[Force JSON output]' \
+                  '--help[Show help]' \
+                  '*:target:_ship_targets'
+                ;;
+              join)
+                _arguments \
+                  '(-v --vertical --right)'{-v,--vertical,--right}'[Split vertically]' \
+                  '(-h --horizontal --down)'{-h,--horizontal,--down}'[Split horizontally]' \
+                  '--json[Force JSON output]' \
+                  '--help[Show help]' \
+                  '1:source:_ship_targets'
+                ;;
+              break)
+                _arguments '--json[Force JSON output]' '(-h --help)'{-h,--help}'[Show help]' \
+                  '1:target:_ship_targets'
+                ;;
+            esac
+          fi
+          ;;
+        toast)
+          _arguments \
+            '(-e --error)'{-e,--error}'[Render with error highlight]' \
+            '--ms[Toast duration in milliseconds]:ms:' \
+            '--json[Force JSON output]' \
+            '(-h --help)'{-h,--help}'[Show help]' \
+            '*:message:'
+          ;;
+        pin)
+          _arguments '--off[Unpin agent]' '--unpin[Unpin agent]' '--json[Force JSON output]' \
+            '(-h --help)'{-h,--help}'[Show help]' '1:target:_ship_targets'
+          ;;
+        unread)
+          _arguments '--off[Mark read]' '--read[Mark read]' '--toggle[Toggle unread]' '--json[Force JSON output]' \
+            '(-h --help)'{-h,--help}'[Show help]' '1:target:_ship_targets'
+          ;;
+        do)
+          local -a do_cmds
+          do_cmds=(
+            %s
+          )
+          if (( CURRENT == 2 )); then
+            _describe -t do-commands 'control command' do_cmds
+          else
+            _arguments '--json[Force JSON output]' '(-h --help)'{-h,--help}'[Show help]'
+          fi
+          ;;
+        completion)
+          _arguments '(-h --help)'{-h,--help}'[Show help]' '1:shell:(bash zsh fish)'
+          ;;
+      esac
+      ;;
+  esac
+}
+
+compdef _ship ship
+`, themes, strings.Join(doPairs, "\n            "))
+}
+
+func fishCompletionScript() string {
+	var doLines strings.Builder
+	for _, c := range control.BuiltinCommands() {
+		desc := strings.ReplaceAll(c.Description, "'", "\\'")
+		fmt.Fprintf(&doLines, "complete -c ship -n '__fish_seen_subcommand_from do' -a '%s' -d '%s'\n", c.Name, desc)
+	}
+	themes := completionThemes()
+	return fmt.Sprintf(`# fish completion for ship (ship-herdr)
+# Install with: ship completion fish > ~/.config/fish/completions/ship.fish
+
+function __ship_recipes
+  ship recipe list --text 2>/dev/null | awk '!/^no recipes / && NF {print $1}'
+end
+
+function __ship_targets
+  ship ls --text 2>/dev/null | awk '
+    /^[[:space:]]*[› ]*p[0-9]+[[:space:]]+t[0-9]+/ {
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^(p[0-9]+|t[0-9]+)$/) print $i
+      }
+    }
+    /^[[:space:]]*└[[:space:]]+t[0-9]+/ { print $2 }
+  '
+end
+
+set -l __ship_subcmds ls status tab split ws workspace focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread do commands completion help
+set -l __ship_agents claude codex gemini opencode pi agy cursor copilot amp aider
+
+complete -c ship -f
+
+# Global flags
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -l session -r -d 'Target HC_SESSION'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -l socket -r -F -d 'Direct path to herdr-core Unix socket'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -l control-socket -r -F -d 'Override ship live control Unix socket'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -l hc -r -F -d 'Path to hc executable'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -l config -r -F -d 'Path to config.toml'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -l theme -r -a '%s' -d 'Override UI theme'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -l layout -r -a 'auto desktop mobile' -d 'Override responsive layout mode'
+complete -c ship -l json -d 'Force JSON output on TTY'
+complete -c ship -l text -d 'Force human-readable text output'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -l nested -d 'Allow launching TUI inside an existing ship pane'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -l skill -d 'Print the agent skill guide'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -l version -d 'Print version'
+complete -c ship -s h -l help -d 'Show help'
+
+# Top-level subcommands
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a ls -d 'List workspaces, tabs, panes & agents'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a status -d 'Show live TUI focus, mode & hc connection'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a tab -d 'Open a new tab'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a split -d 'Split a pane vertically or horizontally'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a ws -d 'Manage workspaces'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a workspace -d 'Manage workspaces (alias for ws)'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a focus -d 'Focus pane, terminal, workspace, tab, or alert'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a rename -d 'Rename workspace, tab, or pane'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a close -d 'Close pane, tab, or workspace'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a zoom -d 'Zoom or unzoom active pane'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a broadcast -d 'Toggle or set sync input across visible splits'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a sidebar -d 'Control sidebar visibility, grouping, sorting & filter'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a layout -d 'Set or cycle responsive layout mode'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a files -d 'Toggle or refresh Files & Changes panel'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a changes -d 'Open/focus Changes section'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a diff -d 'Alias for changes'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a drawer -d 'Control Files & Changes panel'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a panels -d 'Rotate, swap, or switch split/tabbed panels'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a recipe -d 'List, launch, or capture workspace layout recipes'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a pane -d 'Break, move, join panes or apply BSP layout presets'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a toast -d 'Show floating toast banner'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a pin -d 'Pin or unpin an agent'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a unread -d 'Mark or toggle an agent unread'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a do -d 'Run any ship control command'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a commands -d 'List all ship do commands offline'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a completion -d 'Generate shell completions (bash, zsh, fish)'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a help -d 'Show help'
+
+# tab & split
+complete -c ship -n '__fish_seen_subcommand_from tab' -s n -l name -r -d 'Explicit tab name'
+complete -c ship -n '__fish_seen_subcommand_from tab' -l ws -r -d 'Target workspace'
+complete -c ship -n '__fish_seen_subcommand_from tab' -l space -r -d 'Target workspace'
+complete -c ship -n '__fish_seen_subcommand_from tab split' -l cwd -r -a '(__fish_complete_directories)' -d 'Working directory'
+complete -c ship -n '__fish_seen_subcommand_from tab split' -l folder -r -a '(__fish_complete_directories)' -d 'Working directory'
+complete -c ship -n '__fish_seen_subcommand_from tab split' -l task -r -d 'Initial prompt for launched agent'
+complete -c ship -n '__fish_seen_subcommand_from tab split' -l raw -d 'Run literal command without agent wrapper'
+complete -c ship -n '__fish_seen_subcommand_from tab split' -l no-focus -d 'Keep current focus'
+complete -c ship -n '__fish_seen_subcommand_from tab split' -l focus -d 'Focus new tab/split'
+complete -c ship -n '__fish_seen_subcommand_from tab split' -a "$__ship_agents" -d 'Coding agent'
+complete -c ship -n '__fish_seen_subcommand_from split' -s v -l vertical -d 'Split vertically (side-by-side)'
+complete -c ship -n '__fish_seen_subcommand_from split' -l right -d 'Split vertically (right)'
+complete -c ship -n '__fish_seen_subcommand_from split' -s h -l horizontal -d 'Split horizontally (stacked)'
+complete -c ship -n '__fish_seen_subcommand_from split' -l down -d 'Split horizontally (down)'
+complete -c ship -n '__fish_seen_subcommand_from split' -s p -l pane -r -a '(__ship_targets)' -d 'Target pane or terminal'
+
+# ws / workspace
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and not __fish_seen_subcommand_from new select rename close' -a 'new select rename close'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -s n -l name -r -d 'Workspace name'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l on -r -d 'Remote machine'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l machine -r -d 'Remote machine'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l tab -r -d 'First tab name'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l cwd -r -a '(__fish_complete_directories)' -d 'Working directory'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l no-focus -d 'Keep current focus'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from close' -l keep -d 'Leave terminals alive in hc'
+
+# focus / rename / close / zoom / broadcast
+complete -c ship -n '__fish_seen_subcommand_from focus' -a 'next prev alert (__ship_targets)'
+complete -c ship -n '__fish_seen_subcommand_from rename; and not __fish_seen_subcommand_from ws tab pane' -a 'ws tab pane'
+complete -c ship -n '__fish_seen_subcommand_from close' -l keep -d 'Leave terminals alive in hc'
+complete -c ship -n '__fish_seen_subcommand_from close' -a 'pane tab ws (__ship_targets)'
+complete -c ship -n '__fish_seen_subcommand_from zoom broadcast' -a 'on off toggle'
+
+# sidebar / layout / files / changes / drawer / panels
+complete -c ship -n '__fish_seen_subcommand_from sidebar' -a 'show hide toggle'
+complete -c ship -n '__fish_seen_subcommand_from sidebar' -l group -r -a 'type agent none' -d 'Sidebar grouping'
+complete -c ship -n '__fish_seen_subcommand_from sidebar' -l sort -r -a 'attention updated name' -d 'Sidebar sort'
+complete -c ship -n '__fish_seen_subcommand_from sidebar' -l dir -r -a 'asc desc' -d 'Sort direction'
+complete -c ship -n '__fish_seen_subcommand_from sidebar' -l attention-only -d 'Filter to attention items'
+complete -c ship -n '__fish_seen_subcommand_from layout' -a 'auto desktop mobile'
+complete -c ship -n '__fish_seen_subcommand_from files changes diff drawer' -s r -l refresh -d 'Force reload files & git status'
+complete -c ship -n '__fish_seen_subcommand_from files changes diff drawer' -s w -l width -r -d 'Panel width (28..120)'
+complete -c ship -n '__fish_seen_subcommand_from files changes diff' -a 'open close toggle'
+complete -c ship -n '__fish_seen_subcommand_from drawer' -a 'files changes open close toggle'
+complete -c ship -n '__fish_seen_subcommand_from panels' -s r -l rotate -d 'Cycle panel orientation'
+complete -c ship -n '__fish_seen_subcommand_from panels' -s o -l orientation -r -a 'auto horizontal vertical cycle' -d 'Panel orientation'
+complete -c ship -n '__fish_seen_subcommand_from panels' -s s -l swap -d 'Swap panel sides'
+complete -c ship -n '__fish_seen_subcommand_from panels' -l sidebar-mode -r -a 'split tabbed toggle' -d 'Spaces/Herd panel mode'
+complete -c ship -n '__fish_seen_subcommand_from panels' -l drawer-mode -r -a 'split tabbed toggle' -d 'Files/Changes panel mode'
+complete -c ship -n '__fish_seen_subcommand_from panels' -a 'rotate swap auto horizontal vertical'
+
+# recipe (with dynamic recipe name completion)
+complete -c ship -n '__fish_seen_subcommand_from recipe; and not __fish_seen_subcommand_from list ls run launch save capture' -a 'list run save'
+complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from run launch' -l cwd -r -a '(__fish_complete_directories)' -d 'Override working directory'
+complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from run launch' -l folder -r -a '(__fish_complete_directories)' -d 'Override working directory'
+complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from run launch' -l machine -r -d 'Override remote machine'
+complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from run launch' -l on -r -d 'Override remote machine'
+complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from run launch' -l here -d 'Append tabs into current workspace'
+complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from run launch' -a '(__ship_recipes)' -d 'Saved workspace recipe'
+complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from save capture' -s d -l desc -r -d 'Recipe description'
+
+# pane
+complete -c ship -n '__fish_seen_subcommand_from pane; and not __fish_seen_subcommand_from break move join layout' -a 'break move join layout'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from layout' -a 'equalize even-horizontal even-vertical main-left main-top tiled rotate-splits cycle'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move' -l to -r -d 'Destination tab or workspace'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move' -l space -r -d 'Destination workspace'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move' -l ws -r -d 'Destination workspace'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move' -l tab -r -d 'Destination tab'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move' -l new-tab -d 'Place into a new tab in destination workspace'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move join' -s v -l vertical -d 'Split vertically'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move join' -s h -l horizontal -d 'Split horizontally'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from break move join' -a '(__ship_targets)' -d 'Target pane or terminal'
+
+# toast / pin / unread / do / completion
+complete -c ship -n '__fish_seen_subcommand_from toast' -s e -l error -d 'Error highlight'
+complete -c ship -n '__fish_seen_subcommand_from toast' -l ms -r -d 'Duration in milliseconds'
+complete -c ship -n '__fish_seen_subcommand_from pin' -l off -d 'Unpin agent'
+complete -c ship -n '__fish_seen_subcommand_from pin' -l unpin -d 'Unpin agent'
+complete -c ship -n '__fish_seen_subcommand_from pin unread' -a '(__ship_targets)' -d 'Target terminal or pane'
+complete -c ship -n '__fish_seen_subcommand_from unread' -l off -d 'Mark read'
+complete -c ship -n '__fish_seen_subcommand_from unread' -l read -d 'Mark read'
+complete -c ship -n '__fish_seen_subcommand_from unread' -l toggle -d 'Toggle unread state'
+%scomplete -c ship -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish' -d 'Target shell'
+`, themes, doLines.String())
+}

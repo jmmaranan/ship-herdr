@@ -1,0 +1,61 @@
+# Maintainer: herdrdev <https://github.com/herdrdev/ship-herdr>
+pkgname=ship-herdr
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Go terminal workspace manager & TUI frontend powered by herdr-core (hc)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/herdrdev/ship-herdr"
+license=('MIT')
+depends=('glibc')
+optdepends=(
+  'herdr-core: persistent headless terminal daemon (hc)'
+)
+makedepends=('go')
+provides=('ship')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export GOPATH="${srcdir}/gopath"
+  go mod download
+}
+
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export GOPATH="${srcdir}/gopath"
+  export CGO_ENABLED=0
+  export GOFLAGS="-trimpath -mod=readonly -modcacherw"
+
+  local _commit="${pkgver}"
+  local _build_date
+  _build_date="$(date -u -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%d 2>/dev/null || date -u +%Y-%m-%d)"
+
+  go build \
+    -ldflags "-s -w -X main.version=${pkgver} -X main.commit=${_commit} -X main.buildDate=${_build_date}" \
+    -o ship ./cmd/ship
+
+  ./ship completion bash > ship.bash
+  ./ship completion zsh > ship.zsh
+  ./ship completion fish > ship.fish
+}
+
+check() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export GOPATH="${srcdir}/gopath"
+  go test ./...
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+
+  install -Dm755 ship "${pkgdir}/usr/bin/ship"
+  install -Dm644 ship.bash "${pkgdir}/usr/share/bash-completion/completions/ship"
+  install -Dm644 ship.zsh "${pkgdir}/usr/share/zsh/site-functions/_ship"
+  install -Dm644 ship.fish "${pkgdir}/usr/share/fish/vendor_completions.d/ship.fish"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+
+  if [[ -f LICENSE ]]; then
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+}

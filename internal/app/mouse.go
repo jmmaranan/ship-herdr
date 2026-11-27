@@ -812,6 +812,8 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			maxIdx = len(m.PaletteItems) - 1
 		case state.ModalNotifications:
 			maxIdx = len(a.state.FilteredNotifications(m.NotifFilter, m.Query)) - 1
+		case state.ModalPaneTransfer:
+			maxIdx = len(a.state.BuildPaneTransferItems(m.Extra, m.Query)) - 1
 		}
 		if maxIdx >= 0 {
 			m.Selected += delta
@@ -910,6 +912,8 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			}
 		case "notif:all", "notif:unread", "notif:blocked", "notif:jump", "notif:yes", "notif:no", "notif:reply", "notif:dismiss", "notif:clear":
 			a.handleNotificationsModalAction(ctx, m, b.ID)
+		case "pane:split_dir":
+			a.togglePaneTransferSplitDir(m)
 		}
 		return
 	}
@@ -923,6 +927,9 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		case state.ModalNavigator:
 			m.Selected = hit.Index
 			a.confirmNavigatorSelection(ctx, m)
+		case state.ModalPaneTransfer:
+			m.Selected = hit.Index
+			a.confirmPaneTransferSelection(ctx, m)
 		case state.ModalTemplates:
 			m.Selected = hit.Index
 			a.launchSelectedTemplate(ctx, m)

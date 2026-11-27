@@ -73,6 +73,7 @@ func (a *App) toggleSidebarPanelMode(ctx context.Context) {
 		a.state.SidebarActiveTab = a.state.NavigateSection
 	}
 	a.cfg.SidebarPanelMode = a.state.SidebarPanelMode
+	a.state.StateDirty = true
 	a.recomputeAndSync(ctx)
 	a.state.SetToast("Spaces panel: "+a.state.SidebarPanelMode, false, 1500*time.Millisecond)
 }
@@ -80,6 +81,7 @@ func (a *App) toggleSidebarPanelMode(ctx context.Context) {
 func (a *App) swapPanels(ctx context.Context) {
 	a.state.PanelSwapped = !a.state.PanelSwapped
 	a.cfg.PanelSwapped = a.state.PanelSwapped
+	a.state.StateDirty = true
 	a.recomputeAndSync(ctx)
 	if a.geom.PanelVertical {
 		if a.state.PanelSwapped {
@@ -108,6 +110,7 @@ func (a *App) rotatePanels(ctx context.Context) {
 	next := modes[(cur+1)%len(modes)]
 	a.state.PanelOrientation = next
 	a.cfg.PanelOrientation = next
+	a.state.StateDirty = true
 	a.recomputeAndSync(ctx)
 	active := "horizontal"
 	if a.geom.PanelVertical {
@@ -140,6 +143,7 @@ func (a *App) toggleDrawerPanelMode(ctx context.Context) {
 		a.state.Drawer.PanelMode = "tabbed"
 	}
 	a.cfg.DrawerPanelMode = a.state.Drawer.PanelMode
+	a.state.StateDirty = true
 	a.recomputeAndSync(ctx)
 	a.state.SetToast("Code panel: "+a.state.Drawer.PanelMode, false, 1500*time.Millisecond)
 }
@@ -192,6 +196,9 @@ func (a *App) openDrawerTab(ctx context.Context, tab ui.DrawerTab, toggleIfSame 
 	if !wasOpen || tabChanged {
 		d.ShowDetail = false
 	}
+	if !wasOpen {
+		a.state.StateDirty = true
+	}
 	a.state.MobileInboxOpen = false
 	a.state.Mode = state.ModeDrawer
 	a.recomputeAndSync(ctx)
@@ -206,6 +213,9 @@ func (a *App) openDrawerTab(ctx context.Context, tab ui.DrawerTab, toggleIfSame 
 }
 
 func (a *App) closeDrawer(ctx context.Context) {
+	if a.state.Drawer.Open {
+		a.state.StateDirty = true
+	}
 	a.state.Drawer.Open = false
 	a.state.Drawer.ShowDetail = false
 	a.state.Drawer.Focus = int(ui.DrawerFocusList)

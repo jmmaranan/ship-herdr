@@ -44,6 +44,9 @@ const (
 	ActionSplitVertical
 	ActionSplitHorizontal
 	ActionClosePane
+	ActionBreakPane
+	ActionMovePane
+	ActionCyclePaneLayout
 	ActionFocusPaneLeft
 	ActionFocusPaneDown
 	ActionFocusPaneUp
@@ -173,6 +176,9 @@ func DefaultKeyBindings() KeysConfig {
 		SplitVertical:          []string{"prefix+v"},
 		SplitHorizontal:        []string{"prefix+minus"},
 		ClosePane:              []string{"prefix+x"},
+		BreakPane:              []string{"prefix+!"},
+		MovePane:               []string{"prefix+shift+m"},
+		CyclePaneLayout:        []string{"prefix+shift+e"},
 		FocusPaneLeft:          []string{"prefix+h", "prefix+left"},
 		FocusPaneDown:          []string{"prefix+j", "prefix+down"},
 		FocusPaneUp:            []string{"prefix+k", "prefix+up"},
@@ -289,6 +295,9 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("split_vertical", ActionSplitVertical, cfg.SplitVertical, false)
 	addList("split_horizontal", ActionSplitHorizontal, cfg.SplitHorizontal, false)
 	addList("close_pane", ActionClosePane, cfg.ClosePane, false)
+	addList("break_pane", ActionBreakPane, cfg.BreakPane, false)
+	addList("move_pane", ActionMovePane, cfg.MovePane, false)
+	addList("cycle_pane_layout", ActionCyclePaneLayout, cfg.CyclePaneLayout, false)
 	addList("focus_pane_left", ActionFocusPaneLeft, cfg.FocusPaneLeft, false)
 	addList("focus_pane_down", ActionFocusPaneDown, cfg.FocusPaneDown, false)
 	addList("focus_pane_up", ActionFocusPaneUp, cfg.FocusPaneUp, false)
@@ -629,6 +638,9 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionSplitVertical, Field: "split_vertical", Group: "panes & sidebar", Label: "split vertical (side by side)"},
 		{Action: ActionSplitHorizontal, Field: "split_horizontal", Group: "panes & sidebar", Label: "split horizontal (stacked)"},
 		{Action: ActionClosePane, Field: "close_pane", Group: "panes & sidebar", Label: "close pane"},
+		{Action: ActionBreakPane, Field: "break_pane", Group: "panes & sidebar", Label: "break pane into new tab"},
+		{Action: ActionMovePane, Field: "move_pane", Group: "panes & sidebar", Label: "move pane to tab / workspace"},
+		{Action: ActionCyclePaneLayout, Field: "cycle_pane_layout", Group: "panes & sidebar", Label: "cycle pane layout presets"},
 		{Action: ActionRenamePane, Field: "rename_pane", Group: "panes & sidebar", Label: "rename pane"},
 		{Action: ActionFocusPaneLeft, Field: "focus_pane_left", Group: "panes & sidebar", Label: "focus pane left"},
 		{Action: ActionFocusPaneDown, Field: "focus_pane_down", Group: "panes & sidebar", Label: "focus pane down"},
@@ -664,7 +676,7 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionClearPane, Field: "clear_pane", Group: "panes & sidebar", Label: "clear focused pane"},
 		{Action: ActionKeepToggle, Field: "keep_toggle", Group: "panes & sidebar", Label: "toggle keep-alive on loss"},
 		{Action: ActionTogglePinAgent, Field: "toggle_pin_agent", Group: "panes & sidebar", Label: "pin / unpin agent (herdr.pinned)"},
-		{Action: ActionMarkUnread, Field: "mark_unread", Group: "panes & sidebar", Label: "mark agent unread (herdr.seen)"},
+		{Action: ActionMarkUnread, Field: "mark_unread", Group: "panes & sidebar", Label: "toggle agent read / unread (herdr.seen)"},
 	}
 }
 
@@ -734,6 +746,12 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.SplitHorizontal
 	case "close_pane":
 		return &keys.ClosePane
+	case "break_pane":
+		return &keys.BreakPane
+	case "move_pane":
+		return &keys.MovePane
+	case "cycle_pane_layout":
+		return &keys.CyclePaneLayout
 	case "focus_pane_left":
 		return &keys.FocusPaneLeft
 	case "focus_pane_down":

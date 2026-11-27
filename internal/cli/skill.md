@@ -13,20 +13,22 @@ like `t7`, not a pane ID like `p3`). `ship` reads `$HC_TERMINAL_ID` and
 `$HC_SESSION` automatically so commands target your pane/workspace unless you
 override them.
 
-Piped output is JSON automatically; pass `--json` to force JSON on a TTY.
+Piped output is JSON automatically; pass `--json` to force JSON on a TTY or
+`--text` to force human-readable text when piped. Every subcommand supports
+`--help`.
 
 ## Inspect before acting
 
 ```sh
 ship ls          # workspaces -> tabs -> panes (pane IDs, terminal addrs, status, sub-agents)
-ship status      # active workspace/tab/pane, zoom, sidebar, mode, hc connection
+ship status      # active workspace/tab/pane, zoom, broadcast, sidebar, drawer, mode, hc connection
 ship commands    # full catalog of `ship do` commands and arguments (works offline)
 ```
 
 `ship ls` talks to the running TUI when open, and falls back to `herdr-core`
 when no TUI is attached. Never launch bare `ship` inside a pane.
 
-## Open tabs, splits, and workspaces
+## Open tabs, splits, workspaces, and recipes
 
 New tabs, splits, and workspaces focus immediately by default. When starting
 work the human did not ask to jump to right away, pass `--no-focus`:
@@ -37,6 +39,9 @@ ship tab --no-focus claude "Audit the auth middleware"
 ship split -v --no-focus codex "Check edge cases in internal/vt"
 ship split -h htop
 ship ws new ~/code/api --name api --no-focus
+ship recipe list                               # list saved [[recipe]] layouts (works offline)
+ship recipe run fullstack --cwd ~/code/api     # launch recipe into a new workspace (--here appends tabs)
+ship recipe save fullstack --desc "Agent + tests"
 ```
 
 - First positional arg matching a known coding agent (`claude`, `codex`,
@@ -47,7 +52,7 @@ ship ws new ~/code/api --name api --no-focus
   horizontal (stacked) split. When run from inside a `ship` pane, it splits
   your pane (`$HC_TERMINAL_ID`) unless `--pane <p|addr>` overrides it.
 
-## Focus, organize, and notify
+## Focus, panels, triage, and notify
 
 ```sh
 ship focus t7                # jump to terminal t7 (or mount unmounted sub-agent)
@@ -57,16 +62,21 @@ ship focus tab:2             # switch tab by 1-based index or name
 ship focus alert             # jump to latest pending notification
 ship rename tab "API Logs"   # rename current/caller tab (ws | tab | pane)
 ship zoom                    # toggle pane zoom (on | off | toggle)
-ship broadcast               # sync keystrokes across all visible splits in active tab (on | off | toggle)
+ship pane break              # break split pane out into its own tab (preserves terminal)
+ship pane move --to 2 -v     # move pane to another tab or workspace (--new-tab for new tab)
+ship pane join t7 -h         # pull another pane into active tab as vertical (-v) or horizontal (-h) split
+ship pane layout main-left   # apply BSP preset (equalize|even-h|even-v|main-left|main-top|tiled|rotate|cycle)
+ship broadcast               # sync keystrokes across visible splits in active tab (on | off | toggle)
 ship sidebar toggle          # show|hide|toggle, --group type|agent|none, --sort attention|updated|name, --dir asc|desc, --attention-only
 ship layout auto             # auto | desktop | mobile (responsive mobile Inbox & auto-zoom)
-ship recipe list             # list saved workspace layout recipes ([[recipe]] in config.toml)
-ship recipe run <name>       # launch recipe (--cwd DIR, --machine M, --here to add tabs here)
-ship recipe save <name>      # capture current workspace layout to config.toml (--desc TEXT)
+ship files [open|close|toggle] [--refresh]    # toggle/refresh Files & Changes panel
+ship changes [open|close|toggle] [--refresh]  # focus Changes section
+ship panels [rotate|swap|--sidebar-mode split|tabbed|--drawer-mode split|tabbed]
 ship toast "Build passed"    # floating toast banner (--error, --ms 4000)
 ship pin t7                  # pin agent (--off to unpin)
-ship unread t7               # mark agent unread (herdr.seen = turn - 1)
+ship unread t7               # mark agent unread (--off / --read to mark read, --toggle to toggle)
 ship close pane --keep       # close pane/tab/ws (--keep leaves terminal alive in hc)
+ship completion zsh          # generate bash | zsh | fish shell completions
 ```
 
 ## Generic `herdr-app`-style action runner (`ship do`)
@@ -78,7 +88,8 @@ Every subcommand maps onto `ship do <command>`, accepting `--arg value` flags
 ship do tab.new --name "Review" --argv '["claude"]' --task "Review diff" --wrap_agent true --focus false
 ship do pane.split '{"direction":"down","pane":"p3","focus":false}'
 ship do agent.focus --terminal t7
+ship do ui.notifications --action list --filter unread
 ship do ui.toast --message "PR ready for review"
 ```
 
-Run `ship commands` to see every command and its exact arguments.
+Run `ship commands` (or `ship do <command> --help`) to inspect every command and its exact arguments.

@@ -314,6 +314,42 @@ func BuiltinCommands() []CommandSpec {
 			Args:        []CommandArg{{Name: "direction", Type: "string", Required: true, Description: "left, right, up, or down"}},
 		},
 		{
+			Name:        "pane.break",
+			Description: "Break a split pane out into its own new tab in the same workspace",
+			Args: []CommandArg{
+				{Name: "pane", Type: "string", Description: "Target pane ID (default: caller/focused)"},
+				{Name: "terminal", Type: "string", Description: "Target terminal address or name"},
+			},
+		},
+		{
+			Name:        "pane.move",
+			Description: "Move a pane to another tab (as a split) or another workspace (as a new tab)",
+			Args: []CommandArg{
+				{Name: "pane", Type: "string", Description: "Source pane ID (default: caller/focused)"},
+				{Name: "terminal", Type: "string", Description: "Source terminal address or name"},
+				{Name: "to", Type: "string", Description: "Destination target: tab name/index, ws:<name>, or workspace name"},
+				{Name: "space", Type: "string", Description: "Destination workspace name, ID, or 1-based index"},
+				{Name: "tab", Type: "string", Description: "Destination tab name, ID, or 1-based index"},
+				{Name: "direction", Type: "string", Description: "Split direction when moving into a tab: vertical (default) or horizontal"},
+				{Name: "new_tab", Type: "bool", Description: "Place pane into a new tab in the destination workspace"},
+			},
+		},
+		{
+			Name:        "pane.join",
+			Description: "Pull another pane from any tab or workspace into the active tab as a split",
+			Args: []CommandArg{
+				{Name: "source", Type: "string", Required: true, Description: "Source pane ID (p<id>), terminal address, or terminal name"},
+				{Name: "direction", Type: "string", Description: "Split direction: vertical (default) or horizontal"},
+			},
+		},
+		{
+			Name:        "pane.layout",
+			Description: "Apply or cycle a BSP pane layout preset in the active tab",
+			Args: []CommandArg{
+				{Name: "preset", Type: "string", Description: "equalize, even-horizontal, even-vertical, main-left, main-top, tiled, rotate-splits, or cycle (default)"},
+			},
+		},
+		{
 			Name:        "agent.focus",
 			Description: "Focus an agent by terminal address or name (splitting unmounted sub-agents beside their parent)",
 			Args:        []CommandArg{{Name: "terminal", Type: "string", Required: true, Description: "Terminal address or name"}},
@@ -331,8 +367,12 @@ func BuiltinCommands() []CommandSpec {
 		},
 		{
 			Name:        "agent.unread",
-			Description: "Mark an agent unread (`herdr.seen = turn - 1`)",
-			Args:        []CommandArg{{Name: "terminal", Type: "string", Description: "Terminal address or name (default: caller/focused)"}},
+			Description: "Mark an agent unread, read, or toggle its unread state (`herdr.seen`)",
+			Args: []CommandArg{
+				{Name: "terminal", Type: "string", Description: "Terminal address or name (default: caller/focused)"},
+				{Name: "mode", Type: "string", Description: "unread (default), read, or toggle"},
+				{Name: "unread", Type: "bool", Description: "true to mark unread, false to mark read"},
+			},
 		},
 		{
 			Name:        "ui.sidebar",

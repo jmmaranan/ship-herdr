@@ -1,0 +1,72 @@
+version: 2
+
+project_name: ship-herdr
+
+before:
+  hooks:
+    - go mod tidy
+    - sh -c 'mkdir -p completions && go run ./cmd/ship completion bash > completions/ship.bash && go run ./cmd/ship completion zsh > completions/_ship && go run ./cmd/ship completion fish > completions/ship.fish'
+
+builds:
+  - id: ship
+    main: ./cmd/ship
+    binary: ship
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}} -X main.buildDate={{.Date}}
+
+archives:
+  - id: ship-archive
+    ids:
+      - ship
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE*
+      - src: completions/*
+        dst: completions
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  sort: asc
+  use: github
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - "Merge pull request"
+      - "Merge branch"
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
+      order: 0
+    - title: Bug Fixes
+      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+      order: 1
+    - title: Other Changes
+      order: 999
+
+release:
+  github:
+    owner: herdrdev
+    name: ship-herdr
+  draft: false
+  prerelease: auto
