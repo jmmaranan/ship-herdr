@@ -20,6 +20,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 
 	"github.com/herdrdev/ship-herdr/internal/config"
+	"github.com/herdrdev/ship-herdr/internal/control"
 	"github.com/herdrdev/ship-herdr/internal/hc"
 	"github.com/herdrdev/ship-herdr/internal/layout"
 	"github.com/herdrdev/ship-herdr/internal/programs"
@@ -32,6 +33,7 @@ import (
 type Options struct {
 	Session       string
 	Socket        string
+	ControlSocket string
 	HCBinary      string
 	ExtraEnv      []string
 	ConfigPath    string
@@ -100,6 +102,8 @@ type App struct {
 	installedAgents map[string]map[string]bool
 	lastAlertAt     map[string]time.Time
 	alertFn         func(mode string, bell bool, screen tcell.Screen, title, body string)
+	ctrlServer      *control.Server
+	ctrlSockPath    string
 
 	actions      chan func()
 	dirty        atomic.Bool
@@ -205,6 +209,7 @@ func (a *App) Run(ctx context.Context) error {
 	if err := a.bootstrap(ctx); err != nil {
 		return err
 	}
+	a.startControlServer(ctx)
 	defer a.shutdown()
 
 	// Forward tcell events into the main loop channel.
@@ -374,6 +379,10 @@ func (a *App) defaultPaneSize(w, h int) (cols, rows int) {
 }
 
 func (a *App) shutdown() {
+	if a.ctrlServer != nil {
+		_ = a.ctrlServer.Close()
+		a.ctrlServer = nil
+	}
 	a.runtimesMu.Lock()
 	for id, rt := range a.runtimes {
 		if rt.stream != nil {

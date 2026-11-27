@@ -1,0 +1,1219 @@
+package cli
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/herdrdev/ship-herdr/internal/control"
+	"github.com/herdrdev/ship-herdr/internal/hc"
+	"github.com/herdrdev/ship-herdr/internal/programs"
+	"github.com/herdrdev/ship-herdr/internal/state"
+)
+
+//go:embed skill.md
+var skillDoc string
+
+// SkillText returns the embedded agent skill manual for `ship --skill`.
+func SkillText() string {
+	return skillDoc
+}
+
+// GlobalOptions carries session/socket targeting and output preferences from main or tests.
+type GlobalOptions struct {
+	Session        string
+	Socket         string
+	ControlSocket  string
+	HCBinary       string
+	ExtraEnv       []string
+	JSON           bool
+	ForceText      bool
+	CallerTerminal string
+	StdoutIsTTY    bool
+}
+
+// IsSubcommand reports whether arg is a recognized ship CLI subcommand.
+func IsSubcommand(arg string) bool {
+	switch arg {
+	case "ls", "status", "tab", "split", "ws", "workspace",
+		"focus", "rename", "close", "zoom", "sidebar", "toast",
+		"pin", "unread", "do", "commands", "help":
+		return true
+	default:
+		return false
+	}
+}
+
+func (o GlobalOptions) callerTerminal() string {
+	if strings.TrimSpace(o.CallerTerminal) != "" {
+		return strings.TrimSpace(o.CallerTerminal)
+	}
+	return strings.TrimSpace(os.Getenv("HC_TERMINAL_ID"))
+}
+
+func (o GlobalOptions) wantJSON() bool {
+	if o.JSON {
+		return true
+	}
+	if o.ForceText {
+		return false
+	}
+	return !o.StdoutIsTTY
+}
+
+func (o GlobalOptions) controlSocketPath() string {
+	return control.SocketPath(o.Session, o.Socket, o.ControlSocket)
+}
+
+// CheckNested checks whether the current $HC_TERMINAL_ID is already mounted in a live ship TUI
+// serving the target session socket, preventing accidental recursive TUI launches.
+func CheckNested(ctx context.Context, opts GlobalOptions) (bool, string) {
+	caller := opts.callerTerminal()
+	if caller == "" {
+		return false, ""
+	}
+	pctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	rep, err := control.Send(pctx, opts.controlSocketPath(), control.Request{
+		Op:             "ping",
+		CallerTerminal: caller,
+	})
+	if err != nil || !rep.OK {
+		return false, ""
+	}
+	var pr control.PingResult
+	if err := json.Unmarshal(rep.Data, &pr); err != nil {
+		return false, ""
+	}
+	return pr.HasTerminal, caller
+}
+
+// Run executes a ship CLI subcommand and returns its process exit code.
+func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printHelp(stderr)
+		return 2
+	}
+	sub := args[0]
+	rest := args[1:]
+
+	switch sub {
+	case "help", "-h", "--help":
+		printHelp(stdout)
+		return 0
+	case "commands":
+		rest, opts = extractCommonFlags(rest, opts)
+		if hasHelpFlag(rest) {
+			fmt.Fprintln(stdout, "usage: ship commands [--json]")
+			return 0
+		}
+		cmds := control.BuiltinCommands()
+		if opts.wantJSON() {
+			return writePrettyJSON(stdout, cmds)
+		}
+		formatCommands(stdout, cmds)
+		return 0
+	case "ls":
+		return runLS(ctx, rest, opts, stdout, stderr)
+	case "status":
+		return runStatus(ctx, rest, opts, stdout, stderr)
+	case "tab":
+		return runTab(ctx, rest, opts, stdout, stderr)
+	case "split":
+		return runSplit(ctx, rest, opts, stdout, stderr)
+	case "ws", "workspace":
+		return runWorkspace(ctx, rest, opts, stdout, stderr)
+	case "focus":
+		return runFocus(ctx, rest, opts, stdout, stderr)
+	case "rename":
+		return runRename(ctx, rest, opts, stdout, stderr)
+	case "close":
+		return runClose(ctx, rest, opts, stdout, stderr)
+	case "zoom":
+		return runZoom(ctx, rest, opts, stdout, stderr)
+	case "sidebar":
+		return runSidebar(ctx, rest, opts, stdout, stderr)
+	case "toast":
+		return runToast(ctx, rest, opts, stdout, stderr)
+	case "pin":
+		return runPin(ctx, rest, opts, stdout, stderr)
+	case "unread":
+		return runUnread(ctx, rest, opts, stdout, stderr)
+	case "do":
+		return runDo(ctx, rest, opts, stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "ship: unknown subcommand %q (run `ship help`)\n", sub)
+		return 2
+	}
+}
+
+func runLS(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship ls [--json]")
+		return 0
+	}
+	if len(args) > 0 {
+		fmt.Fprintf(stderr, "ship ls: unexpected argument %q\n", args[0])
+		return 2
+	}
+
+	// Primary path: query running ship TUI over its control socket.
+	rep, err := control.Send(ctx, opts.controlSocketPath(), control.Request{
+		Op:             "ls",
+		CallerTerminal: opts.callerTerminal(),
+	})
+	var snap control.LSSnapshot
+	if err == nil && rep.OK {
+		if uerr := json.Unmarshal(rep.Data, &snap); uerr != nil {
+			fmt.Fprintf(stderr, "ship ls: decode response: %v\n", uerr)
+			return 1
+		}
+	} else {
+		// Headless fallback: read persisted layout + live terminals directly from herdr-core.
+		hs, herr := headlessLS(ctx, opts)
+		if herr != nil {
+			fmt.Fprintf(stderr, "ship ls: no running ship TUI (%v) and hc fallback failed: %v\n", err, herr)
+			return 1
+		}
+		snap = hs
+	}
+
+	if opts.wantJSON() {
+		return writePrettyJSON(stdout, snap)
+	}
+	formatLS(stdout, snap)
+	return 0
+}
+
+func headlessLS(ctx context.Context, opts GlobalOptions) (control.LSSnapshot, error) {
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	client, err := hc.Connect(cctx, hc.ConnectOptions{
+		Socket:   opts.Socket,
+		Session:  opts.Session,
+		HCBinary: opts.HCBinary,
+		ExtraEnv: opts.ExtraEnv,
+	})
+	if err != nil {
+		return control.LSSnapshot{}, err
+	}
+	defer client.Close()
+
+	st := state.NewAppState()
+	h := client.Hello()
+	st.CoreInfo = h.Core
+	st.CoreVersion = h.Version
+	st.CoreConnected = true
+
+	listRes, err := client.ListTerminals(cctx, hc.ListParams{})
+	if err != nil {
+		return control.LSSnapshot{}, err
+	}
+	docRes, _ := client.DocGet(cctx, state.DocName, "")
+	machines, _ := client.ListMachines(cctx)
+	haDocs := make(map[string]json.RawMessage)
+	if ha, err := client.DocGet(cctx, state.HerdrAppDocName, ""); err == nil && len(ha.Value) > 0 && string(ha.Value) != "null" {
+		haDocs[""] = ha.Value
+	}
+	for _, mc := range machines {
+		if mc.Name == "" {
+			continue
+		}
+		if ha, err := client.DocGet(cctx, state.HerdrAppDocName, mc.Name); err == nil && len(ha.Value) > 0 && string(ha.Value) != "null" {
+			haDocs[mc.Name] = ha.Value
+		}
+	}
+	st.RestoreAndReconcileWithHerdrApp(docRes.Value, haDocs, listRes.Terminals)
+	return st.BuildLSSnapshot(false), nil
+}
+
+func runStatus(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship status [--json]")
+		return 0
+	}
+	rep, err := sendControl(ctx, opts, control.Request{Op: "status", CallerTerminal: opts.callerTerminal()})
+	if err != nil {
+		fmt.Fprintf(stderr, "ship status: %v\n", err)
+		return 1
+	}
+	if opts.wantJSON() {
+		return writeRawJSON(stdout, rep.Data)
+	}
+	var st control.StatusSnapshot
+	if err := json.Unmarshal(rep.Data, &st); err != nil {
+		return writeRawJSON(stdout, rep.Data)
+	}
+	formatStatus(stdout, st)
+	return 0
+}
+
+func runTab(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship tab [--name NAME] [--ws WS] [--cwd DIR] [--task PROMPT] [--raw] [--no-focus] [--json] [agent|template|cmd ...]")
+		return 0
+	}
+	var (
+		name, ws, cwd, task string
+		rawFlag             bool
+		focus               = true
+		pos                 []string
+	)
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if len(pos) > 0 {
+			pos = append(pos, a)
+			continue
+		}
+		switch {
+		case a == "--name" || a == "-n":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintf(stderr, "ship tab: %s requires a value\n", a)
+				return 2
+			}
+			name, i = val, next
+		case strings.HasPrefix(a, "--name="):
+			name = strings.TrimPrefix(a, "--name=")
+		case a == "--ws" || a == "--space":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintf(stderr, "ship tab: %s requires a value\n", a)
+				return 2
+			}
+			ws, i = val, next
+		case strings.HasPrefix(a, "--ws="):
+			ws = strings.TrimPrefix(a, "--ws=")
+		case strings.HasPrefix(a, "--space="):
+			ws = strings.TrimPrefix(a, "--space=")
+		case a == "--cwd" || a == "--folder":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintf(stderr, "ship tab: %s requires a value\n", a)
+				return 2
+			}
+			cwd, i = val, next
+		case strings.HasPrefix(a, "--cwd="):
+			cwd = strings.TrimPrefix(a, "--cwd=")
+		case strings.HasPrefix(a, "--folder="):
+			cwd = strings.TrimPrefix(a, "--folder=")
+		case a == "--task":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintf(stderr, "ship tab: --task requires a value\n", )
+				return 2
+			}
+			task, i = val, next
+		case strings.HasPrefix(a, "--task="):
+			task = strings.TrimPrefix(a, "--task=")
+		case a == "--raw":
+			rawFlag = true
+		case a == "--no-focus":
+			focus = false
+		case a == "--focus":
+			focus = true
+		case strings.HasPrefix(a, "--focus="):
+			if b, err := strconv.ParseBool(strings.TrimPrefix(a, "--focus=")); err == nil {
+				focus = b
+			}
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(stderr, "ship tab: unknown flag %q\n", a)
+			return 2
+		default:
+			pos = append(pos, a)
+		}
+	}
+
+	argv, resolvedTask, wrapAgent := resolveLaunchArgv(pos, task, rawFlag)
+	cmdArgs := map[string]any{"focus": focus}
+	if name != "" {
+		cmdArgs["name"] = name
+	}
+	if ws != "" {
+		cmdArgs["space"] = ws
+	}
+	if cwd != "" {
+		cmdArgs["folder"] = absIfLocal(cwd)
+	}
+	if len(argv) > 0 {
+		cmdArgs["argv"] = argv
+	}
+	if resolvedTask != "" {
+		cmdArgs["task"] = resolvedTask
+	}
+	if wrapAgent {
+		cmdArgs["wrap_agent"] = true
+	}
+	return execDo(ctx, "tab.new", cmdArgs, opts, stdout, stderr)
+}
+
+func runSplit(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasLongHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship split [-v|-h|--right|--down] [--pane P] [--cwd DIR] [--task PROMPT] [--raw] [--no-focus] [--json] [agent|template|cmd ...]")
+		return 0
+	}
+	var (
+		dir            = "vertical"
+		pane, cwd, task string
+		rawFlag        bool
+		focus          = true
+		pos            []string
+	)
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if len(pos) > 0 {
+			pos = append(pos, a)
+			continue
+		}
+		switch {
+		case a == "-v" || a == "--vertical" || a == "--right":
+			dir = "vertical"
+		case a == "-h" || a == "--horizontal" || a == "--down":
+			dir = "horizontal"
+		case a == "--pane" || a == "-p":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintf(stderr, "ship split: %s requires a value\n", a)
+				return 2
+			}
+			pane, i = val, next
+		case strings.HasPrefix(a, "--pane="):
+			pane = strings.TrimPrefix(a, "--pane=")
+		case a == "--cwd" || a == "--folder":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintf(stderr, "ship split: %s requires a value\n", a)
+				return 2
+			}
+			cwd, i = val, next
+		case strings.HasPrefix(a, "--cwd="):
+			cwd = strings.TrimPrefix(a, "--cwd=")
+		case strings.HasPrefix(a, "--folder="):
+			cwd = strings.TrimPrefix(a, "--folder=")
+		case a == "--task":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintln(stderr, "ship split: --task requires a value")
+				return 2
+			}
+			task, i = val, next
+		case strings.HasPrefix(a, "--task="):
+			task = strings.TrimPrefix(a, "--task=")
+		case a == "--raw":
+			rawFlag = true
+		case a == "--no-focus":
+			focus = false
+		case a == "--focus":
+			focus = true
+		case strings.HasPrefix(a, "--focus="):
+			if b, err := strconv.ParseBool(strings.TrimPrefix(a, "--focus=")); err == nil {
+				focus = b
+			}
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(stderr, "ship split: unknown flag %q\n", a)
+			return 2
+		default:
+			pos = append(pos, a)
+		}
+	}
+
+	argv, resolvedTask, wrapAgent := resolveLaunchArgv(pos, task, rawFlag)
+	cmdArgs := map[string]any{"direction": dir, "focus": focus}
+	if pane != "" {
+		cmdArgs["pane"] = pane
+	}
+	if cwd != "" {
+		cmdArgs["folder"] = absIfLocal(cwd)
+	}
+	if len(argv) > 0 {
+		cmdArgs["argv"] = argv
+	}
+	if resolvedTask != "" {
+		cmdArgs["task"] = resolvedTask
+	}
+	if wrapAgent {
+		cmdArgs["wrap_agent"] = true
+	}
+	return execDo(ctx, "pane.split", cmdArgs, opts, stdout, stderr)
+}
+
+func runWorkspace(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if len(args) == 0 || hasHelpFlag(args[:1]) {
+		fmt.Fprintln(stdout, "usage: ship ws <new|select|rename|close> [args...]")
+		return 0
+	}
+	action := args[0]
+	rest := args[1:]
+	switch action {
+	case "new":
+		var (
+			name, machine, tabName, task, folder string
+			rawFlag                              bool
+			focus                                = true
+			pos                                  []string
+		)
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			if a == "--" {
+				pos = append(pos, rest[i+1:]...)
+				break
+			}
+			if len(pos) > 0 {
+				pos = append(pos, a)
+				continue
+			}
+			switch {
+			case a == "--name" || a == "-n":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintf(stderr, "ship ws new: %s requires a value\n", a)
+					return 2
+				}
+				name, i = val, next
+			case strings.HasPrefix(a, "--name="):
+				name = strings.TrimPrefix(a, "--name=")
+			case a == "--on" || a == "--machine":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintf(stderr, "ship ws new: %s requires a value\n", a)
+					return 2
+				}
+				machine, i = val, next
+			case strings.HasPrefix(a, "--on="):
+				machine = strings.TrimPrefix(a, "--on=")
+			case strings.HasPrefix(a, "--machine="):
+				machine = strings.TrimPrefix(a, "--machine=")
+			case a == "--tab":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintln(stderr, "ship ws new: --tab requires a value")
+					return 2
+				}
+				tabName, i = val, next
+			case strings.HasPrefix(a, "--tab="):
+				tabName = strings.TrimPrefix(a, "--tab=")
+			case a == "--cwd" || a == "--folder":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintf(stderr, "ship ws new: %s requires a value\n", a)
+					return 2
+				}
+				folder, i = val, next
+			case strings.HasPrefix(a, "--cwd="):
+				folder = strings.TrimPrefix(a, "--cwd=")
+			case strings.HasPrefix(a, "--folder="):
+				folder = strings.TrimPrefix(a, "--folder=")
+			case a == "--task":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintln(stderr, "ship ws new: --task requires a value")
+					return 2
+				}
+				task, i = val, next
+			case strings.HasPrefix(a, "--task="):
+				task = strings.TrimPrefix(a, "--task=")
+			case a == "--raw":
+				rawFlag = true
+			case a == "--no-focus":
+				focus = false
+			case a == "--focus":
+				focus = true
+			case strings.HasPrefix(a, "--focus="):
+				if b, err := strconv.ParseBool(strings.TrimPrefix(a, "--focus=")); err == nil {
+					focus = b
+				}
+			case strings.HasPrefix(a, "-"):
+				fmt.Fprintf(stderr, "ship ws new: unknown flag %q\n", a)
+				return 2
+			default:
+				if folder == "" {
+					folder = a
+				} else {
+					pos = append(pos, a)
+				}
+			}
+		}
+		argv, resolvedTask, wrapAgent := resolveLaunchArgv(pos, task, rawFlag)
+		cmdArgs := map[string]any{"focus": focus}
+		if name != "" {
+			cmdArgs["name"] = name
+		}
+		if folder != "" {
+			if machine == "" {
+				folder = absIfLocal(folder)
+			}
+			cmdArgs["folder"] = folder
+		}
+		if machine != "" {
+			cmdArgs["machine"] = machine
+		}
+		if tabName != "" {
+			cmdArgs["tab"] = tabName
+		}
+		if len(argv) > 0 {
+			cmdArgs["argv"] = argv
+		}
+		if resolvedTask != "" {
+			cmdArgs["task"] = resolvedTask
+		}
+		if wrapAgent {
+			cmdArgs["wrap_agent"] = true
+		}
+		return execDo(ctx, "space.new", cmdArgs, opts, stdout, stderr)
+
+	case "select":
+		if len(rest) != 1 {
+			fmt.Fprintln(stderr, "usage: ship ws select <name|index|id>")
+			return 2
+		}
+		return execDo(ctx, "space.select", map[string]any{"id": rest[0]}, opts, stdout, stderr)
+
+	case "rename":
+		if len(rest) == 1 {
+			return execDo(ctx, "space.rename", map[string]any{"name": rest[0]}, opts, stdout, stderr)
+		}
+		if len(rest) == 2 {
+			return execDo(ctx, "space.rename", map[string]any{"id": rest[0], "name": rest[1]}, opts, stdout, stderr)
+		}
+		fmt.Fprintln(stderr, "usage: ship ws rename [target] <name>")
+		return 2
+
+	case "close":
+		keep := false
+		var target string
+		for _, a := range rest {
+			if a == "--keep" {
+				keep = true
+			} else if target == "" {
+				target = a
+			}
+		}
+		cmdArgs := map[string]any{"keep": keep}
+		if target != "" {
+			cmdArgs["id"] = target
+		}
+		return execDo(ctx, "space.close", cmdArgs, opts, stdout, stderr)
+
+	default:
+		fmt.Fprintf(stderr, "ship ws: unknown subcommand %q (want new|select|rename|close)\n", action)
+		return 2
+	}
+}
+
+func runFocus(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if len(args) != 1 || hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship focus <addr|name|p<id>|ws:<x>|tab:<x>|next|prev|alert>")
+		if len(args) != 1 {
+			return 2
+		}
+		return 0
+	}
+	return execDo(ctx, "pane.focus", map[string]any{"target": args[0]}, opts, stdout, stderr)
+}
+
+func runRename(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if len(args) < 2 || hasHelpFlag(args) {
+		fmt.Fprintln(stderr, "usage: ship rename <ws|tab|pane> [target] <name>")
+		return 2
+	}
+	kind := strings.ToLower(args[0])
+	switch kind {
+	case "ws", "workspace", "space":
+		if len(args) == 2 {
+			return execDo(ctx, "space.rename", map[string]any{"name": args[1]}, opts, stdout, stderr)
+		}
+		return execDo(ctx, "space.rename", map[string]any{"id": args[1], "name": args[2]}, opts, stdout, stderr)
+	case "tab":
+		if len(args) == 2 {
+			return execDo(ctx, "tab.rename", map[string]any{"name": args[1]}, opts, stdout, stderr)
+		}
+		return execDo(ctx, "tab.rename", map[string]any{"id": args[1], "name": args[2]}, opts, stdout, stderr)
+	case "pane":
+		if len(args) == 2 {
+			return execDo(ctx, "pane.rename", map[string]any{"name": args[1]}, opts, stdout, stderr)
+		}
+		return execDo(ctx, "pane.rename", map[string]any{"pane": args[1], "name": args[2]}, opts, stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "ship rename: unknown kind %q (want ws|tab|pane)\n", kind)
+		return 2
+	}
+}
+
+func runClose(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship close [pane|tab|ws] [target] [--keep]")
+		return 0
+	}
+	keep := false
+	var pos []string
+	for _, a := range args {
+		if a == "--keep" {
+			keep = true
+		} else if strings.HasPrefix(a, "-") {
+			fmt.Fprintf(stderr, "ship close: unknown flag %q\n", a)
+			return 2
+		} else {
+			pos = append(pos, a)
+		}
+	}
+	kind := "pane"
+	target := ""
+	if len(pos) >= 1 {
+		switch strings.ToLower(pos[0]) {
+		case "pane", "tab", "ws", "workspace", "space":
+			kind = strings.ToLower(pos[0])
+			if len(pos) >= 2 {
+				target = pos[1]
+			}
+		default:
+			target = pos[0]
+		}
+	}
+	cmdArgs := map[string]any{"keep": keep}
+	switch kind {
+	case "ws", "workspace", "space":
+		if target != "" {
+			cmdArgs["id"] = target
+		}
+		return execDo(ctx, "space.close", cmdArgs, opts, stdout, stderr)
+	case "tab":
+		if target != "" {
+			cmdArgs["id"] = target
+		}
+		return execDo(ctx, "tab.close", cmdArgs, opts, stdout, stderr)
+	default:
+		if target != "" {
+			cmdArgs["pane"] = target
+		}
+		return execDo(ctx, "pane.close", cmdArgs, opts, stdout, stderr)
+	}
+}
+
+func runZoom(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship zoom [on|off|toggle]")
+		return 0
+	}
+	mode := "toggle"
+	if len(args) > 0 {
+		mode = args[0]
+	}
+	return execDo(ctx, "pane.zoom", map[string]any{"mode": mode}, opts, stdout, stderr)
+}
+
+func runSidebar(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship sidebar [show|hide|toggle]")
+		return 0
+	}
+	mode := "toggle"
+	if len(args) > 0 {
+		mode = args[0]
+	}
+	return execDo(ctx, "ui.sidebar", map[string]any{"mode": mode}, opts, stdout, stderr)
+}
+
+func runToast(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship toast <message> [--error] [--ms N]")
+		return 0
+	}
+	var (
+		isErr bool
+		ms    int
+		parts []string
+	)
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--error" || a == "-e":
+			isErr = true
+		case a == "--ms":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintln(stderr, "ship toast: --ms requires a value")
+				return 2
+			}
+			n, err := strconv.Atoi(val)
+			if err != nil || n <= 0 {
+				fmt.Fprintf(stderr, "ship toast: invalid --ms %q\n", val)
+				return 2
+			}
+			ms, i = n, next
+		case strings.HasPrefix(a, "--ms="):
+			n, err := strconv.Atoi(strings.TrimPrefix(a, "--ms="))
+			if err != nil || n <= 0 {
+				fmt.Fprintf(stderr, "ship toast: invalid --ms %q\n", a)
+				return 2
+			}
+			ms = n
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(stderr, "ship toast: unknown flag %q\n", a)
+			return 2
+		default:
+			parts = append(parts, a)
+		}
+	}
+	msg := strings.TrimSpace(strings.Join(parts, " "))
+	if msg == "" {
+		fmt.Fprintln(stderr, "usage: ship toast <message> [--error] [--ms N]")
+		return 2
+	}
+	cmdArgs := map[string]any{"message": msg, "error": isErr}
+	if ms > 0 {
+		cmdArgs["ms"] = ms
+	}
+	return execDo(ctx, "ui.toast", cmdArgs, opts, stdout, stderr)
+}
+
+func runPin(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship pin [target] [--off]")
+		return 0
+	}
+	pinned := true
+	var target string
+	for _, a := range args {
+		if a == "--off" || a == "--unpin" {
+			pinned = false
+		} else if strings.HasPrefix(a, "-") {
+			fmt.Fprintf(stderr, "ship pin: unknown flag %q\n", a)
+			return 2
+		} else if target == "" {
+			target = a
+		}
+	}
+	cmdArgs := map[string]any{"pinned": pinned}
+	if target != "" {
+		cmdArgs["terminal"] = target
+	}
+	return execDo(ctx, "agent.pin", cmdArgs, opts, stdout, stderr)
+}
+
+func runUnread(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	args, opts = extractCommonFlags(args, opts)
+	if hasHelpFlag(args) {
+		fmt.Fprintln(stdout, "usage: ship unread [target]")
+		return 0
+	}
+	cmdArgs := map[string]any{}
+	if len(args) > 0 {
+		cmdArgs["terminal"] = args[0]
+	}
+	return execDo(ctx, "agent.unread", cmdArgs, opts, stdout, stderr)
+}
+
+func runDo(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
+	if len(args) == 0 || hasHelpFlag(args[:1]) {
+		fmt.Fprintln(stdout, "usage: ship do <command> [--arg value ... | '{json}']")
+		return 0
+	}
+	cmdName := args[0]
+	rest, opts := extractCommonFlags(args[1:], opts)
+	parsed, err := control.ParseDoArgs(rest)
+	if err != nil {
+		fmt.Fprintf(stderr, "ship do %s: %v\n", cmdName, err)
+		return 2
+	}
+	return execDo(ctx, cmdName, parsed, opts, stdout, stderr)
+}
+
+func execDo(ctx context.Context, command string, args map[string]any, opts GlobalOptions, stdout, stderr io.Writer) int {
+	rep, err := sendControl(ctx, opts, control.Request{
+		Op:             "do",
+		Command:        command,
+		Args:           args,
+		CallerTerminal: opts.callerTerminal(),
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "ship %s: %v\n", command, err)
+		return 1
+	}
+	if opts.wantJSON() {
+		return writeRawJSON(stdout, rep.Data)
+	}
+	formatDoResult(stdout, command, rep.Data)
+	return 0
+}
+
+func sendControl(ctx context.Context, opts GlobalOptions, req control.Request) (control.Reply, error) {
+	sock := opts.controlSocketPath()
+	rep, err := control.Send(ctx, sock, req)
+	if err != nil {
+		return control.Reply{}, fmt.Errorf("no running ship TUI at %s (%w); start ship or use `hc` for headless terminals", sock, err)
+	}
+	if !rep.OK {
+		msg := rep.Error
+		if msg == "" {
+			msg = "command failed"
+		}
+		return rep, errors.New(msg)
+	}
+	return rep, nil
+}
+
+// resolveLaunchArgv inspects positional command args for `ship tab` / `ship split` / `ship ws new`:
+// if the first arg matches a known startable agent (e.g. "claude", "codex", "gemini", "agy") and
+// --raw is false, it returns the agent's canonical Run command with wrapAgent=true.
+func resolveLaunchArgv(pos []string, taskFlag string, rawFlag bool) (argv []string, task string, wrapAgent bool) {
+	if len(pos) == 0 {
+		return nil, "", false
+	}
+	if rawFlag {
+		return append([]string(nil), pos...), strings.TrimSpace(taskFlag), false
+	}
+	first := strings.ToLower(strings.TrimSpace(pos[0]))
+	for _, ag := range programs.StartableAgents() {
+		if len(ag.Run) == 0 {
+			continue
+		}
+		if strings.EqualFold(ag.Key, first) || strings.EqualFold(ag.Run[0], first) {
+			run := append([]string(nil), ag.Run...)
+			if len(pos) == 1 {
+				return run, strings.TrimSpace(taskFlag), true
+			}
+			if len(pos) == 2 && strings.TrimSpace(taskFlag) == "" && !strings.HasPrefix(pos[1], "-") {
+				return run, strings.TrimSpace(pos[1]), true
+			}
+			return append(run, pos[1:]...), strings.TrimSpace(taskFlag), true
+		}
+	}
+	return append([]string(nil), pos...), strings.TrimSpace(taskFlag), false
+}
+
+func extractCommonFlags(args []string, opts GlobalOptions) ([]string, GlobalOptions) {
+	out := make([]string, 0, len(args))
+	passthrough := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			passthrough = true
+			out = append(out, a)
+			continue
+		}
+		if passthrough {
+			out = append(out, a)
+			continue
+		}
+		switch {
+		case a == "--json":
+			opts.JSON = true
+		case a == "--text":
+			opts.ForceText = true
+		case a == "--session" && i+1 < len(args):
+			opts.Session = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--session="):
+			opts.Session = strings.TrimPrefix(a, "--session=")
+		case a == "--socket" && i+1 < len(args):
+			opts.Socket = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--socket="):
+			opts.Socket = strings.TrimPrefix(a, "--socket=")
+		case a == "--control-socket" && i+1 < len(args):
+			opts.ControlSocket = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--control-socket="):
+			opts.ControlSocket = strings.TrimPrefix(a, "--control-socket=")
+		default:
+			out = append(out, a)
+		}
+	}
+	return out, opts
+}
+
+func hasHelpFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--help" || a == "-h" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasLongHelpFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+func takeVal(args []string, i int) (string, int, bool) {
+	if i+1 >= len(args) {
+		return "", i, false
+	}
+	return args[i+1], i + 1, true
+}
+
+func absIfLocal(p string) string {
+	if p == "" || strings.HasPrefix(p, "~/") || filepath.IsAbs(p) {
+		return p
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return p
+}
+
+func writePrettyJSON(w io.Writer, v any) int {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return 1
+	}
+	_, _ = w.Write(append(b, '\n'))
+	return 0
+}
+
+func writeRawJSON(w io.Writer, raw json.RawMessage) int {
+	if len(raw) == 0 {
+		_, _ = fmt.Fprintln(w, "{}")
+		return 0
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		_, _ = w.Write(append(raw, '\n'))
+		return 0
+	}
+	return writePrettyJSON(w, v)
+}
+
+func formatLS(w io.Writer, snap control.LSSnapshot) {
+	mode := "live"
+	if !snap.LiveTUI {
+		mode = "headless"
+	}
+	if snap.CoreVersion != "" {
+		fmt.Fprintf(w, "ship (%s · hc %s)\n", mode, snap.CoreVersion)
+	} else {
+		fmt.Fprintf(w, "ship (%s)\n", mode)
+	}
+	if len(snap.Workspaces) == 0 {
+		fmt.Fprintln(w, "  (no workspaces)")
+		return
+	}
+	for _, ws := range snap.Workspaces {
+		mark := " "
+		if ws.Active {
+			mark = "▸"
+		}
+		loc := ws.Cwd
+		if ws.Machine != "" {
+			if loc != "" {
+				loc = "@" + ws.Machine + ":" + loc
+			} else {
+				loc = "@" + ws.Machine
+			}
+		}
+		if loc != "" {
+			fmt.Fprintf(w, "%s [%d] %s  (%s)\n", mark, ws.Index, ws.Name, loc)
+		} else {
+			fmt.Fprintf(w, "%s [%d] %s\n", mark, ws.Index, ws.Name)
+		}
+		for _, tab := range ws.Tabs {
+			tMark := " "
+			if ws.Active && tab.Active {
+				tMark = "*"
+			}
+			extra := ""
+			if tab.Zoomed {
+				extra = " [zoom]"
+			}
+			fmt.Fprintf(w, "    %s %d: %s%s\n", tMark, tab.Index, tab.Name, extra)
+			for _, p := range tab.Panes {
+				pMark := " "
+				if ws.Active && tab.Active && p.Focused {
+					pMark = "›"
+				}
+				label := p.Program
+				if p.Name != "" {
+					label = p.Name
+				} else if p.TermName != "" {
+					label = p.TermName
+				}
+				if label == "" {
+					label = p.Terminal
+				}
+				status := p.Status
+				if p.Unseen && status == "done" {
+					status = "done!"
+				}
+				if p.StatusMsg != "" && status != "" {
+					status += " — " + p.StatusMsg
+				}
+				pin := ""
+				if p.Pinned {
+					pin = " ★"
+				}
+				if status != "" {
+					fmt.Fprintf(w, "      %s %-4s %-8s %-18s %s%s\n", pMark, p.PaneID, p.Terminal, label, status, pin)
+				} else {
+					fmt.Fprintf(w, "      %s %-4s %-8s %s%s\n", pMark, p.PaneID, p.Terminal, label, pin)
+				}
+				for _, sub := range p.SubAgents {
+					sLabel := sub.Name
+					if sLabel == "" {
+						sLabel = sub.Program
+					}
+					if sLabel == "" {
+						sLabel = sub.Terminal
+					}
+					sPin := ""
+					if sub.Pinned {
+						sPin = " ★"
+					}
+					if sub.Status != "" {
+						fmt.Fprintf(w, "          └ %-8s %-18s %s%s\n", sub.Terminal, sLabel, sub.Status, sPin)
+					} else {
+						fmt.Fprintf(w, "          └ %-8s %s%s\n", sub.Terminal, sLabel, sPin)
+					}
+				}
+			}
+		}
+	}
+}
+
+func formatStatus(w io.Writer, st control.StatusSnapshot) {
+	conn := "connected"
+	if st.Reconnecting {
+		conn = "reconnecting"
+	} else if !st.CoreConnected {
+		conn = "disconnected"
+	}
+	fmt.Fprintf(w, "ship pid %d · hc %s (%s)\n", st.PID, st.CoreVersion, conn)
+	fmt.Fprintf(w, "  workspace: %s (%d total)\n", st.ActiveWorkspace, st.WorkspaceCount)
+	zoom := ""
+	if st.Zoomed {
+		zoom = " [zoomed]"
+	}
+	fmt.Fprintf(w, "  tab:       %d: %s%s\n", st.ActiveTabIndex, st.ActiveTab, zoom)
+	focusDesc := fmt.Sprintf("%s (%s)", st.FocusedPane, st.FocusedTerminal)
+	if st.FocusedProgram != "" {
+		focusDesc += " · " + st.FocusedProgram
+	}
+	if st.FocusedStatus != "" {
+		focusDesc += " [" + st.FocusedStatus + "]"
+	}
+	fmt.Fprintf(w, "  pane:      %s\n", focusDesc)
+	fmt.Fprintf(w, "  ui:        mode=%s sidebar=%v(%d) window_focused=%v alerts=%d\n",
+		st.Mode, st.SidebarVisible, st.SidebarWidth, st.WindowFocused, st.Notifications)
+	if st.Modal != "" {
+		fmt.Fprintf(w, "  modal:     %s\n", st.Modal)
+	}
+	if st.ControlSocket != "" {
+		fmt.Fprintf(w, "  socket:    %s\n", st.ControlSocket)
+	}
+}
+
+func formatCommands(w io.Writer, cmds []control.CommandSpec) {
+	for _, c := range cmds {
+		fmt.Fprintf(w, "%-16s %s\n", c.Name, c.Description)
+		for _, a := range c.Args {
+			req := ""
+			if a.Required {
+				req = " (required)"
+			}
+			fmt.Fprintf(w, "                   --%-12s %-10s %s%s\n", a.Name, a.Type, a.Description, req)
+		}
+	}
+}
+
+func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
+		fmt.Fprintf(w, "ok: %s\n", command)
+		return
+	}
+	switch command {
+	case "space.new":
+		fmt.Fprintf(w, "workspace %v (%v, %v, %v)\n", m["name"], m["workspace"], m["pane"], m["terminal"])
+	case "tab.new":
+		fmt.Fprintf(w, "tab %v (%v, %v)\n", m["tab"], m["pane"], m["terminal"])
+	case "pane.split":
+		fmt.Fprintf(w, "split %v -> %v (%v)\n", m["direction"], m["pane"], m["terminal"])
+	case "pane.focus", "agent.focus", "agent.next", "agent.prev", "agent.alert", "pane.go", "pane.swap", "tab.next", "tab.prev":
+		fmt.Fprintf(w, "focused %v (%v · %v / %v)\n", m["focused_terminal"], m["focused_pane"], m["active_workspace"], m["active_tab"])
+	case "pane.zoom":
+		fmt.Fprintf(w, "zoomed: %v\n", m["zoomed"])
+	case "ui.sidebar":
+		fmt.Fprintf(w, "sidebar_visible: %v\n", m["sidebar_visible"])
+	case "ui.toast":
+		fmt.Fprintf(w, "toast: %v\n", m["message"])
+	case "agent.pin":
+		fmt.Fprintf(w, "%v pinned=%v\n", m["terminal"], m["pinned"])
+	case "agent.unread":
+		fmt.Fprintf(w, "%v marked unread\n", m["terminal"])
+	default:
+		writePrettyJSON(w, m)
+	}
+}
+
+func printHelp(w io.Writer) {
+	fmt.Fprint(w, `ship — Go TUI workspace manager & CLI powered by herdr-core (hc)
+
+Usage:
+  ship [flags]                                 Launch the interactive TUI
+  ship ls [--json]                             List workspaces, tabs, panes & agents
+  ship status [--json]                         Show live TUI focus, mode & connection status
+  ship tab [flags] [agent|template|cmd ...]    Open a new tab (--name, --ws, --cwd, --task, --raw, --no-focus)
+  ship split [flags] [agent|template|cmd ...]  Split a pane (-v|-h, --pane, --cwd, --task, --raw, --no-focus)
+  ship ws <new|select|rename|close> [args...]  Manage workspaces
+  ship focus <target>                          Focus addr, name, p<id>, ws:<x>, tab:<x>, next, prev, or alert
+  ship rename <ws|tab|pane> [target] <name>    Rename workspace, tab, or pane
+  ship close [pane|tab|ws] [target] [--keep]   Close pane, tab, or workspace
+  ship zoom [on|off|toggle]                    Zoom or unzoom the active pane
+  ship sidebar [show|hide|toggle]              Control sidebar visibility
+  ship toast <message> [--error] [--ms N]      Show a floating toast banner in the TUI
+  ship pin [target] [--off]                    Pin or unpin an agent (herdr.pinned)
+  ship unread [target]                         Mark an agent unread (herdr.seen = turn - 1)
+  ship do <command> [--arg val ... | '{json}'] Run any ship control command
+  ship commands [--json]                       List all 'ship do' commands (works offline)
+  ship --skill                                 Print the agent skill guide (ship + hc)
+  ship --version                               Print version
+
+Global Flags:
+  --session <name>          Target HC_SESSION
+  --socket <path>           Direct path to herdr-core Unix socket
+  --control-socket <path>   Override ship live control Unix socket (or SHIP_CONTROL_SOCKET)
+  --hc <path>               Path to hc executable
+  --config <path>           Path to config.toml
+  --theme <name>            Override UI theme
+  --json                    Force JSON output on TTY (piped output is JSON automatically)
+  --nested                  Allow launching TUI inside an existing ship pane
+`)
+}

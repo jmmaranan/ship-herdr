@@ -1,0 +1,1023 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/herdrdev/ship-herdr/internal/control"
+	"github.com/herdrdev/ship-herdr/internal/layout"
+	"github.com/herdrdev/ship-herdr/internal/programs"
+	"github.com/herdrdev/ship-herdr/internal/state"
+)
+
+// ControlSocketPath returns the Unix control socket path served by this App (empty if not serving).
+func (a *App) ControlSocketPath() string {
+	return a.ctrlSockPath
+}
+
+func (a *App) startControlServer(appCtx context.Context) {
+	path := control.SocketPath(a.opts.Session, a.opts.Socket, a.opts.ControlSocket)
+	srv, err := control.Listen(path, func(reqCtx context.Context, req control.Request) control.Response {
+		return a.handleControlRequest(appCtx, reqCtx, req)
+	})
+	if err != nil {
+		// Another live ship instance owns this session socket, or socket bind failed; TUI stays usable.
+		return
+	}
+	a.ctrlServer = srv
+	a.ctrlSockPath = srv.Path()
+}
+
+func (a *App) handleControlRequest(appCtx, reqCtx context.Context, req control.Request) control.Response {
+	resCh := make(chan control.Response, 1)
+	a.post(func() {
+		if a.quit {
+			resCh <- control.Response{OK: false, Error: "ship is shutting down"}
+			return
+		}
+		var resp control.Response
+		switch req.Op {
+		case "ping":
+			resp = a.handleControlPing(req)
+		case "ls":
+			resp = control.Response{OK: true, Data: a.state.BuildLSSnapshot(true)}
+		case "status":
+			resp = control.Response{OK: true, Data: a.buildStatusSnapshot()}
+		case "do":
+			resp = a.handleControlDo(appCtx, req)
+		default:
+			resp = control.Response{OK: false, Error: fmt.Sprintf("unknown control op %q", req.Op)}
+		}
+		a.markDirty()
+		resCh <- resp
+	})
+
+	select {
+	case resp := <-resCh:
+		return resp
+	case <-reqCtx.Done():
+		return control.Response{OK: false, Error: "control request timed out"}
+	case <-appCtx.Done():
+		return control.Response{OK: false, Error: "ship stopped"}
+	}
+}
+
+func (a *App) handleControlPing(req control.Request) control.Response {
+	hasTerm := false
+	if req.CallerTerminal != "" {
+		_, _, hasTerm = a.state.FindPaneByTerminal(req.CallerTerminal)
+	}
+	return control.Response{
+		OK: true,
+		Data: control.PingResult{
+			PID:         os.Getpid(),
+			Session:     a.opts.Session,
+			HasTerminal: hasTerm,
+		},
+	}
+}
+
+func (a *App) buildStatusSnapshot() control.StatusSnapshot {
+	snap := control.StatusSnapshot{
+		PID:            os.Getpid(),
+		ControlSocket:  a.ctrlSockPath,
+		CoreVersion:    a.state.CoreVersion,
+		CoreConnected:  a.state.CoreConnected,
+		Reconnecting:   a.state.Reconnecting,
+		Mode:           modeString(a.state.Mode),
+		SidebarVisible: a.state.SidebarVisible,
+		SidebarWidth:   a.state.SidebarWidth,
+		WindowFocused:  a.windowFocused,
+		WorkspaceCount: len(a.state.Workspaces),
+		Notifications:  len(a.state.Notifications),
+	}
+	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
+		snap.Modal = modalString(a.state.Modal.Kind)
+	}
+	ws, tab, pane := a.state.FocusedPane()
+	if ws != nil {
+		snap.ActiveWorkspace = ws.Name
+		snap.ActiveTabIndex = ws.ActiveTab + 1
+	}
+	if tab != nil {
+		snap.ActiveTab = a.state.TabDisplayName(tab)
+		snap.Zoomed = tab.Zoomed
+	}
+	if pane != nil {
+		snap.FocusedPane = fmt.Sprintf("p%d", pane.ID)
+		snap.FocusedTerminal = pane.TerminalAddr
+		if t := a.state.Terminals[pane.TerminalAddr]; t != nil {
+			prog := programs.Resolve(t)
+			snap.FocusedProgram = prog.Name
+			word, _, _, _, _ := state.EffectiveTerminalStatus(t, pane)
+			snap.FocusedStatus = word
+		}
+	}
+	return snap
+}
+
+func modeString(m state.InputMode) string {
+	switch m {
+	case state.ModePrefix:
+		return "prefix"
+	case state.ModeCopy:
+		return "copy"
+	case state.ModeResize:
+		return "resize"
+	case state.ModeNavigate:
+		return "navigate"
+	default:
+		return "normal"
+	}
+}
+
+func modalString(k state.ModalKind) string {
+	switch k {
+	case state.ModalNavigator:
+		return "navigator"
+	case state.ModalHelp:
+		return "help"
+	case state.ModalSettings:
+		return "settings"
+	case state.ModalInput:
+		return "input"
+	case state.ModalConfirm:
+		return "confirm"
+	case state.ModalNewWorkspace:
+		return "new_workspace"
+	case state.ModalMachines:
+		return "machines"
+	case state.ModalTemplates:
+		return "templates"
+	case state.ModalLauncher:
+		return "launcher"
+	default:
+		return ""
+	}
+}
+
+func (a *App) handleControlDo(ctx context.Context, req control.Request) control.Response {
+	args := req.Args
+	if args == nil {
+		args = map[string]any{}
+	}
+
+	callerLoc, callerPane, hasCaller := a.state.FindPaneByTerminal(req.CallerTerminal)
+
+	resolveWS := func(key string) (int, error) {
+		if raw := argString(args, key); raw != "" {
+			if idx, ok := a.state.ResolveWorkspaceIndex(raw); ok {
+				return idx, nil
+			}
+			return -1, fmt.Errorf("workspace %q not found", raw)
+		}
+		if idx, ok := argInt(args, "index"); ok {
+			if idx >= 1 && idx <= len(a.state.Workspaces) {
+				return idx - 1, nil
+			}
+			return -1, fmt.Errorf("workspace index %d out of range", idx)
+		}
+		if hasCaller {
+			return callerLoc.WorkspaceIdx, nil
+		}
+		if len(a.state.Workspaces) > 0 {
+			return a.state.ActiveWorkspace, nil
+		}
+		return -1, errors.New("no active workspace")
+	}
+
+	resolvePane := func() (state.PaneLocation, *state.Pane, error) {
+		if p := argString(args, "pane"); p != "" {
+			if loc, pane, ok := a.state.ResolvePaneTarget(p); ok {
+				return loc, pane, nil
+			}
+			return state.PaneLocation{}, nil, fmt.Errorf("pane %q not found", p)
+		}
+		if term := argString(args, "terminal"); term != "" {
+			if loc, pane, ok := a.state.ResolvePaneTarget(term); ok {
+				return loc, pane, nil
+			}
+			return state.PaneLocation{}, nil, fmt.Errorf("terminal %q is not mounted in a pane", term)
+		}
+		if hasCaller && callerPane != nil {
+			return callerLoc, callerPane, nil
+		}
+		ws, tab, pane := a.state.FocusedPane()
+		if ws == nil || tab == nil || pane == nil {
+			return state.PaneLocation{}, nil, errors.New("no focused pane")
+		}
+		return state.PaneLocation{
+			WorkspaceIdx: a.state.ActiveWorkspace,
+			TabIdx:       ws.ActiveTab,
+			PaneID:       pane.ID,
+			TerminalAddr: pane.TerminalAddr,
+		}, pane, nil
+	}
+
+	switch req.Command {
+	case "space.new":
+		return a.ctrlSpaceNew(ctx, args, hasCaller, callerPane)
+
+	case "space.select":
+		q := argString(args, "id")
+		if q == "" {
+			q = argString(args, "name")
+		}
+		var idx int
+		var ok bool
+		if q != "" {
+			idx, ok = a.state.ResolveWorkspaceIndex(q)
+		} else if n, hasIdx := argInt(args, "index"); hasIdx && n >= 1 && n <= len(a.state.Workspaces) {
+			idx, ok = n-1, true
+		}
+		if !ok {
+			return control.Response{OK: false, Error: "workspace not found"}
+		}
+		a.state.SwitchWorkspace(idx)
+		a.recomputeAndSync(ctx)
+		ws := a.state.Workspaces[idx]
+		return control.Response{OK: true, Data: map[string]any{"workspace": ws.ID, "name": ws.Name, "index": idx + 1}}
+
+	case "space.rename":
+		name := strings.TrimSpace(argString(args, "name"))
+		if name == "" {
+			return control.Response{OK: false, Error: "space.rename requires non-empty --name"}
+		}
+		wsIdx, err := resolveWS("id")
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		a.state.Workspaces[wsIdx].Name = name
+		a.state.StateDirty = true
+		a.syncWhereLabels()
+		return control.Response{OK: true, Data: map[string]any{"workspace": a.state.Workspaces[wsIdx].ID, "name": name}}
+
+	case "space.close":
+		wsIdx, err := resolveWS("id")
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		keep := argBool(args, "keep", false)
+		wsID := a.state.Workspaces[wsIdx].ID
+		a.closeWorkspaceNow(ctx, wsIdx, !keep)
+		return control.Response{OK: true, Data: map[string]any{"closed": wsID, "killed_terminals": !keep}}
+
+	case "tab.new":
+		return a.ctrlTabNew(ctx, args, hasCaller, callerLoc, callerPane)
+
+	case "tab.select":
+		wsIdx := a.state.ActiveWorkspace
+		if sp := argString(args, "space"); sp != "" {
+			var ok bool
+			wsIdx, ok = a.state.ResolveWorkspaceIndex(sp)
+			if !ok {
+				return control.Response{OK: false, Error: fmt.Sprintf("workspace %q not found", sp)}
+			}
+		}
+		if wsIdx < 0 || wsIdx >= len(a.state.Workspaces) {
+			return control.Response{OK: false, Error: "no active workspace"}
+		}
+		q := argString(args, "id")
+		if q == "" {
+			q = argString(args, "name")
+		}
+		var tabIdx int
+		var ok bool
+		if q != "" {
+			tabIdx, ok = a.state.ResolveTabIndex(wsIdx, q)
+		} else if n, hasIdx := argInt(args, "index"); hasIdx && n >= 1 && n <= len(a.state.Workspaces[wsIdx].Tabs) {
+			tabIdx, ok = n-1, true
+		}
+		if !ok {
+			return control.Response{OK: false, Error: "tab not found"}
+		}
+		a.state.SwitchWorkspace(wsIdx)
+		a.state.SwitchTab(tabIdx)
+		a.recomputeAndSync(ctx)
+		tab := a.state.Workspaces[wsIdx].Tabs[tabIdx]
+		return control.Response{OK: true, Data: map[string]any{"tab": tab.ID, "name": a.state.TabDisplayName(tab), "index": tabIdx + 1}}
+
+	case "tab.rename":
+		if _, exists := args["name"]; !exists {
+			return control.Response{OK: false, Error: "tab.rename requires --name"}
+		}
+		name := argString(args, "name")
+		wsIdx, tabIdx, err := a.resolveTabTarget(args, hasCaller, callerLoc)
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		a.state.RenameTab(wsIdx, tabIdx, name)
+		a.syncWhereLabels()
+		tab := a.state.Workspaces[wsIdx].Tabs[tabIdx]
+		return control.Response{OK: true, Data: map[string]any{"tab": tab.ID, "name": a.state.TabDisplayName(tab)}}
+
+	case "tab.close":
+		wsIdx, tabIdx, err := a.resolveTabTarget(args, hasCaller, callerLoc)
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		keep := argBool(args, "keep", false)
+		tabID := a.state.Workspaces[wsIdx].Tabs[tabIdx].ID
+		a.closeTabNow(ctx, wsIdx, tabIdx, !keep)
+		return control.Response{OK: true, Data: map[string]any{"closed": tabID, "killed_terminals": !keep}}
+
+	case "tab.next":
+		if !a.state.NextTab() {
+			return control.Response{OK: false, Error: "no other tab to switch to"}
+		}
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+
+	case "tab.prev":
+		if !a.state.PrevTab() {
+			return control.Response{OK: false, Error: "no other tab to switch to"}
+		}
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+
+	case "tab.move":
+		by, ok := argInt(args, "by")
+		if !ok || by == 0 {
+			return control.Response{OK: false, Error: "tab.move requires non-zero --by"}
+		}
+		step := 1
+		if by < 0 {
+			step = -1
+			by = -by
+		}
+		moved := false
+		for i := 0; i < by; i++ {
+			if a.state.MoveTab(step) {
+				moved = true
+			}
+		}
+		if moved {
+			a.syncWhereLabels()
+		}
+		return control.Response{OK: true, Data: map[string]any{"moved": moved}}
+
+	case "pane.split":
+		return a.ctrlPaneSplit(ctx, args, resolvePane)
+
+	case "pane.focus", "agent.focus":
+		return a.ctrlFocus(ctx, args)
+
+	case "pane.rename":
+		if _, exists := args["name"]; !exists {
+			return control.Response{OK: false, Error: "pane.rename requires --name"}
+		}
+		_, pane, err := resolvePane()
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		pane.CustomName = strings.TrimSpace(argString(args, "name"))
+		a.state.StateDirty = true
+		return control.Response{OK: true, Data: map[string]any{"pane": fmt.Sprintf("p%d", pane.ID), "name": pane.CustomName}}
+
+	case "pane.close":
+		loc, pane, err := resolvePane()
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		keep := argBool(args, "keep", false)
+		addr := pane.TerminalAddr
+		pid := pane.ID
+		a.closePaneByLocationWithKill(ctx, loc, pid, !keep)
+		return control.Response{OK: true, Data: map[string]any{"closed": fmt.Sprintf("p%d", pid), "terminal": addr, "killed_terminal": !keep}}
+
+	case "pane.zoom":
+		tab := a.state.CurrentTab()
+		if tab == nil {
+			return control.Response{OK: false, Error: "no active tab"}
+		}
+		mode := strings.ToLower(strings.TrimSpace(argString(args, "mode")))
+		switch mode {
+		case "", "toggle":
+			tab.Zoomed = !tab.Zoomed
+		case "on", "true", "1":
+			tab.Zoomed = true
+		case "off", "false", "0":
+			tab.Zoomed = false
+		default:
+			return control.Response{OK: false, Error: fmt.Sprintf("invalid zoom mode %q (want on|off|toggle)", mode)}
+		}
+		a.state.StateDirty = true
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: map[string]any{"zoomed": tab.Zoomed}}
+
+	case "pane.go":
+		dir, err := parseNavDir(argString(args, "direction"))
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		a.focusDir(ctx, dir)
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+
+	case "pane.swap":
+		dir, err := parseNavDir(argString(args, "direction"))
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		a.swapDir(ctx, dir)
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+
+	case "agent.next":
+		if !a.state.CycleAgent(+1) {
+			return control.Response{OK: false, Error: "no agents to cycle"}
+		}
+		a.recomputeAndSync(ctx)
+		a.syncWhereLabels()
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+
+	case "agent.prev":
+		if !a.state.CycleAgent(-1) {
+			return control.Response{OK: false, Error: "no agents to cycle"}
+		}
+		a.recomputeAndSync(ctx)
+		a.syncWhereLabels()
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+
+	case "agent.alert":
+		if !a.state.OpenLatestNotification() {
+			return control.Response{OK: false, Error: "no pending notifications"}
+		}
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+
+	case "agent.pin":
+		addr, err := a.resolveTerminalTarget(args, hasCaller, callerPane)
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		pinned := argBool(args, "pinned", true)
+		if err := a.setTerminalPinned(addr, pinned); err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		return control.Response{OK: true, Data: map[string]any{"terminal": addr, "pinned": pinned}}
+
+	case "agent.unread":
+		addr, err := a.resolveTerminalTarget(args, hasCaller, callerPane)
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		if err := a.markTerminalUnread(addr); err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		return control.Response{OK: true, Data: map[string]any{"terminal": addr, "unread": true}}
+
+	case "ui.sidebar":
+		mode := strings.ToLower(strings.TrimSpace(argString(args, "mode")))
+		switch mode {
+		case "", "toggle":
+			a.state.SidebarVisible = !a.state.SidebarVisible
+		case "show", "on", "true", "1":
+			a.state.SidebarVisible = true
+		case "hide", "off", "false", "0":
+			a.state.SidebarVisible = false
+		default:
+			return control.Response{OK: false, Error: fmt.Sprintf("invalid sidebar mode %q (want show|hide|toggle)", mode)}
+		}
+		a.state.StateDirty = true
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: map[string]any{"sidebar_visible": a.state.SidebarVisible}}
+
+	case "ui.toast":
+		msg := strings.TrimSpace(argString(args, "message"))
+		if msg == "" {
+			return control.Response{OK: false, Error: "ui.toast requires non-empty --message"}
+		}
+		isErr := argBool(args, "error", false)
+		ms := a.cfg.ToastDurationMs
+		if n, ok := argInt(args, "ms"); ok && n > 0 {
+			ms = n
+		}
+		a.state.SetToast(msg, isErr, time.Duration(ms)*time.Millisecond)
+		return control.Response{OK: true, Data: map[string]any{"message": msg, "error": isErr, "ms": ms}}
+
+	default:
+		return control.Response{OK: false, Error: fmt.Sprintf("unknown command %q (run `ship commands` for available commands)", req.Command)}
+	}
+}
+
+func (a *App) ctrlSpaceNew(ctx context.Context, args map[string]any, hasCaller bool, callerPane *state.Pane) control.Response {
+	machine := strings.TrimSpace(argString(args, "machine"))
+	cwd := strings.TrimSpace(argString(args, "folder"))
+	if cwd == "" && machine == "" {
+		if hasCaller && callerPane != nil && callerPane.LastKnownCwd != "" {
+			cwd = callerPane.LastKnownCwd
+		} else {
+			cwd = a.opts.InitialCwd
+		}
+	}
+	if strings.HasPrefix(cwd, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			cwd = filepath.Join(home, cwd[2:])
+		}
+	}
+	focus := argBool(args, "focus", true)
+	argv := buildControlArgv(args, machine)
+
+	w, h := a.screen.Size()
+	cols, rows := a.defaultPaneSize(w, h)
+	spaceID := a.state.NewSharedSpaceID(machine)
+	tabID := a.state.NewSharedTabID(machine)
+	t, err := a.spawnTerminalFor(ctx, cwd, machine, spaceID, tabID, argv, "", cols, rows)
+	if err != nil {
+		return control.Response{OK: false, Error: "spawn workspace terminal failed: " + err.Error()}
+	}
+	name := strings.TrimSpace(argString(args, "name"))
+	ws, tab, pane := a.state.AddWorkspaceWithFocus(name, cwd, machine, t.Address, focus)
+	if ws != nil {
+		ws.SourceSpaceID = spaceID
+	}
+	if tab != nil {
+		tab.SourceTabID = tabID
+		if tabName := strings.TrimSpace(argString(args, "tab")); tabName != "" {
+			tab.Name = tabName
+			tab.CustomName = true
+		}
+	}
+	if focus {
+		a.recomputeAndSync(ctx)
+	}
+	a.syncWhereLabels()
+	return control.Response{
+		OK: true,
+		Data: map[string]any{
+			"workspace": ws.ID,
+			"name":      ws.Name,
+			"tab":       tab.ID,
+			"pane":      fmt.Sprintf("p%d", pane.ID),
+			"terminal":  t.Address,
+			"focused":   focus,
+		},
+	}
+}
+
+func (a *App) ctrlTabNew(ctx context.Context, args map[string]any, hasCaller bool, callerLoc state.PaneLocation, callerPane *state.Pane) control.Response {
+	if len(a.state.Workspaces) == 0 {
+		return a.ctrlSpaceNew(ctx, args, hasCaller, callerPane)
+	}
+	wsIdx := a.state.ActiveWorkspace
+	if sp := argString(args, "space"); sp != "" {
+		var ok bool
+		wsIdx, ok = a.state.ResolveWorkspaceIndex(sp)
+		if !ok {
+			return control.Response{OK: false, Error: fmt.Sprintf("workspace %q not found", sp)}
+		}
+	} else if hasCaller {
+		wsIdx = callerLoc.WorkspaceIdx
+	}
+	ws := a.state.Workspaces[wsIdx]
+	if ws.SourceSpaceID == "" {
+		ws.SourceSpaceID = a.state.NewSharedSpaceID(ws.Machine)
+	}
+	cwd := strings.TrimSpace(argString(args, "folder"))
+	if cwd == "" {
+		cwd = ws.Cwd
+	}
+	if strings.HasPrefix(cwd, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			cwd = filepath.Join(home, cwd[2:])
+		}
+	}
+	focus := argBool(args, "focus", true)
+	argv := buildControlArgv(args, ws.Machine)
+
+	tabID := a.state.NewSharedTabID(ws.Machine)
+	w, h := a.screen.Size()
+	cols, rows := a.defaultPaneSize(w, h)
+	t, err := a.spawnTerminalFor(ctx, cwd, ws.Machine, ws.SourceSpaceID, tabID, argv, "", cols, rows)
+	if err != nil {
+		return control.Response{OK: false, Error: "spawn tab terminal failed: " + err.Error()}
+	}
+	tabName := strings.TrimSpace(argString(args, "name"))
+	tab, pane := a.state.AddTabWithFocus(wsIdx, tabName, t.Address, focus)
+	if tab != nil {
+		tab.SourceTabID = tabID
+	}
+	if focus {
+		a.recomputeAndSync(ctx)
+	}
+	a.syncWhereLabels()
+	return control.Response{
+		OK: true,
+		Data: map[string]any{
+			"workspace": ws.ID,
+			"tab":       tab.ID,
+			"pane":      fmt.Sprintf("p%d", pane.ID),
+			"terminal":  t.Address,
+			"focused":   focus,
+		},
+	}
+}
+
+func (a *App) ctrlPaneSplit(
+	ctx context.Context,
+	args map[string]any,
+	resolvePane func() (state.PaneLocation, *state.Pane, error),
+) control.Response {
+	dirRaw := strings.ToLower(strings.TrimSpace(argString(args, "direction")))
+	var dir layout.SplitDir
+	switch dirRaw {
+	case "", "vertical", "v", "right", "r":
+		dir = layout.SplitVertical
+	case "horizontal", "h", "down", "d":
+		dir = layout.SplitHorizontal
+	default:
+		return control.Response{OK: false, Error: fmt.Sprintf("invalid split direction %q (want vertical/right or horizontal/down)", dirRaw)}
+	}
+	loc, targetPane, err := resolvePane()
+	if err != nil {
+		return control.Response{OK: false, Error: err.Error()}
+	}
+	ws := a.state.Workspaces[loc.WorkspaceIdx]
+	tab := ws.Tabs[loc.TabIdx]
+	if ws.SourceSpaceID == "" {
+		ws.SourceSpaceID = a.state.NewSharedSpaceID(ws.Machine)
+	}
+	if tab.SourceTabID == "" {
+		tab.SourceTabID = a.state.NewSharedTabID(ws.Machine)
+	}
+	cwd := strings.TrimSpace(argString(args, "folder"))
+	if cwd == "" {
+		cwd = ws.Cwd
+		if targetPane != nil && targetPane.LastKnownCwd != "" {
+			cwd = targetPane.LastKnownCwd
+		}
+	}
+	if strings.HasPrefix(cwd, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			cwd = filepath.Join(home, cwd[2:])
+		}
+	}
+
+	cols, rows := 80, 24
+	w, h := a.screen.Size()
+	dw, dh := a.defaultPaneSize(w, h)
+	if dir == layout.SplitVertical {
+		cols = maxInt(10, dw/2)
+		rows = maxInt(4, dh)
+	} else {
+		cols = maxInt(10, dw)
+		rows = maxInt(4, dh/2)
+	}
+	focus := argBool(args, "focus", true)
+	argv := buildControlArgv(args, ws.Machine)
+
+	t, err := a.spawnTerminalFor(ctx, cwd, ws.Machine, ws.SourceSpaceID, tab.SourceTabID, argv, "", cols, rows)
+	if err != nil {
+		return control.Response{OK: false, Error: "spawn split terminal failed: " + err.Error()}
+	}
+	newPane := a.state.SplitPaneWithFocus(loc.WorkspaceIdx, loc.TabIdx, targetPane.ID, dir, t.Address, focus)
+	if newPane == nil {
+		return control.Response{OK: false, Error: "failed to split pane"}
+	}
+	// If the split happened inside the currently visible tab (or focus moved there), attach immediately.
+	if focus || (loc.WorkspaceIdx == a.state.ActiveWorkspace && loc.TabIdx == ws.ActiveTab) {
+		a.recomputeAndSync(ctx)
+	}
+	a.syncWhereLabels()
+	return control.Response{
+		OK: true,
+		Data: map[string]any{
+			"workspace": ws.ID,
+			"tab":       tab.ID,
+			"pane":      fmt.Sprintf("p%d", newPane.ID),
+			"terminal":  t.Address,
+			"direction": string(dir),
+			"focused":   focus,
+		},
+	}
+}
+
+func (a *App) ctrlFocus(ctx context.Context, args map[string]any) control.Response {
+	target := strings.TrimSpace(argString(args, "target"))
+	if target == "" {
+		target = strings.TrimSpace(argString(args, "terminal"))
+	}
+	if target == "" {
+		target = strings.TrimSpace(argString(args, "pane"))
+	}
+	if target == "" {
+		return control.Response{OK: false, Error: "focus requires a target (--target, --terminal, or --pane)"}
+	}
+
+	switch strings.ToLower(target) {
+	case "next":
+		if !a.state.CycleAgent(+1) {
+			return control.Response{OK: false, Error: "no agents to focus"}
+		}
+		a.recomputeAndSync(ctx)
+		a.syncWhereLabels()
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+	case "prev":
+		if !a.state.CycleAgent(-1) {
+			return control.Response{OK: false, Error: "no agents to focus"}
+		}
+		a.recomputeAndSync(ctx)
+		a.syncWhereLabels()
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+	case "alert", "notification":
+		if !a.state.OpenLatestNotification() {
+			return control.Response{OK: false, Error: "no pending notifications"}
+		}
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+	}
+
+	if strings.HasPrefix(strings.ToLower(target), "ws:") {
+		q := strings.TrimSpace(target[3:])
+		idx, ok := a.state.ResolveWorkspaceIndex(q)
+		if !ok {
+			return control.Response{OK: false, Error: fmt.Sprintf("workspace %q not found", q)}
+		}
+		a.state.SwitchWorkspace(idx)
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+	}
+	if strings.HasPrefix(strings.ToLower(target), "tab:") {
+		q := strings.TrimSpace(target[4:])
+		idx, ok := a.state.ResolveTabIndex(a.state.ActiveWorkspace, q)
+		if !ok {
+			return control.Response{OK: false, Error: fmt.Sprintf("tab %q not found", q)}
+		}
+		a.state.SwitchTab(idx)
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+	}
+
+	// 1. Mounted pane by terminal addr, terminal name, pane ID, or custom pane name.
+	if loc, _, ok := a.state.ResolvePaneTarget(target); ok {
+		a.state.FocusLocation(loc)
+		a.recomputeAndSync(ctx)
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+	}
+
+	// 2. Live unmounted sub-agent -> mount in vertical split beside nearest mounted parent.
+	if addr, ok := a.state.ResolveTerminalAddress(target); ok {
+		if t := a.state.Terminals[addr]; t != nil && t.IsLive() {
+			if t.Parent != nil && *t.Parent != "" {
+				if _, mounted := a.state.MountSubAgent(*t.Parent, addr); mounted {
+					a.recomputeAndSync(ctx)
+					a.syncWhereLabels()
+					return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+				}
+			}
+			// Unmounted standalone live terminal -> adopt into a new tab in current workspace and focus.
+			if len(a.state.Workspaces) == 0 {
+				a.state.AddWorkspace("adopted", a.opts.InitialCwd, "", addr)
+			} else {
+				a.state.AddTab(a.state.ActiveWorkspace, "", addr)
+			}
+			a.recomputeAndSync(ctx)
+			a.syncWhereLabels()
+			return control.Response{OK: true, Data: a.buildStatusSnapshot()}
+		}
+	}
+
+	return control.Response{OK: false, Error: fmt.Sprintf("target %q not found", target)}
+}
+
+func (a *App) resolveTabTarget(args map[string]any, hasCaller bool, callerLoc state.PaneLocation) (int, int, error) {
+	wsIdx := a.state.ActiveWorkspace
+	if sp := argString(args, "space"); sp != "" {
+		var ok bool
+		wsIdx, ok = a.state.ResolveWorkspaceIndex(sp)
+		if !ok {
+			return -1, -1, fmt.Errorf("workspace %q not found", sp)
+		}
+	} else if hasCaller {
+		wsIdx = callerLoc.WorkspaceIdx
+	}
+	if wsIdx < 0 || wsIdx >= len(a.state.Workspaces) {
+		return -1, -1, errors.New("no active workspace")
+	}
+	ws := a.state.Workspaces[wsIdx]
+	if q := argString(args, "id"); q != "" {
+		if ti, ok := a.state.ResolveTabIndex(wsIdx, q); ok {
+			return wsIdx, ti, nil
+		}
+		return -1, -1, fmt.Errorf("tab %q not found", q)
+	}
+	if hasCaller && wsIdx == callerLoc.WorkspaceIdx && callerLoc.TabIdx < len(ws.Tabs) {
+		return wsIdx, callerLoc.TabIdx, nil
+	}
+	if ws.ActiveTab < 0 || ws.ActiveTab >= len(ws.Tabs) {
+		return -1, -1, errors.New("no active tab")
+	}
+	return wsIdx, ws.ActiveTab, nil
+}
+
+func (a *App) resolveTerminalTarget(args map[string]any, hasCaller bool, callerPane *state.Pane) (string, error) {
+	if raw := argString(args, "terminal"); raw != "" {
+		if addr, ok := a.state.ResolveTerminalAddress(raw); ok {
+			return addr, nil
+		}
+		if _, p, ok := a.state.ResolvePaneTarget(raw); ok && p != nil {
+			return p.TerminalAddr, nil
+		}
+		return "", fmt.Errorf("terminal %q not found", raw)
+	}
+	if hasCaller && callerPane != nil && callerPane.TerminalAddr != "" {
+		return callerPane.TerminalAddr, nil
+	}
+	_, _, pane := a.state.FocusedPane()
+	if pane == nil || pane.TerminalAddr == "" {
+		return "", errors.New("no focused terminal")
+	}
+	return pane.TerminalAddr, nil
+}
+
+func (a *App) setTerminalPinned(addr string, pinned bool) error {
+	t := a.state.Terminals[addr]
+	if t == nil {
+		return fmt.Errorf("terminal %q not found", addr)
+	}
+	c := a.currentClient()
+	if c == nil || !a.state.CoreConnected {
+		return errors.New("not connected to herdr-core")
+	}
+	val := ""
+	if t.Labels == nil {
+		t.Labels = make(map[string]string)
+	}
+	if pinned {
+		val = "1"
+		t.Labels["herdr.pinned"] = "1"
+	} else {
+		delete(t.Labels, "herdr.pinned")
+	}
+	lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return c.LabelTerminal(lctx, addr, map[string]string{"herdr.pinned": val})
+}
+
+func (a *App) markTerminalUnread(addr string) error {
+	t := a.state.Terminals[addr]
+	if t == nil {
+		return fmt.Errorf("terminal %q not found", addr)
+	}
+	if t.Turn == 0 {
+		return errors.New("nothing finished yet (turn 0)")
+	}
+	c := a.currentClient()
+	if c == nil || !a.state.CoreConnected {
+		return errors.New("not connected to herdr-core")
+	}
+	wantSeen := t.Turn - 1
+	seenStr := strconv.FormatUint(wantSeen, 10)
+	a.lookedTurn[addr] = t.Turn
+	a.writtenSeen[addr] = wantSeen
+	if t.Labels == nil {
+		t.Labels = make(map[string]string)
+	}
+	t.Labels["herdr.seen"] = seenStr
+	lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return c.LabelTerminal(lctx, addr, map[string]string{"herdr.seen": seenStr})
+}
+
+func (a *App) closePaneByLocationWithKill(ctx context.Context, loc state.PaneLocation, paneID layout.PaneID, killTerminal bool) {
+	if loc.WorkspaceIdx < 0 || loc.WorkspaceIdx >= len(a.state.Workspaces) {
+		return
+	}
+	ws := a.state.Workspaces[loc.WorkspaceIdx]
+	if loc.TabIdx < 0 || loc.TabIdx >= len(ws.Tabs) {
+		return
+	}
+	tab := ws.Tabs[loc.TabIdx]
+	var addr string
+	if p := tab.Panes[paneID]; p != nil {
+		addr = p.TerminalAddr
+	}
+	a.closePaneByLocation(ctx, loc, paneID)
+	if killTerminal && addr != "" {
+		a.closingAddrs[addr] = true
+		if c := a.currentClient(); c != nil {
+			go func() {
+				kctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = c.KillTerminal(kctx, addr)
+				cancel()
+			}()
+		}
+	}
+	a.syncWhereLabels()
+}
+
+func buildControlArgv(args map[string]any, machine string) []string {
+	argv := argStringSlice(args, "argv")
+	task := strings.TrimSpace(argString(args, "task"))
+	wrap := argBool(args, "wrap_agent", false)
+	if len(argv) == 0 {
+		return nil
+	}
+	if wrap {
+		return programs.WrapAgentArgv(argv, task, machine)
+	}
+	if task != "" {
+		return append(argv, task)
+	}
+	return argv
+}
+
+func parseNavDir(raw string) (layout.NavDir, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "left", "l":
+		return layout.NavLeft, nil
+	case "down", "d":
+		return layout.NavDown, nil
+	case "up", "u":
+		return layout.NavUp, nil
+	case "right", "r":
+		return layout.NavRight, nil
+	default:
+		return 0, fmt.Errorf("invalid direction %q (want left|right|up|down)", raw)
+	}
+}
+
+func argString(args map[string]any, key string) string {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return ""
+	}
+	switch x := v.(type) {
+	case string:
+		return x
+	case float64:
+		return strconv.FormatInt(int64(x), 10)
+	case int:
+		return strconv.Itoa(x)
+	case bool:
+		return strconv.FormatBool(x)
+	default:
+		return fmt.Sprintf("%v", x)
+	}
+}
+
+func argBool(args map[string]any, key string, def bool) bool {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return def
+	}
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		b, err := strconv.ParseBool(strings.TrimSpace(x))
+		if err == nil {
+			return b
+		}
+	}
+	return def
+}
+
+func argInt(args map[string]any, key string) (int, bool) {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return 0, false
+	}
+	switch x := v.(type) {
+	case float64:
+		return int(x), true
+	case int:
+		return x, true
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(x))
+		return n, err == nil
+	}
+	return 0, false
+}
+
+func argStringSlice(args map[string]any, key string) []string {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return nil
+	}
+	switch x := v.(type) {
+	case []string:
+		return append([]string(nil), x...)
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			} else if item != nil {
+				out = append(out, fmt.Sprintf("%v", item))
+			}
+		}
+		return out
+	case string:
+		if strings.TrimSpace(x) == "" {
+			return nil
+		}
+		return []string{x}
+	}
+	return nil
+}

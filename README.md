@@ -8,6 +8,7 @@ All terminals live inside `herdr-core`'s persistent holders—detaching or resta
 
 - **Persistent headless backend (`herdr-core`):** Connects over `hc connect` (or direct Unix socket) using `herdr-core`'s multiplexed framed protocol (`hello {framed:true}`, `events.subscribe`, `terminal.attach` with credit flow control and `AUTOMATIC_INPUT`), with automatic exponential-backoff reconnect on core restart or socket drop.
 - **Workspaces, Tabs & BSP Splits:** Create/rename/switch/close workspaces and tabs, vertical/horizontal BSP splits, directional focus (`h/j/k/l`), pane swapping, zoom, resize mode, and `last_pane` jumping. Automatically inherits spaces, tab names, tab ordering, and split layouts from `herdr-app`, live-adopts `herdr.space`/`herdr.tab`-labeled terminals, and syncs `herdr.seen`, `herdr.pinned`, `where`, and `herdr-app` renames bidirectionally.
+- **CLI Ergonomics & Live Control (`ship ls`, `tab`, `split`, `focus`, `do`, `--skill`):** Drive a running `ship` TUI from any shell, script, or coding agent over its per-session Unix control socket (auto-targeting `$HC_TERMINAL_ID` when run inside a pane, with `--no-focus` for background spawns, auto-JSON when piped, headless `ship ls` fallback, and an embedded `ship --skill` agent guide).
 - **Quick Agent Launcher (`ctrl+b a` or tab-bar `+`):** Fuzzy launcher listing plain `Terminal`, locally/remotely installed coding agents (`1..9` instant launch), and `hc` templates—launch into a new tab (`Enter`), vertical split (`Ctrl+V`), or horizontal split (`Ctrl+S`), optionally attach an initial task prompt (`Tab`), and drop into an interactive shell automatically when an agent exits.
 - **Agent-Ready Terminal Ergonomics:** Full Kitty keyboard protocol (`CSI u`) and XTerm `modifyOtherKeys` tracking/encoding so `Shift+Enter` newlines, `Ctrl+Enter`, `Alt+Enter`, and `Shift+Tab` work cleanly in Claude Code, Codex, Gemini, OpenCode, and Pi; automatic & explicit (`ctrl+b V`) clipboard image paste for both local and remote SSH panes.
 - **Animated Working Spinner & Focus-Aware Host Alerts:** Smooth Braille spinner for `working` agents (0% idle CPU when no agents are active), plus outer-terminal focus tracking (`tcell` focus events) that pauses `herdr.seen` updates while the terminal window is unfocused and emits desktop/OSC 9/OSC 99 notifications (with tmux passthrough and optional bell) when an unfocused agent finishes, blocks, or errors.
@@ -26,14 +27,33 @@ go build -o ship ./cmd/ship
 ./ship
 ```
 
-### Flags
+### Flags & CLI Subcommands
 
 ```sh
-ship --session <name>   # target a specific HC_SESSION
-ship --socket <path>    # dial a Unix socket directly
+ship --session <name>          # target a specific HC_SESSION
+ship --socket <path>           # dial a herdr-core Unix socket directly
+ship --control-socket <path>   # override live control socket (or SHIP_CONTROL_SOCKET)
 ship --theme tokyo_night
 ship --config ~/.config/ship-herdr/config.toml
+ship --skill                   # print the agent skill guide (ship + hc)
 ship --version
+
+# Drive a running ship TUI from any shell or agent (auto-JSON when piped, or pass --json):
+ship ls                        # workspaces -> tabs -> panes tree (falls back to hc when detached)
+ship status                    # current focus, zoom, sidebar, mode & hc connection
+ship tab --no-focus claude "Audit auth middleware"
+ship split -v codex            # vertical split beside $HC_TERMINAL_ID (-h for horizontal)
+ship ws new ~/code/api --name api
+ship focus t7                  # focus addr, terminal name, p<id>, ws:<x>, tab:<x>, next, prev, alert
+ship rename tab "API Logs"     # rename ws | tab | pane
+ship close pane --keep         # close pane | tab | ws (--keep leaves terminal running in hc)
+ship zoom [on|off|toggle]
+ship sidebar [show|hide|toggle]
+ship toast "Build passed"      # show floating toast banner (--error, --ms N)
+ship pin t7 [--off]            # pin/unpin agent (herdr.pinned)
+ship unread t7                 # mark agent unread (herdr.seen = turn - 1)
+ship do pane.split --direction down --focus false
+ship commands                  # list all 'ship do' commands offline
 ```
 
 ### Default Keybindings (`ctrl+b` prefix)

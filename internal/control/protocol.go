@@ -1,0 +1,614 @@
+package control
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ErrAlreadyServing indicates another live ship instance already owns the session control socket.
+var ErrAlreadyServing = errors.New("another ship instance is already serving this control socket")
+
+// Request is a single newline-delimited JSON control request sent from the CLI to a running ship TUI.
+type Request struct {
+	Op             string         `json:"op"`                        // "ping", "ls", "status", "do"
+	Command        string         `json:"command,omitempty"`         // for op == "do"
+	Args           map[string]any `json:"args,omitempty"`            // structured arguments for op == "do"
+	CallerTerminal string         `json:"caller_terminal,omitempty"` // $HC_TERMINAL_ID when run inside a pane
+}
+
+// Response is written back as a single JSON line by the control server.
+type Response struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+	Data  any    `json:"data,omitempty"`
+}
+
+// Reply is the decoded client-side response preserving raw JSON data for formatting or unmarshaling.
+type Reply struct {
+	OK    bool            `json:"ok"`
+	Error string          `json:"error,omitempty"`
+	Data  json.RawMessage `json:"data,omitempty"`
+}
+
+// PingResult reports basic liveness and whether the caller terminal is mounted in this TUI.
+type PingResult struct {
+	PID         int    `json:"pid"`
+	Session     string `json:"session,omitempty"`
+	HasTerminal bool   `json:"has_terminal"`
+}
+
+// LSSnapshot is returned by `ship ls` (both live control socket and headless hc fallback).
+type LSSnapshot struct {
+	LiveTUI         bool            `json:"live_tui"`
+	CoreVersion     string          `json:"core_version,omitempty"`
+	CoreConnected   bool            `json:"core_connected"`
+	ActiveWorkspace int             `json:"active_workspace"`
+	Workspaces      []WorkspaceView `json:"workspaces"`
+}
+
+type WorkspaceView struct {
+	Index      int       `json:"index"` // 1-based display index
+	ID         string    `json:"id"`
+	SpaceID    string    `json:"space_id,omitempty"`
+	Name       string    `json:"name"`
+	Cwd        string    `json:"cwd,omitempty"`
+	Machine    string    `json:"machine,omitempty"`
+	Active     bool      `json:"active"`
+	ActiveTab  int       `json:"active_tab"` // 1-based active tab index
+	Tabs       []TabView `json:"tabs"`
+}
+
+type TabView struct {
+	Index      int        `json:"index"` // 1-based display index
+	ID         string     `json:"id"`
+	TabID      string     `json:"tab_id,omitempty"`
+	Name       string     `json:"name"`
+	CustomName bool       `json:"custom_name,omitempty"`
+	Active     bool       `json:"active"`
+	Zoomed     bool       `json:"zoomed,omitempty"`
+	Panes      []PaneView `json:"panes"`
+}
+
+type PaneView struct {
+	PaneID     string         `json:"pane_id"`
+	Terminal   string         `json:"terminal"`
+	Name       string         `json:"name,omitempty"`
+	TermName   string         `json:"term_name,omitempty"`
+	Program    string         `json:"program,omitempty"`
+	ProgramKey string         `json:"program_key,omitempty"`
+	IsAgent    bool           `json:"is_agent,omitempty"`
+	Status     string         `json:"status,omitempty"`
+	StatusMsg  string         `json:"status_msg,omitempty"`
+	Progress   *uint8         `json:"progress,omitempty"`
+	Pinned     bool           `json:"pinned,omitempty"`
+	Unseen     bool           `json:"unseen,omitempty"`
+	Focused    bool           `json:"focused,omitempty"`
+	Cwd        string         `json:"cwd,omitempty"`
+	SubAgents  []SubAgentView `json:"sub_agents,omitempty"`
+}
+
+type SubAgentView struct {
+	Terminal   string `json:"terminal"`
+	Parent     string `json:"parent"`
+	Name       string `json:"name,omitempty"`
+	Program    string `json:"program,omitempty"`
+	ProgramKey string `json:"program_key,omitempty"`
+	Status     string `json:"status,omitempty"`
+	StatusMsg  string `json:"status_msg,omitempty"`
+	Pinned     bool   `json:"pinned,omitempty"`
+	Mounted    bool   `json:"mounted,omitempty"`
+}
+
+// StatusSnapshot is returned by `ship status`.
+type StatusSnapshot struct {
+	PID             int    `json:"pid"`
+	ControlSocket   string `json:"control_socket,omitempty"`
+	CoreVersion     string `json:"core_version,omitempty"`
+	CoreConnected   bool   `json:"core_connected"`
+	Reconnecting    bool   `json:"reconnecting,omitempty"`
+	Mode            string `json:"mode"`
+	Modal           string `json:"modal,omitempty"`
+	SidebarVisible  bool   `json:"sidebar_visible"`
+	SidebarWidth    int    `json:"sidebar_width"`
+	WindowFocused   bool   `json:"window_focused"`
+	WorkspaceCount  int    `json:"workspace_count"`
+	ActiveWorkspace string `json:"active_workspace,omitempty"`
+	ActiveTab       string `json:"active_tab,omitempty"`
+	ActiveTabIndex  int    `json:"active_tab_index,omitempty"`
+	Zoomed          bool   `json:"zoomed,omitempty"`
+	FocusedPane     string `json:"focused_pane,omitempty"`
+	FocusedTerminal string `json:"focused_terminal,omitempty"`
+	FocusedProgram  string `json:"focused_program,omitempty"`
+	FocusedStatus   string `json:"focused_status,omitempty"`
+	Notifications   int    `json:"notifications"`
+}
+
+// CommandArg documents one argument accepted by a `ship do` command.
+type CommandArg struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Required    bool   `json:"required,omitempty"`
+	Description string `json:"description"`
+}
+
+// CommandSpec documents a `ship do` command (returned offline by `ship commands`).
+type CommandSpec struct {
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	Args        []CommandArg `json:"args,omitempty"`
+}
+
+// BuiltinCommands returns the full catalog of `ship do` commands.
+func BuiltinCommands() []CommandSpec {
+	return []CommandSpec{
+		{
+			Name:        "space.new",
+			Description: "Create a new workspace (space) with an initial tab and terminal",
+			Args: []CommandArg{
+				{Name: "name", Type: "string", Description: "Workspace display name (default: folder basename)"},
+				{Name: "folder", Type: "string", Description: "Working directory (default: current or caller cwd)"},
+				{Name: "machine", Type: "string", Description: "Remote hc machine name (empty for local)"},
+				{Name: "tab", Type: "string", Description: "Explicit name for the first tab"},
+				{Name: "argv", Type: "string[]", Description: "Command/agent argv to run instead of default shell"},
+				{Name: "task", Type: "string", Description: "Optional initial prompt passed to launched agent/template"},
+				{Name: "wrap_agent", Type: "bool", Description: "Wrap argv in an interactive shell so exit drops to a shell"},
+				{Name: "focus", Type: "bool", Description: "Focus the new workspace immediately (default: true)"},
+			},
+		},
+		{
+			Name:        "space.select",
+			Description: "Switch the active workspace by 1-based index, name, or ID",
+			Args: []CommandArg{
+				{Name: "index", Type: "int", Description: "1-based workspace position"},
+				{Name: "name", Type: "string", Description: "Workspace name"},
+				{Name: "id", Type: "string", Description: "Workspace ID or herdr.space ID"},
+			},
+		},
+		{
+			Name:        "space.rename",
+			Description: "Rename a workspace and update herdr-core `where` labels",
+			Args: []CommandArg{
+				{Name: "name", Type: "string", Required: true, Description: "New workspace name"},
+				{Name: "id", Type: "string", Description: "Target workspace ID, name, or 1-based index (default: caller/active)"},
+			},
+		},
+		{
+			Name:        "space.close",
+			Description: "Close a workspace (kills its terminals unless keep=true)",
+			Args: []CommandArg{
+				{Name: "id", Type: "string", Description: "Target workspace ID, name, or 1-based index (default: caller/active)"},
+				{Name: "keep", Type: "bool", Description: "Leave underlying terminals running in herdr-core (default: false)"},
+			},
+		},
+		{
+			Name:        "tab.new",
+			Description: "Open a new tab in the caller, targeted, or active workspace",
+			Args: []CommandArg{
+				{Name: "space", Type: "string", Description: "Target workspace name, ID, or 1-based index"},
+				{Name: "name", Type: "string", Description: "Explicit tab name (empty = auto-inherit from agent/title)"},
+				{Name: "folder", Type: "string", Description: "Working directory override"},
+				{Name: "argv", Type: "string[]", Description: "Command/agent argv to run instead of default shell"},
+				{Name: "task", Type: "string", Description: "Optional initial prompt passed to launched agent/template"},
+				{Name: "wrap_agent", Type: "bool", Description: "Wrap argv in an interactive shell so exit drops to a shell"},
+				{Name: "focus", Type: "bool", Description: "Focus the new tab immediately (default: true)"},
+			},
+		},
+		{
+			Name:        "tab.select",
+			Description: "Switch the active tab by 1-based index, name, or ID",
+			Args: []CommandArg{
+				{Name: "space", Type: "string", Description: "Target workspace (default: active)"},
+				{Name: "index", Type: "int", Description: "1-based tab position"},
+				{Name: "name", Type: "string", Description: "Tab name"},
+				{Name: "id", Type: "string", Description: "Tab ID or herdr.tab ID"},
+			},
+		},
+		{
+			Name:        "tab.rename",
+			Description: "Set or clear a tab's explicit name (empty restores auto-inheritance)",
+			Args: []CommandArg{
+				{Name: "name", Type: "string", Required: true, Description: "New tab name (empty string restores auto-inherit)"},
+				{Name: "id", Type: "string", Description: "Target tab ID, name, or 1-based index (default: caller/active)"},
+				{Name: "space", Type: "string", Description: "Target workspace (default: caller/active)"},
+			},
+		},
+		{
+			Name:        "tab.close",
+			Description: "Close a tab (kills its terminals unless keep=true)",
+			Args: []CommandArg{
+				{Name: "id", Type: "string", Description: "Target tab ID, name, or 1-based index (default: caller/active)"},
+				{Name: "space", Type: "string", Description: "Target workspace (default: caller/active)"},
+				{Name: "keep", Type: "bool", Description: "Leave underlying terminals running in herdr-core"},
+			},
+		},
+		{Name: "tab.next", Description: "Switch to the next tab in the active workspace"},
+		{Name: "tab.prev", Description: "Switch to the previous tab in the active workspace"},
+		{
+			Name:        "tab.move",
+			Description: "Move the active tab left (by < 0) or right (by > 0)",
+			Args:        []CommandArg{{Name: "by", Type: "int", Required: true, Description: "Delta (-1 left, +1 right)"}},
+		},
+		{
+			Name:        "pane.split",
+			Description: "Split the caller, targeted, or focused pane vertically (right) or horizontally (down)",
+			Args: []CommandArg{
+				{Name: "direction", Type: "string", Required: true, Description: "vertical/right or horizontal/down"},
+				{Name: "pane", Type: "string", Description: "Target pane ID (e.g. p3) or terminal address"},
+				{Name: "terminal", Type: "string", Description: "Target terminal address or name"},
+				{Name: "folder", Type: "string", Description: "Working directory override"},
+				{Name: "argv", Type: "string[]", Description: "Command/agent argv to run"},
+				{Name: "task", Type: "string", Description: "Optional initial prompt passed to launched agent/template"},
+				{Name: "wrap_agent", Type: "bool", Description: "Wrap argv in an interactive shell so exit drops to a shell"},
+				{Name: "focus", Type: "bool", Description: "Focus the newly created split pane (default: true)"},
+			},
+		},
+		{
+			Name:        "pane.focus",
+			Description: "Focus a pane by pane ID, terminal address, or terminal name (mounts sub-agents if needed)",
+			Args: []CommandArg{
+				{Name: "pane", Type: "string", Description: "Pane ID (e.g. p3)"},
+				{Name: "terminal", Type: "string", Description: "Terminal address or name (e.g. t7, review)"},
+				{Name: "target", Type: "string", Description: "Flexible target (terminal, name, p<id>, ws:<x>, tab:<x>, next, prev, alert)"},
+			},
+		},
+		{
+			Name:        "pane.rename",
+			Description: "Set or clear a pane's custom title",
+			Args: []CommandArg{
+				{Name: "name", Type: "string", Required: true, Description: "New pane title (empty clears)"},
+				{Name: "pane", Type: "string", Description: "Target pane ID (default: caller/focused)"},
+				{Name: "terminal", Type: "string", Description: "Target terminal address or name"},
+			},
+		},
+		{
+			Name:        "pane.close",
+			Description: "Close a pane (kills its terminal unless keep=true)",
+			Args: []CommandArg{
+				{Name: "pane", Type: "string", Description: "Target pane ID (default: caller/focused)"},
+				{Name: "terminal", Type: "string", Description: "Target terminal address or name"},
+				{Name: "keep", Type: "bool", Description: "Leave underlying terminal running in herdr-core"},
+			},
+		},
+		{
+			Name:        "pane.zoom",
+			Description: "Toggle or explicitly set pane zoom in the active tab",
+			Args:        []CommandArg{{Name: "mode", Type: "string", Description: "toggle (default), on, or off"}},
+		},
+		{
+			Name:        "pane.go",
+			Description: "Move pane focus left, right, up, or down",
+			Args:        []CommandArg{{Name: "direction", Type: "string", Required: true, Description: "left, right, up, or down"}},
+		},
+		{
+			Name:        "pane.swap",
+			Description: "Swap the focused pane with its neighbor left, right, up, or down",
+			Args:        []CommandArg{{Name: "direction", Type: "string", Required: true, Description: "left, right, up, or down"}},
+		},
+		{
+			Name:        "agent.focus",
+			Description: "Focus an agent by terminal address or name (splitting unmounted sub-agents beside their parent)",
+			Args:        []CommandArg{{Name: "terminal", Type: "string", Required: true, Description: "Terminal address or name"}},
+		},
+		{Name: "agent.next", Description: "Focus the next agent in sidebar order"},
+		{Name: "agent.prev", Description: "Focus the previous agent in sidebar order"},
+		{Name: "agent.alert", Description: "Jump to the latest pending agent notification"},
+		{
+			Name:        "agent.pin",
+			Description: "Pin or unpin an agent via shared `herdr.pinned` label",
+			Args: []CommandArg{
+				{Name: "terminal", Type: "string", Description: "Terminal address or name (default: caller/focused)"},
+				{Name: "pinned", Type: "bool", Required: true, Description: "true to pin, false to unpin"},
+			},
+		},
+		{
+			Name:        "agent.unread",
+			Description: "Mark an agent unread (`herdr.seen = turn - 1`)",
+			Args:        []CommandArg{{Name: "terminal", Type: "string", Description: "Terminal address or name (default: caller/focused)"}},
+		},
+		{
+			Name:        "ui.sidebar",
+			Description: "Show, hide, or toggle the sidebar",
+			Args:        []CommandArg{{Name: "mode", Type: "string", Description: "toggle (default), show/on, or hide/off"}},
+		},
+		{
+			Name:        "ui.toast",
+			Description: "Display a floating toast notification in the running ship TUI",
+			Args: []CommandArg{
+				{Name: "message", Type: "string", Required: true, Description: "Toast message text"},
+				{Name: "error", Type: "bool", Description: "Render with error highlight (default: false)"},
+				{Name: "ms", Type: "int", Description: "Duration in milliseconds (default: config toast_duration_ms)"},
+			},
+		},
+	}
+}
+
+// SocketPath returns the deterministic Unix control socket path for a ship session.
+func SocketPath(session, hcSocket, override string) string {
+	if p := strings.TrimSpace(override); p != "" {
+		return p
+	}
+	if env := strings.TrimSpace(os.Getenv("SHIP_CONTROL_SOCKET")); env != "" {
+		return env
+	}
+
+	dir := ""
+	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
+		dir = filepath.Join(xdg, "ship-herdr")
+	} else {
+		dir = filepath.Join(os.TempDir(), fmt.Sprintf("ship-herdr-%d", os.Getuid()))
+	}
+
+	sess := strings.TrimSpace(session)
+	if sess == "" {
+		sess = strings.TrimSpace(os.Getenv("HC_SESSION"))
+	}
+	if sess == "" && strings.TrimSpace(hcSocket) != "" {
+		sess = "sock-" + shortHash(strings.TrimSpace(hcSocket))
+	}
+	if sess == "" {
+		sess = "default"
+	}
+
+	safe := sanitizeToken(sess)
+	full := filepath.Join(dir, "control-"+safe+".sock")
+	// Unix domain socket paths are capped around 104-108 bytes across macOS/Linux.
+	if len(full) > 96 {
+		full = filepath.Join(os.TempDir(), fmt.Sprintf("sh-%d-%s.sock", os.Getuid(), shortHash(full)))
+	}
+	return full
+}
+
+func sanitizeToken(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), ".")
+	if out == "" {
+		return "default"
+	}
+	if len(out) > 32 || out != s {
+		prefix := out
+		if len(prefix) > 20 {
+			prefix = prefix[:20]
+		}
+		return prefix + "-" + shortHash(s)
+	}
+	return out
+}
+
+func shortHash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:4])
+}
+
+// ParseDoArgs parses `ship do <command> [--key value ... | '{json}']` arguments, matching herdr-app.
+func ParseDoArgs(rest []string) (map[string]any, error) {
+	if len(rest) == 0 {
+		return map[string]any{}, nil
+	}
+	if len(rest) == 1 && strings.HasPrefix(strings.TrimSpace(rest[0]), "{") {
+		var out map[string]any
+		if err := json.Unmarshal([]byte(rest[0]), &out); err != nil {
+			return nil, fmt.Errorf("args are not valid JSON object: %w", err)
+		}
+		if out == nil {
+			out = map[string]any{}
+		}
+		return out, nil
+	}
+
+	out := make(map[string]any)
+	for i := 0; i < len(rest); i++ {
+		tok := rest[i]
+		if !strings.HasPrefix(tok, "--") || len(tok) <= 2 {
+			return nil, fmt.Errorf("expected --<arg>, got %q", tok)
+		}
+		key := tok[2:]
+		var rawVal string
+		if eq := strings.IndexByte(key, '='); eq >= 0 {
+			rawVal = key[eq+1:]
+			key = key[:eq]
+		} else {
+			if i+1 >= len(rest) {
+				return nil, fmt.Errorf("--%s needs a value", key)
+			}
+			i++
+			rawVal = rest[i]
+		}
+		if key == "" {
+			return nil, fmt.Errorf("empty argument name in %q", tok)
+		}
+		out[key] = parseFlexibleJSONValue(rawVal)
+	}
+	return out, nil
+}
+
+func parseFlexibleJSONValue(raw string) any {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return raw
+	}
+	var v any
+	if err := json.Unmarshal([]byte(trimmed), &v); err == nil {
+		// Only adopt non-string JSON parses (bool, number, array, object, null); keep plain strings literal.
+		if _, isStr := v.(string); !isStr {
+			return v
+		}
+	}
+	return raw
+}
+
+// Handler processes a decoded control Request and returns a Response.
+type Handler func(ctx context.Context, req Request) Response
+
+// Server serves newline-delimited JSON control requests over a Unix domain socket.
+type Server struct {
+	path      string
+	ln        net.Listener
+	handler   Handler
+	ctx       context.Context
+	cancel    context.CancelFunc
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+}
+
+// Path returns the bound Unix socket path.
+func (s *Server) Path() string {
+	if s == nil {
+		return ""
+	}
+	return s.path
+}
+
+// Listen binds a private Unix socket at path. If a live instance is already serving path,
+// Listen returns ErrAlreadyServing without disturbing it. Stale sockets are replaced cleanly.
+func Listen(path string, handler Handler) (*Server, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("empty control socket path")
+	}
+	if handler == nil {
+		return nil, errors.New("nil control handler")
+	}
+	if conn, err := net.DialTimeout("unix", path, 200*time.Millisecond); err == nil {
+		_ = conn.Close()
+		return nil, ErrAlreadyServing
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("create control socket dir: %w", err)
+	}
+	_ = os.Remove(path)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, fmt.Errorf("listen %s: %w", path, err)
+	}
+	_ = os.Chmod(path, 0o600)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := &Server{
+		path:    path,
+		ln:      ln,
+		handler: handler,
+		ctx:     ctx,
+		cancel:  cancel,
+	}
+	srv.wg.Add(1)
+	go srv.acceptLoop()
+	return srv, nil
+}
+
+func (s *Server) acceptLoop() {
+	defer s.wg.Done()
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			return
+		}
+		s.wg.Add(1)
+		go func(c net.Conn) {
+			defer s.wg.Done()
+			s.serveConn(c)
+		}(conn)
+	}
+}
+
+func (s *Server) serveConn(conn net.Conn) {
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	r := bufio.NewReader(io.LimitReader(conn, 1<<20))
+	line, err := r.ReadBytes('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return
+	}
+	if len(strings.TrimSpace(string(line))) == 0 {
+		return
+	}
+
+	var resp Response
+	var req Request
+	if err := json.Unmarshal(line, &req); err != nil {
+		resp = Response{OK: false, Error: "invalid request JSON: " + err.Error()}
+	} else {
+		hctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+		resp = s.handler(hctx, req)
+		cancel()
+	}
+
+	payload, err := json.Marshal(resp)
+	if err != nil {
+		payload = []byte(`{"ok":false,"error":"failed to encode response"}`)
+	}
+	payload = append(payload, '\n')
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_, _ = conn.Write(payload)
+}
+
+// Close stops accepting connections and unlinks the Unix socket owned by this server.
+func (s *Server) Close() error {
+	if s == nil {
+		return nil
+	}
+	var err error
+	s.closeOnce.Do(func() {
+		s.cancel()
+		err = s.ln.Close()
+		s.wg.Wait()
+		_ = os.Remove(s.path)
+	})
+	return err
+}
+
+// Send sends a single JSON control request to a running ship control socket and returns its Reply.
+func Send(ctx context.Context, path string, req Request) (Reply, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	d := net.Dialer{Timeout: 1500 * time.Millisecond}
+	conn, err := d.DialContext(ctx, "unix", path)
+	if err != nil {
+		return Reply{}, err
+	}
+	defer conn.Close()
+
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(10 * time.Second)
+	}
+	_ = conn.SetDeadline(deadline)
+
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return Reply{}, err
+	}
+	raw = append(raw, '\n')
+	if _, err := conn.Write(raw); err != nil {
+		return Reply{}, err
+	}
+
+	br := bufio.NewReader(io.LimitReader(conn, 4<<20))
+	line, err := br.ReadBytes('\n')
+	if err != nil && (!errors.Is(err, io.EOF) || len(line) == 0) {
+		return Reply{}, fmt.Errorf("read control reply: %w", err)
+	}
+	var rep Reply
+	if err := json.Unmarshal(line, &rep); err != nil {
+		return Reply{}, fmt.Errorf("decode control reply: %w", err)
+	}
+	return rep, nil
+}

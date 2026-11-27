@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +14,8 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
+	"github.com/herdrdev/ship-herdr/internal/cli"
+	"github.com/herdrdev/ship-herdr/internal/control"
 	"github.com/herdrdev/ship-herdr/internal/hc"
 	"github.com/herdrdev/ship-herdr/internal/state"
 )
@@ -86,10 +90,11 @@ func TestAppEndToEndWithLiveHerdrCore(t *testing.T) {
 	sim.SetSize(120, 36)
 
 	a := New(sim, client, Options{
-		Session:    session,
-		HCBinary:   hcPath,
-		ConfigPath: filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
-		InitialCwd: tmpDir,
+		Session:       session,
+		ControlSocket: filepath.Join(tmpDir, "ctrl.sock"),
+		HCBinary:      hcPath,
+		ConfigPath:    filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
+		InitialCwd:    tmpDir,
 	})
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 
@@ -285,10 +290,11 @@ func TestAppInheritsHerdrAppTabNamesAndLiveRenames(t *testing.T) {
 	sim.SetSize(120, 36)
 
 	a := New(sim, client, Options{
-		Session:    session,
-		HCBinary:   hcPath,
-		ConfigPath: filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
-		InitialCwd: tmpDir,
+		Session:       session,
+		ControlSocket: filepath.Join(tmpDir, "ctrl.sock"),
+		HCBinary:      hcPath,
+		ConfigPath:    filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
+		InitialCwd:    tmpDir,
 	})
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 
@@ -408,11 +414,12 @@ func TestAppInteropLabelsLiveAdoptionSubAgentsAndReconnect(t *testing.T) {
 	sim.SetSize(120, 36)
 
 	a := New(sim, client, Options{
-		Session:    session,
-		HCBinary:   hcPath,
-		ExtraEnv:   env,
-		ConfigPath: filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
-		InitialCwd: tmpDir,
+		Session:       session,
+		ControlSocket: filepath.Join(tmpDir, "ctrl.sock"),
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+		ConfigPath:    filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
+		InitialCwd:    tmpDir,
 	})
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 	defer a.CloseClient()
@@ -601,11 +608,12 @@ func TestNoDuplicateAttachOnRapidRecomputeAndTypedEcho(t *testing.T) {
 	sim.SetSize(120, 36)
 
 	a := New(sim, client, Options{
-		Session:    session,
-		HCBinary:   hcPath,
-		ExtraEnv:   env,
-		ConfigPath: filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
-		InitialCwd: tmpDir,
+		Session:       session,
+		ControlSocket: filepath.Join(tmpDir, "ctrl.sock"),
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+		ConfigPath:    filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
+		InitialCwd:    tmpDir,
 	})
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 	defer a.CloseClient()
@@ -720,11 +728,12 @@ func TestAppLauncherFocusWindowAlertsAndShiftEnterLive(t *testing.T) {
 	sim.SetSize(120, 36)
 
 	a := New(sim, client, Options{
-		Session:    session,
-		HCBinary:   hcPath,
-		ExtraEnv:   env,
-		ConfigPath: filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
-		InitialCwd: tmpDir,
+		Session:       session,
+		ControlSocket: filepath.Join(tmpDir, "ctrl.sock"),
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+		ConfigPath:    filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
+		InitialCwd:    tmpDir,
 	})
 	defer a.CloseClient()
 
@@ -933,5 +942,231 @@ func TestAppLauncherFocusWindowAlertsAndShiftEnterLive(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatalf("App.Run did not exit on detach")
+	}
+}
+
+func TestAppControlSocketAndCLIEndToEnd(t *testing.T) {
+	hcPath, tmpDir, session, sockPath, env := startIsolatedHC(t, "sh-cli-")
+	ctrlSock := filepath.Join(tmpDir, "ctrl.sock")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	client, err := hc.Connect(ctx, hc.ConnectOptions{
+		Session:  session,
+		HCBinary: hcPath,
+		ExtraEnv: env,
+	})
+	if err != nil {
+		t.Fatalf("hc.Connect: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 36)
+
+	a := New(sim, client, Options{
+		Session:       session,
+		ControlSocket: ctrlSock,
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+		ConfigPath:    filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
+		InitialCwd:    tmpDir,
+	})
+	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
+	defer a.CloseClient()
+
+	runErr := make(chan error, 1)
+	go func() {
+		runErr <- a.Run(ctx)
+	}()
+
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+
+	// Wait until the control socket is serving and initial workspace exists.
+	var firstAddr string
+	waitFor("control socket ready", func() bool {
+		if _, err := os.Stat(ctrlSock); err != nil {
+			return false
+		}
+		ch := make(chan string, 1)
+		a.post(func() {
+			_, _, p := a.state.FocusedPane()
+			if p != nil {
+				ch <- p.TerminalAddr
+			} else {
+				ch <- ""
+			}
+		})
+		addr := <-ch
+		if addr != "" {
+			firstAddr = addr
+			return true
+		}
+		return false
+	})
+
+	runCLI := func(caller string, tty bool, args ...string) (string, string, int) {
+		var out, errBuf bytes.Buffer
+		opts := cli.GlobalOptions{
+			Session:        session,
+			Socket:         sockPath,
+			ControlSocket:  ctrlSock,
+			HCBinary:       hcPath,
+			ExtraEnv:       env,
+			CallerTerminal: caller,
+			StdoutIsTTY:    tty,
+		}
+		code := cli.Run(ctx, args, opts, &out, &errBuf)
+		return out.String(), errBuf.String(), code
+	}
+
+	// 1. CheckNested detects mounted terminal and allows non-mounted terminal.
+	nested, who := cli.CheckNested(ctx, cli.GlobalOptions{ControlSocket: ctrlSock, CallerTerminal: firstAddr})
+	if !nested || who != firstAddr {
+		t.Fatalf("CheckNested(%s) = (%v, %q), want (true, %s)", firstAddr, nested, who, firstAddr)
+	}
+	if nestedOther, _ := cli.CheckNested(ctx, cli.GlobalOptions{ControlSocket: ctrlSock, CallerTerminal: "t999"}); nestedOther {
+		t.Fatalf("expected non-mounted terminal not to trigger nested guard")
+	}
+
+	// 2. `ship ls` (piped -> JSON) and `ship status`.
+	out, errStr, code := runCLI(firstAddr, false, "ls")
+	if code != 0 {
+		t.Fatalf("ship ls failed (%d): %s", code, errStr)
+	}
+	var snap control.LSSnapshot
+	if err := json.Unmarshal([]byte(out), &snap); err != nil || !snap.LiveTUI || len(snap.Workspaces) != 1 {
+		t.Fatalf("unexpected ship ls JSON (%v): %s", err, out)
+	}
+	out, errStr, code = runCLI(firstAddr, false, "status")
+	if code != 0 {
+		t.Fatalf("ship status failed (%d): %s", code, errStr)
+	}
+	var stSnap control.StatusSnapshot
+	if err := json.Unmarshal([]byte(out), &stSnap); err != nil || stSnap.FocusedTerminal != firstAddr {
+		t.Fatalf("unexpected ship status JSON (%v): %s", err, out)
+	}
+
+	// 3. `ship tab --name Build --no-focus` opens a background tab without moving focus off tab 1!
+	out, errStr, code = runCLI(firstAddr, false, "tab", "--name", "Build", "--no-focus")
+	if code != 0 {
+		t.Fatalf("ship tab --no-focus failed (%d): %s", code, errStr)
+	}
+	var tabRes map[string]any
+	if err := json.Unmarshal([]byte(out), &tabRes); err != nil {
+		t.Fatalf("decode tab result: %v (%s)", err, out)
+	}
+	tab2Addr, _ := tabRes["terminal"].(string)
+	if tab2Addr == "" || tab2Addr == firstAddr {
+		t.Fatalf("expected new terminal addr for tab 2, got %q", tab2Addr)
+	}
+	// Confirm active focus stayed on tab 1!
+	out, _, _ = runCLI(firstAddr, false, "status")
+	_ = json.Unmarshal([]byte(out), &stSnap)
+	if stSnap.ActiveTabIndex != 1 || stSnap.FocusedTerminal != firstAddr {
+		t.Fatalf("expected --no-focus to preserve tab 1 (%s), got tab %d (%s)", firstAddr, stSnap.ActiveTabIndex, stSnap.FocusedTerminal)
+	}
+
+	// 4. `ship split -v --no-focus` invoked with CallerTerminal = tab2Addr splits the BACKGROUND tab 2!
+	out, errStr, code = runCLI(tab2Addr, false, "split", "-v", "--no-focus")
+	if code != 0 {
+		t.Fatalf("ship split -v failed (%d): %s", code, errStr)
+	}
+	var splitRes map[string]any
+	_ = json.Unmarshal([]byte(out), &splitRes)
+	splitAddr, _ := splitRes["terminal"].(string)
+	if splitAddr == "" {
+		t.Fatalf("missing split terminal addr: %s", out)
+	}
+	out, _, _ = runCLI(firstAddr, false, "ls")
+	_ = json.Unmarshal([]byte(out), &snap)
+	if len(snap.Workspaces[0].Tabs) != 2 || len(snap.Workspaces[0].Tabs[1].Panes) != 2 {
+		t.Fatalf("expected tab 2 to have 2 panes after caller-targeted split, got: %+v", snap.Workspaces[0].Tabs)
+	}
+	if !snap.Workspaces[0].Tabs[0].Active {
+		t.Fatalf("expected tab 1 to remain active after --no-focus split")
+	}
+
+	// 5. `ship focus <tab2Addr>`, `ship rename tab Logs`, `ship zoom on`, `ship sidebar hide`, `ship toast`, `ship pin`.
+	if _, errStr, code := runCLI(firstAddr, false, "focus", tab2Addr); code != 0 {
+		t.Fatalf("ship focus failed (%d): %s", code, errStr)
+	}
+	if _, errStr, code := runCLI(tab2Addr, false, "rename", "tab", "Logs"); code != 0 {
+		t.Fatalf("ship rename tab failed (%d): %s", code, errStr)
+	}
+	if _, errStr, code := runCLI(tab2Addr, false, "zoom", "on"); code != 0 {
+		t.Fatalf("ship zoom on failed (%d): %s", code, errStr)
+	}
+	if _, errStr, code := runCLI(tab2Addr, false, "sidebar", "hide"); code != 0 {
+		t.Fatalf("ship sidebar hide failed (%d): %s", code, errStr)
+	}
+	if _, errStr, code := runCLI(tab2Addr, true, "toast", "Deploy ready", "--ms", "2000"); code != 0 {
+		t.Fatalf("ship toast failed (%d): %s", code, errStr)
+	}
+	if _, errStr, code := runCLI(tab2Addr, false, "pin"); code != 0 {
+		t.Fatalf("ship pin failed (%d): %s", code, errStr)
+	}
+
+	out, _, _ = runCLI(tab2Addr, false, "status")
+	_ = json.Unmarshal([]byte(out), &stSnap)
+	if stSnap.FocusedTerminal != tab2Addr || stSnap.ActiveTab != "Logs" || !stSnap.Zoomed || stSnap.SidebarVisible {
+		t.Fatalf("unexpected status after CLI mutations: %+v", stSnap)
+	}
+	waitFor("herdr.pinned=1 and renamed where label in core", func() bool {
+		term, err := a.currentClient().GetTerminal(ctx, tab2Addr)
+		return err == nil && term.Labels["herdr.pinned"] == "1" && strings.HasSuffix(term.Labels["where"], " / Logs")
+	})
+
+	// 6. `ship do pane.split --direction down --focus false` + `ship close pane`.
+	out, errStr, code = runCLI(tab2Addr, false, "do", "pane.split", "--direction", "down", "--focus", "false")
+	if code != 0 {
+		t.Fatalf("ship do pane.split failed (%d): %s", code, errStr)
+	}
+	var doSplit map[string]any
+	_ = json.Unmarshal([]byte(out), &doSplit)
+	doPaneID, _ := doSplit["pane"].(string)
+	if _, errStr, code := runCLI(tab2Addr, false, "close", "pane", doPaneID); code != 0 {
+		t.Fatalf("ship close pane failed (%d): %s", code, errStr)
+	}
+
+	// 7. Detach cleanly -> control socket unlinked -> `ship ls` headless fallback still works!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("App.Run did not exit on detach")
+	}
+
+	if _, err := os.Stat(ctrlSock); !os.IsNotExist(err) {
+		t.Fatalf("expected control socket %s to be unlinked on detach", ctrlSock)
+	}
+
+	// Headless fallback `ship ls` (no TUI running) connects directly to herdr-core.
+	out, errStr, code = runCLI("", false, "ls")
+	if code != 0 {
+		t.Fatalf("headless ship ls fallback failed (%d): %s", code, errStr)
+	}
+	var headlessSnap control.LSSnapshot
+	if err := json.Unmarshal([]byte(out), &headlessSnap); err != nil || headlessSnap.LiveTUI || len(headlessSnap.Workspaces) == 0 {
+		t.Fatalf("unexpected headless ship ls output (%v): %s", err, out)
 	}
 }

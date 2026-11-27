@@ -1,0 +1,158 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/herdrdev/ship-herdr/internal/control"
+)
+
+func TestResolveLaunchArgvSmartAgentWrapping(t *testing.T) {
+	// Known coding agent with task prompt -> wrapped cleanly.
+	argv, task, wrap := resolveLaunchArgv([]string{"claude", "fix login race"}, "", false)
+	if !wrap || len(argv) != 1 || argv[0] != "claude" || task != "fix login race" {
+		t.Fatalf("claude + task: got argv=%#v task=%q wrap=%v", argv, task, wrap)
+	}
+
+	// Known coding agent with extra flags -> keep flags, still wrap.
+	argv, task, wrap = resolveLaunchArgv([]string{"codex", "--model", "o3"}, "audit", false)
+	if !wrap || len(argv) != 4 || argv[0] != "codex" || argv[1] != "--no-daemon" || task != "audit" {
+		t.Fatalf("codex + flags: got argv=%#v task=%q wrap=%v", argv, task, wrap)
+	}
+
+	// --raw disables agent wrapping.
+	argv, task, wrap = resolveLaunchArgv([]string{"claude", "--version"}, "", true)
+	if wrap || len(argv) != 2 || argv[0] != "claude" || argv[1] != "--version" {
+		t.Fatalf("raw claude: got argv=%#v task=%q wrap=%v", argv, task, wrap)
+	}
+
+	// Plain command (not a startable agent) stays unwrapped.
+	argv, task, wrap = resolveLaunchArgv([]string{"htop"}, "", false)
+	if wrap || len(argv) != 1 || argv[0] != "htop" || task != "" {
+		t.Fatalf("plain htop: got argv=%#v task=%q wrap=%v", argv, task, wrap)
+	}
+}
+
+func TestOfflineCommandsAndSkillOutput(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := Run(context.Background(), []string{"commands"}, GlobalOptions{StdoutIsTTY: true}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("commands text exit %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "pane.split") || !strings.Contains(out.String(), "ui.toast") {
+		t.Fatalf("commands text missing expected entries:\n%s", out.String())
+	}
+
+	out.Reset()
+	code = Run(context.Background(), []string{"commands", "--json"}, GlobalOptions{StdoutIsTTY: true}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("commands json exit %d", code)
+	}
+	var specs []control.CommandSpec
+	if err := json.Unmarshal(out.Bytes(), &specs); err != nil || len(specs) < 15 {
+		t.Fatalf("commands json decode failed (%v), len=%d", err, len(specs))
+	}
+
+	skill := SkillText()
+	if !strings.Contains(skill, "$HC_TERMINAL_ID") || !strings.Contains(skill, "ship split") {
+		t.Fatalf("embedded skill.md missing expected guidance")
+	}
+}
+
+func TestCLISubcommandDispatchAgainstMockControlServer(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "sh-cli-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "c.sock")
+
+	var lastReq control.Request
+	srv, err := control.Listen(sock, func(_ context.Context, req control.Request) control.Response {
+		lastReq = req
+		switch req.Op {
+		case "ping":
+			return control.Response{OK: true, Data: control.PingResult{PID: 99, HasTerminal: req.CallerTerminal == "t7"}}
+		case "ls":
+			return control.Response{OK: true, Data: control.LSSnapshot{
+				LiveTUI:       true,
+				CoreVersion:   "0.1.22",
+				CoreConnected: true,
+				Workspaces: []control.WorkspaceView{{
+					Index: 1, Name: "api", Cwd: "/srv/api", Active: true,
+					Tabs: []control.TabView{{
+						Index: 1, Name: "Claude Code", Active: true,
+						Panes: []control.PaneView{{
+							PaneID: "p1", Terminal: "t7", Program: "Claude Code", Status: "working", Pinned: true, Focused: true,
+						}},
+					}},
+				}},
+			}}
+		case "do":
+			return control.Response{OK: true, Data: map[string]any{
+				"command":   req.Command,
+				"pane":      "p2",
+				"terminal":  "t8",
+				"direction": req.Args["direction"],
+			}}
+		default:
+			return control.Response{OK: false, Error: "unexpected op"}
+		}
+	})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer srv.Close()
+
+	baseOpts := GlobalOptions{ControlSocket: sock, CallerTerminal: "t7"}
+
+	// CheckNested detects t7 mounted in live server.
+	if nested, who := CheckNested(context.Background(), baseOpts); !nested || who != "t7" {
+		t.Fatalf("CheckNested = (%v, %q), want (true, t7)", nested, who)
+	}
+
+	// `ship ls` on TTY prints human tree; piped (StdoutIsTTY=false) prints JSON automatically.
+	var out, errBuf bytes.Buffer
+	ttyOpts := baseOpts
+	ttyOpts.StdoutIsTTY = true
+	if code := Run(context.Background(), []string{"ls"}, ttyOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("ls tty failed (%d): %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Claude Code") || !strings.Contains(out.String(), "★") {
+		t.Fatalf("ls tty missing expected fields:\n%s", out.String())
+	}
+
+	out.Reset()
+	if code := Run(context.Background(), []string{"ls"}, baseOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("ls piped failed (%d): %s", code, errBuf.String())
+	}
+	var snap control.LSSnapshot
+	if err := json.Unmarshal(out.Bytes(), &snap); err != nil || len(snap.Workspaces) != 1 {
+		t.Fatalf("ls piped should output JSON, got (%v):\n%s", err, out.String())
+	}
+
+	// `ship split -h --no-focus claude "audit"` forwards direction=horizontal, focus=false, wrap_agent=true, caller=t7.
+	out.Reset()
+	if code := Run(context.Background(), []string{"split", "-h", "--no-focus", "claude", "audit"}, baseOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("split failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "pane.split" || lastReq.CallerTerminal != "t7" ||
+		lastReq.Args["direction"] != "horizontal" || lastReq.Args["focus"] != false ||
+		lastReq.Args["wrap_agent"] != true || lastReq.Args["task"] != "audit" {
+		t.Fatalf("unexpected split request: %+v", lastReq)
+	}
+
+	// `ship toast "All green" --ms 1500`
+	out.Reset()
+	if code := Run(context.Background(), []string{"toast", "All green", "--ms", "1500"}, ttyOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("toast failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "ui.toast" || lastReq.Args["message"] != "All green" || lastReq.Args["ms"] != float64(1500) {
+		t.Fatalf("unexpected toast request: %+v", lastReq)
+	}
+}

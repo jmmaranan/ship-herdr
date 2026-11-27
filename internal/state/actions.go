@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/herdrdev/ship-herdr/internal/control"
 	"github.com/herdrdev/ship-herdr/internal/hc"
 	"github.com/herdrdev/ship-herdr/internal/layout"
 	"github.com/herdrdev/ship-herdr/internal/programs"
@@ -14,6 +15,11 @@ import (
 
 // AddWorkspace creates a new workspace with one auto-named tab and one pane bound to termAddr.
 func (s *AppState) AddWorkspace(name, cwd, machine, termAddr string) (*Workspace, *Tab, *Pane) {
+	return s.AddWorkspaceWithFocus(name, cwd, machine, termAddr, true)
+}
+
+// AddWorkspaceWithFocus creates a new workspace, optionally leaving active focus unchanged.
+func (s *AppState) AddWorkspaceWithFocus(name, cwd, machine, termAddr string, focus bool) (*Workspace, *Tab, *Pane) {
 	if name == "" {
 		if cwd != "" {
 			name = filepath.Base(cwd)
@@ -49,10 +55,15 @@ func (s *AppState) AddWorkspace(name, cwd, machine, termAddr string) (*Workspace
 		Tabs:          []*Tab{tab},
 		ActiveTab:     0,
 	}
-	s.recordLastFocused()
+	hadWS := len(s.Workspaces) > 0
+	if focus || !hadWS {
+		s.recordLastFocused()
+	}
 	s.Workspaces = append(s.Workspaces, ws)
-	s.ActiveWorkspace = len(s.Workspaces) - 1
-	s.SelectedWorkspace = s.ActiveWorkspace
+	if focus || !hadWS {
+		s.ActiveWorkspace = len(s.Workspaces) - 1
+		s.SelectedWorkspace = s.ActiveWorkspace
+	}
 	s.StateDirty = true
 	return ws, tab, pane
 }
@@ -60,6 +71,11 @@ func (s *AppState) AddWorkspace(name, cwd, machine, termAddr string) (*Workspace
 // AddTab adds a new tab to workspace wsIdx with a single pane bound to termAddr.
 // Passing an empty name creates a dynamic tab whose label inherits from its running program/agent.
 func (s *AppState) AddTab(wsIdx int, name, termAddr string) (*Tab, *Pane) {
+	return s.AddTabWithFocus(wsIdx, name, termAddr, true)
+}
+
+// AddTabWithFocus adds a new tab to workspace wsIdx, optionally leaving focus unchanged.
+func (s *AppState) AddTabWithFocus(wsIdx int, name, termAddr string, focus bool) (*Tab, *Pane) {
 	if wsIdx < 0 || wsIdx >= len(s.Workspaces) {
 		return nil, nil
 	}
@@ -79,11 +95,15 @@ func (s *AppState) AddTab(wsIdx int, name, termAddr string) (*Tab, *Pane) {
 		Layout:      tl,
 		Panes:       map[layout.PaneID]*Pane{paneID: pane},
 	}
-	s.recordLastFocused()
+	if focus {
+		s.recordLastFocused()
+	}
 	ws.Tabs = append(ws.Tabs, tab)
-	ws.ActiveTab = len(ws.Tabs) - 1
-	s.ActiveWorkspace = wsIdx
-	s.SelectedWorkspace = wsIdx
+	if focus {
+		ws.ActiveTab = len(ws.Tabs) - 1
+		s.ActiveWorkspace = wsIdx
+		s.SelectedWorkspace = wsIdx
+	}
 	s.StateDirty = true
 	return tab, pane
 }
@@ -284,12 +304,34 @@ func (s *AppState) TabStatus(tab *Tab) (bestStatus string, unseen bool) {
 // SplitFocusedPane splits the focused pane in dir and binds the new pane to termAddr.
 func (s *AppState) SplitFocusedPane(dir layout.SplitDir, termAddr string) *Pane {
 	ws, tab, cur := s.FocusedPane()
-	if ws == nil || tab == nil {
+	if ws == nil || tab == nil || cur == nil {
 		return nil
 	}
-	s.recordLastFocused()
+	return s.SplitPaneWithFocus(s.ActiveWorkspace, ws.ActiveTab, cur.ID, dir, termAddr, true)
+}
+
+// SplitPaneWithFocus splits a specific pane in wsIdx/tabIdx in dir, optionally focusing the new pane.
+func (s *AppState) SplitPaneWithFocus(wsIdx, tabIdx int, targetPane layout.PaneID, dir layout.SplitDir, termAddr string, focus bool) *Pane {
+	if wsIdx < 0 || wsIdx >= len(s.Workspaces) {
+		return nil
+	}
+	ws := s.Workspaces[wsIdx]
+	if tabIdx < 0 || tabIdx >= len(ws.Tabs) {
+		return nil
+	}
+	tab := ws.Tabs[tabIdx]
+	if tab == nil || tab.Layout == nil {
+		return nil
+	}
+	if targetPane == 0 || !tab.Layout.Contains(targetPane) {
+		targetPane = tab.Layout.Focus
+	}
+	cur := tab.Panes[targetPane]
+	if focus {
+		s.recordLastFocused()
+	}
 	tab.Zoomed = false
-	newID := tab.Layout.SplitFocused(dir, 0.5)
+	newID := tab.Layout.SplitPane(targetPane, dir, 0.5)
 	if newID == 0 {
 		return nil
 	}
@@ -303,6 +345,12 @@ func (s *AppState) SplitFocusedPane(dir layout.SplitDir, termAddr string) *Pane 
 		LastKnownCwd: cwd,
 	}
 	tab.Panes[newID] = pane
+	if focus {
+		s.ActiveWorkspace = wsIdx
+		s.SelectedWorkspace = wsIdx
+		ws.ActiveTab = tabIdx
+		tab.Layout.SetFocus(newID)
+	}
 	s.StateDirty = true
 	return pane
 }
@@ -519,6 +567,256 @@ func (s *AppState) FindPaneByTerminal(addr string) (PaneLocation, *Pane, bool) {
 		}
 	}
 	return PaneLocation{}, nil, false
+}
+
+// FindPaneByID locates a pane by its numeric PaneID.
+func (s *AppState) FindPaneByID(id layout.PaneID) (PaneLocation, *Pane, bool) {
+	for wi, ws := range s.Workspaces {
+		for ti, tab := range ws.Tabs {
+			if pane, ok := tab.Panes[id]; ok && pane != nil {
+				return PaneLocation{
+					WorkspaceIdx: wi,
+					TabIdx:       ti,
+					PaneID:       id,
+					TerminalAddr: pane.TerminalAddr,
+				}, pane, true
+			}
+		}
+	}
+	return PaneLocation{}, nil, false
+}
+
+// ResolveTerminalAddress maps an exact terminal address or terminal name (e.g. "review") to its address.
+func (s *AppState) ResolveTerminalAddress(query string) (string, bool) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return "", false
+	}
+	if _, ok := s.Terminals[q]; ok {
+		return q, true
+	}
+	for addr, t := range s.Terminals {
+		if t != nil && t.Name != nil && strings.EqualFold(*t.Name, q) {
+			return addr, true
+		}
+	}
+	return "", false
+}
+
+// ResolvePaneTarget locates a mounted pane by terminal address, terminal name, pane ID ("p3"/"3"), or custom pane name.
+func (s *AppState) ResolvePaneTarget(query string) (PaneLocation, *Pane, bool) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return PaneLocation{}, nil, false
+	}
+	if loc, p, ok := s.FindPaneByTerminal(q); ok {
+		return loc, p, true
+	}
+	if addr, ok := s.ResolveTerminalAddress(q); ok {
+		if loc, p, ok := s.FindPaneByTerminal(addr); ok {
+			return loc, p, true
+		}
+	}
+	numStr := strings.TrimPrefix(strings.ToLower(q), "p")
+	if n, err := strconv.ParseUint(numStr, 10, 32); err == nil && n > 0 {
+		if loc, p, ok := s.FindPaneByID(layout.PaneID(n)); ok {
+			return loc, p, true
+		}
+	}
+	for wi, ws := range s.Workspaces {
+		for ti, tab := range ws.Tabs {
+			for pid, pane := range tab.Panes {
+				if pane != nil && pane.CustomName != "" && strings.EqualFold(pane.CustomName, q) {
+					return PaneLocation{
+						WorkspaceIdx: wi,
+						TabIdx:       ti,
+						PaneID:       pid,
+						TerminalAddr: pane.TerminalAddr,
+					}, pane, true
+				}
+			}
+		}
+	}
+	return PaneLocation{}, nil, false
+}
+
+// ResolveWorkspaceIndex resolves a 1-based index, workspace ID, herdr.space ID, or name.
+func (s *AppState) ResolveWorkspaceIndex(query string) (int, bool) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return -1, false
+	}
+	if idx, err := strconv.Atoi(q); err == nil {
+		if idx >= 1 && idx <= len(s.Workspaces) {
+			return idx - 1, true
+		}
+	}
+	for i, ws := range s.Workspaces {
+		if ws.ID == q || ws.SourceSpaceID == q || LocalLabelID(ws.SourceSpaceID, ws.Machine) == q {
+			return i, true
+		}
+	}
+	for i, ws := range s.Workspaces {
+		if strings.EqualFold(ws.Name, q) {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+// ResolveTabIndex resolves a 1-based index, tab ID, herdr.tab ID, or tab display/custom name within wsIdx.
+func (s *AppState) ResolveTabIndex(wsIdx int, query string) (int, bool) {
+	if wsIdx < 0 || wsIdx >= len(s.Workspaces) {
+		return -1, false
+	}
+	ws := s.Workspaces[wsIdx]
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return -1, false
+	}
+	if idx, err := strconv.Atoi(q); err == nil {
+		if idx >= 1 && idx <= len(ws.Tabs) {
+			return idx - 1, true
+		}
+	}
+	for i, tab := range ws.Tabs {
+		if tab.ID == q || tab.SourceTabID == q || LocalLabelID(tab.SourceTabID, ws.Machine) == q {
+			return i, true
+		}
+	}
+	for i, tab := range ws.Tabs {
+		if (tab.Name != "" && strings.EqualFold(tab.Name, q)) || strings.EqualFold(s.TabDisplayName(tab), q) {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+// BuildLSSnapshot builds a structured snapshot of workspaces, tabs, panes, and nested sub-agents
+// shared by live `ship ls` and headless `hc` fallback mode.
+func (s *AppState) BuildLSSnapshot(liveTUI bool) control.LSSnapshot {
+	snap := control.LSSnapshot{
+		LiveTUI:         liveTUI,
+		CoreVersion:     s.CoreVersion,
+		CoreConnected:   s.CoreConnected,
+		ActiveWorkspace: s.ActiveWorkspace + 1,
+		Workspaces:      make([]control.WorkspaceView, 0, len(s.Workspaces)),
+	}
+	mounted := s.AllTerminalAddrs()
+	childrenByParent := make(map[string][]*hc.Terminal)
+	for _, t := range s.Terminals {
+		if t == nil || !t.IsLive() || t.Parent == nil || *t.Parent == "" {
+			continue
+		}
+		childrenByParent[*t.Parent] = append(childrenByParent[*t.Parent], t)
+	}
+	for p := range childrenByParent {
+		sort.Slice(childrenByParent[p], func(i, j int) bool {
+			return childrenByParent[p][i].CreatedMs < childrenByParent[p][j].CreatedMs
+		})
+	}
+
+	var collectSubAgents func(parentAddr string, visited map[string]bool, out *[]control.SubAgentView)
+	collectSubAgents = func(parentAddr string, visited map[string]bool, out *[]control.SubAgentView) {
+		for _, ch := range childrenByParent[parentAddr] {
+			if visited[ch.Address] {
+				continue
+			}
+			visited[ch.Address] = true
+			_, isMounted := mounted[ch.Address]
+			prog := programs.Resolve(ch)
+			word, _, msg, _, _ := EffectiveTerminalStatus(ch, nil)
+			name := ""
+			if ch.Name != nil {
+				name = *ch.Name
+			}
+			*out = append(*out, control.SubAgentView{
+				Terminal:   ch.Address,
+				Parent:     parentAddr,
+				Name:       name,
+				Program:    prog.Name,
+				ProgramKey: prog.Key,
+				Status:     word,
+				StatusMsg:  msg,
+				Pinned:     IsTerminalPinned(ch),
+				Mounted:    isMounted,
+			})
+			collectSubAgents(ch.Address, visited, out)
+		}
+	}
+
+	for wi, ws := range s.Workspaces {
+		wv := control.WorkspaceView{
+			Index:     wi + 1,
+			ID:        ws.ID,
+			SpaceID:   ws.SourceSpaceID,
+			Name:      ws.Name,
+			Cwd:       ws.Cwd,
+			Machine:   ws.Machine,
+			Active:    wi == s.ActiveWorkspace,
+			ActiveTab: ws.ActiveTab + 1,
+			Tabs:      make([]control.TabView, 0, len(ws.Tabs)),
+		}
+		for ti, tab := range ws.Tabs {
+			tv := control.TabView{
+				Index:      ti + 1,
+				ID:         tab.ID,
+				TabID:      tab.SourceTabID,
+				Name:       s.TabDisplayName(tab),
+				CustomName: tab.CustomName,
+				Active:     ti == ws.ActiveTab,
+				Zoomed:     tab.Zoomed,
+				Panes:      make([]control.PaneView, 0, len(tab.Panes)),
+			}
+			var ids []layout.PaneID
+			if tab.Layout != nil {
+				ids = tab.Layout.PaneIDs()
+			}
+			for _, pid := range ids {
+				p := tab.Panes[pid]
+				if p == nil {
+					continue
+				}
+				t := s.Terminals[p.TerminalAddr]
+				prog := programs.Resolve(t)
+				word, _, msg, progress, unseen := EffectiveTerminalStatus(t, p)
+				termName := ""
+				cwd := p.LastKnownCwd
+				if t != nil {
+					if t.Name != nil {
+						termName = *t.Name
+					}
+					if c := t.EffectiveCwd(); c != "" {
+						cwd = c
+					}
+				}
+				pv := control.PaneView{
+					PaneID:     "p" + strconv.FormatUint(uint64(pid), 10),
+					Terminal:   p.TerminalAddr,
+					Name:       p.CustomName,
+					TermName:   termName,
+					Program:    prog.Name,
+					ProgramKey: prog.Key,
+					IsAgent:    prog.IsAgent,
+					Status:     word,
+					StatusMsg:  msg,
+					Progress:   progress,
+					Pinned:     IsTerminalPinned(t),
+					Unseen:     unseen,
+					Focused:    tab.Layout != nil && tab.Layout.Focus == pid,
+					Cwd:        cwd,
+				}
+				if p.TerminalAddr != "" {
+					visited := map[string]bool{p.TerminalAddr: true}
+					collectSubAgents(p.TerminalAddr, visited, &pv.SubAgents)
+				}
+				tv.Panes = append(tv.Panes, pv)
+			}
+			wv.Tabs = append(wv.Tabs, tv)
+		}
+		snap.Workspaces = append(snap.Workspaces, wv)
+	}
+	return snap
 }
 
 // AllTerminalAddrs returns all terminal addresses currently mounted in workspaces.
