@@ -438,22 +438,18 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		g := a.state.CycleSidebarGroupBy()
 		a.cfg.SidebarGroupBy = g
 		a.recomputeAndSync(ctx)
-		a.state.SetToast("Sidebar group: "+g, false, 1500*time.Millisecond)
+		a.state.SetToast(sidebarGroupToast(g), false, 1800*time.Millisecond)
 	case config.ActionCycleSidebarSort:
 		by, dir := a.state.CycleSidebarSort()
 		a.cfg.SidebarSortBy = by
 		a.cfg.SidebarSortDir = dir
 		a.recomputeAndSync(ctx)
-		a.state.SetToast(fmt.Sprintf("Sidebar sort: %s (%s)", by, dir), false, 1500*time.Millisecond)
+		a.state.SetToast(sidebarSortToast(by, dir), false, 1800*time.Millisecond)
 	case config.ActionToggleSidebarAttention:
 		on := a.state.ToggleSidebarAttentionOnly()
 		a.cfg.SidebarAttentionOnly = on
 		a.recomputeAndSync(ctx)
-		if on {
-			a.state.SetToast("Attention filter: on", false, 1500*time.Millisecond)
-		} else {
-			a.state.SetToast("Attention filter: off", false, 1500*time.Millisecond)
-		}
+		a.state.SetToast(sidebarFilterToast(on), false, 1800*time.Millisecond)
 	case config.ActionToggleFiles:
 		a.openDrawerTab(ctx, ui.DrawerTabFiles, prevMode == state.ModeDrawer)
 	case config.ActionToggleChanges:
@@ -761,6 +757,44 @@ func (a *App) toggleHerdPanel(ctx context.Context, wasFocused bool) {
 	a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
 }
 
+func sidebarGroupToast(groupBy string) string {
+	switch groupBy {
+	case "agent":
+		return "HERD group: Agent (by coding agent)"
+	case "none":
+		return "HERD group: Flat (ungrouped)"
+	default:
+		return "HERD group: Type (Pinned / Agents / Terminals)"
+	}
+}
+
+func sidebarSortToast(sortBy, sortDir string) string {
+	switch sortBy {
+	case "updated":
+		if sortDir == "asc" {
+			return "HERD sort: Newest (oldest first)"
+		}
+		return "HERD sort: Newest (recent first)"
+	case "name":
+		if sortDir == "desc" {
+			return "HERD sort: Name (Z → A)"
+		}
+		return "HERD sort: Name (A → Z)"
+	default:
+		if sortDir == "asc" {
+			return "HERD sort: Status (idle first)"
+		}
+		return "HERD sort: Status (urgent first)"
+	}
+}
+
+func sidebarFilterToast(attentionOnly bool) string {
+	if attentionOnly {
+		return "HERD filter: Attention only"
+	}
+	return "HERD filter: All terminals"
+}
+
 func (a *App) ensureWorkspaceVisibleInSidebar(idx int) {
 	wsListH := a.geom.SidebarWSRect.H - 1
 	if wsListH <= 0 || idx < 0 {
@@ -906,15 +940,19 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 		case 'g':
 			a.cfg.SidebarGroupBy = a.state.CycleSidebarGroupBy()
 			a.recomputeAndSync(ctx)
+			a.state.SetToast(sidebarGroupToast(a.cfg.SidebarGroupBy), false, 1800*time.Millisecond)
 		case 's':
 			a.cfg.SidebarSortBy, a.cfg.SidebarSortDir = a.state.CycleSidebarSort()
 			a.recomputeAndSync(ctx)
+			a.state.SetToast(sidebarSortToast(a.cfg.SidebarSortBy, a.cfg.SidebarSortDir), false, 1800*time.Millisecond)
 		case 'S':
 			a.cfg.SidebarSortDir = a.state.ToggleSidebarSortDir()
 			a.recomputeAndSync(ctx)
+			a.state.SetToast(sidebarSortToast(a.cfg.SidebarSortBy, a.cfg.SidebarSortDir), false, 1800*time.Millisecond)
 		case 'f':
 			a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
 			a.recomputeAndSync(ctx)
+			a.state.SetToast(sidebarFilterToast(a.cfg.SidebarAttentionOnly), false, 1800*time.Millisecond)
 		case 'm':
 			a.toggleSidebarPanelMode(ctx)
 		case 'h':

@@ -491,9 +491,9 @@ func TestSidebarScrollingGroupHeadersStatusMsgAndTabOverflow(t *testing.T) {
 		t.Errorf("group_by=agent frame missing CLAUDE CODE header\nscreen:\n%s", txtAg)
 	}
 
-	// Verify divider sort badges across the full 6-step asc/desc cycle: att↓ -> att↑ -> upd↓ -> upd↑ -> az↑ -> az↓.
+	// Verify divider sort badges across the full 6-step asc/desc cycle: stat↓ -> stat↑ -> new↓ -> new↑ -> A-Z -> Z-A.
 	stBadge := state.NewAppState()
-	wantBadges := []string{"att↓", "att↑", "upd↓", "upd↑", "az↑", "az↓", "att↓"}
+	wantBadges := []string{"stat↓", "stat↑", "new↓", "new↑", "A-Z", "Z-A", "stat↓"}
 	for i, want := range wantBadges {
 		_, sLbl, _ := sidebarDividerBadgeLabels(stBadge)
 		if sLbl != want {
@@ -501,6 +501,25 @@ func TestSidebarScrollingGroupHeadersStatusMsgAndTabOverflow(t *testing.T) {
 		}
 		stBadge.CycleSidebarSort()
 	}
+
+	// Verify status line displays ship version beside hc version AND live HERD sort/group/filter indicator when HERD is focused.
+	sim.SetSize(140, 30)
+	st.ShipVersion = "0.1.2"
+	st.Mode = state.ModeNavigate
+	st.NavigateSection = 1
+	st.SidebarGroupBy = "type"
+	st.SidebarSortBy = "updated"
+	st.SidebarSortDir = "desc"
+	st.SidebarAttentionOnly = false
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtHerd := screenText(sim)
+	if !strings.Contains(txtHerd, "ship 0.1.2 · hc 0.1.22") {
+		t.Errorf("status bar missing ship version beside hc version:\n%s", txtHerd)
+	}
+	if !strings.Contains(txtHerd, "g:type · s:newest↓ · f:all") {
+		t.Errorf("HERD status bar missing live sort/group/filter summary:\n%s", txtHerd)
+	}
+	st.Mode = state.ModeNormal
 
 	// Settings modal displays all 5 sidebar/layout controls.
 	sim.SetSize(110, 30)

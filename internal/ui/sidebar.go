@@ -29,15 +29,51 @@ func sidebarDividerBadgeLabels(st *state.AppState) (groupLbl, sortLbl, filterLbl
 	}
 	switch st.SidebarSortBy {
 	case "updated":
-		sortLbl = "upd" + arrow
+		sortLbl = "new" + arrow
 	case "name":
-		sortLbl = "az" + arrow
+		if st.SidebarSortDir == "desc" {
+			sortLbl = "Z-A"
+		} else {
+			sortLbl = "A-Z"
+		}
 	default:
-		sortLbl = "att" + arrow
+		sortLbl = "stat" + arrow
 	}
 
 	filterLbl = "!"
 	return groupLbl, sortLbl, filterLbl
+}
+
+// SidebarSortStatusSummary returns a human-readable status-line summary of the active
+// HERD grouping, sort order, and attention filter (paired with their g/s/f hotkeys).
+func SidebarSortStatusSummary(st *state.AppState) string {
+	grp := "type"
+	switch st.SidebarGroupBy {
+	case "agent":
+		grp = "agent"
+	case "none":
+		grp = "flat"
+	}
+	arrow := "↓"
+	if st.SidebarSortDir == "asc" {
+		arrow = "↑"
+	}
+	sortDesc := "status" + arrow
+	switch st.SidebarSortBy {
+	case "updated":
+		sortDesc = "newest" + arrow
+	case "name":
+		if st.SidebarSortDir == "desc" {
+			sortDesc = "Z-A"
+		} else {
+			sortDesc = "A-Z"
+		}
+	}
+	flt := "all"
+	if st.SidebarAttentionOnly {
+		flt = "attn!"
+	}
+	return fmt.Sprintf("g:%s · s:%s · f:%s", grp, sortDesc, flt)
 }
 
 func sidebarHerdChips(st *state.AppState, compact bool) (groupChip, sortChip, filterChip HotkeyChip) {

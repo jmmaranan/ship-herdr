@@ -408,6 +408,7 @@ type AppState struct {
 
 	CoreInfo         hc.CoreInfo
 	CoreVersion      string
+	ShipVersion      string
 	CoreConnected    bool
 	Reconnecting     bool
 	ReconnectAttempt int

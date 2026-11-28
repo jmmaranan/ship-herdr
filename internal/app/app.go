@@ -32,11 +32,12 @@ import (
 
 // Options configures an App instance.
 type Options struct {
-	Session       string
-	Socket        string
-	ControlSocket string
-	HCBinary      string
-	ExtraEnv      []string
+	Version        string
+	Session        string
+	Socket         string
+	ControlSocket  string
+	HCBinary       string
+	ExtraEnv       []string
 	ConfigPath     string
 	ThemeOverride  string
 	LayoutOverride string
@@ -167,6 +168,7 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		cfg.LayoutMode = lm
 	}
 	st := state.NewAppState()
+	st.ShipVersion = strings.TrimSpace(opts.Version)
 	st.LayoutMode = cfg.LayoutMode
 	st.PanelOrientation = cfg.PanelOrientation
 	st.PanelSwapped = cfg.PanelSwapped

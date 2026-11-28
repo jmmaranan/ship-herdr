@@ -151,18 +151,21 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		focusSidebar(1)
 		a.cfg.SidebarGroupBy = a.state.CycleSidebarGroupBy()
 		a.recomputeAndSync(ctx)
+		a.state.SetToast(sidebarGroupToast(a.cfg.SidebarGroupBy), false, 1800*time.Millisecond)
 		return
 	}
 	if !a.geom.SidebarSortRect.Empty() && a.geom.SidebarSortRect.Contains(x, y) {
 		focusSidebar(1)
 		a.cfg.SidebarSortBy, a.cfg.SidebarSortDir = a.state.CycleSidebarSort()
 		a.recomputeAndSync(ctx)
+		a.state.SetToast(sidebarSortToast(a.cfg.SidebarSortBy, a.cfg.SidebarSortDir), false, 1800*time.Millisecond)
 		return
 	}
 	if !a.geom.SidebarFilterRect.Empty() && a.geom.SidebarFilterRect.Contains(x, y) {
 		focusSidebar(1)
 		a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
 		a.recomputeAndSync(ctx)
+		a.state.SetToast(sidebarFilterToast(a.cfg.SidebarAttentionOnly), false, 1800*time.Millisecond)
 		return
 	}
 

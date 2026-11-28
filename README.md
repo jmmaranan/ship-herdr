@@ -190,7 +190,7 @@ target = 1
 | `ctrl+b N` / `W` / `D` | New / rename / close workspace |
 | `ctrl+b f` / `ctrl+b d` | Focus / toggle **Files** or **Changes** panel (`Tab` switch section, `m` split/tabbed, `/` filter, `s` stage, `[`/`]` hunks, `@` insert ref, `e` `$EDITOR`, `q` close) |
 | `ctrl+b B` / `ctrl+b O` | **Swap** panel sides (Left↔Right / Top↔Bottom) / **Rotate** panel orientation (`auto`/`vertical`/`horizontal` for vertical monitors) |
-| `ctrl+b G` / `S` / `F` | Cycle sidebar grouping (`T`/`A`/`≡`), sort (`att`/`upd`/`az` asc/desc), or attention filter (`!`) |
+| `ctrl+b G` / `S` / `F` | Cycle sidebar grouping (`T`/`A`/`≡`), sort (`stat`/`new`/`A-Z` asc/desc), or attention filter (`!`) |
 | `ctrl+b m` / `t` / `:` | Machines / Templates / Run custom command |
 | `ctrl+b o` / `ctrl+b i` | Jump to latest unread alert · Open **Alert Inbox** notification history & triage modal (`y`/`n`/`r`/`d`/`C`) |
 | `ctrl+b *` / `ctrl+b u` / `ctrl+b ctrl+k` | Pin/unpin agent (`herdr.pinned`) / toggle agent read/unread (`herdr.seen`) / toggle `--keep` |

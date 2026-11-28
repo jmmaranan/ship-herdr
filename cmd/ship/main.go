@@ -130,10 +130,11 @@ func main() {
 	defer screen.Fini()
 
 	application := app.New(screen, client, app.Options{
-		Session:       *sessionFlag,
-		Socket:        *socketFlag,
-		ControlSocket: *controlSockFlag,
-		HCBinary:      *hcBinFlag,
+		Version:        version,
+		Session:        *sessionFlag,
+		Socket:         *socketFlag,
+		ControlSocket:  *controlSockFlag,
+		HCBinary:       *hcBinFlag,
 		ConfigPath:     *configFlag,
 		ThemeOverride:  *themeFlag,
 		LayoutOverride: *layoutFlag,

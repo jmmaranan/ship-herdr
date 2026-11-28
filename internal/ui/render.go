@@ -1474,9 +1474,10 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	case state.ModeNavigate:
 		if st.NavigateSection == 1 {
 			if narrow {
-				hint = "↑↓ · y/n/r · R ren · u · * · enter"
+				_, sLbl, _ := sidebarDividerBadgeLabels(st)
+				hint = fmt.Sprintf("%s · ↑↓ · y/n/r · * · enter", sLbl)
 			} else {
-				hint = "↑↓/jk move · tab spaces · y/n approve · r reply · R rename · u read · * pin · c ^C · g/s/f · enter open · esc back · q close"
+				hint = fmt.Sprintf("%s · ↑↓ move · tab spaces · y/n approve · r reply · R ren · u read · * pin · c ^C · enter open · esc", SidebarSortStatusSummary(st))
 			}
 		} else {
 			if narrow {
@@ -1557,6 +1558,7 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 			liveCount++
 		}
 	}
+	var shipPrefix string
 	var connLabel string
 	connColor := pal.Green
 	if narrow {
@@ -1571,18 +1573,27 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 			}
 		}
 	} else {
-		connLabel = fmt.Sprintf(" hc %s · %d live ", st.CoreVersion, liveCount)
+		if st.ShipVersion != "" {
+			shipPrefix = fmt.Sprintf(" ship %s · ", st.ShipVersion)
+		}
+		leadSpace := " "
+		if shipPrefix != "" {
+			leadSpace = ""
+		}
+		connLabel = fmt.Sprintf("%shc %s · %d live ", leadSpace, st.CoreVersion, liveCount)
 		if !st.CoreConnected {
 			if st.Reconnecting {
-				connLabel = fmt.Sprintf(" hc reconnecting (#%d)… ", maxInt(1, st.ReconnectAttempt))
+				connLabel = fmt.Sprintf("%shc reconnecting (#%d)… ", leadSpace, maxInt(1, st.ReconnectAttempt))
 				connColor = pal.Yellow
 			} else {
-				connLabel = " hc disconnected "
+				connLabel = leadSpace + "hc disconnected "
 				connColor = pal.Red
 			}
 		}
 	}
-	rw := runewidth.StringWidth(connLabel)
+	shipW := runewidth.StringWidth(shipPrefix)
+	connW := runewidth.StringWidth(connLabel)
+	rw := shipW + connW
 	avail := area.W - col - rw - 1
 	if notifBanner != "" && avail > 0 {
 		maxNotif := avail
@@ -1621,7 +1632,12 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 		lb.drawText(col, avail, hint, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 	}
 	if area.W-rw >= col {
-		lb.drawText(area.W-rw, rw, connLabel, tcell.StyleDefault.Background(bg).Foreground(connColor))
+		rx := area.W - rw
+		if shipW > 0 {
+			lb.drawText(rx, shipW, shipPrefix, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+			rx += shipW
+		}
+		lb.drawText(rx, connW, connLabel, tcell.StyleDefault.Background(bg).Foreground(connColor))
 	}
 	lb.flush(screen, area.X, area.Y)
 }
