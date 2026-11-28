@@ -211,6 +211,7 @@ const (
 	ModalPalette
 	ModalNotifications
 	ModalPaneTransfer
+	ModalUpdate
 )
 
 // InputAction identifies what a text input modal applies to on Enter.
@@ -356,6 +357,23 @@ type DrawerState struct {
 	DiffCursor     int // 0-based index into Diff.Lines (-1 = none)
 }
 
+// UpdateNotice holds the latest GitHub Releases check outcome and install-method-specific upgrade command.
+type UpdateNotice struct {
+	CurrentVersion   string
+	LatestVersion    string
+	LatestTag        string
+	ReleaseURL       string
+	InstallMethod    string
+	InstallMethodKey string
+	ExecPath         string
+	UpdateCommand    string
+	CanRunInTab      bool
+	HasUpdate        bool
+	Dismissed        bool
+	Skipped          bool
+	Error            string
+}
+
 // AppState is the pure, UI-independent state of ship-herdr.
 type AppState struct {
 	Workspaces        []*Workspace
@@ -409,6 +427,8 @@ type AppState struct {
 	CoreInfo         hc.CoreInfo
 	CoreVersion      string
 	ShipVersion      string
+	Update           *UpdateNotice
+	UpdateChecking   bool
 	CoreConnected    bool
 	Reconnecting     bool
 	ReconnectAttempt int

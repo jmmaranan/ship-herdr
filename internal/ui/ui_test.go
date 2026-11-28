@@ -618,7 +618,8 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 		t.Fatalf("desktop expected 3 panes and 2 split borders, got %d / %d", len(deskGeom.Panes), len(deskGeom.SplitBorders))
 	}
 
-	// 3. Phone (45x30): unpinned sidebar, non-destructive single-pane auto-zoom, [1/3] badge, ☰•1 button, compact status bar.
+	// 3. Phone (45x30): unpinned sidebar, non-destructive single-pane auto-zoom, [1/3] badge, ▤•1 button, compact status bar with SHIP + hc versions.
+	st.ShipVersion = "0.1.2"
 	sim.SetSize(45, 30)
 	mobGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
 	mobTxt := screenText(sim)
@@ -634,18 +635,19 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 		t.Fatalf("mobile interactive rects missing: cycle=%+v inbox=%+v plus=%+v",
 			mobGeom.PaneCycleRect, mobGeom.InboxButtonRect, mobGeom.NewTabRect)
 	}
-	for _, want := range []string{"▤", "•1", "1/3", "PANE-ONE-BODY", "● 8"} {
+	for _, want := range []string{"▤", "•1", "1/3", "PANE-ONE-BODY", "SHIP 0.1.2", "hc 0.1.22 ●8"} {
 		if !strings.Contains(mobTxt, want) {
 			t.Errorf("mobile frame missing %q\nscreen:\n%s", want, mobTxt)
 		}
 	}
-	if strings.Contains(mobTxt, "PANE-TWO-BODY") || strings.Contains(mobTxt, "/srv/mobile-app") || strings.Contains(mobTxt, "hc 0.1.22") {
-		t.Errorf("mobile frame should auto-zoom single pane and omit desktop cwd/hc banner\nscreen:\n%s", mobTxt)
+	if strings.Contains(mobTxt, "PANE-TWO-BODY") || strings.Contains(mobTxt, "/srv/mobile-app") || strings.Contains(mobTxt, "8 live") {
+		t.Errorf("mobile frame should auto-zoom single pane and omit desktop cwd/live suffix\nscreen:\n%s", mobTxt)
 	}
 
-	// 4. Full-screen Mobile Inbox drawer on 45x30.
+	// 4. Full-screen Mobile Spaces/Herd panel on 45x30 uses unified SPACES/HERD labels (not INBOX).
 	st.MobileInboxOpen = true
 	st.Mode = state.ModeNavigate
+	st.NavigateSection = 0
 	inboxGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
 	inboxTxt := screenText(sim)
 	if !inboxGeom.MobileInboxOpen || inboxGeom.SidebarRect != inboxGeom.TerminalArea || inboxGeom.SidebarResizeX != -1 {
@@ -655,14 +657,45 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 	if inboxGeom.SidebarGroupRect.Empty() || inboxGeom.SidebarSortRect.Empty() || inboxGeom.SidebarFilterRect.Empty() {
 		t.Fatalf("mobile inbox missing divider badge rects")
 	}
-	for _, want := range []string{"SPACES", "HERD", "AGENTS", "INBOX"} {
+	for _, want := range []string{"SPACES", "HERD", "AGENTS"} {
 		if !strings.Contains(inboxTxt, want) {
-			t.Errorf("mobile inbox frame missing %q\nscreen:\n%s", want, inboxTxt)
+			t.Errorf("mobile spaces frame missing %q\nscreen:\n%s", want, inboxTxt)
 		}
+	}
+	if strings.Contains(inboxTxt, "INBOX") {
+		t.Errorf("mobile spaces frame should use unified SPACES/HERD labels, not INBOX:\n%s", inboxTxt)
 	}
 	if strings.Contains(inboxTxt, "PANE-ONE-BODY") {
 		t.Errorf("mobile inbox should cover panes completely")
 	}
+
+	// Mobile Drawer mode uses unified FILES / CHANGES labels (not FILE / DIFF).
+	st.MobileInboxOpen = false
+	st.Mode = state.ModeDrawer
+	st.Drawer.Open = true
+	st.Drawer.Tab = int(DrawerTabFiles)
+	Render(sim, st, vts, cfg, pal, km, time.Now())
+	if filesTxt := screenText(sim); !strings.Contains(filesTxt, " FILES ") {
+		t.Errorf("mobile files drawer should use unified FILES status label:\n%s", filesTxt)
+	}
+	st.Drawer.Tab = int(DrawerTabChanges)
+	Render(sim, st, vts, cfg, pal, km, time.Now())
+	if chgTxt := screenText(sim); !strings.Contains(chgTxt, " CHANGES ") {
+		t.Errorf("mobile changes drawer should use unified CHANGES status label:\n%s", chgTxt)
+	}
+	st.Drawer.Open = false
+
+	// Mobile Update indicator shows clickable `SHIP 0.1.2 ↑` pill on left.
+	st.Mode = state.ModeNormal
+	st.Update = &state.UpdateNotice{CurrentVersion: "0.1.2", LatestVersion: "0.1.3", HasUpdate: true}
+	mobUpdGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
+	if mobUpdGeom.StatusUpdateRect.Empty() || mobUpdGeom.StatusUpdateRect.X != 0 {
+		t.Fatalf("expected clickable left SHIP update pill on mobile, got %+v", mobUpdGeom.StatusUpdateRect)
+	}
+	if updTxt := screenText(sim); !strings.Contains(updTxt, "SHIP 0.1.2 ↑") {
+		t.Errorf("expected SHIP 0.1.2 ↑ pill on mobile:\n%s", updTxt)
+	}
+	st.Update = nil
 
 	// 5. All modals and toast render cleanly on narrow phone viewport (42x22) without clipping/panics.
 	st.MobileInboxOpen = false
@@ -1174,6 +1207,79 @@ func TestRenderSidebarPinnedElapsedBroadcastAndNotificationsModal(t *testing.T) 
 	}
 	if strings.Contains(modTxt, "Preview ·") {
 		t.Fatalf("expected Alert Inbox preview strip to be removed:\n%s", modTxt)
+	}
+}
+
+func TestRenderUpdateStatusIndicatorAndModal(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(130, 32)
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.CoreVersion = "0.1.22"
+	st.ShipVersion = "0.1.2"
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/tmp/demo"}
+	st.AddWorkspace("demo", "/tmp/demo", "", "t1")
+	st.Update = &state.UpdateNotice{
+		CurrentVersion:   "0.1.2",
+		LatestVersion:    "0.1.3",
+		LatestTag:        "v0.1.3",
+		ReleaseURL:       "https://github.com/jmmaranan/ship-herdr/releases/tag/v0.1.3",
+		InstallMethod:    "Install script (~/.local/bin)",
+		InstallMethodKey: "script",
+		ExecPath:         "/home/dev/.local/bin/ship",
+		UpdateCommand:    "curl -fsSL https://raw.githubusercontent.com/jmmaranan/ship-herdr/main/install.sh | sh",
+		CanRunInTab:      true,
+		HasUpdate:        true,
+	}
+
+	// 1. Status bar shows clickable `ship 0.1.2 ↑0.1.3` indicator beside `hc 0.1.22`.
+	g := Render(sim, st, nil, cfg, pal, km, time.Now())
+	if g.StatusUpdateRect.Empty() {
+		t.Fatalf("expected non-empty StatusUpdateRect when update is available")
+	}
+	txt := screenText(sim)
+	if !strings.Contains(txt, "ship 0.1.2 ↑0.1.3 · hc 0.1.22") {
+		t.Fatalf("expected status bar update indicator:\n%s", txt)
+	}
+
+	// 2. Update modal shows install method, command, and action chips.
+	st.Modal = &state.ModalState{Kind: state.ModalUpdate, Title: "Software Update"}
+	gm := Render(sim, st, nil, cfg, pal, km, time.Now())
+	btnIDs := make(map[string]bool)
+	for _, b := range gm.Modal.Buttons {
+		btnIDs[b.ID] = true
+	}
+	for _, want := range []string{"update:run", "update:copy", "update:notes", "update:skip", "update:later"} {
+		if !btnIDs[want] {
+			t.Fatalf("expected update modal button %q in %+v", want, gm.Modal.Buttons)
+		}
+	}
+	mtxt := screenText(sim)
+	for _, want := range []string{"Update Available · ship v0.1.2 → v0.1.3", "Installed via: Install script (~/.local/bin)", "install.sh | sh"} {
+		if !strings.Contains(mtxt, want) {
+			t.Fatalf("expected %q in update modal:\n%s", want, mtxt)
+		}
+	}
+
+	// 3. Skipped update hides the status indicator cleanly.
+	st.Modal = nil
+	st.Update.Skipped = true
+	gSkip := Render(sim, st, nil, cfg, pal, km, time.Now())
+	if !gSkip.StatusUpdateRect.Empty() {
+		t.Fatalf("expected StatusUpdateRect to be empty when update is skipped, got %+v", gSkip.StatusUpdateRect)
+	}
+	skipTxt := screenText(sim)
+	if strings.Contains(skipTxt, "↑0.1.3") {
+		t.Fatalf("expected skipped update badge to be hidden:\n%s", skipTxt)
 	}
 }
 

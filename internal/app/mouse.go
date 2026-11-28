@@ -258,6 +258,11 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		a.openNotificationsModal(ctx)
 		return
 	}
+	// 5d. Status-bar update indicator (`ship 0.1.2 ↑0.1.3`) -> open Update Available modal.
+	if !a.geom.StatusUpdateRect.Empty() && a.geom.StatusUpdateRect.Contains(x, y) {
+		a.openUpdateModal()
+		return
+	}
 
 	// 6. Tab bar overflow scroll buttons & tab hits.
 	if !a.geom.TabScrollLeftRect.Empty() && a.geom.TabScrollLeftRect.Contains(x, y) {
@@ -902,6 +907,8 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			a.handleNotificationsModalAction(ctx, m, b.ID)
 		case "pane:split_dir":
 			a.togglePaneTransferSplitDir(m)
+		case "update:run", "update:copy", "update:notes", "update:skip", "update:later", "update:recheck":
+			a.handleUpdateModalAction(ctx, b.ID)
 		}
 		return
 	}

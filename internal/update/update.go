@@ -1,0 +1,605 @@
+package update
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	DefaultRepo     = "jmmaranan/ship-herdr"
+	DefaultCacheTTL = 6 * time.Hour
+	checkTimeout    = 5 * time.Second
+)
+
+// Method identifies how the running `ship` binary was installed.
+type Method string
+
+const (
+	MethodInstallScript Method = "script"
+	MethodHomebrew      Method = "homebrew"
+	MethodPacman        Method = "pacman"
+	MethodApt           Method = "apt"
+	MethodRpm           Method = "rpm"
+	MethodGoInstall     Method = "go"
+	MethodSource        Method = "source"
+)
+
+// InstallInfo describes how the binary was installed and the recommended upgrade command.
+type InstallInfo struct {
+	Method      Method
+	Label       string
+	ExecPath    string
+	Command     string
+	CanRunInTab bool
+}
+
+// Result holds the outcome of checking GitHub Releases for a newer version of ship.
+type Result struct {
+	CurrentVersion string
+	LatestVersion  string
+	LatestTag      string
+	ReleaseURL     string
+	HasUpdate      bool
+	Skipped        bool
+	Install        InstallInfo
+	CheckedAt      time.Time
+}
+
+// CheckOptions configures an update check (injectable hooks keep tests fast and offline).
+type CheckOptions struct {
+	CurrentVersion string
+	Repo           string
+	CachePath      string
+	CacheTTL       time.Duration
+	Force          bool
+	ExecPath       string
+	HTTPClient     *http.Client
+	LatestBaseURL  string // overrides https://github.com/<repo>/releases/latest for tests
+	APIBaseURL     string // overrides https://api.github.com/repos/<repo>/releases/latest for tests
+	Env            *DetectEnv
+}
+
+// DetectEnv provides injectable environment/system probes for deterministic testing.
+type DetectEnv struct {
+	GOOS      string
+	GOARCH    string
+	HomeDir   string
+	GOBIN     string
+	GOPATH    string
+	XDGBin    string
+	RunCmd    func(name string, args ...string) (string, error)
+	Stat      func(path string) (os.FileInfo, error)
+	ReadFile  func(path string) ([]byte, error)
+	EvalLinks func(path string) (string, error)
+}
+
+type cacheRecord struct {
+	CheckedAt        time.Time `json:"checked_at"`
+	LatestTag        string    `json:"latest_tag"`
+	LatestVersion    string    `json:"latest_version"`
+	ReleaseURL       string    `json:"release_url"`
+	DismissedVersion string    `json:"dismissed_version,omitempty"`
+}
+
+// DefaultCachePath resolves ${XDG_CACHE_HOME:-~/.cache}/ship-herdr/update-check.json.
+func DefaultCachePath() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); xdg != "" {
+		return filepath.Join(xdg, "ship-herdr", "update-check.json")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(os.TempDir(), "ship-herdr-update-check.json")
+	}
+	return filepath.Join(home, ".cache", "ship-herdr", "update-check.json")
+}
+
+// NormalizeVersion strips a leading "v" and surrounding whitespace.
+func NormalizeVersion(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(v, "v")
+	v = strings.TrimPrefix(v, "V")
+	return v
+}
+
+type semver struct {
+	major int
+	minor int
+	patch int
+	pre   string
+}
+
+func parseSemver(raw string) (semver, bool) {
+	s := NormalizeVersion(raw)
+	if s == "" || s == "dev" {
+		return semver{}, false
+	}
+	// Strip build metadata (+...).
+	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		s = s[:idx]
+	}
+	pre := ""
+	if idx := strings.IndexByte(s, '-'); idx >= 0 {
+		pre = s[idx+1:]
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return semver{}, false
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	min, err2 := strconv.Atoi(parts[1])
+	pat := 0
+	var err3 error
+	if len(parts) == 3 {
+		pat, err3 = strconv.Atoi(parts[2])
+	}
+	if err1 != nil || err2 != nil || err3 != nil || maj < 0 || min < 0 || pat < 0 {
+		return semver{}, false
+	}
+	return semver{major: maj, minor: min, patch: pat, pre: pre}, true
+}
+
+// IsNewer reports whether latest is strictly newer than current using semver comparison.
+func IsNewer(current, latest string) bool {
+	c, okC := parseSemver(current)
+	l, okL := parseSemver(latest)
+	if !okC || !okL {
+		return false
+	}
+	if l.major != c.major {
+		return l.major > c.major
+	}
+	if l.minor != c.minor {
+		return l.minor > c.minor
+	}
+	if l.patch != c.patch {
+		return l.patch > c.patch
+	}
+	// Final release > pre-release on same major.minor.patch.
+	if c.pre != "" && l.pre == "" {
+		return true
+	}
+	if c.pre == "" && l.pre != "" {
+		return false
+	}
+	return l.pre > c.pre
+}
+
+func defaultDetectEnv() DetectEnv {
+	home, _ := os.UserHomeDir()
+	return DetectEnv{
+		GOOS:      runtime.GOOS,
+		GOARCH:    runtime.GOARCH,
+		HomeDir:   home,
+		GOBIN:     os.Getenv("GOBIN"),
+		GOPATH:    os.Getenv("GOPATH"),
+		XDGBin:    os.Getenv("XDG_BIN_HOME"),
+		Stat:      os.Stat,
+		ReadFile:  os.ReadFile,
+		EvalLinks: filepath.EvalSymlinks,
+		RunCmd: func(name string, args ...string) (string, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+			return string(out), err
+		},
+	}
+}
+
+func normalizeEnv(e *DetectEnv) DetectEnv {
+	def := defaultDetectEnv()
+	if e == nil {
+		return def
+	}
+	out := *e
+	if out.GOOS == "" {
+		out.GOOS = def.GOOS
+	}
+	if out.GOARCH == "" {
+		out.GOARCH = def.GOARCH
+	}
+	if out.Stat == nil {
+		out.Stat = def.Stat
+	}
+	if out.ReadFile == nil {
+		out.ReadFile = def.ReadFile
+	}
+	if out.EvalLinks == nil {
+		out.EvalLinks = def.EvalLinks
+	}
+	if out.RunCmd == nil {
+		out.RunCmd = def.RunCmd
+	}
+	return out
+}
+
+func isPathWithin(path, dir string) bool {
+	if path == "" || dir == "" {
+		return false
+	}
+	cp := filepath.Clean(path)
+	cd := filepath.Clean(dir)
+	if cp == cd {
+		return true
+	}
+	return strings.HasPrefix(cp, cd+string(filepath.Separator))
+}
+
+func findSourceRepoRoot(execPath string, env DetectEnv) string {
+	dir := filepath.Dir(execPath)
+	for i := 0; i < 4; i++ {
+		if dir == "" || dir == "." || dir == string(filepath.Separator) {
+			break
+		}
+		if _, err := env.Stat(filepath.Join(dir, ".git")); err == nil {
+			if mod, err := env.ReadFile(filepath.Join(dir, "go.mod")); err == nil && strings.Contains(string(mod), "ship-herdr") {
+				return dir
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
+}
+
+// DetectInstallMethod inspects execPath (and package managers when applicable) and returns
+// how ship was installed along with the exact command to upgrade to latestTag.
+func DetectInstallMethod(execPath, latestTag, repo string, envPtr *DetectEnv) InstallInfo {
+	env := normalizeEnv(envPtr)
+	if repo == "" {
+		repo = DefaultRepo
+	}
+	if execPath == "" {
+		execPath, _ = os.Executable()
+	}
+	resolved := execPath
+	if resolved != "" {
+		if r, err := env.EvalLinks(resolved); err == nil && r != "" {
+			resolved = r
+		}
+	}
+	if latestTag == "" {
+		latestTag = "latest"
+	}
+	ver := NormalizeVersion(latestTag)
+	if ver == "" {
+		ver = "latest"
+	}
+	arch := env.GOARCH
+	if arch != "arm64" {
+		arch = "amd64"
+	}
+	slashResolved := filepath.ToSlash(resolved)
+	slashExec := filepath.ToSlash(execPath)
+
+	// 1. Homebrew (macOS Apple Silicon, Intel, or Linuxbrew).
+	if strings.Contains(slashResolved, "/Cellar/ship-herdr/") ||
+		strings.Contains(slashResolved, "/opt/homebrew/") ||
+		strings.Contains(slashResolved, "/linuxbrew/") ||
+		strings.Contains(slashExec, "/opt/homebrew/") ||
+		strings.Contains(slashExec, "/linuxbrew/") ||
+		strings.Contains(slashResolved, "/homebrew/") {
+		return InstallInfo{
+			Method:      MethodHomebrew,
+			Label:       "Homebrew",
+			ExecPath:    execPath,
+			Command:     "brew upgrade ship-herdr",
+			CanRunInTab: true,
+		}
+	}
+
+	// 2. System package managers (only probe when binary sits in standard system paths).
+	if env.GOOS == "linux" && (isPathWithin(resolved, "/usr/bin") || isPathWithin(resolved, "/usr/local/bin") || isPathWithin(execPath, "/usr/bin")) {
+		if out, err := env.RunCmd("pacman", "-Qo", resolved); err == nil && strings.Contains(out, "ship-herdr") {
+			pkg := fmt.Sprintf("ship-herdr_%s_linux_%s.pkg.tar.zst", ver, arch)
+			url := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", repo, latestTag, pkg)
+			return InstallInfo{
+				Method:      MethodPacman,
+				Label:       "Arch Linux (pacman)",
+				ExecPath:    execPath,
+				Command:     fmt.Sprintf("curl -fsSLO %s && sudo pacman -U %s", url, pkg),
+				CanRunInTab: true,
+			}
+		}
+		if out, err := env.RunCmd("dpkg", "-S", resolved); err == nil && strings.Contains(out, "ship-herdr") {
+			pkg := fmt.Sprintf("ship-herdr_%s_linux_%s.deb", ver, arch)
+			url := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", repo, latestTag, pkg)
+			return InstallInfo{
+				Method:      MethodApt,
+				Label:       "Debian / Ubuntu (dpkg)",
+				ExecPath:    execPath,
+				Command:     fmt.Sprintf("curl -fsSLO %s && sudo dpkg -i %s", url, pkg),
+				CanRunInTab: true,
+			}
+		}
+		if out, err := env.RunCmd("rpm", "-qf", resolved); err == nil && strings.Contains(out, "ship-herdr") {
+			pkg := fmt.Sprintf("ship-herdr_%s_linux_%s.rpm", ver, arch)
+			url := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", repo, latestTag, pkg)
+			return InstallInfo{
+				Method:      MethodRpm,
+				Label:       "RPM (rpm)",
+				ExecPath:    execPath,
+				Command:     fmt.Sprintf("curl -fsSLO %s && sudo rpm -Uvh %s", url, pkg),
+				CanRunInTab: true,
+			}
+		}
+	}
+
+	// 3. `go install` ($GOBIN, $GOPATH/bin, or ~/go/bin).
+	goBinDirs := []string{}
+	if env.GOBIN != "" {
+		goBinDirs = append(goBinDirs, env.GOBIN)
+	}
+	if env.GOPATH != "" {
+		for _, gp := range filepath.SplitList(env.GOPATH) {
+			if gp != "" {
+				goBinDirs = append(goBinDirs, filepath.Join(gp, "bin"))
+			}
+		}
+	}
+	if env.HomeDir != "" {
+		goBinDirs = append(goBinDirs, filepath.Join(env.HomeDir, "go", "bin"))
+	}
+	for _, gdir := range goBinDirs {
+		if isPathWithin(resolved, gdir) || isPathWithin(execPath, gdir) {
+			ref := latestTag
+			if ref == "latest" {
+				ref = "latest"
+			}
+			return InstallInfo{
+				Method:      MethodGoInstall,
+				Label:       "Go (go install)",
+				ExecPath:    execPath,
+				Command:     fmt.Sprintf("go install github.com/%s/cmd/ship@%s", repo, ref),
+				CanRunInTab: true,
+			}
+		}
+	}
+
+	// 4. Local source checkout (built with `go build -o ship ./cmd/ship`).
+	if root := findSourceRepoRoot(resolved, env); root != "" {
+		return InstallInfo{
+			Method:      MethodSource,
+			Label:       "Source build (" + shortenHomeDir(root, env.HomeDir) + ")",
+			ExecPath:    execPath,
+			Command:     "git pull && go build -o ship ./cmd/ship",
+			CanRunInTab: false,
+		}
+	}
+
+	// 5. Quick install script (~/.local/bin, $XDG_BIN_HOME, or custom dir).
+	dir := filepath.Dir(execPath)
+	defaultLocal := ""
+	if env.XDGBin != "" {
+		defaultLocal = filepath.Clean(env.XDGBin)
+	} else if env.HomeDir != "" {
+		defaultLocal = filepath.Join(env.HomeDir, ".local", "bin")
+	}
+	label := "Install script"
+	if dir != "" && dir != "." {
+		label = fmt.Sprintf("Install script (%s)", shortenHomeDir(dir, env.HomeDir))
+	}
+	cmd := fmt.Sprintf("curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | sh", repo)
+	if dir != "" && dir != "." && defaultLocal != "" && filepath.Clean(dir) != defaultLocal && filepath.Clean(dir) != "/usr/local/bin" {
+		cmd = fmt.Sprintf("SHIP_INSTALL_DIR=%q curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | sh", dir, repo)
+	}
+	return InstallInfo{
+		Method:      MethodInstallScript,
+		Label:       label,
+		ExecPath:    execPath,
+		Command:     cmd,
+		CanRunInTab: true,
+	}
+}
+
+func shortenHomeDir(p, home string) string {
+	if p == "" || home == "" {
+		return p
+	}
+	if p == home {
+		return "~"
+	}
+	if strings.HasPrefix(p, home+string(filepath.Separator)) {
+		return "~" + p[len(home):]
+	}
+	return p
+}
+
+func readCache(path string) (cacheRecord, bool) {
+	if path == "" {
+		return cacheRecord{}, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return cacheRecord{}, false
+	}
+	var rec cacheRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return cacheRecord{}, false
+	}
+	return rec, true
+}
+
+func writeCache(path string, rec cacheRecord) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// SaveSkippedVersion persists the user's choice to skip reminders for version until a newer release ships.
+func SaveSkippedVersion(cachePath, version string) error {
+	if cachePath == "" {
+		cachePath = DefaultCachePath()
+	}
+	rec, _ := readCache(cachePath)
+	rec.DismissedVersion = NormalizeVersion(version)
+	return writeCache(cachePath, rec)
+}
+
+// Check queries GitHub Releases (with local caching) and resolves the install-method-specific upgrade command.
+func Check(ctx context.Context, opts CheckOptions) (*Result, error) {
+	repo := opts.Repo
+	if repo == "" {
+		repo = DefaultRepo
+	}
+	cachePath := opts.CachePath
+	if cachePath == "" {
+		cachePath = DefaultCachePath()
+	}
+	ttl := opts.CacheTTL
+	if ttl <= 0 {
+		ttl = DefaultCacheTTL
+	}
+	curVer := NormalizeVersion(opts.CurrentVersion)
+
+	cached, hasCache := readCache(cachePath)
+	if !opts.Force && hasCache && cached.LatestTag != "" && time.Since(cached.CheckedAt) < ttl {
+		return buildResult(curVer, cached, opts.ExecPath, repo, opts.Env), nil
+	}
+
+	latestTag, releaseURL, err := fetchLatestRelease(ctx, repo, opts.HTTPClient, opts.LatestBaseURL, opts.APIBaseURL)
+	if err != nil {
+		// Fall back to stale cache silently if we already have a prior tag, otherwise return error.
+		if hasCache && cached.LatestTag != "" {
+			return buildResult(curVer, cached, opts.ExecPath, repo, opts.Env), nil
+		}
+		return nil, err
+	}
+
+	rec := cacheRecord{
+		CheckedAt:        time.Now().UTC(),
+		LatestTag:        latestTag,
+		LatestVersion:    NormalizeVersion(latestTag),
+		ReleaseURL:       releaseURL,
+		DismissedVersion: cached.DismissedVersion,
+	}
+	_ = writeCache(cachePath, rec)
+	return buildResult(curVer, rec, opts.ExecPath, repo, opts.Env), nil
+}
+
+func buildResult(curVer string, rec cacheRecord, execPath, repo string, env *DetectEnv) *Result {
+	latestVer := NormalizeVersion(rec.LatestVersion)
+	if latestVer == "" {
+		latestVer = NormalizeVersion(rec.LatestTag)
+	}
+	hasUpdate := IsNewer(curVer, latestVer)
+	skipped := hasUpdate && rec.DismissedVersion != "" && NormalizeVersion(rec.DismissedVersion) == latestVer
+	relURL := rec.ReleaseURL
+	if relURL == "" && rec.LatestTag != "" {
+		relURL = fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, rec.LatestTag)
+	}
+	return &Result{
+		CurrentVersion: curVer,
+		LatestVersion:  latestVer,
+		LatestTag:      rec.LatestTag,
+		ReleaseURL:     relURL,
+		HasUpdate:      hasUpdate,
+		Skipped:        skipped,
+		Install:        DetectInstallMethod(execPath, rec.LatestTag, repo, env),
+		CheckedAt:      rec.CheckedAt,
+	}
+}
+
+func fetchLatestRelease(ctx context.Context, repo string, client *http.Client, latestURL, apiURL string) (tag, releaseURL string, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+
+	if latestURL == "" {
+		latestURL = fmt.Sprintf("https://github.com/%s/releases/latest", repo)
+	}
+	if apiURL == "" {
+		apiURL = fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
+	}
+
+	// 1. Prefer redirect inspection on /releases/latest (avoids GitHub API rate limits).
+	noFollow := &http.Client{
+		Timeout: checkTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	if client != nil && client.Transport != nil {
+		noFollow.Transport = client.Transport
+	}
+	if req, rerr := http.NewRequestWithContext(cctx, http.MethodHead, latestURL, nil); rerr == nil {
+		req.Header.Set("User-Agent", "ship-herdr")
+		if resp, derr := noFollow.Do(req); derr == nil {
+			_ = resp.Body.Close()
+			if loc := resp.Header.Get("Location"); loc != "" {
+				if idx := strings.Index(loc, "/releases/tag/"); idx >= 0 {
+					t := strings.TrimSpace(loc[idx+len("/releases/tag/"):])
+					if cut := strings.IndexAny(t, "?#"); cut >= 0 {
+						t = t[:cut]
+					}
+					if t != "" {
+						return t, fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, t), nil
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Fallback to GitHub Releases API.
+	hcClient := client
+	if hcClient == nil {
+		hcClient = &http.Client{Timeout: checkTimeout}
+	}
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("User-Agent", "ship-herdr")
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := hcClient.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("release check returned HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		TagName string `json:"tag_name"`
+		HTMLURL string `json:"html_url"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return "", "", err
+	}
+	t := strings.TrimSpace(payload.TagName)
+	if t == "" {
+		return "", "", errors.New("release check response missing tag_name")
+	}
+	u := strings.TrimSpace(payload.HTMLURL)
+	if u == "" {
+		u = fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, t)
+	}
+	return t, u, nil
+}

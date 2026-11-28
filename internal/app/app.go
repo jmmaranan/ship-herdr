@@ -26,6 +26,7 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/programs"
 	"github.com/jmmaranan/ship-herdr/internal/state"
 	"github.com/jmmaranan/ship-herdr/internal/ui"
+	"github.com/jmmaranan/ship-herdr/internal/update"
 	"github.com/jmmaranan/ship-herdr/internal/vt"
 	"github.com/jmmaranan/ship-herdr/internal/workspace"
 )
@@ -124,10 +125,13 @@ type App struct {
 	windowFocused   bool
 	installedAgents map[string]map[string]bool
 	lastAlertAt     map[string]time.Time
-	alertFn         func(mode string, bell bool, screen tcell.Screen, title, body string)
-	openURLFn       func(rawURL string) error
-	gitExecFn       func(machine string) workspace.Executor
-	gitCtx          *gitContextTracker
+	alertFn          func(mode string, bell bool, screen tcell.Screen, title, body string)
+	openURLFn        func(rawURL string) error
+	gitExecFn        func(machine string) workspace.Executor
+	updateCheckFn    func(context.Context, update.CheckOptions) (*update.Result, error)
+	updateCachePath  string
+	updatePopupShown bool
+	gitCtx           *gitContextTracker
 	ctrlServer      *control.Server
 	ctrlSockPath    string
 
@@ -289,6 +293,7 @@ func (a *App) Run(ctx context.Context) error {
 	a.recomputeAndSync(ctx)
 	a.syncWhereLabels()
 	a.renderNow()
+	a.startBackgroundUpdateCheck(ctx)
 
 	const minFrameInterval = 4 * time.Millisecond
 	lastRender := time.Now()

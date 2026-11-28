@@ -98,6 +98,7 @@ type ViewGeometry struct {
 	SidebarSortRect      layout.Rect
 	SidebarFilterRect    layout.Rect
 	StatusNotifRect      layout.Rect
+	StatusUpdateRect     layout.Rect
 	InboxButtonRect      layout.Rect
 	TabHits              []TabHit
 	TabScrollLeftRect    layout.Rect
@@ -1363,80 +1364,79 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 		return
 	}
 	geom.StatusNotifRect = layout.Rect{}
+	geom.StatusUpdateRect = layout.Rect{}
 	bg := pal.PanelBg
 	var lb lineBuf
 	lb.reset(area.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 
 	narrow := geom.IsMobile || area.W < 80
+	hasVisibleUpdate := st.Update != nil && st.Update.HasUpdate && !st.Update.Skipped
 	col := 0
-	// Mode badge.
+	// Mode badge (unified labels across desktop and phone).
 	modeBg := pal.Surface0
 	modeFg := pal.Text
 	modeText := " SHIP "
+	modeUpdateInPill := false
 	switch st.Mode {
 	case state.ModePrefix:
 		modeBg = pal.Accent
 		modeFg = pal.AccentFg
-		if narrow {
-			modeText = " PRE "
-		} else {
-			modeText = " PREFIX "
-		}
+		modeText = " PREFIX "
 	case state.ModeNavigate:
 		modeBg = pal.Focus
 		modeFg = pal.FocusFg
-		if geom.MobileInboxOpen {
-			modeText = " INBOX "
-		} else if narrow {
-			modeText = " NAV "
+		if st.NavigateSection == 1 {
+			modeText = " HERD "
 		} else {
-			modeText = " NAVIGATE "
+			modeText = " SPACES "
 		}
 	case state.ModeResize:
 		modeBg = pal.Peach
 		modeFg = pal.AccentFg
-		if narrow {
-			modeText = " RSZ "
-		} else {
-			modeText = " RESIZE "
-		}
+		modeText = " RESIZE "
 	case state.ModeCopy:
 		modeBg = pal.Yellow
 		modeFg = pal.AccentFg
-		if narrow {
-			modeText = " CPY "
-		} else {
-			modeText = " COPY "
-		}
+		modeText = " COPY "
 	case state.ModeDrawer:
 		modeBg = pal.Focus
 		modeFg = pal.FocusFg
-		if narrow {
-			if st.Drawer.Tab == int(DrawerTabChanges) {
-				modeText = " DIFF "
-			} else {
-				modeText = " FILE "
-			}
+		if st.Drawer.Tab == int(DrawerTabChanges) {
+			modeText = " CHANGES "
 		} else {
-			if st.Drawer.Tab == int(DrawerTabChanges) {
-				modeText = " CHANGES "
-			} else {
-				modeText = " FILES "
-			}
+			modeText = " FILES "
 		}
 	default:
 		if geom.MobileInboxOpen {
 			modeBg = pal.Focus
 			modeFg = pal.FocusFg
-			modeText = " INBOX "
+			if st.NavigateSection == 1 {
+				modeText = " HERD "
+			} else {
+				modeText = " SPACES "
+			}
 		} else if st.ZenMode {
 			modeBg = pal.Focus
 			modeFg = pal.FocusFg
 			modeText = " ZEN "
+		} else if narrow {
+			if st.ShipVersion != "" {
+				modeText = " SHIP " + st.ShipVersion + " "
+			}
+			if hasVisibleUpdate {
+				modeUpdateInPill = true
+			}
 		}
 	}
 	mw := runewidth.StringWidth(modeText)
 	lb.drawText(col, mw, modeText, tcell.StyleDefault.Background(modeBg).Foreground(modeFg).Bold(true))
+	if modeUpdateInPill {
+		updPill := "↑ "
+		uw := runewidth.StringWidth(updPill)
+		lb.drawText(col+mw, uw, updPill, tcell.StyleDefault.Background(modeBg).Foreground(pal.Yellow).Bold(true))
+		mw += uw
+		geom.StatusUpdateRect = layout.Rect{X: area.X + col, Y: area.Y, W: mw, H: 1}
+	}
 	col += mw + 1
 
 	// High-visibility broadcast warning badge whenever active tab is syncing input across >=2 visible panes.
@@ -1559,10 +1559,19 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 		}
 	}
 	var shipPrefix string
+	var updateBadge string
+	var shipSep string
 	var connLabel string
 	connColor := pal.Green
 	if narrow {
-		connLabel = fmt.Sprintf(" ● %d ", liveCount)
+		if hasVisibleUpdate && !modeUpdateInPill {
+			updateBadge = " ↑"
+		}
+		if st.CoreVersion != "" && area.W >= 42 {
+			connLabel = fmt.Sprintf(" hc %s ●%d ", st.CoreVersion, liveCount)
+		} else {
+			connLabel = fmt.Sprintf(" ● %d ", liveCount)
+		}
 		if !st.CoreConnected {
 			if st.Reconnecting {
 				connLabel = fmt.Sprintf(" ◌ #%d ", maxInt(1, st.ReconnectAttempt))
@@ -1574,10 +1583,20 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 		}
 	} else {
 		if st.ShipVersion != "" {
-			shipPrefix = fmt.Sprintf(" ship %s · ", st.ShipVersion)
+			shipPrefix = " ship " + st.ShipVersion
+		}
+		if hasVisibleUpdate {
+			if shipPrefix != "" {
+				updateBadge = " ↑" + st.Update.LatestVersion
+			} else {
+				updateBadge = " ↑" + st.Update.LatestVersion
+			}
+		}
+		if shipPrefix != "" || updateBadge != "" {
+			shipSep = " · "
 		}
 		leadSpace := " "
-		if shipPrefix != "" {
+		if shipSep != "" {
 			leadSpace = ""
 		}
 		connLabel = fmt.Sprintf("%shc %s · %d live ", leadSpace, st.CoreVersion, liveCount)
@@ -1592,8 +1611,10 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 		}
 	}
 	shipW := runewidth.StringWidth(shipPrefix)
+	updW := runewidth.StringWidth(updateBadge)
+	sepW := runewidth.StringWidth(shipSep)
 	connW := runewidth.StringWidth(connLabel)
-	rw := shipW + connW
+	rw := shipW + updW + sepW + connW
 	avail := area.W - col - rw - 1
 	if notifBanner != "" && avail > 0 {
 		maxNotif := avail
@@ -1633,9 +1654,19 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	}
 	if area.W-rw >= col {
 		rx := area.W - rw
+		updStart := rx
 		if shipW > 0 {
 			lb.drawText(rx, shipW, shipPrefix, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 			rx += shipW
+		}
+		if updW > 0 {
+			lb.drawText(rx, updW, updateBadge, tcell.StyleDefault.Background(bg).Foreground(pal.Yellow).Bold(true))
+			rx += updW
+			geom.StatusUpdateRect = layout.Rect{X: area.X + updStart, Y: area.Y, W: shipW + updW, H: 1}
+		}
+		if sepW > 0 {
+			lb.drawText(rx, sepW, shipSep, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+			rx += sepW
 		}
 		lb.drawText(rx, connW, connLabel, tcell.StyleDefault.Background(bg).Foreground(connColor))
 	}

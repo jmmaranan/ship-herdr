@@ -54,6 +54,9 @@ func RenderModal(
 		return renderNotificationsModal(screen, full, st, m, cfg, pal)
 	case state.ModalPaneTransfer:
 		return renderPaneTransferModal(screen, full, st, m, cfg, pal)
+	case state.ModalUpdate:
+		mg = renderUpdateModal(screen, full, st, pal)
+		return 0, 0, false, mg
 	}
 	return 0, 0, false, ModalGeometry{}
 }
@@ -698,6 +701,7 @@ func BuildSettingsRows(cfg config.Config) []SettingsRow {
 		{"mouse", "Mouse support", boolStr(cfg.Mouse)},
 		{"confirm_close", "Confirm before close", boolStr(cfg.ConfirmClose)},
 		{"keep_terminals", "Keep terminals on loss (--keep)", boolStr(cfg.KeepTerminals)},
+		{"check_updates", "Update checks", boolStr(cfg.CheckUpdates)},
 		{"scrollback_lines", "Scrollback buffer", fmt.Sprintf("%d lines", cfg.ScrollbackLines)},
 		{"keybindings", "Keybindings", "edit ›"},
 		{"save", "Save config to disk", config.DefaultConfigPath()},
@@ -1673,6 +1677,185 @@ func renderNotificationsModal(
 		}
 	}
 	return curX, curY, curVis, mg
+}
+
+func wrapPlainText(s string, maxW int) []string {
+	if maxW <= 4 {
+		return []string{s}
+	}
+	var lines []string
+	rem := s
+	for len(rem) > 0 {
+		if runewidth.StringWidth(rem) <= maxW {
+			lines = append(lines, rem)
+			break
+		}
+		// Find last rune boundary within maxW (preferring whitespace if nearby).
+		cut := 0
+		lastSpace := -1
+		w := 0
+		for i, r := range rem {
+			rw := runewidth.RuneWidth(r)
+			if w+rw > maxW {
+				break
+			}
+			w += rw
+			cut = i + len(string(r))
+			if r == ' ' {
+				lastSpace = cut
+			}
+		}
+		if cut == 0 {
+			for i := range rem {
+				if i > 0 {
+					cut = i
+					break
+				}
+			}
+			if cut == 0 {
+				cut = len(rem)
+			}
+		} else if lastSpace > cut/2 {
+			cut = lastSpace
+		}
+		lines = append(lines, strings.TrimRight(rem[:cut], " "))
+		rem = strings.TrimLeft(rem[cut:], " ")
+	}
+	return lines
+}
+
+func renderUpdateModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	pal config.Palette,
+) ModalGeometry {
+	u := st.Update
+	title := "Software Update"
+	footerWide := "u/enter run in tab  c copy  o notes  s skip  esc later"
+	footerCompact := "u run · c copy · o notes · s skip · esc"
+	switch {
+	case st.UpdateChecking:
+		title = "Checking for Updates…"
+		footerWide = "esc close"
+		footerCompact = "esc close"
+	case u != nil && u.HasUpdate:
+		title = fmt.Sprintf("Update Available · ship v%s → v%s", u.CurrentVersion, u.LatestVersion)
+	case u != nil && u.Error != "":
+		title = "Update Check Failed"
+		footerWide = "r retry  esc close"
+		footerCompact = "r retry · esc"
+	case u != nil:
+		title = "ship is Up to Date"
+		footerWide = "r recheck  esc close"
+		footerCompact = "r recheck · esc"
+	}
+
+	box := centeredRect(full, 78, 16)
+	compact := box.W < 56
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, footerWide, footerCompact), pal)
+	if inner.Empty() {
+		return mg
+	}
+	bg := pal.PanelBg
+	maxX := inner.X + inner.W - 1
+	y := inner.Y
+	contentW := inner.W - 2
+	btnY := inner.Y + inner.H - 1
+
+	switch {
+	case st.UpdateChecking:
+		drawText(screen, inner.X+1, y+1, contentW, "Checking GitHub Releases for a newer version of ship-herdr…", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+	case u == nil:
+		drawText(screen, inner.X+1, y+1, contentW, "No update status available yet.", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+	case u.Error != "":
+		drawText(screen, inner.X+1, y, contentW, "Could not reach GitHub Releases:", tcell.StyleDefault.Background(bg).Foreground(pal.Red).Bold(true))
+		drawText(screen, inner.X+1, y+1, contentW, u.Error, tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+	case !u.HasUpdate:
+		cur := u.CurrentVersion
+		if cur == "" {
+			cur = st.ShipVersion
+		}
+		drawText(screen, inner.X+1, y, contentW, fmt.Sprintf("● Running the latest release (v%s).", cur), tcell.StyleDefault.Background(bg).Foreground(pal.Green).Bold(true))
+		if u.InstallMethod != "" {
+			drawText(screen, inner.X+1, y+2, contentW, "Installed via: "+u.InstallMethod, tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+		}
+		if u.ExecPath != "" {
+			drawText(screen, inner.X+1, y+3, contentW, "Binary:        "+u.ExecPath, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+		}
+	default:
+		// Version comparison line.
+		verLine := fmt.Sprintf("↑ New release ready:  v%s  →  v%s", u.CurrentVersion, u.LatestVersion)
+		drawText(screen, inner.X+1, y, contentW, verLine, tcell.StyleDefault.Background(bg).Foreground(pal.Yellow).Bold(true))
+		y++
+		if u.InstallMethod != "" && y < btnY-2 {
+			drawText(screen, inner.X+1, y, contentW, "Installed via: "+u.InstallMethod, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+			y++
+		}
+		if u.ExecPath != "" && y < btnY-2 {
+			drawText(screen, inner.X+1, y, contentW, "Binary:        "+u.ExecPath, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+			y++
+		}
+		if y < btnY-2 {
+			y++ // blank spacer
+		}
+		if u.UpdateCommand != "" && y < btnY-1 {
+			drawText(screen, inner.X+1, y, contentW, "Upgrade command:", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+			y++
+			cmdLines := wrapPlainText(u.UpdateCommand, maxInt(12, contentW-4))
+			maxCmdLines := minInt(len(cmdLines), maxInt(1, btnY-y-2))
+			for i := 0; i < maxCmdLines && y < btnY-1; i++ {
+				fillRect(screen, layout.Rect{X: inner.X + 1, Y: y, W: contentW, H: 1}, ' ', tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Text))
+				prefix := "  "
+				if i == 0 {
+					prefix = "▸ "
+				}
+				drawText(screen, inner.X+2, y, maxInt(1, contentW-2), prefix+cmdLines[i], tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Green).Bold(i == 0))
+				y++
+			}
+		}
+		if y+1 < btnY {
+			y++
+			drawText(screen, inner.X+1, y, contentW, "Terminals stay alive in herdr-core — detach (ctrl+b q) and re-run ship after updating.", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		}
+	}
+
+	// Bottom separator + clickable action chips.
+	if btnY-1 > inner.Y {
+		for sx := inner.X; sx < inner.X+inner.W; sx++ {
+			screen.SetContent(sx, btnY-1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+		}
+	}
+	type updChip struct {
+		id   string
+		chip HotkeyChip
+	}
+	var chips []updChip
+	if !st.UpdateChecking && u != nil && u.HasUpdate {
+		if u.CanRunInTab {
+			chips = append(chips, updChip{"update:run", HotkeyChip{Label: "Run in tab", HotkeyIdx: 0, Tone: ChipSuccessFill, Compact: compact}})
+		}
+		chips = append(chips,
+			updChip{"update:copy", HotkeyChip{Label: "Copy", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
+			updChip{"update:notes", HotkeyChip{Label: "Notes", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+			updChip{"update:skip", HotkeyChip{Label: "Skip", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}},
+			updChip{"update:later", HotkeyChip{Label: "Later", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}},
+		)
+	} else if !st.UpdateChecking {
+		chips = append(chips,
+			updChip{"update:recheck", HotkeyChip{Label: "Recheck", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
+			updChip{"update:later", HotkeyChip{Label: "Close", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+		)
+	} else {
+		chips = append(chips, updChip{"update:later", HotkeyChip{Label: "Close", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}})
+	}
+	bx := inner.X + 1
+	for _, c := range chips {
+		if cw := drawModalHotkeyChip(screen, bx, btnY, maxX, c.chip, pal, c.id, &mg); cw > 0 {
+			bx += cw + 1
+		}
+	}
+	return mg
 }
 
 // RenderToast draws a floating toast banner in the top-right of the terminal area.

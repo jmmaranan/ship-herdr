@@ -1,0 +1,235 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+
+	"github.com/jmmaranan/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/ui"
+	"github.com/jmmaranan/ship-herdr/internal/update"
+)
+
+// startBackgroundUpdateCheck schedules a non-blocking update check at startup when enabled.
+// It is a no-op when ShipVersion is empty (e.g. unit/integration tests unless explicitly configured),
+// check_updates is disabled in config, or SHIP_NO_UPDATE_CHECK=1 is set.
+func (a *App) startBackgroundUpdateCheck(ctx context.Context) {
+	if !a.cfg.CheckUpdates || strings.TrimSpace(a.state.ShipVersion) == "" {
+		return
+	}
+	if strings.TrimSpace(os.Getenv("SHIP_NO_UPDATE_CHECK")) == "1" {
+		return
+	}
+	a.checkForUpdates(ctx, false, false)
+}
+
+func (a *App) effectiveUpdateCachePath() string {
+	if a.updateCachePath != "" {
+		return a.updateCachePath
+	}
+	return update.DefaultCachePath()
+}
+
+// checkForUpdates runs an async GitHub Releases check and updates AppState.Update.
+// When manual is true (e.g. triggered from Command Palette), it bypasses cache and opens the modal.
+// When manual is false (startup check), it pops up the Update Available modal once if an unskipped
+// newer release is ready and no other modal is open.
+func (a *App) checkForUpdates(ctx context.Context, force, manual bool) {
+	if a.state.UpdateChecking {
+		if manual {
+			a.openUpdateModal()
+		}
+		return
+	}
+	a.state.UpdateChecking = true
+	if manual {
+		a.openUpdateModal()
+	}
+	curVer := a.state.ShipVersion
+	cachePath := a.effectiveUpdateCachePath()
+	checkFn := a.updateCheckFn
+	if checkFn == nil {
+		checkFn = update.Check
+	}
+
+	go func() {
+		res, err := checkFn(ctx, update.CheckOptions{
+			CurrentVersion: curVer,
+			CachePath:      cachePath,
+			Force:          force,
+		})
+		a.post(func() {
+			a.state.UpdateChecking = false
+			if err != nil {
+				if manual {
+					a.state.Update = &state.UpdateNotice{
+						CurrentVersion: update.NormalizeVersion(curVer),
+						Error:          err.Error(),
+					}
+					if a.state.Modal == nil || a.state.Modal.Kind == state.ModalUpdate {
+						a.openUpdateModal()
+					}
+				}
+				a.markDirty()
+				return
+			}
+			if res == nil {
+				a.markDirty()
+				return
+			}
+			notice := &state.UpdateNotice{
+				CurrentVersion:   res.CurrentVersion,
+				LatestVersion:    res.LatestVersion,
+				LatestTag:        res.LatestTag,
+				ReleaseURL:       res.ReleaseURL,
+				InstallMethod:    res.Install.Label,
+				InstallMethodKey: string(res.Install.Method),
+				ExecPath:         res.Install.ExecPath,
+				UpdateCommand:    res.Install.Command,
+				CanRunInTab:      res.Install.CanRunInTab,
+				HasUpdate:        res.HasUpdate,
+				Skipped:          res.Skipped && !manual,
+			}
+			a.state.Update = notice
+
+			if manual {
+				a.openUpdateModal()
+				a.markDirty()
+				return
+			}
+
+			// Automatic startup check: pop up once when an unskipped update is ready.
+			if notice.HasUpdate && !notice.Skipped && !a.updatePopupShown {
+				a.updatePopupShown = true
+				if a.state.Modal == nil && a.state.Mode == state.ModeNormal {
+					a.openUpdateModal()
+				} else {
+					a.state.SetToast(fmt.Sprintf("Update available: ship v%s (click ↑%s)", notice.LatestVersion, notice.LatestVersion), false, 4500*time.Millisecond)
+				}
+			}
+			a.markDirty()
+		})
+	}()
+}
+
+func (a *App) openUpdateModal() {
+	a.state.Modal = &state.ModalState{
+		Kind:  state.ModalUpdate,
+		Title: "Software Update",
+	}
+}
+
+func (a *App) handleUpdateModalKey(ctx context.Context, ev *tcell.EventKey) {
+	u := a.state.Update
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.handleUpdateModalAction(ctx, "update:later")
+	case tcell.KeyEnter:
+		if u != nil && u.HasUpdate && u.CanRunInTab {
+			a.handleUpdateModalAction(ctx, "update:run")
+		} else {
+			a.handleUpdateModalAction(ctx, "update:later")
+		}
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case 'q', 'l':
+			a.handleUpdateModalAction(ctx, "update:later")
+		case 'u':
+			if u != nil && u.HasUpdate && u.CanRunInTab {
+				a.handleUpdateModalAction(ctx, "update:run")
+			}
+		case 'c':
+			if u != nil && u.HasUpdate {
+				a.handleUpdateModalAction(ctx, "update:copy")
+			}
+		case 'o':
+			if u != nil && u.ReleaseURL != "" {
+				a.handleUpdateModalAction(ctx, "update:notes")
+			}
+		case 's':
+			if u != nil && u.HasUpdate {
+				a.handleUpdateModalAction(ctx, "update:skip")
+			}
+		case 'r':
+			if u == nil || !u.HasUpdate {
+				a.handleUpdateModalAction(ctx, "update:recheck")
+			}
+		}
+	}
+}
+
+func (a *App) handleUpdateModalAction(ctx context.Context, actionID string) {
+	u := a.state.Update
+	switch actionID {
+	case "update:later":
+		if u != nil {
+			u.Dismissed = true
+		}
+		a.state.Modal = nil
+	case "update:recheck":
+		a.checkForUpdates(ctx, true, true)
+	case "update:copy":
+		if u == nil || strings.TrimSpace(u.UpdateCommand) == "" {
+			return
+		}
+		if err := ui.CopyToClipboard(u.UpdateCommand); err != nil {
+			a.state.SetToast("Copy failed: "+err.Error(), true, 3*time.Second)
+		} else {
+			a.state.SetToast("Copied upgrade command", false, 2200*time.Millisecond)
+		}
+	case "update:notes":
+		if u == nil || strings.TrimSpace(u.ReleaseURL) == "" {
+			return
+		}
+		if err := a.openURLFn(u.ReleaseURL); err != nil {
+			a.state.SetToast("Open URL failed: "+err.Error(), true, 3*time.Second)
+		} else {
+			a.state.SetToast("Opened release notes for v"+u.LatestVersion, false, 2200*time.Millisecond)
+		}
+	case "update:skip":
+		if u != nil && u.LatestVersion != "" {
+			u.Skipped = true
+			u.Dismissed = true
+			_ = update.SaveSkippedVersion(a.effectiveUpdateCachePath(), u.LatestVersion)
+			a.state.SetToast("Skipped update v"+u.LatestVersion, false, 2200*time.Millisecond)
+		}
+		a.state.Modal = nil
+	case "update:run":
+		if u == nil || !u.HasUpdate || !u.CanRunInTab || strings.TrimSpace(u.UpdateCommand) == "" {
+			return
+		}
+		a.state.Modal = nil
+		a.runUpdateCommandInTab(ctx, u)
+	}
+}
+
+func (a *App) runUpdateCommandInTab(ctx context.Context, u *state.UpdateNotice) {
+	ws := a.state.CurrentWorkspace()
+	if ws == nil {
+		a.state.SetToast("No active workspace to run update", true, 2500*time.Millisecond)
+		return
+	}
+	w, h := a.screen.Size()
+	cols, rows := a.defaultPaneSize(w, h)
+	tabID := a.state.NewSharedTabID(ws.Machine)
+	// Wrap the upgrade command in a shell that prints a clear restart reminder and keeps the shell open.
+	script := fmt.Sprintf("%s && printf '\\nUpdate complete! Detach (ctrl+b q) and run ship to launch v%s.\\n'; exec \"${SHELL:-/bin/sh}\" -i", u.UpdateCommand, u.LatestVersion)
+	argv := []string{"/bin/sh", "-c", script}
+	t, err := a.spawnTerminalFor(ctx, ws.Cwd, ws.Machine, ws.ID, tabID, argv, "", cols, rows)
+	if err != nil {
+		a.state.SetToast("Update tab failed: "+err.Error(), true, 3500*time.Millisecond)
+		return
+	}
+	tab, _ := a.state.AddTab(a.state.ActiveWorkspace, "Update v"+u.LatestVersion, t.Address)
+	if tab != nil {
+		tab.ID = tabID
+	}
+	a.state.Mode = state.ModeNormal
+	a.syncWhereLabels()
+	a.recomputeAndSync(ctx)
+	a.state.SetToast("Running update in new tab…", false, 2500*time.Millisecond)
+}

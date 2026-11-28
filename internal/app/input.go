@@ -1452,6 +1452,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleNotificationsModalKey(ctx, m, ev)
 	case state.ModalPaneTransfer:
 		a.handlePaneTransferModalKey(ctx, m, ev)
+	case state.ModalUpdate:
+		a.handleUpdateModalKey(ctx, ev)
 	}
 }
 
@@ -1893,6 +1895,8 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		a.cfg.ConfirmClose = !a.cfg.ConfirmClose
 	case "keep_terminals":
 		a.cfg.KeepTerminals = !a.cfg.KeepTerminals
+	case "check_updates":
+		a.cfg.CheckUpdates = !a.cfg.CheckUpdates
 	case "scrollback_lines":
 		a.cfg.ScrollbackLines += delta * 1000
 		if a.cfg.ScrollbackLines < 1000 {
@@ -2439,6 +2443,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		{ID: "cmd:flip_sort_dir", Category: "Sidebar", Label: "Flip sidebar sort direction (asc/desc)"},
 		{ID: "cmd:drawer_refresh", Category: "Drawer", Label: "Refresh Files & Changes drawer"},
 		{ID: "cmd:save_recipe", Category: "Recipe", Label: "Save current workspace as recipe"},
+		{ID: "cmd:check_updates", Category: "Action", Label: "Check for updates"},
 		{ID: "cmd:save_config", Category: "Action", Label: "Save config to disk"},
 		{ID: "layout:auto", Category: "Layout", Label: "Layout mode: auto (responsive)", Value: "auto"},
 		{ID: "layout:mobile", Category: "Layout", Label: "Layout mode: mobile (full-screen inbox)", Value: "mobile"},
@@ -2610,6 +2615,8 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		} else {
 			a.state.SetToast("Launched recipe "+rec.Name, false, 2*time.Second)
 		}
+	case it.ID == "cmd:check_updates":
+		a.checkForUpdates(ctx, true, true)
 	case it.ID == "cmd:save_config":
 		if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
 			a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)

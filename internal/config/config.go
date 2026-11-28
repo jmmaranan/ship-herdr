@@ -42,6 +42,7 @@ type Config struct {
 	ConfirmClose      bool       `toml:"confirm_close"`
 	Mouse             bool       `toml:"mouse"`
 	KeepTerminals     bool       `toml:"keep_terminals"`
+	CheckUpdates      bool       `toml:"check_updates"`
 	ToastDurationMs   int        `toml:"toast_duration_ms"`
 	Editor            string         `toml:"editor"`
 	Keys              KeysConfig     `toml:"keys"`
@@ -169,6 +170,7 @@ func Default() Config {
 		ConfirmClose:      false,
 		Mouse:             true,
 		KeepTerminals:     true,
+		CheckUpdates:      true,
 		ToastDurationMs:   3000,
 		Editor:            "",
 		Keys:              DefaultKeyBindings(),
