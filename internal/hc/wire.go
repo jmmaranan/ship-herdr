@@ -47,7 +47,7 @@ func ReadFrame(r io.Reader) (Frame, error) {
 	ch := binary.LittleEndian.Uint32(hdr[0:4])
 	kind := hdr[4]
 	length := binary.LittleEndian.Uint32(hdr[5:9])
-	if int(length) > MaxPayload {
+	if length > MaxPayload {
 		return Frame{}, fmt.Errorf("hc wire: frame of %d bytes exceeds max %d", length, MaxPayload)
 	}
 	var payload []byte

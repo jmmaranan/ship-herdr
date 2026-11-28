@@ -283,3 +283,32 @@ func TestSearchMatchIndexCachingAndInvalidation(t *testing.T) {
 		t.Fatalf("after Clear SearchMatchIndex = (%d, %d), want (0, 0)", idxAfter, totAfter)
 	}
 }
+
+func BenchmarkSearchMatchIndexCached(b *testing.B) {
+	p := NewPaneVT(80, 24, 5000)
+	defer p.Close()
+	for i := 0; i < 4000; i++ {
+		p.Write([]byte(fmt.Sprintf("log line %04d: status=ok needle=%d\r\n", i, i%7)))
+	}
+	// Warm the search cache.
+	_, total := p.SearchMatchIndex("needle=3", 0, 0, 999)
+	if total == 0 {
+		b.Fatal("expected matches")
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _ = p.SearchMatchIndex("needle=3", i%4000, 26, 999)
+	}
+}
+
+func BenchmarkScanKeyboardModesSGR(b *testing.B) {
+	p := NewPaneVT(80, 24, 100)
+	defer p.Close()
+	sample := []byte("\x1b[38;2;200;150;100mhello\x1b[0m \x1b[1;32mworld\x1b[0m\r\n")
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		p.mu.Lock()
+		_ = p.scanKeyboardModesLocked(sample)
+		p.mu.Unlock()
+	}
+}

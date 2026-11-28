@@ -235,6 +235,9 @@ func renderSinglePane(
 		topAbsRow := view.TopAbsRow
 		selActive := view.SelActive
 		selR0, selC0, selR1, selC1 := view.SelR0, view.SelC0, view.SelR1, view.SelC1
+		var haveCachedStyle bool
+		var lastUVStyle uv.Style
+		var lastTcellStyle tcell.Style
 
 		for vy := 0; vy < content.H; vy++ {
 			absRow := topAbsRow + vy
@@ -258,7 +261,18 @@ func renderSinglePane(
 						continue
 					}
 					width = cell.Width
-					cellStyle = ConvertStyle(cell.Style)
+					if haveCachedStyle &&
+						cell.Style.Attrs == lastUVStyle.Attrs &&
+						cell.Style.Underline == lastUVStyle.Underline &&
+						cell.Style.Fg == lastUVStyle.Fg &&
+						cell.Style.Bg == lastUVStyle.Bg {
+						cellStyle = lastTcellStyle
+					} else {
+						lastUVStyle = cell.Style
+						lastTcellStyle = ConvertStyle(cell.Style)
+						haveCachedStyle = true
+						cellStyle = lastTcellStyle
+					}
 					if cell.Link.URL != "" {
 						cellStyle = cellStyle.Underline(true)
 					}
@@ -546,32 +560,120 @@ func drawSplitBorders(screen tcell.Screen, borders []layout.SplitBorder, pal con
 		return
 	}
 	style := tcell.StyleDefault.Foreground(pal.Surface1)
-	// Track cell bitmask: 1=up, 2=down, 4=left, 8=right for crisp junctions.
-	type pt struct{ x, y int }
-	mask := make(map[pt]uint8)
-
-	for _, b := range borders {
+	// Fast zero-allocation path for a single divider (no junctions possible).
+	if len(borders) == 1 {
+		b := borders[0]
 		if b.Dir == layout.SplitVertical {
 			for y := b.Area.Y; y < b.Area.Y+b.Area.H; y++ {
-				mask[pt{b.Pos, y}] |= 1 | 2
+				screen.Put(b.Pos, y, "│", style)
 			}
 		} else {
 			for x := b.Area.X; x < b.Area.X+b.Area.W; x++ {
-				mask[pt{x, b.Pos}] |= 4 | 8
+				screen.Put(x, b.Pos, "─", style)
+			}
+		}
+		return
+	}
+
+	// Compute bounding box so junctions use a flat []uint8 grid instead of a per-frame map.
+	minX, minY := 1<<30, 1<<30
+	maxX, maxY := -1, -1
+	for _, b := range borders {
+		if b.Dir == layout.SplitVertical {
+			if b.Area.H <= 0 {
+				continue
+			}
+			if b.Pos < minX {
+				minX = b.Pos
+			}
+			if b.Pos > maxX {
+				maxX = b.Pos
+			}
+			if b.Area.Y < minY {
+				minY = b.Area.Y
+			}
+			if endY := b.Area.Y + b.Area.H - 1; endY > maxY {
+				maxY = endY
+			}
+		} else {
+			if b.Area.W <= 0 {
+				continue
+			}
+			if b.Area.X < minX {
+				minX = b.Area.X
+			}
+			if endX := b.Area.X + b.Area.W - 1; endX > maxX {
+				maxX = endX
+			}
+			if b.Pos < minY {
+				minY = b.Pos
+			}
+			if b.Pos > maxY {
+				maxY = b.Pos
+			}
+		}
+	}
+	if maxX < minX || maxY < minY {
+		return
+	}
+	w := maxX - minX + 1
+	h := maxY - minY + 1
+	// Track cell bitmask: 1=vertical, 2=horizontal for crisp junctions.
+	if w*h <= 65536 {
+		grid := make([]uint8, w*h)
+		for _, b := range borders {
+			if b.Dir == layout.SplitVertical {
+				col := b.Pos - minX
+				for y := b.Area.Y; y < b.Area.Y+b.Area.H; y++ {
+					grid[(y-minY)*w+col] |= 1
+				}
+			} else {
+				rowOff := (b.Pos - minY) * w
+				for x := b.Area.X; x < b.Area.X+b.Area.W; x++ {
+					grid[rowOff+(x-minX)] |= 2
+				}
+			}
+		}
+		for dy := 0; dy < h; dy++ {
+			rowOff := dy * w
+			for dx := 0; dx < w; dx++ {
+				m := grid[rowOff+dx]
+				if m == 0 {
+					continue
+				}
+				ch := "│"
+				if m == 3 {
+					ch = "┼"
+				} else if m == 2 {
+					ch = "─"
+				}
+				screen.Put(minX+dx, minY+dy, ch, style)
+			}
+		}
+		return
+	}
+
+	type pt struct{ x, y int }
+	mask := make(map[pt]uint8)
+	for _, b := range borders {
+		if b.Dir == layout.SplitVertical {
+			for y := b.Area.Y; y < b.Area.Y+b.Area.H; y++ {
+				mask[pt{b.Pos, y}] |= 1
+			}
+		} else {
+			for x := b.Area.X; x < b.Area.X+b.Area.W; x++ {
+				mask[pt{x, b.Pos}] |= 2
 			}
 		}
 	}
 	for p, m := range mask {
-		ch := '│'
-		switch {
-		case m&(1|2) != 0 && m&(4|8) != 0:
-			ch = '┼'
-		case m&(4|8) != 0:
-			ch = '─'
-		default:
-			ch = '│'
+		ch := "│"
+		if m == 3 {
+			ch = "┼"
+		} else if m == 2 {
+			ch = "─"
 		}
-		screen.SetContent(p.x, p.y, ch, nil, style)
+		screen.Put(p.x, p.y, ch, style)
 	}
 }
 

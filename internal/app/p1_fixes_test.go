@@ -1,17 +1,22 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 
 	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/vt"
 )
 
 func newOfflineApp(t *testing.T, initialCwd string) *App {
@@ -197,5 +202,152 @@ func TestOpenDrawerFileAtLineCrossDirNotClobbered(t *testing.T) {
 	}
 	if a.state.Drawer.LastTargetRoot != wsDir {
 		t.Fatalf("LastTargetRoot = %q, want %q", a.state.Drawer.LastTargetRoot, wsDir)
+	}
+}
+
+func TestConcurrentSendToFocusedAndDisposePaneRuntime(t *testing.T) {
+	a := newOfflineApp(t, t.TempDir())
+	_, _, pane := a.state.AddWorkspace("ws", t.TempDir(), "", "t1")
+	if pane == nil {
+		t.Fatal("expected initial pane")
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			a.runtimesMu.Lock()
+			a.runtimes[pane.ID] = &paneRuntime{
+				paneID: pane.ID,
+				addr:   "t1",
+				vt:     vt.NewPaneVT(80, 24, 100),
+			}
+			a.runtimesMu.Unlock()
+			a.disposePaneRuntime(pane.ID)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			_ = a.sendToFocused([]byte("a"))
+			_ = a.PaneVT(pane.ID)
+		}
+	}()
+	wg.Wait()
+}
+
+func TestRunUpdateCommandInTabRemoteOnlyWorkspaceCreatesLocalWorkspace(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+
+	runCh := make(chan hc.RunParams, 1)
+	go func() {
+		defer serverConn.Close()
+		br := bufio.NewReader(serverConn)
+		if _, err := br.ReadBytes('\n'); err != nil {
+			return
+		}
+		helloReply := `{"jsonrpc":"2.0","id":0,"result":{"generation":1,"framed":true,"version":"test","features":["resize_notifications","automatic_input"]}}` + "\n"
+		if _, err := serverConn.Write([]byte(helloReply)); err != nil {
+			return
+		}
+		for {
+			f, err := hc.ReadFrame(serverConn)
+			if err != nil {
+				return
+			}
+			if f.Channel != 0 || f.Kind != hc.FrameData {
+				continue
+			}
+			var req struct {
+				ID     uint64          `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal(f.Payload, &req); err != nil {
+				continue
+			}
+			var res any = map[string]any{}
+			if req.Method == "terminal.run" {
+				var p hc.RunParams
+				_ = json.Unmarshal(req.Params, &p)
+				select {
+				case runCh <- p:
+				default:
+				}
+				res = hc.Terminal{
+					Address: "t-upd",
+					State:   "running",
+					Cwd:     p.Cwd,
+					Labels:  p.Labels,
+				}
+			}
+			reply, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  res,
+			})
+			if _, err := serverConn.Write(hc.EncodeFrame(0, hc.FrameData, reply)); err != nil {
+				return
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	client, err := hc.NewClient(ctx, clientConn, clientConn, clientConn.Close)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	localDir := t.TempDir()
+	scr := tcell.NewSimulationScreen("UTF-8")
+	if err := scr.Init(); err != nil {
+		t.Fatalf("init sim screen: %v", err)
+	}
+	scr.SetSize(120, 36)
+	t.Cleanup(scr.Fini)
+
+	a := New(scr, client, Options{
+		InitialCwd: localDir,
+		ConfigPath: filepath.Join(localDir, "missing.toml"),
+	})
+	// Only a remote SSH workspace exists.
+	a.state.AddWorkspace("prod", "/srv/app", "prod-ssh", "t-remote")
+
+	a.runUpdateCommandInTab(ctx, &state.UpdateNotice{
+		LatestVersion: "0.1.6",
+		HasUpdate:     true,
+		CanRunInTab:   true,
+		UpdateCommand: "echo updated",
+	})
+
+	var gotRun hc.RunParams
+	select {
+	case gotRun = <-runCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for terminal.run RPC")
+	}
+	if gotRun.On != "" {
+		t.Fatalf("expected update command to run locally (On=\"\"), got On=%q", gotRun.On)
+	}
+	if gotRun.Cwd != localDir {
+		t.Fatalf("expected local cwd %q, got %q", localDir, gotRun.Cwd)
+	}
+	if len(a.state.Workspaces) != 2 {
+		t.Fatalf("expected new local workspace created alongside remote, got %d workspaces", len(a.state.Workspaces))
+	}
+	activeWS := a.state.CurrentWorkspace()
+	if activeWS == nil || activeWS.Machine != "" || activeWS.SourceSpaceID == "" {
+		t.Fatalf("expected focused local workspace with SourceSpaceID, got %+v", activeWS)
+	}
+	activeTab := a.state.CurrentTab()
+	if activeTab == nil || activeTab.SourceTabID == "" || activeTab.Name != "Update v0.1.6" {
+		t.Fatalf("expected Update v0.1.6 tab with SourceTabID, got %+v", activeTab)
 	}
 }

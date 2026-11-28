@@ -2756,9 +2756,15 @@ func TestTerminalLinksMultiClickSelectionAndScrollbackSearch(t *testing.T) {
 		return <-ch
 	})
 
-	// Allow initial shell prompt to settle, then feed deterministic terminal rows into the live PaneVT.
-	time.Sleep(150 * time.Millisecond)
-	var baseRow int
+	// Allow initial shell prompt to settle briefly, then feed deterministic terminal rows into the live PaneVT.
+	settleDeadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(settleDeadline) {
+		if strings.TrimSpace(pvt.DumpPlainText()) != "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	baseRowCh := make(chan int, 1)
 	a.post(func() {
 		pvt.Clear()
 		pvt.Write([]byte("\x1b[2J\x1b[H"))
@@ -2766,9 +2772,10 @@ func TestTerminalLinksMultiClickSelectionAndScrollbackSearch(t *testing.T) {
 		pvt.Write([]byte("visit https://example.com/docs for info\r\n"))
 		pvt.Write([]byte("check notes.txt:2 for needle details\r\n"))
 		pvt.Write([]byte("\x1b]8;;https://osc8.example.org/page\x1b\\ClickOSC8\x1b]8;;\x1b\\\r\n"))
-		baseRow = pvt.ViewportTopAbsRow()
+		baseRowCh <- pvt.ViewportTopAbsRow()
 		a.markDirty()
 	})
+	baseRow := <-baseRowCh
 	waitFor("pane rendered test rows", func() bool {
 		return strings.Contains(pvt.LineText(baseRow), "alpha_token") && strings.Contains(pvt.LineText(baseRow+3), "ClickOSC8")
 	})

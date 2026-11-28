@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -273,7 +272,7 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 			break
 		}
 		final := buf[j]
-		params := string(buf[i+2 : j])
+		params := buf[i+2 : j]
 		i = j + 1
 
 		switch final {
@@ -282,30 +281,41 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 				replies = append(replies, rep)
 			}
 		case 'm':
-			if strings.HasPrefix(params, ">4") {
+			if len(params) >= 2 && params[0] == '>' && params[1] == '4' {
 				rest := params[2:]
-				if rest == "" {
+				if len(rest) == 0 {
 					p.modifyOtherKeys = 0
-				} else if strings.HasPrefix(rest, ";") {
-					if v, err := strconv.Atoi(rest[1:]); err == nil && v >= 0 && v <= 2 {
+				} else if rest[0] == ';' {
+					if v, ok := parseASCIIUint(rest[1:]); ok && v <= 2 {
 						p.modifyOtherKeys = uint8(v)
 					}
 				}
 			}
 		case 'h', 'l':
-			if strings.HasPrefix(params, "?") {
-				for _, tok := range strings.Split(params[1:], ";") {
-					switch tok {
-					case "1049", "1047", "47":
-						p.kittyInAlt = final == 'h'
-					case "2048":
-						p.inBandResize = final == 'h'
+			if len(params) > 1 && params[0] == '?' {
+				rest := params[1:]
+				for len(rest) > 0 {
+					var tok []byte
+					if semi := bytes.IndexByte(rest, ';'); semi >= 0 {
+						tok = rest[:semi]
+						rest = rest[semi+1:]
+					} else {
+						tok = rest
+						rest = nil
+					}
+					if v, ok := parseASCIIUint(tok); ok {
+						switch v {
+						case 1049, 1047, 47:
+							p.kittyInAlt = final == 'h'
+						case 2048:
+							p.inBandResize = final == 'h'
+						}
 					}
 				}
 			}
 		case 'p':
 			// DECSTR (CSI ! p) soft terminal reset emitted by herdr-core before replacement paints.
-			if params == "!" {
+			if len(params) == 1 && params[0] == '!' {
 				p.inBandResize = false
 				p.kittyInAlt = false
 				p.kittyMain = nil
@@ -317,16 +327,33 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 	return replies
 }
 
-func (p *PaneVT) applyKittyCSILocked(params string) []byte {
-	if params == "?" {
+func parseASCIIUint(b []byte) (int, bool) {
+	if len(b) == 0 || len(b) > 9 {
+		return 0, false
+	}
+	n := 0
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, true
+}
+
+func (p *PaneVT) applyKittyCSILocked(params []byte) []byte {
+	if len(params) == 1 && params[0] == '?' {
 		return []byte(fmt.Sprintf("\x1b[?%du", p.activeKittyFlagsLocked()))
 	}
+	if len(params) == 0 {
+		return nil
+	}
 	stack := p.activeKittyStackPtr()
-	switch {
-	case strings.HasPrefix(params, ">"):
+	switch params[0] {
+	case '>':
 		flags := uint8(0)
-		if rest := params[1:]; rest != "" {
-			if v, err := strconv.Atoi(rest); err == nil && v >= 0 {
+		if rest := params[1:]; len(rest) > 0 {
+			if v, ok := parseASCIIUint(rest); ok {
 				flags = uint8(v & 0x1f)
 			}
 		}
@@ -334,10 +361,10 @@ func (p *PaneVT) applyKittyCSILocked(params string) []byte {
 			*stack = (*stack)[1:]
 		}
 		*stack = append(*stack, flags)
-	case strings.HasPrefix(params, "<"):
+	case '<':
 		count := 1
-		if rest := params[1:]; rest != "" {
-			if v, err := strconv.Atoi(rest); err == nil && v > 0 {
+		if rest := params[1:]; len(rest) > 0 {
+			if v, ok := parseASCIIUint(rest); ok && v > 0 {
 				count = v
 			}
 		}
@@ -346,17 +373,23 @@ func (p *PaneVT) applyKittyCSILocked(params string) []byte {
 		} else {
 			*stack = (*stack)[:len(*stack)-count]
 		}
-	case strings.HasPrefix(params, "="):
-		parts := strings.Split(params[1:], ";")
+	case '=':
+		rest := params[1:]
+		first := rest
+		var second []byte
+		if semi := bytes.IndexByte(rest, ';'); semi >= 0 {
+			first = rest[:semi]
+			second = rest[semi+1:]
+		}
 		flags := uint8(0)
 		mode := 1
-		if len(parts) >= 1 && parts[0] != "" {
-			if v, err := strconv.Atoi(parts[0]); err == nil && v >= 0 {
+		if len(first) > 0 {
+			if v, ok := parseASCIIUint(first); ok {
 				flags = uint8(v & 0x1f)
 			}
 		}
-		if len(parts) >= 2 && parts[1] != "" {
-			if v, err := strconv.Atoi(parts[1]); err == nil {
+		if len(second) > 0 {
+			if v, ok := parseASCIIUint(second); ok {
 				mode = v
 			}
 		}

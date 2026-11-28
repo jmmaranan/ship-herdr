@@ -285,6 +285,92 @@ func TestClientStreamCloseAfterRemoteFrameCloseOnUnreadBuffer(t *testing.T) {
 	}
 }
 
+func TestClientClosedChannelDropsTrailingFramesNoEarlyLeak(t *testing.T) {
+	trailSent := make(chan struct{})
+	c := newPipeClient(t, func(conn net.Conn) {
+		reqFrame, err := ReadFrame(conn)
+		if err != nil {
+			return
+		}
+		var attachReq struct {
+			ID uint64 `json:"id"`
+		}
+		_ = json.Unmarshal(reqFrame.Payload, &attachReq)
+		replyPayload, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      attachReq.ID,
+			"result":  map[string]any{"channel": 13, "terminal": map[string]any{"address": "t13", "running": true}},
+		})
+		_, _ = conn.Write(EncodeFrame(0, FrameData, replyPayload))
+
+		// Wait for client's FrameClose on channel 13.
+		for {
+			f, err := ReadFrame(conn)
+			if err != nil {
+				return
+			}
+			if f.Channel == 13 && f.Kind == FrameClose {
+				break
+			}
+		}
+
+		// Send trailing data frames after client closed, followed by peer FrameClose.
+		for i := 0; i < 20; i++ {
+			_, _ = conn.Write(EncodeFrame(13, FrameData, []byte("trailing")))
+		}
+		_, _ = conn.Write(EncodeFrame(13, FrameClose, nil))
+		close(trailSent)
+
+		// Serve one follow-up RPC so we know readLoop processed all trailing frames.
+		for {
+			f, err := ReadFrame(conn)
+			if err != nil {
+				return
+			}
+			if f.Channel != 0 {
+				continue
+			}
+			var statusReq struct {
+				ID uint64 `json:"id"`
+			}
+			_ = json.Unmarshal(f.Payload, &statusReq)
+			statusReply, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      statusReq.ID,
+				"result":  map[string]any{"version": "ok"},
+			})
+			_, _ = conn.Write(EncodeFrame(0, FrameData, statusReply))
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	stream, err := c.Attach(ctx, AttachParams{Terminal: "t13", Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatalf("stream.Close: %v", err)
+	}
+	<-trailSent
+
+	// Synchronize with readLoop via a channel 0 RPC.
+	if st, err := c.ServerStatus(ctx); err != nil || st.Version != "ok" {
+		t.Fatalf("ServerStatus: st=%+v err=%v", st, err)
+	}
+
+	c.streamsMu.Lock()
+	earlyLen := len(c.earlyFrames[13])
+	_, stillClosedMark := c.closedCh[13]
+	c.streamsMu.Unlock()
+	if earlyLen != 0 {
+		t.Fatalf("trailing frames leaked into earlyFrames[13]: len=%d", earlyLen)
+	}
+	if stillClosedMark {
+		t.Fatalf("expected closedCh[13] tombstone to be cleared after peer FrameClose")
+	}
+}
+
 // TestLiveHerdrCoreIntegration spins up a completely isolated hc daemon in a scratch
 // session/XDG directory, exercises framed RPC, terminal.run, terminal.attach, events.subscribe
 // (including OSC 7501 status), and doc.set/doc.get, then stops the scratch daemon cleanly.

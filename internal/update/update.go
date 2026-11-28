@@ -224,7 +224,77 @@ func IsNewer(current, latest string) bool {
 	if c.pre == "" && l.pre != "" {
 		return false
 	}
-	return l.pre > c.pre
+	return comparePrerelease(l.pre, c.pre) > 0
+}
+
+// comparePrerelease compares two SemVer 2.0 pre-release strings (§11.4).
+func comparePrerelease(a, b string) int {
+	if a == b {
+		return 0
+	}
+	aParts := strings.Split(a, ".")
+	bParts := strings.Split(b, ".")
+	for i := 0; i < len(aParts) && i < len(bParts); i++ {
+		ap, bp := aParts[i], bParts[i]
+		if ap == bp {
+			continue
+		}
+		aNum := isASCIIDigits(ap)
+		bNum := isASCIIDigits(bp)
+		switch {
+		case aNum && bNum:
+			if cmp := compareNumericStrings(ap, bp); cmp != 0 {
+				return cmp
+			}
+		case aNum && !bNum:
+			// SemVer 2.0 §11.4.3: numeric identifiers always have lower precedence than non-numeric.
+			return -1
+		case !aNum && bNum:
+			return 1
+		default:
+			if ap < bp {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(aParts) < len(bParts) {
+		return -1
+	}
+	if len(aParts) > len(bParts) {
+		return 1
+	}
+	return 0
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func compareNumericStrings(a, b string) int {
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
 }
 
 func defaultDetectEnv() DetectEnv {
@@ -407,15 +477,11 @@ func DetectInstallMethod(execPath, latestTag, repo string, envPtr *DetectEnv) In
 	}
 	for _, gdir := range goBinDirs {
 		if isPathWithin(resolved, gdir) || isPathWithin(execPath, gdir) {
-			ref := latestTag
-			if ref == "latest" {
-				ref = "latest"
-			}
 			return InstallInfo{
 				Method:      MethodGoInstall,
 				Label:       "Go (go install)",
 				ExecPath:    execPath,
-				Command:     fmt.Sprintf("go install github.com/%s/cmd/ship@%s", repo, ref),
+				Command:     fmt.Sprintf("go install github.com/%s/cmd/ship@%s", repo, latestTag),
 				CanRunInTab: true,
 			}
 		}

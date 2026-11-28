@@ -5,6 +5,21 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
+var asciiStrings [128]string
+
+func init() {
+	for i := range asciiStrings {
+		asciiStrings[i] = string(rune(i))
+	}
+}
+
+func runeToString(r rune) string {
+	if r >= 0 && r < 128 {
+		return asciiStrings[r]
+	}
+	return string(r)
+}
+
 type lineCell struct {
 	str   string
 	style tcell.Style
@@ -67,7 +82,7 @@ func (b *lineBuf) setRune(col int, r rune, style tcell.Style) {
 	if col+rw > len(b.cells) {
 		return
 	}
-	b.cells[col] = lineCell{str: string(r), style: style}
+	b.cells[col] = lineCell{str: runeToString(r), style: style}
 	for k := 1; k < rw; k++ {
 		b.cells[col+k] = lineCell{skip: true}
 	}
@@ -89,9 +104,12 @@ func (b *lineBuf) drawText(col, maxW int, s string, style tcell.Style) {
 	}
 	off := 0
 	for _, r := range s {
-		rw := runewidth.RuneWidth(r)
-		if rw == 0 {
-			continue
+		rw := 1
+		if r >= 0x7f || r < 0x20 {
+			rw = runewidth.RuneWidth(r)
+			if rw == 0 {
+				continue
+			}
 		}
 		if off+rw > maxW {
 			if maxW >= 1 && off < maxW {
@@ -99,7 +117,7 @@ func (b *lineBuf) drawText(col, maxW int, s string, style tcell.Style) {
 			}
 			return
 		}
-		b.cells[col+off] = lineCell{str: string(r), style: style}
+		b.cells[col+off] = lineCell{str: runeToString(r), style: style}
 		for k := 1; k < rw; k++ {
 			b.cells[col+off+k] = lineCell{skip: true}
 		}

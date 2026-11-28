@@ -24,6 +24,12 @@ func TestIsNewer(t *testing.T) {
 		{"0.1.3", "0.1.2", false},
 		{"0.1.3-rc1", "0.1.3", true},
 		{"0.1.3", "0.1.3-rc1", false},
+		{"0.1.3-rc.2", "0.1.3-rc.10", true},
+		{"0.1.3-rc.10", "0.1.3-rc.2", false},
+		{"1.0.0-alpha", "1.0.0-alpha.1", true},
+		{"1.0.0-alpha.1", "1.0.0-alpha.beta", true},
+		{"1.0.0-1", "1.0.0-alpha", true},
+		{"1.0.0-alpha", "1.0.0-1", false},
 		{"dev", "0.1.3", false},
 		{"", "0.1.3", false},
 	}
