@@ -336,15 +336,21 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 			}
 		}
 	case config.ActionRenamePane:
+		if prevMode == state.ModeNavigate && a.state.NavigateSection == 1 {
+			a.openRenameAgentModal(true)
+			return
+		}
 		_, _, pane := a.state.FocusedPane()
 		if pane != nil {
+			t := a.state.Terminals[pane.TerminalAddr]
 			a.state.Modal = &state.ModalState{
 				Kind:        state.ModalInput,
 				Title:       "Rename Pane",
-				Prompt:      "Pane name:",
-				Query:       pane.CustomName,
+				Prompt:      "Pane / agent name (empty resets to auto):",
+				Query:       state.TerminalCustomName(t, pane),
 				InputAction: state.InputRenamePane,
 				TargetPane:  pane.ID,
+				TargetAddr:  pane.TerminalAddr,
 			}
 		}
 	case config.ActionSplitVertical:
@@ -515,6 +521,8 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		a.togglePinFocusedAgent(prevMode == state.ModeNavigate && a.state.NavigateSection == 1)
 	case config.ActionMarkUnread:
 		a.toggleFocusedReadUnread(prevMode == state.ModeNavigate && a.state.NavigateSection == 1)
+	case config.ActionRenameAgent:
+		a.openRenameAgentModal(prevMode == state.ModeNavigate && a.state.NavigateSection == 1)
 	}
 }
 
@@ -974,6 +982,11 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 			a.state.Mode = state.ModeNormal
 			a.state.MobileInboxOpen = false
 			a.executeBinding(ctx, config.Binding{Action: config.ActionNewWorkspace})
+		case 'R':
+			if a.state.NavigateSection == 1 {
+				a.openRenameAgentModal(true)
+				return
+			}
 		case 'r':
 			if a.state.NavigateSection == 1 {
 				if e, ok := a.selectedHerdAgent(); ok {
@@ -1942,10 +1955,22 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 			a.syncWhereLabels()
 		}
 	case state.InputRenamePane:
-		if tab := a.state.CurrentTab(); tab != nil {
+		if m.TargetAddr != "" {
+			_ = a.renameAgent(m.TargetAddr, val, false)
+		} else if tab := a.state.CurrentTab(); tab != nil {
 			if p := tab.Panes[targetPane]; p != nil {
 				p.CustomName = val
 				a.state.StateDirty = true
+			}
+		}
+	case state.InputRenameAgent:
+		if m.TargetAddr != "" {
+			if err := a.renameAgent(m.TargetAddr, val, false); err != nil {
+				a.state.SetToast("Rename failed: "+err.Error(), true, 3*time.Second)
+			} else if val == "" {
+				a.state.SetToast("Reset agent name ("+m.TargetAddr+")", false, 1800*time.Millisecond)
+			} else {
+				a.state.SetToast("Renamed agent to "+val, false, 1800*time.Millisecond)
 			}
 		}
 	case state.InputNewWorkspacePath:

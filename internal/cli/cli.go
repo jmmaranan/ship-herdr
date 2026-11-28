@@ -673,11 +673,11 @@ func runFocus(ctx context.Context, args []string, opts GlobalOptions, stdout, st
 func runRename(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
 	if hasHelpFlag(args) {
-		fmt.Fprintln(stdout, "usage: ship rename <ws|tab|pane> [target] <name>")
+		fmt.Fprintln(stdout, "usage: ship rename <ws|tab|pane|agent> [target] <name>")
 		return 0
 	}
 	if len(args) < 2 {
-		fmt.Fprintln(stderr, "usage: ship rename <ws|tab|pane> [target] <name>")
+		fmt.Fprintln(stderr, "usage: ship rename <ws|tab|pane|agent> [target] <name>")
 		return 2
 	}
 	kind := strings.ToLower(args[0])
@@ -697,8 +697,13 @@ func runRename(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 			return execDo(ctx, "pane.rename", map[string]any{"name": args[1]}, opts, stdout, stderr)
 		}
 		return execDo(ctx, "pane.rename", map[string]any{"pane": args[1], "name": args[2]}, opts, stdout, stderr)
+	case "agent", "term", "terminal":
+		if len(args) == 2 {
+			return execDo(ctx, "agent.rename", map[string]any{"name": args[1]}, opts, stdout, stderr)
+		}
+		return execDo(ctx, "agent.rename", map[string]any{"terminal": args[1], "name": args[2]}, opts, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "ship rename: unknown kind %q (want ws|tab|pane)\n", kind)
+		fmt.Fprintf(stderr, "ship rename: unknown kind %q (want ws|tab|pane|agent)\n", kind)
 		return 2
 	}
 }
@@ -1814,6 +1819,12 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 		fmt.Fprintf(w, "toast: %v\n", m["message"])
 	case "agent.pin":
 		fmt.Fprintf(w, "%v pinned=%v\n", m["terminal"], m["pinned"])
+	case "agent.rename":
+		if name, _ := m["name"].(string); name == "" {
+			fmt.Fprintf(w, "%v name cleared\n", m["terminal"])
+		} else {
+			fmt.Fprintf(w, "%v renamed to %s\n", m["terminal"], name)
+		}
 	case "agent.unread":
 		if u, ok := m["unread"].(bool); ok && !u {
 			fmt.Fprintf(w, "%v marked read\n", m["terminal"])
@@ -1890,7 +1901,7 @@ Usage:
   ship pane <break|move|join|layout> [args...] Break, move, join panes or apply BSP layout presets
   ship ws <new|select|rename|close> [args...]  Manage workspaces
   ship focus <target>                          Focus addr, name, p<id>, ws:<x>, tab:<x>, next, prev, or alert
-  ship rename <ws|tab|pane> [target] <name>    Rename workspace, tab, or pane
+  ship rename <ws|tab|pane|agent> [target] <name> Rename workspace, tab, pane, or agent
   ship close [pane|tab|ws] [target] [--keep]   Close pane, tab, or workspace
   ship zoom [on|off|toggle]                    Zoom or unzoom the active pane
   ship broadcast [on|off|toggle]               Sync keystrokes across visible splits in active tab

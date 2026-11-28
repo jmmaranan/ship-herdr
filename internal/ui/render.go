@@ -1515,9 +1515,9 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	case state.ModeNavigate:
 		if st.NavigateSection == 1 {
 			if narrow {
-				hint = "↑↓ · y/n/r · c ^C · p peek · enter"
+				hint = "↑↓ · y/n/r · R ren · u · p · enter"
 			} else {
-				hint = "↑↓/jk move · tab spaces · y/n approve · r reply · c ^C · p peek · g/s/f · enter open · esc back · q close"
+				hint = "↑↓/jk move · tab spaces · y/n approve · r reply · R rename · u read · c ^C · p peek · g/s/f · enter open · esc back · q close"
 			}
 		} else {
 			if narrow {
@@ -1562,15 +1562,24 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 			}
 		}
 		if latestUnread != nil {
-			if latestUnread.Status == "blocked" || latestUnread.Status == "error" {
+			liveStatus, _, liveMsg := st.NotificationLiveStatus(*latestUnread)
+			if liveStatus == "blocked" || liveStatus == "error" {
 				notifCol = pal.Red
+			}
+			termName, _ := st.NotificationLiveNames(*latestUnread)
+			summary := latestUnread.Summary
+			if termName != "" && liveStatus != "" {
+				summary = termName + ": " + liveStatus
+				if liveMsg != "" {
+					summary += " — " + liveMsg
+				}
 			}
 			if narrow {
 				notifBanner = fmt.Sprintf("● %d alerts", unread)
 			} else if unread > 1 {
-				notifBanner = fmt.Sprintf("● %s (+%d) [%s i]", latestUnread.Summary, unread-1, prefix)
+				notifBanner = fmt.Sprintf("● %s (+%d) [%s i]", summary, unread-1, prefix)
 			} else {
-				notifBanner = fmt.Sprintf("● %s [%s o/i]", latestUnread.Summary, prefix)
+				notifBanner = fmt.Sprintf("● %s [%s o/i]", summary, prefix)
 			}
 		}
 		if narrow {

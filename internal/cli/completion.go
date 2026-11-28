@@ -240,7 +240,7 @@ _ship_completions() {
       ;;
     rename)
       if (( arg_pos == 1 )); then
-        COMPREPLY=( $(compgen -W "ws tab pane --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "ws tab pane agent --help" -- "$cur") )
       elif [[ "$cur" == -* ]]; then
         COMPREPLY=( $(compgen -W "--help" -- "$cur") )
       fi
@@ -567,7 +567,7 @@ _ship() {
           ;;
         rename)
           if (( CURRENT == 2 )); then
-            _values 'target kind' ws tab pane
+            _values 'target kind' ws tab pane agent
           fi
           ;;
         close)
@@ -824,7 +824,7 @@ complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_s
 
 # focus / rename / close / zoom / broadcast
 complete -c ship -n '__fish_seen_subcommand_from focus' -a 'next prev alert (__ship_targets)'
-complete -c ship -n '__fish_seen_subcommand_from rename; and not __fish_seen_subcommand_from ws tab pane' -a 'ws tab pane'
+complete -c ship -n '__fish_seen_subcommand_from rename; and not __fish_seen_subcommand_from ws tab pane agent' -a 'ws tab pane agent'
 complete -c ship -n '__fish_seen_subcommand_from close' -l keep -d 'Leave terminals alive in hc'
 complete -c ship -n '__fish_seen_subcommand_from close' -a 'pane tab ws (__ship_targets)'
 complete -c ship -n '__fish_seen_subcommand_from zoom broadcast' -a 'on off toggle'

@@ -10,7 +10,7 @@ All terminals live inside `herdr-core`'s persistent holders—detaching or resta
 - **Workspaces, Tabs & Advanced BSP Splits:** Create/rename/switch/close workspaces and tabs, vertical/horizontal BSP splits, directional focus (`h/j/k/l`), pane swapping, **break pane to new tab** (`ctrl+b !`), **interactive Move / Join pane picker** (`ctrl+b M` / Command Palette), **BSP layout presets** (`ctrl+b E`: `equalize`, `main-left`, `main-top`, `tiled`, `even-horizontal`, `even-vertical`, `rotate-splits`), zoom (`ctrl+b z`), **Zen mode** (`ctrl+b Z` hides both `Spaces` & `Code` panels and zooms the active pane, restoring on toggle), resize mode, and `last_pane` jumping. Automatically inherits spaces, tab names, tab ordering, and split layouts from `herdr-app`, live-adopts `herdr.space`/`herdr.tab`-labeled terminals, syncs `herdr.seen`, `herdr.pinned`, `where`, and `herdr-app` renames bidirectionally, and synchronously persists layout & panel state across restarts.
 - **Focus-First Symmetric Panel System (`Spaces` ↔ `Code`):** Persistent tab-bar toggle pills (`▤ Spaces` / `Code ▤`, flipping sides when swapped, showing live `•N` attention and `±N` git-dirty badges even while collapsed) control two mirror-consistent panel groups—**`Spaces`** (`SPACES` + `HERD`) and **`Code`** (`FILES` + `CHANGES`). Opening or pressing a panel shortcut focuses that panel first before toggling closed; pressing `ctrl+b A` jumps straight into `HERD`. Each group switches independently between **Split** (with draggable dividers) and **Tabbed** (`⊟`/`◫` or `m`), **Swaps** (`ctrl+b B`: Left↔Right or Top↔Bottom), and **Rotates** (`ctrl+b O` / `panel_orientation: auto|horizontal|vertical`) so portrait/vertical desktop monitors (`rows > cols && cols >= 80`) automatically dock panels Top/Bottom keeping terminals full-width. The `Code` panel works over both local workspaces and remote SSH machines via `hc` with `.gitignore`-aware tree, `/` fuzzy filter, `.dot` toggle, git status + `+ins/-del` diffstats, drill-in file preview & colorized unified diff (auto side-by-side when wide `≥72` cols), hunk jumps (`[`/`]`), stage/unstage (`s`), `$EDITOR` at line (`e`), and `@relative/path[:line]` insertion (`@`).
 - **Agent Triage, Peek, Alert Inbox & Broadcast:**
-  - **HERD Triage & Peek (`ctrl+b w` / `ctrl+b A`):** Inspect any agent's live terminal tail inline with `p` (Peek) or quick-triage blocked/waiting agents directly from `HERD` without leaving your pane (`y` approve, `n` deny, `r` quick reply, `c` send Ctrl+C, `u` toggle read/unread, `*` pin/unpin).
+  - **HERD Triage & Peek (`ctrl+b w` / `ctrl+b A`):** Inspect any agent's live terminal tail inline with `p` (Peek) or quick-triage blocked/waiting agents directly from `HERD` without leaving your pane (`y` approve, `n` deny, `r` quick reply, `R` rename agent, `c` send Ctrl+C, `u` toggle read/unread, `*` pin/unpin).
   - **Alert Inbox (`ctrl+b i`):** Persistent in-session notification history modal with `All`/`Unread`/`Blocked` filtering and inline triage (`y`/`n`/`r`/`d`/`C`), also scriptable via `ship do ui.notifications`.
   - **Broadcast / Sync Panes (`ctrl+b b` / `ship broadcast`):** Per-tab synchronized keyboard input across all visible split panes (`SYNC (N)` status badge, tab `⇄`, pane `[SYNC]`).
 - **Live Async Git Context & Workspace Layout Recipes:**
@@ -102,7 +102,7 @@ ship pane join t7 -h           # pull pane from another tab/workspace as a split
 ship pane layout main-left     # apply or cycle BSP layout preset (equalize|even-h|even-v|main-left|main-top|tiled|rotate|cycle)
 ship ws new ~/code/api --name api
 ship focus t7                  # focus addr, terminal name, p<id>, ws:<x>, tab:<x>, next, prev, alert
-ship rename tab "API Logs"     # rename ws | tab | pane
+ship rename tab "API Logs"     # rename ws | tab | pane | agent (agent persists via ship.name label)
 ship close pane --keep         # close pane | tab | ws (--keep leaves terminal running in hc)
 ship zoom [on|off|toggle]
 ship broadcast [on|off|toggle] # sync input across visible splits in active tab
@@ -158,7 +158,7 @@ cwd = "~/code/my-app"
 | `ctrl+b space` / `ctrl+b ctrl+p` | Fuzzy Command Palette (actions, recipes, themes, focus colors, layouts, custom commands) |
 | `ctrl+b ?` | Interactive Keybindings & Editor (`Enter` rebind, `Ctrl+R` reset, `Ctrl+S` save) |
 | `ctrl+b g` | Fuzzy session navigator (workspaces, panes, unmounted live terminals) |
-| `ctrl+b w` / `ctrl+b A` | Focus / toggle **Spaces** panel (`w`) or jump directly to **HERD** agents (`A`) (`Tab` section, `↑↓/jk` select, `y/n/r/c/p/u/*` quick triage, peek & read/pin, `Enter` open, `q` close) |
+| `ctrl+b w` / `ctrl+b A` | Focus / toggle **Spaces** panel (`w`) or jump directly to **HERD** agents (`A`) (`Tab` section, `↑↓/jk` select, `y/n/r/R/c/p/u/*` triage, rename, peek & read/pin, `Enter` open, `q` close) |
 | `ctrl+b s` | Live settings & theme switcher |
 | `ctrl+b v` / `ctrl+b -` | Split vertical / horizontal |
 | `ctrl+b !` / `ctrl+b M` / `ctrl+b E` | **Break pane** to new tab / **Move pane** picker (`Tab` split dir) / **Cycle BSP layout presets** |

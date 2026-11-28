@@ -934,3 +934,125 @@ func TestRenameTabAndWorkspaceSurviveHerdrAppSyncAndRestore(t *testing.T) {
 		t.Fatalf("expected my-ship-tab, got %q", shipCreated.TabDisplayName(shipCreated.Workspaces[0].Tabs[0]))
 	}
 }
+
+func TestAlertsAndHerdStatesStayInSync(t *testing.T) {
+	st := NewAppState()
+	n1, n2 := "claude", "codex"
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1", Name: &n1, State: "live", Turn: 1,
+		Labels: map[string]string{"herdr.seen": "1"},
+		Status: &hc.Status{State: "idle", App: "claude"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2", Name: &n2, State: "live", Turn: 2,
+		Labels: map[string]string{"herdr.seen": "1"},
+		Status: &hc.Status{State: "blocked", Kind: "permission", Message: "Allow rm?", App: "codex"},
+	}
+	_, _, p1 := st.AddWorkspace("api", "/tmp/api", "", "t1")
+	_, _, p2 := st.AddWorkspace("web", "/tmp/web", "", "t2")
+	st.SwitchWorkspace(0) // focus t1; t2 is background blocked + unseen
+
+	// 1. Bootstrap sync seeds blocked background terminal t2 into Alerts matching HERD.
+	st.SyncNotificationsFromLiveTerminals(p1.TerminalAddr)
+	if got := st.UnreadNotificationCount(); got != 1 {
+		t.Fatalf("expected 1 seeded unread alert for blocked t2, got %d", got)
+	}
+	if got := len(st.FilteredNotifications("blocked", "")); got != 1 {
+		t.Fatalf("expected 1 blocked alert, got %d", got)
+	}
+
+	// 2. Pushing a second alert for the same terminal supersedes prior unread (stays 1:1 with HERD).
+	st.PushRichNotification(Notification{
+		Target:  PaneLocation{WorkspaceIdx: 1, TabIdx: 0, PaneID: p2.ID, TerminalAddr: "t2"},
+		Status:  "blocked",
+		Message: "Allow second tool?",
+		Summary: "codex: blocked — Allow second tool?",
+	})
+	if got := st.UnreadNotificationCount(); got != 1 {
+		t.Fatalf("expected 1 unread alert per terminal, got %d", got)
+	}
+
+	// 3. When t2 resumes working, Alerts immediately resolve (0 unread, 0 blocked, live status = working).
+	st.Terminals["t2"].Status = &hc.Status{State: "working", App: "codex"}
+	st.SyncTerminalNotificationState("t2")
+	if got := st.UnreadNotificationCount(); got != 0 {
+		t.Fatalf("expected 0 unread alerts once t2 resumed working, got %d", got)
+	}
+	if got := len(st.FilteredNotifications("blocked", "")); got != 0 {
+		t.Fatalf("expected 0 blocked alerts once t2 resumed working, got %d", got)
+	}
+	if liveStatus, _, _ := st.NotificationLiveStatus(st.Notifications[0]); liveStatus != "working" {
+		t.Fatalf("expected live status 'working' in Alert Inbox, got %q", liveStatus)
+	}
+
+	// 4. Marking t2 unread (herdr.seen < turn) + EnsureUnreadNotification syncs into Alerts,
+	//    and switching focus to t2 (SwitchWorkspace(1) -> MarkFocusedSeen) clears BOTH HERD & Alerts!
+	st.Terminals["t2"].Status = &hc.Status{State: "done", App: "codex"}
+	st.Terminals["t2"].Labels["herdr.seen"] = "1"
+	st.Terminals["t2"].Turn = 2
+	if !st.EnsureUnreadNotification("t2") || st.UnreadNotificationCount() != 1 {
+		t.Fatalf("expected EnsureUnreadNotification to reflect unread t2 in Alerts")
+	}
+	st.RenameWorkspace(1, "frontend")
+	st.RenameTab(1, 0, "ship-ui")
+	termName, wsName := st.NotificationLiveNames(st.Notifications[0])
+	if wsName != "frontend" || termName != "ship-ui" {
+		t.Fatalf("expected live renamed ws/tab in alert, got %q / %q", wsName, termName)
+	}
+	st.SwitchWorkspace(1) // focuses t2 -> MarkFocusedSeen
+	if got := st.UnreadNotificationCount(); got != 0 {
+		t.Fatalf("expected switching focus to t2 to clear its unread alerts, got %d", got)
+	}
+
+	// 5. Removing a terminal clears any unread alert pointing at it.
+	st.SwitchWorkspace(0)
+	st.EnsureUnreadNotification("t2")
+	if st.UnreadNotificationCount() != 1 {
+		t.Fatalf("expected 1 unread alert before removal")
+	}
+	delete(st.Terminals, "t2")
+	st.SyncTerminalNotificationState("t2")
+	if st.UnreadNotificationCount() != 0 {
+		t.Fatalf("expected 0 unread alerts after terminal removed, got %d", st.UnreadNotificationCount())
+	}
+	_ = p2
+}
+
+func TestAgentRenameViaShipNameLabelMountedAndSubAgent(t *testing.T) {
+	st := NewAppState()
+	parent := "t1"
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1", State: "live", Argv: []string{"claude"},
+		Status: &hc.Status{State: "idle", App: "claude"},
+		Labels: map[string]string{"ship.name": "architect"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2", State: "live", Parent: &parent, Argv: []string{"codex"},
+		Status: &hc.Status{State: "working", App: "codex"},
+		Labels: map[string]string{"ship.name": "sub-reviewer"},
+	}
+	st.AddWorkspace("repo", "/tmp/repo", "", "t1")
+
+	if got := st.TabDisplayName(st.Workspaces[0].Tabs[0]); got != "architect" {
+		t.Fatalf("expected auto-named tab to inherit ship.name 'architect', got %q", got)
+	}
+	if addr, ok := st.ResolveTerminalAddress("architect"); !ok || addr != "t1" {
+		t.Fatalf("expected ResolveTerminalAddress('architect') -> t1, got (%q, %v)", addr, ok)
+	}
+	if addr, ok := st.ResolveTerminalAddress("sub-reviewer"); !ok || addr != "t2" {
+		t.Fatalf("expected ResolveTerminalAddress('sub-reviewer') -> t2, got (%q, %v)", addr, ok)
+	}
+	entries := st.AgentEntries()
+	foundParent, foundSub := false, false
+	for _, e := range entries {
+		if e.TerminalAddr == "t1" && e.PaneName == "architect" {
+			foundParent = true
+		}
+		if e.TerminalAddr == "t2" && e.PaneName == "sub-reviewer" && !e.Mounted {
+			foundSub = true
+		}
+	}
+	if !foundParent || !foundSub {
+		t.Fatalf("expected both mounted and unmounted ship.name labels in AgentEntries: %+v", entries)
+	}
+}

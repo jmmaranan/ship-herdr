@@ -1579,7 +1579,9 @@ func renderNotificationsModal(
 			}
 			rx += 2
 
-			dot, dotCol := StatusDotForWordStyled(n.Status, !n.Read, cfg.StatusIndicators, pal)
+			liveStatus, _, liveMsg := st.NotificationLiveStatus(n)
+			termName, wsName := st.NotificationLiveNames(n)
+			dot, dotCol := StatusDotForWordStyled(liveStatus, !n.Read, cfg.StatusIndicators, pal)
 			screen.SetContent(rx, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 			rx += 2
 
@@ -1598,16 +1600,16 @@ func renderNotificationsModal(
 			ageW := runewidth.StringWidth(age)
 			avail := (maxX - ageW - 1) - rx
 			if avail > 0 {
-				label := n.TerminalName
+				label := termName
 				if label == "" {
 					label = n.Target.TerminalAddr
 				}
-				if n.WorkspaceName != "" && !compact {
-					label += " · " + n.WorkspaceName
+				if wsName != "" && !compact {
+					label += " · " + wsName
 				}
-				detail := n.Message
+				detail := liveMsg
 				if detail == "" {
-					detail = n.Status
+					detail = liveStatus
 				}
 				if detail != "" {
 					label += " — " + detail
@@ -1634,13 +1636,15 @@ func renderNotificationsModal(
 		for sx := inner.X; sx < inner.X+inner.W; sx++ {
 			screen.SetContent(sx, py, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
 		}
-		hdr := fmt.Sprintf(" Preview · %s (%s) ", selNotif.TerminalName, selNotif.Status)
+		selLiveStatus, _, selLiveMsg := st.NotificationLiveStatus(*selNotif)
+		selTermName, _ := st.NotificationLiveNames(*selNotif)
+		hdr := fmt.Sprintf(" Preview · %s (%s) ", selTermName, selLiveStatus)
 		drawText(screen, inner.X+2, py, inner.W-4, hdr, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
 
 		snap := st.PeekCache[selNotif.Target.TerminalAddr]
 		var previewLines []string
-		if selNotif.Message != "" {
-			previewLines = append(previewLines, "▸ "+selNotif.Message)
+		if selLiveMsg != "" {
+			previewLines = append(previewLines, "▸ "+selLiveMsg)
 		}
 		maxLines := peekH - 1
 		rem := maxLines - len(previewLines)
@@ -1672,10 +1676,7 @@ func renderNotificationsModal(
 	bx := inner.X + 1
 	if selNotif != nil {
 		// Check live status of the terminal in case it changed since notification arrived.
-		liveStatus := selNotif.Status
-		if w, _, _, _ := st.TerminalStatus(selNotif.Target.TerminalAddr); w != "" {
-			liveStatus = w
-		}
+		liveStatus, _, _ := st.NotificationLiveStatus(*selNotif)
 		chips := []struct {
 			id   string
 			chip HotkeyChip

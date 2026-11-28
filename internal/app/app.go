@@ -443,6 +443,13 @@ func (a *App) bootstrap(ctx context.Context) error {
 
 	// Reconcile persisted workspaces, herdr-app docs, and live core terminals.
 	a.state.RestoreAndReconcileWithHerdrApp(docRes.Value, herdrAppDocs, sub.Initial.Terminals)
+	focusedAddr := ""
+	if a.windowFocused {
+		if _, _, fp := a.state.FocusedPane(); fp != nil {
+			focusedAddr = fp.TerminalAddr
+		}
+	}
+	a.state.SyncNotificationsFromLiveTerminals(focusedAddr)
 
 	// If no live terminals / workspaces exist, spawn an initial workspace shell.
 	if len(a.state.Workspaces) == 0 {
@@ -993,6 +1000,13 @@ func (a *App) onReconnected(
 
 	// Reconcile existing workspaces/tabs against the fresh live snapshot.
 	a.state.ReconcileAfterReconnect(newSub.Initial.Terminals, herdrAppDocs)
+	focusedAddr := ""
+	if a.windowFocused {
+		if _, _, fp := a.state.FocusedPane(); fp != nil {
+			focusedAddr = fp.TerminalAddr
+		}
+	}
+	a.state.SyncNotificationsFromLiveTerminals(focusedAddr)
 
 	// Dispose old pane runtimes so fresh PaneVTs receive clean replay on re-attach.
 	a.runtimesMu.Lock()
@@ -1118,6 +1132,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			t.FinishedMs = d.FinishedMs
 			t.Foreground = nil
 		}
+		a.state.SyncTerminalNotificationState(n.Terminal)
 		// Auto-close pane on clean exit (code 0) when other panes/tabs exist.
 		if d.Reason != nil && *d.Reason == "exited" && d.ExitCode != nil && *d.ExitCode == 0 {
 			if loc, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok {
@@ -1135,6 +1150,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		delete(a.writtenWhere, n.Terminal)
 		delete(a.closingAddrs, n.Terminal)
 		delete(a.lastAlertAt, n.Terminal)
+		a.state.SyncTerminalNotificationState(n.Terminal)
 
 	case "status":
 		var d struct {
@@ -1201,6 +1217,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		if a.currentPeekTargetAddr() == n.Terminal {
 			a.refreshPeekForAddr(ctx, n.Terminal, true)
 		}
+		a.state.SyncTerminalNotificationState(n.Terminal)
 		a.syncSeenLabels()
 
 	case "turn":
@@ -1268,15 +1285,27 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			t.Labels = d.Labels
 			a.tryAdoptTerminal(ctx, t)
 		}
-		// Keep writtenSeen monotonic with echoed herdr.seen values from other clients.
+		// Keep writtenSeen monotonic with echoed herdr.seen values from other clients,
+		// and keep Alert Inbox read/unread state in lockstep with herdr.seen.
 		if t := a.state.Terminals[n.Terminal]; t != nil {
 			if echoed, ok := state.ParseSeenTurn(t); ok {
 				if prev, exists := a.writtenSeen[n.Terminal]; exists && echoed < prev {
 					// Another client explicitly marked unread (lower write) -> honor it!
 					a.writtenSeen[n.Terminal] = echoed
 				}
+				if t.Turn > echoed {
+					if !a.state.HasUnreadNotification(n.Terminal) {
+						a.state.EnsureUnreadNotification(n.Terminal)
+					}
+				} else {
+					a.state.MarkTerminalNotificationsRead(n.Terminal)
+					if _, pane, found := a.state.FindPaneByTerminal(n.Terminal); found && pane != nil {
+						pane.SeenSeq = pane.LastStatusChangeSeq
+					}
+				}
 			}
 		}
+		a.state.SyncTerminalNotificationState(n.Terminal)
 		a.syncSeenLabels()
 
 	case "size":
@@ -1423,6 +1452,10 @@ func (a *App) syncSeenLabels() {
 		}
 		turnStr := strconv.FormatUint(turn, 10)
 		t.Labels["herdr.seen"] = turnStr
+		a.state.MarkTerminalNotificationsRead(addr)
+		if _, pane, found := a.state.FindPaneByTerminal(addr); found && pane != nil && pane.SeenSeq < pane.LastStatusChangeSeq {
+			pane.SeenSeq = pane.LastStatusChangeSeq
+		}
 		a.markDirty()
 
 		addrCopy := addr
@@ -1684,6 +1717,7 @@ func (a *App) applyTerminalReadUnread(addr, mode string, syncRPC bool) (finalUnr
 			if pane.SeenSeq >= pane.LastStatusChangeSeq {
 				pane.SeenSeq = 0
 			}
+			a.state.EnsureUnreadNotification(addr)
 			return true, "Marked " + t.DisplayName() + " unread", nil
 		}
 		return false, "", errors.New("nothing finished yet (turn 0)")
@@ -1705,6 +1739,7 @@ func (a *App) applyTerminalReadUnread(addr, mode string, syncRPC bool) (finalUnr
 			pane.SeenSeq = 0
 		}
 	}
+	a.state.EnsureUnreadNotification(addr)
 	toastMsg := "Marked " + t.DisplayName() + " unread"
 
 	if syncRPC {
@@ -1727,6 +1762,88 @@ func (a *App) applyTerminalReadUnread(addr, mode string, syncRPC bool) (finalUnr
 		}
 	}()
 	return true, toastMsg, nil
+}
+
+// renameAgent sets (or clears when empty) a custom agent/terminal name via the `ship.name`
+// herdr-core label (since herdr-core has no terminal.rename RPC) and syncs any mounted pane's
+// CustomName so HERD, pane headers, auto-named tabs, Alert Inbox, and restarts stay in sync.
+func (a *App) renameAgent(addr, name string, syncRPC bool) error {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return errors.New("no target agent")
+	}
+	t := a.state.Terminals[addr]
+	if t == nil {
+		return fmt.Errorf("terminal %q not found", addr)
+	}
+	trimmed := strings.TrimSpace(name)
+	if t.Labels == nil {
+		t.Labels = make(map[string]string)
+	}
+	if trimmed == "" {
+		delete(t.Labels, "ship.name")
+	} else {
+		t.Labels["ship.name"] = trimmed
+	}
+	if _, pane, ok := a.state.FindPaneByTerminal(addr); ok && pane != nil {
+		pane.CustomName = trimmed
+		a.state.StateDirty = true
+	}
+
+	c := a.currentClient()
+	if c == nil || !a.state.CoreConnected {
+		if syncRPC {
+			return errors.New("not connected to herdr-core")
+		}
+		return nil
+	}
+	if syncRPC {
+		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		return c.LabelTerminal(lctx, addr, map[string]string{"ship.name": trimmed})
+	}
+	addrCopy, valCopy := addr, trimmed
+	go func() {
+		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := c.LabelTerminal(lctx, addrCopy, map[string]string{"ship.name": valCopy}); err != nil {
+			a.post(func() {
+				a.state.SetToast("rename agent failed: "+err.Error(), true, 3*time.Second)
+				a.markDirty()
+			})
+		}
+	}()
+	return nil
+}
+
+// openRenameAgentModal opens the Rename Agent prompt targeting the highlighted HERD agent (when
+// fromHerd is true) or the focused terminal pane.
+func (a *App) openRenameAgentModal(fromHerd bool) {
+	addr := ""
+	if fromHerd {
+		if e, ok := a.selectedHerdAgent(); ok {
+			addr = e.TerminalAddr
+		}
+	}
+	if addr == "" {
+		if _, _, pane := a.state.FocusedPane(); pane != nil {
+			addr = pane.TerminalAddr
+		}
+	}
+	if addr == "" {
+		return
+	}
+	t := a.state.Terminals[addr]
+	_, pane, _ := a.state.FindPaneByTerminal(addr)
+	cur := state.TerminalCustomName(t, pane)
+	a.state.Modal = &state.ModalState{
+		Kind:        state.ModalInput,
+		Title:       "Rename Agent (" + addr + ")",
+		Prompt:      "Agent name (saved via ship.name label; empty resets to auto):",
+		Query:       cur,
+		InputAction: state.InputRenameAgent,
+		TargetAddr:  addr,
+	}
 }
 
 // toggleFocusedReadUnread toggles unread/read state for the highlighted HERD agent (when fromHerd)

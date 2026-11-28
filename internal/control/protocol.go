@@ -375,6 +375,14 @@ func BuiltinCommands() []CommandSpec {
 			},
 		},
 		{
+			Name:        "agent.rename",
+			Description: "Set or clear an agent's display name (persisted via `ship.name` label in herdr-core)",
+			Args: []CommandArg{
+				{Name: "name", Type: "string", Required: true, Description: "New agent name (empty string clears and restores auto-name)"},
+				{Name: "terminal", Type: "string", Description: "Terminal address or name (default: caller/focused)"},
+			},
+		},
+		{
 			Name:        "ui.sidebar",
 			Description: "Show, hide, toggle, or configure sidebar (or mobile Inbox) grouping, sorting, and filtering",
 			Args: []CommandArg{

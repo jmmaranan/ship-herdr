@@ -229,6 +229,7 @@ const (
 	InputRenameWorkspace
 	InputRenameTab
 	InputRenamePane
+	InputRenameAgent
 	InputNewWorkspacePath
 	InputAddMachine
 	InputRunCommand

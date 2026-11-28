@@ -435,7 +435,7 @@ func renderPaneHeader(
 	}
 
 	// Pane name / title.
-	name := pane.CustomName
+	name := state.TerminalCustomName(t, pane)
 	if name == "" {
 		if prog.Name != "" {
 			name = prog.Name

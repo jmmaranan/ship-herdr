@@ -88,6 +88,7 @@ const (
 	ActionKeepToggle
 	ActionTogglePinAgent
 	ActionMarkUnread
+	ActionRenameAgent
 )
 
 // KeyCombo is a normalized (Key, Rune, Modifiers) tuple.
@@ -339,6 +340,7 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("keep_toggle", ActionKeepToggle, cfg.KeepToggle, false)
 	addList("toggle_pin_agent", ActionTogglePinAgent, cfg.TogglePinAgent, false)
 	addList("mark_unread", ActionMarkUnread, cfg.MarkUnread, false)
+	addList("rename_agent", ActionRenameAgent, cfg.RenameAgent, false)
 
 	for i := range cfg.Commands {
 		cc := cfg.Commands[i]
@@ -677,6 +679,7 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionKeepToggle, Field: "keep_toggle", Group: "panes & sidebar", Label: "toggle keep-alive on loss"},
 		{Action: ActionTogglePinAgent, Field: "toggle_pin_agent", Group: "panes & sidebar", Label: "pin / unpin agent (herdr.pinned)"},
 		{Action: ActionMarkUnread, Field: "mark_unread", Group: "panes & sidebar", Label: "toggle agent read / unread (herdr.seen)"},
+		{Action: ActionRenameAgent, Field: "rename_agent", Group: "panes & sidebar", Label: "rename agent (ship.name)"},
 	}
 }
 
@@ -834,6 +837,8 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.TogglePinAgent
 	case "mark_unread":
 		return &keys.MarkUnread
+	case "rename_agent":
+		return &keys.RenameAgent
 	default:
 		return nil
 	}

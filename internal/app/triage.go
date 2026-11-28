@@ -220,6 +220,9 @@ func (a *App) quickSendKeys(ctx context.Context, addr, displayName string, keys 
 		displayName = addr
 	}
 	a.state.MarkTerminalNotificationsRead(addr)
+	if _, pane, ok := a.state.FindPaneByTerminal(addr); ok && pane != nil && pane.SeenSeq < pane.LastStatusChangeSeq {
+		pane.SeenSeq = pane.LastStatusChangeSeq
+	}
 	go func() {
 		sctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
@@ -273,6 +276,9 @@ func (a *App) sendQuickReply(ctx context.Context, addr, displayName, text string
 		displayName = addr
 	}
 	a.state.MarkTerminalNotificationsRead(addr)
+	if _, pane, ok := a.state.FindPaneByTerminal(addr); ok && pane != nil && pane.SeenSeq < pane.LastStatusChangeSeq {
+		pane.SeenSeq = pane.LastStatusChangeSeq
+	}
 	go func() {
 		sctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
@@ -527,7 +533,7 @@ func (a *App) handleNotificationsModalAction(ctx context.Context, m *state.Modal
 		a.refreshSelectedNotificationPeek(ctx, m)
 		return
 	case "notif:clear":
-		a.state.ClearNotifications()
+		a.clearNotificationsAndSyncSeen()
 		m.Selected = 0
 		a.state.SetToast("Cleared alert inbox", false, 1500*time.Millisecond)
 		return
@@ -559,12 +565,33 @@ func (a *App) handleNotificationsModalAction(ctx context.Context, m *state.Modal
 	case "notif:reply":
 		a.openQuickReplyModal(n.Target.TerminalAddr, n.TerminalName, n.Message)
 	case "notif:dismiss":
+		addr := n.Target.TerminalAddr
 		a.state.DismissNotification(n.ID)
+		if addr != "" && !a.state.HasUnreadNotification(addr) && a.isTerminalCurrentlyUnread(addr) {
+			_, _, _ = a.applyTerminalReadUnread(addr, "read", false)
+		}
 		items := a.state.FilteredNotifications(m.NotifFilter, m.Query)
 		if m.Selected >= len(items) && m.Selected > 0 {
 			m.Selected = len(items) - 1
 		}
 		a.refreshSelectedNotificationPeek(ctx, m)
+	}
+}
+
+// clearNotificationsAndSyncSeen clears Alert Inbox history and marks any unread terminals referenced
+// by those alerts as read (`herdr.seen = turn`) so HERD stays in sync.
+func (a *App) clearNotificationsAndSyncSeen() {
+	addrs := make(map[string]bool)
+	for _, n := range a.state.Notifications {
+		if n.Target.TerminalAddr != "" {
+			addrs[n.Target.TerminalAddr] = true
+		}
+	}
+	a.state.ClearNotifications()
+	for addr := range addrs {
+		if a.isTerminalCurrentlyUnread(addr) {
+			_, _, _ = a.applyTerminalReadUnread(addr, "read", false)
+		}
 	}
 }
 

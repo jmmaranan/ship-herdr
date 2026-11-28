@@ -170,20 +170,26 @@ func TestPillar6PaneOpsUnreadToggleAndDetachPersist(t *testing.T) {
 		return err == nil && term.Turn >= 1 && term.Labels["herdr.seen"] == fmt.Sprintf("%d", term.Turn)
 	})
 
-	// 1a. First ctrl+b u -> marks unread (herdr.seen = turn - 1).
+	// 1a. First ctrl+b u -> marks unread (herdr.seen = turn - 1) AND syncs Alert Inbox!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'u', tcell.ModNone)
-	waitFor("first ctrl+b u marks unread", func() bool {
+	waitFor("first ctrl+b u marks unread in both HERD and Alerts", func() bool {
 		term, err := client.GetTerminal(ctx, firstAddr)
-		return err == nil && term.Turn >= 1 && term.Labels["herdr.seen"] == fmt.Sprintf("%d", term.Turn-1)
+		if err != nil || term.Turn < 1 || term.Labels["herdr.seen"] != fmt.Sprintf("%d", term.Turn-1) {
+			return false
+		}
+		return readState(func(st *state.AppState) bool { return st.UnreadNotificationCount() == 1 })
 	})
 
-	// 1b. Second ctrl+b u -> toggles BACK to read (herdr.seen = turn)!
+	// 1b. Second ctrl+b u -> toggles BACK to read (herdr.seen = turn) AND clears Alert Inbox!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'u', tcell.ModNone)
-	waitFor("second ctrl+b u toggles back to read", func() bool {
+	waitFor("second ctrl+b u toggles back to read in both HERD and Alerts", func() bool {
 		term, err := client.GetTerminal(ctx, firstAddr)
-		return err == nil && term.Turn >= 1 && term.Labels["herdr.seen"] == fmt.Sprintf("%d", term.Turn)
+		if err != nil || term.Turn < 1 || term.Labels["herdr.seen"] != fmt.Sprintf("%d", term.Turn) {
+			return false
+		}
+		return readState(func(st *state.AppState) bool { return st.UnreadNotificationCount() == 0 })
 	})
 
 	// 1c. Focus HERD (`ctrl+b A`) and press single key `u` to toggle unread -> read!
@@ -204,6 +210,34 @@ func TestPillar6PaneOpsUnreadToggleAndDetachPersist(t *testing.T) {
 		term, err := client.GetTerminal(ctx, firstAddr)
 		return err == nil && term.Turn >= 1 && term.Labels["herdr.seen"] == fmt.Sprintf("%d", term.Turn)
 	})
+	// 1c-2. Press 'R' in HERD to rename highlighted agent -> persists `ship.name` label in herdr-core & syncs pane!
+	sim.InjectKey(tcell.KeyRune, 'R', tcell.ModShift)
+	waitFor("Rename Agent modal opened from HERD 'R'", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Modal != nil && st.Modal.Kind == state.ModalInput && st.Modal.InputAction == state.InputRenameAgent && st.Modal.TargetAddr == firstAddr
+		})
+	})
+	for _, r := range "architect" {
+		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	waitFor("agent renamed to 'architect' in herdr-core ship.name label and pane", func() bool {
+		term, err := client.GetTerminal(ctx, firstAddr)
+		if err != nil || term.Labels["ship.name"] != "architect" {
+			return false
+		}
+		return readState(func(st *state.AppState) bool {
+			_, _, p := st.FocusedPane()
+			return p != nil && p.CustomName == "architect"
+		})
+	})
+	// CLI `ship rename agent` updates and clears `ship.name` label.
+	if code, out, errOut := runCLI("rename", "agent", "architect", "reviewer"); code != 0 || !strings.Contains(out, "renamed to reviewer") {
+		t.Fatalf("ship rename agent failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, out, errOut := runCLI("rename", "agent", "reviewer", ""); code != 0 || !strings.Contains(out, "name cleared") {
+		t.Fatalf("ship rename agent clear failed: code=%d out=%q err=%q", code, out, errOut)
+	}
 	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
 	waitFor("back to ModeNormal", func() bool {
 		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNormal })

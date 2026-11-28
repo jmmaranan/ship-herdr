@@ -132,6 +132,7 @@ type KeysConfig struct {
 	KeepToggle             []string              `toml:"keep_toggle"`
 	TogglePinAgent         []string              `toml:"toggle_pin_agent"`
 	MarkUnread             []string              `toml:"mark_unread"`
+	RenameAgent            []string              `toml:"rename_agent"`
 	Commands               []CustomCommandConfig `toml:"command"`
 }
 

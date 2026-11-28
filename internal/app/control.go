@@ -432,9 +432,14 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		if err != nil {
 			return control.Response{OK: false, Error: err.Error()}
 		}
-		pane.CustomName = strings.TrimSpace(argString(args, "name"))
-		a.state.StateDirty = true
-		return control.Response{OK: true, Data: map[string]any{"pane": fmt.Sprintf("p%d", pane.ID), "name": pane.CustomName}}
+		name := strings.TrimSpace(argString(args, "name"))
+		if pane.TerminalAddr != "" && a.state.Terminals[pane.TerminalAddr] != nil {
+			_ = a.renameAgent(pane.TerminalAddr, name, false)
+		} else {
+			pane.CustomName = name
+			a.state.StateDirty = true
+		}
+		return control.Response{OK: true, Data: map[string]any{"pane": fmt.Sprintf("p%d", pane.ID), "terminal": pane.TerminalAddr, "name": pane.CustomName}}
 
 	case "pane.close":
 		loc, pane, err := resolvePane()
@@ -722,6 +727,20 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			return control.Response{OK: false, Error: err.Error()}
 		}
 		return control.Response{OK: true, Data: map[string]any{"terminal": addr, "unread": finalUnread}}
+
+	case "agent.rename":
+		if _, exists := args["name"]; !exists {
+			return control.Response{OK: false, Error: "agent.rename requires --name"}
+		}
+		addr, err := a.resolveTerminalTarget(args, hasCaller, callerPane)
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		name := strings.TrimSpace(argString(args, "name"))
+		if err := a.renameAgent(addr, name, true); err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		return control.Response{OK: true, Data: map[string]any{"terminal": addr, "name": name}}
 
 	case "ui.sidebar":
 		mode := strings.ToLower(strings.TrimSpace(argString(args, "mode")))
@@ -1044,13 +1063,15 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			}
 			out := make([]notifItem, 0, len(list))
 			for _, n := range list {
+				liveStatus, _, liveMsg := a.state.NotificationLiveStatus(n)
+				termName, wsName := a.state.NotificationLiveNames(n)
 				out = append(out, notifItem{
 					ID:        n.ID,
 					Terminal:  n.Target.TerminalAddr,
-					Name:      n.TerminalName,
-					Workspace: n.WorkspaceName,
-					Status:    n.Status,
-					Message:   n.Message,
+					Name:      termName,
+					Workspace: wsName,
+					Status:    liveStatus,
+					Message:   liveMsg,
 					Summary:   n.Summary,
 					Read:      n.Read,
 				})
@@ -1064,7 +1085,7 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			a.openNotificationsModal(ctx)
 			return control.Response{OK: true, Data: map[string]any{"opened": true, "unread": a.state.UnreadNotificationCount()}}
 		case "clear":
-			a.state.ClearNotifications()
+			a.clearNotificationsAndSyncSeen()
 			return control.Response{OK: true, Data: map[string]any{"cleared": true}}
 		default:
 			return control.Response{OK: false, Error: fmt.Sprintf("invalid ui.notifications action %q (want list|open|clear)", action)}

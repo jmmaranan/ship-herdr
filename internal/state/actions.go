@@ -176,6 +176,20 @@ func (s *AppState) TabLeadPane(tab *Tab) (*Pane, *hc.Terminal, programs.Info) {
 	return nil, nil, programs.Resolve(nil)
 }
 
+// TerminalCustomName returns the explicit user-chosen name for a terminal/agent, preferring
+// the pane's local CustomName and falling back to the `ship.name` label persisted in herdr-core.
+func TerminalCustomName(t *hc.Terminal, pane *Pane) string {
+	if pane != nil && strings.TrimSpace(pane.CustomName) != "" {
+		return strings.TrimSpace(pane.CustomName)
+	}
+	if t != nil && t.Labels != nil {
+		if lb := strings.TrimSpace(t.Labels["ship.name"]); lb != "" {
+			return lb
+		}
+	}
+	return ""
+}
+
 // TabDisplayName resolves a tab's visible label, matching herdr-app's inheritance rules:
 // explicit custom names stick, while auto-named tabs (or tabs named after their program)
 // dynamically inherit their lead agent's cleaned live title, program/agent name, or terminal name.
@@ -189,8 +203,8 @@ func (s *AppState) TabDisplayName(tab *Tab) string {
 	base := tab.Name
 	if !custom {
 		switch {
-		case lead != nil && lead.CustomName != "":
-			base = lead.CustomName
+		case TerminalCustomName(term, lead) != "":
+			base = TerminalCustomName(term, lead)
 		case term != nil && term.Name != nil && *term.Name != "":
 			base = *term.Name
 		case term != nil && term.Template != nil && *term.Template != "":
@@ -563,7 +577,7 @@ func (s *AppState) recordLastFocused() {
 	}
 }
 
-// MarkFocusedSeen clears unseen status markers on the currently focused pane.
+// MarkFocusedSeen clears unseen status markers and unread alerts on the currently focused pane.
 func (s *AppState) MarkFocusedSeen() {
 	_, _, pane := s.FocusedPane()
 	if pane == nil {
@@ -571,6 +585,9 @@ func (s *AppState) MarkFocusedSeen() {
 	}
 	if pane.SeenSeq < pane.LastStatusChangeSeq {
 		pane.SeenSeq = pane.LastStatusChangeSeq
+	}
+	if pane.TerminalAddr != "" {
+		s.MarkTerminalNotificationsRead(pane.TerminalAddr)
 	}
 }
 
@@ -620,7 +637,13 @@ func (s *AppState) ResolveTerminalAddress(query string) (string, bool) {
 		return q, true
 	}
 	for addr, t := range s.Terminals {
-		if t != nil && t.Name != nil && strings.EqualFold(*t.Name, q) {
+		if t == nil {
+			continue
+		}
+		if t.Name != nil && strings.EqualFold(*t.Name, q) {
+			return addr, true
+		}
+		if t.Labels != nil && strings.EqualFold(strings.TrimSpace(t.Labels["ship.name"]), q) {
 			return addr, true
 		}
 	}
@@ -921,6 +944,11 @@ func (s *AppState) PushRichNotification(n Notification) {
 			return
 		}
 	}
+	// Supersede any prior unread alerts for the same terminal so UnreadNotificationCount stays
+	// 1:1 with distinct agents needing attention in HERD while preserving full history.
+	if n.Target.TerminalAddr != "" {
+		s.MarkTerminalNotificationsRead(n.Target.TerminalAddr)
+	}
 	s.notifSeq++
 	n.ID = s.notifSeq
 	n.Read = false
@@ -994,6 +1022,200 @@ func (s *AppState) ClearNotifications() {
 	s.Notifications = nil
 }
 
+// NotificationLiveStatus resolves the current live status/kind/message for a notification's
+// terminal (matching HERD's EffectiveTerminalStatus), falling back to the frozen snapshot
+// when the terminal carries no live OSC status (e.g. synthetic unit tests).
+func (s *AppState) NotificationLiveStatus(n Notification) (status, statusKind, msg string) {
+	if n.Target.TerminalAddr != "" {
+		if t := s.Terminals[n.Target.TerminalAddr]; t != nil {
+			_, pane, _ := s.FindPaneByTerminal(n.Target.TerminalAddr)
+			if word, kind, m, _, _ := EffectiveTerminalStatus(t, pane); word != "" {
+				return word, kind, m
+			}
+		} else if len(s.Terminals) > 0 {
+			return "finished", "", ""
+		}
+	}
+	return n.Status, n.StatusKind, n.Message
+}
+
+// NotificationLiveNames resolves the current display name and workspace name for a notification's
+// terminal so renames in ship-herdr immediately appear in Alert Inbox and status banners.
+func (s *AppState) NotificationLiveNames(n Notification) (termName, wsName string) {
+	termName = n.TerminalName
+	wsName = n.WorkspaceName
+	if addr := n.Target.TerminalAddr; addr != "" {
+		if loc, pane, ok := s.FindPaneByTerminal(addr); ok {
+			if loc.WorkspaceIdx >= 0 && loc.WorkspaceIdx < len(s.Workspaces) {
+				ws := s.Workspaces[loc.WorkspaceIdx]
+				if ws.Name != "" {
+					wsName = ws.Name
+				}
+				if loc.TabIdx >= 0 && loc.TabIdx < len(ws.Tabs) {
+					tab := ws.Tabs[loc.TabIdx]
+					t := s.Terminals[addr]
+					if cn := TerminalCustomName(t, pane); cn != "" {
+						termName = cn
+					} else if tab.Layout != nil && tab.Layout.PaneCount() == 1 && tab.CustomName && tab.Name != "" {
+						termName = s.TabDisplayName(tab)
+					}
+				}
+			}
+		}
+		if cn := TerminalCustomName(s.Terminals[addr], nil); cn != "" && termName == n.TerminalName {
+			termName = cn
+		}
+		if termName == "" {
+			if t := s.Terminals[addr]; t != nil {
+				termName = t.DisplayName()
+			} else {
+				termName = addr
+			}
+		}
+	}
+	return termName, wsName
+}
+
+// EnsureUnreadNotification ensures an active unread Alert Inbox entry exists for addr reflecting
+// its live HERD state (used on explicit mark-unread, external herdr.seen lowering, and bootstrap).
+func (s *AppState) EnsureUnreadNotification(addr string) bool {
+	if addr == "" {
+		return false
+	}
+	t := s.Terminals[addr]
+	if t == nil || !t.IsLive() {
+		return false
+	}
+	loc, pane, mounted := s.FindPaneByTerminal(addr)
+	if !mounted {
+		loc = PaneLocation{WorkspaceIdx: -1, TabIdx: -1, TerminalAddr: addr}
+	}
+	word, kind, msg, _, unseen := EffectiveTerminalStatus(t, pane)
+	if word == "" || word == "working" || word == "idle" {
+		if seenTurn, ok := ParseSeenTurn(t); ok && t.Turn > seenTurn {
+			word = "done"
+		} else if unseen {
+			word = "done"
+		} else {
+			return false
+		}
+	}
+	termName := t.DisplayName()
+	wsName := ""
+	if mounted && loc.WorkspaceIdx >= 0 && loc.WorkspaceIdx < len(s.Workspaces) {
+		wsName = s.Workspaces[loc.WorkspaceIdx].Name
+	}
+	summary := termName + ": " + word
+	if msg != "" {
+		summary += " — " + msg
+	}
+	n := Notification{
+		Target:        loc,
+		TerminalName:  termName,
+		WorkspaceName: wsName,
+		Status:        word,
+		StatusKind:    kind,
+		Message:       msg,
+		Summary:       summary,
+		CreatedAt:     time.Now(),
+	}
+	if p := programs.Resolve(t); p.Name != "" {
+		n.Program = p
+		n.HasProgram = true
+	}
+	s.PushRichNotification(n)
+	return true
+}
+
+// SyncTerminalNotificationState reconciles Alert Inbox entries for addr against its live HERD
+// state (marking obsolete alerts read when a terminal resumes working, becomes idle/seen, or exits,
+// and keeping unread state synced with herdr.seen).
+func (s *AppState) SyncTerminalNotificationState(addr string) {
+	if addr == "" {
+		return
+	}
+	t := s.Terminals[addr]
+	if t == nil || !t.IsLive() {
+		s.MarkTerminalNotificationsRead(addr)
+		return
+	}
+	_, pane, _ := s.FindPaneByTerminal(addr)
+	word, kind, msg, _, unseen := EffectiveTerminalStatus(t, pane)
+	switch word {
+	case "working", "idle", "finished":
+		s.MarkTerminalNotificationsRead(addr)
+		if pane != nil && word != "working" && pane.SeenSeq < pane.LastStatusChangeSeq {
+			pane.SeenSeq = pane.LastStatusChangeSeq
+		}
+	case "done":
+		if !unseen {
+			s.MarkTerminalNotificationsRead(addr)
+			if pane != nil && pane.SeenSeq < pane.LastStatusChangeSeq {
+				pane.SeenSeq = pane.LastStatusChangeSeq
+			}
+		}
+	case "blocked", "error":
+		// Refresh live message/kind on any active unread alert for this terminal.
+		for i := range s.Notifications {
+			if s.Notifications[i].Target.TerminalAddr == addr && !s.Notifications[i].Read {
+				s.Notifications[i].Status = word
+				s.Notifications[i].StatusKind = kind
+				s.Notifications[i].Message = msg
+				termName, _ := s.NotificationLiveNames(s.Notifications[i])
+				summary := termName + ": " + word
+				if msg != "" {
+					summary += " — " + msg
+				}
+				s.Notifications[i].Summary = summary
+				break
+			}
+		}
+	}
+}
+
+// SyncNotificationsFromLiveTerminals reconciles all existing alerts against live terminals and
+// seeds unread alerts for already-blocked/error/unseen mounted agents (e.g. on startup or reconnect).
+func (s *AppState) SyncNotificationsFromLiveTerminals(focusedAddr string) {
+	seenAddrs := make(map[string]bool)
+	for i := range s.Notifications {
+		if addr := s.Notifications[i].Target.TerminalAddr; addr != "" && !seenAddrs[addr] {
+			seenAddrs[addr] = true
+			s.SyncTerminalNotificationState(addr)
+		}
+	}
+	for _, ws := range s.Workspaces {
+		for _, tab := range ws.Tabs {
+			if tab == nil || tab.Layout == nil {
+				continue
+			}
+			for _, pid := range tab.Layout.PaneIDs() {
+				pane := tab.Panes[pid]
+				if pane == nil || pane.TerminalAddr == "" {
+					continue
+				}
+				t := s.Terminals[pane.TerminalAddr]
+				if t == nil || !t.IsLive() {
+					continue
+				}
+				if t.Parent != nil && *t.Parent != "" {
+					continue
+				}
+				word, _, _, _, unseen := EffectiveTerminalStatus(t, pane)
+				needsAlert := word == "blocked" || word == "error" || unseen
+				if !needsAlert {
+					continue
+				}
+				if pane.TerminalAddr == focusedAddr && word != "blocked" && word != "error" {
+					continue
+				}
+				if !s.HasUnreadNotification(pane.TerminalAddr) {
+					s.EnsureUnreadNotification(pane.TerminalAddr)
+				}
+			}
+		}
+	}
+}
+
 // FilteredNotifications returns notifications matching filter ("", "unread", "blocked") and optional query.
 func (s *AppState) FilteredNotifications(filter, query string) []Notification {
 	f := strings.ToLower(strings.TrimSpace(filter))
@@ -1001,18 +1223,21 @@ func (s *AppState) FilteredNotifications(filter, query string) []Notification {
 	tokens := strings.Fields(q)
 	out := make([]Notification, 0, len(s.Notifications))
 	for _, n := range s.Notifications {
+		liveStatus, liveKind, liveMsg := s.NotificationLiveStatus(n)
 		switch f {
 		case "unread":
 			if n.Read {
 				continue
 			}
 		case "blocked":
-			if n.Status != "blocked" {
+			if liveStatus != "blocked" {
 				continue
 			}
 		}
 		if len(tokens) > 0 {
-			hay := strings.ToLower(n.TerminalName + " " + n.WorkspaceName + " " + n.Status + " " + n.StatusKind + " " + n.Message + " " + n.Summary + " " + n.Target.TerminalAddr)
+			termName, wsName := s.NotificationLiveNames(n)
+			hay := strings.ToLower(termName + " " + wsName + " " + n.TerminalName + " " + n.WorkspaceName + " " +
+				liveStatus + " " + liveKind + " " + liveMsg + " " + n.Status + " " + n.StatusKind + " " + n.Message + " " + n.Summary + " " + n.Target.TerminalAddr)
 			ok := true
 			for _, tok := range tokens {
 				if !strings.Contains(hay, tok) {
@@ -1467,7 +1692,7 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 		st, kind, msg, progPct, unseen := EffectiveTerminalStatus(t, pane)
 		isAgent := prog.IsAgent || (t != nil && (t.Reported || t.Status != nil))
 
-		name := pane.CustomName
+		name := TerminalCustomName(t, pane)
 		title := ""
 		parent := ""
 		cwd := pane.LastKnownCwd
@@ -1554,8 +1779,10 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 		} else if st == "done" {
 			st = "idle"
 		}
-		name := ""
-		if k.Name != nil && *k.Name != "" {
+		name := TerminalCustomName(k, nil)
+		if name != "" {
+			// Explicit user-chosen ship.name label takes precedence.
+		} else if k.Name != nil && *k.Name != "" {
 			name = *k.Name
 		} else if k.Template != nil && *k.Template != "" {
 			name = *k.Template
