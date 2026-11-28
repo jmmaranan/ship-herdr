@@ -594,8 +594,10 @@ func drawSidebarWorkspaceRow(
 	}
 	col += 2
 
-	if idx < 9 && width >= 22 && col+2 <= endCol {
-		lb.drawText(col, 2, fmt.Sprintf("%d", idx+1), tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+	if width >= 22 && col+2 <= endCol {
+		if idx < 9 {
+			lb.drawText(col, 2, fmt.Sprintf("%d", idx+1), tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+		}
 		col += 2
 	}
 

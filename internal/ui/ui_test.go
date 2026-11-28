@@ -1626,3 +1626,88 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 		}
 	}
 }
+
+func TestSidebarWorkspaceRowAlignmentBeyondNine(t *testing.T) {
+	st := state.NewAppState()
+	st.SidebarVisible = true
+	st.SidebarPanelMode = "tabbed"
+	st.SidebarActiveTab = 0
+	for i := 1; i <= 11; i++ {
+		addr := fmt.Sprintf("t%d", i)
+		st.Terminals[addr] = &hc.Terminal{Address: addr, State: "live", Cwd: fmt.Sprintf("/srv/ws%02d", i)}
+		st.AddWorkspace(fmt.Sprintf("ws%02d", i), fmt.Sprintf("/srv/ws%02d", i), "", addr)
+	}
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 34)
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+	geom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+
+	if len(geom.WorkspaceRows) < 11 {
+		t.Fatalf("expected 11 visible workspace rows, got %d", len(geom.WorkspaceRows))
+	}
+
+	rowRunes := func(y, x0, w int) []rune {
+		out := make([]rune, w)
+		for i := 0; i < w; i++ {
+			r, _, _, _ := sim.GetContent(x0+i, y)
+			if r == 0 {
+				r = ' '
+			}
+			out[i] = r
+		}
+		return out
+	}
+
+	runeIndex := func(row []rune, sub string) int {
+		want := []rune(sub)
+		for i := 0; i+len(want) <= len(row); i++ {
+			match := true
+			for j := range want {
+				if row[i+j] != want[j] {
+					match = false
+					break
+				}
+			}
+			if match {
+				return i
+			}
+		}
+		return -1
+	}
+
+	r0 := geom.WorkspaceRows[0]
+	row1 := rowRunes(r0.Rect.Y, r0.Rect.X, r0.Rect.W)
+	line1 := string(row1)
+	nameCol1 := runeIndex(row1, "ws01")
+	if nameCol1 < 0 {
+		t.Fatalf("row 1 missing ws01: %q", line1)
+	}
+	if row1[3] != '1' {
+		t.Fatalf("expected digit '1' at offset 3 on row 1, got %q in %q", row1[3], line1)
+	}
+
+	for _, idx := range []int{8, 9, 10} {
+		hit := geom.WorkspaceRows[idx]
+		row := rowRunes(hit.Rect.Y, hit.Rect.X, hit.Rect.W)
+		line := string(row)
+		wantName := fmt.Sprintf("ws%02d", idx+1)
+		gotCol := runeIndex(row, wantName)
+		if gotCol != nameCol1 {
+			t.Errorf("row %d (%s) name column = %d, want %d (aligned with row 1)\nrow 1 : %q\nrow %2d: %q", idx+1, wantName, gotCol, nameCol1, line1, idx+1, line)
+		}
+		if idx >= 9 && (row[3] != ' ' || row[4] != ' ') {
+			t.Errorf("row %d expected blank number gutter at offsets 3..4, got %q%q in %q", idx+1, row[3], row[4], line)
+		}
+		if row[5] != row1[5] {
+			t.Errorf("row %d status dot at offset 5 = %q, want %q (aligned with row 1)", idx+1, row[5], row1[5])
+		}
+	}
+}
