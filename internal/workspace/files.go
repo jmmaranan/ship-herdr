@@ -5,6 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"os"
 	"path"
@@ -25,6 +29,8 @@ const (
 	DefaultPreviewMaxBytes = 128 * 1024
 	// DefaultPreviewMaxLines is the default line limit for ReadFilePreview.
 	DefaultPreviewMaxLines = 2000
+
+	maxImagePreviewDim = 65536
 )
 
 // ListOptions controls file discovery in ListFiles.
@@ -539,7 +545,48 @@ func ReadFilePreview(ctx context.Context, exec Executor, machine, rootDir, relPa
 		}
 	}
 
+	if isSupportedImageExt(cleanRel) {
+		if imgMeta := decodeImageMetadata(raw); imgMeta != nil {
+			return FilePreview{
+				RelPath:   cleanRel,
+				Binary:    true,
+				Truncated: truncatedByBytes,
+				SizeBytes: sizeBytes,
+				Image:     imgMeta,
+			}, nil
+		}
+	}
+
 	return buildFilePreview(cleanRel, raw, sizeBytes, truncatedByBytes, maxLines), nil
+}
+
+func isSupportedImageExt(relPath string) bool {
+	switch strings.ToLower(path.Ext(relPath)) {
+	case ".png", ".jpg", ".jpeg", ".gif":
+		return true
+	default:
+		return false
+	}
+}
+
+// decodeImageMetadata reads only the image header (format + pixel dimensions) via image.DecodeConfig,
+// so even huge PNG/JPEG/GIF files work instantaneously within the standard bounded preview read.
+func decodeImageMetadata(raw []byte) *ImagePreview {
+	if len(raw) == 0 {
+		return nil
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil
+	}
+	if cfg.Width > maxImagePreviewDim || cfg.Height > maxImagePreviewDim {
+		return nil
+	}
+	return &ImagePreview{
+		Format: strings.ToLower(format),
+		Width:  cfg.Width,
+		Height: cfg.Height,
+	}
 }
 
 func readLocalBounded(rootDir, cleanRel string, maxBytes int) ([]byte, int64, bool, error) {

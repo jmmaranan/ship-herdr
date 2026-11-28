@@ -486,3 +486,36 @@ func TestDrawerTinyAndNarrowBoundsNoPanic(t *testing.T) {
 		}
 	}
 }
+
+func TestDrawerImagePreviewShowsMetadataAndSystemOpenHint(t *testing.T) {
+	pal := config.PaletteByName("tokyo_night")
+	sim := newDrawerSimScreen(t, 90, 34)
+	rect := layout.Rect{X: 0, Y: 0, W: 90, H: 34}
+
+	vm := sampleFilesVM()
+	vm.Preview = &workspace.FilePreview{
+		RelPath:   "assets/preview.png",
+		Binary:    true,
+		SizeBytes: 420 * 1024,
+		Image: &workspace.ImagePreview{
+			Format: "png",
+			Width:  1600,
+			Height: 800,
+		},
+	}
+
+	_, _, _, geom := RenderDrawer(sim, rect, pal, vm)
+	sim.Show()
+	assertButtonsValid(t, geom)
+
+	if _, ok := findButton(geom, "open"); !ok {
+		t.Fatalf("expected clickable 'open' chip in image preview header")
+	}
+
+	txt := screenText(sim)
+	for _, want := range []string{"preview.png", "PNG 1600×800", "PNG image", "Shift+O"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("expected %q in image preview:\n%s", want, txt)
+		}
+	}
+}

@@ -163,6 +163,7 @@ type App struct {
 	lastAlertAt     map[string]time.Time
 	alertFn          func(mode string, bell bool, screen tcell.Screen, title, body string)
 	openURLFn        func(rawURL string) error
+	openPathFn       func(absPath string) error
 	gitExecFn        func(machine string) workspace.Executor
 	updateCheckFn       func(context.Context, update.CheckOptions) (*update.Result, error)
 	updateCachePath     string
@@ -275,6 +276,7 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		lastAlertAt:     make(map[string]time.Time),
 		alertFn:         ui.SendHostAlert,
 		openURLFn:       defaultOpenURL,
+		openPathFn:      defaultOpenPath,
 		omarchyThemeSig: config.OmarchyThemeSignature(),
 		postWake:        make(chan struct{}, 1),
 		renderWake:      make(chan struct{}, 1),

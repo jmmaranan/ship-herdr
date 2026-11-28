@@ -588,3 +588,38 @@ func TestReadStreamLoopMode2026TimeoutFlush(t *testing.T) {
 	_ = stream.Close()
 	<-loopDone
 }
+
+func TestDrawerShiftOOpensFileInSystemApp(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "preview.png")
+	if err := os.WriteFile(imgPath, []byte{0x89, 'P', 'N', 'G'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := newOfflineApp(t, dir)
+	a.state.AddWorkspace("demo", dir, "", "t1")
+	a.state.Mode = state.ModeDrawer
+	a.state.Drawer.Open = true
+	a.state.Drawer.RootDir = dir
+	a.state.Drawer.PreviewPath = "preview.png"
+	a.state.Drawer.ShowDetail = true
+	a.state.Drawer.Focus = 1 // DrawerFocusDetail
+
+	var opened []string
+	a.openPathFn = func(p string) error {
+		opened = append(opened, p)
+		return nil
+	}
+
+	a.handleDrawerKey(context.Background(), tcell.NewEventKey(tcell.KeyRune, 'O', tcell.ModShift))
+	if len(opened) != 1 || opened[0] != imgPath {
+		t.Fatalf("expected Shift+O to open %q, got %v (toast=%+v)", imgPath, opened, a.state.Toast)
+	}
+
+	// Remote workspaces must refuse local system open cleanly.
+	a.state.Drawer.Machine = "prod-ssh"
+	a.handleDrawerKey(context.Background(), tcell.NewEventKey(tcell.KeyRune, 'O', tcell.ModShift))
+	if len(opened) != 1 {
+		t.Fatalf("expected remote file to be rejected from local system open, got %v", opened)
+	}
+}

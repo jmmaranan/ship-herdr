@@ -191,7 +191,15 @@ type TreeEntry struct {
 	GitStatus string
 }
 
-// FilePreview holds bounded text lines or binary metadata for a workspace file.
+// ImagePreview holds decoded image header metadata (format and dimensions) for
+// workspace image files so the Files drawer can show dimensions and offer Shift+O system open.
+type ImagePreview struct {
+	Format string // "png", "jpeg", "gif"
+	Width  int    // pixel width
+	Height int    // pixel height
+}
+
+// FilePreview holds bounded text lines, decoded image preview, or binary metadata for a workspace file.
 type FilePreview struct {
 	RelPath    string
 	Lines      []string
@@ -199,6 +207,7 @@ type FilePreview struct {
 	Truncated  bool
 	SizeBytes  int64
 	TotalLines int
+	Image      *ImagePreview
 }
 
 // GitSummary is a lightweight snapshot of a workspace's git branch, dirty count, and upstream delta.

@@ -72,6 +72,39 @@ func defaultOpenURL(rawURL string) error {
 	return nil
 }
 
+func defaultOpenPath(absPath string) error {
+	clean := filepath.Clean(strings.TrimSpace(absPath))
+	if clean == "" || !filepath.IsAbs(clean) || strings.HasPrefix(clean, "-") {
+		return fmt.Errorf("invalid local path %q", absPath)
+	}
+	if _, err := os.Stat(clean); err != nil {
+		return err
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", "--", clean)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", clean)
+	default:
+		if _, err := exec.LookPath("xdg-open"); err == nil {
+			cmd = exec.Command("xdg-open", clean)
+		} else if _, err2 := exec.LookPath("gio"); err2 == nil {
+			cmd = exec.Command("gio", "open", "--", clean)
+		} else {
+			cmd = exec.Command("xdg-open", clean)
+		}
+	}
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
 func (a *App) openDetectedLink(ctx context.Context, paneID layout.PaneID, link vt.DetectedLink, preferEditor bool) {
 	switch link.Kind {
 	case vt.LinkFileLine:

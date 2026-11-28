@@ -1,8 +1,12 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1010,5 +1014,45 @@ func TestInspectGitSummaryLocalDetachedNonRepoAndRemote(t *testing.T) {
 	timedOutMode = true
 	if _, err := InspectGitSummary(ctx, mock, "prod", remoteDir); err != context.DeadlineExceeded {
 		t.Fatalf("expected context.DeadlineExceeded on remote timeout, got %v", err)
+	}
+}
+
+func TestReadFilePreviewPNGImageAndCorruptFallback(t *testing.T) {
+	dir := t.TempDir()
+	img := image.NewNRGBA(image.Rect(0, 0, 320, 160))
+	for y := 0; y < 160; y++ {
+		for x := 0; x < 320; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 255, G: 100, B: 40, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hero.png"), buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "broken.png"), []byte{0x89, 'P', 'N', 'G', 0x00, 0xff}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	prev, err := ReadFilePreview(ctx, LocalExecutor{}, "", dir, "hero.png", 0, 0)
+	if err != nil {
+		t.Fatalf("ReadFilePreview hero.png: %v", err)
+	}
+	if !prev.Binary || prev.Image == nil {
+		t.Fatalf("expected decoded ImagePreview metadata, got %+v", prev)
+	}
+	if prev.Image.Format != "png" || prev.Image.Width != 320 || prev.Image.Height != 160 {
+		t.Fatalf("unexpected image metadata: %+v", prev.Image)
+	}
+
+	bad, err := ReadFilePreview(ctx, LocalExecutor{}, "", dir, "broken.png", 0, 0)
+	if err != nil {
+		t.Fatalf("ReadFilePreview broken.png: %v", err)
+	}
+	if !bad.Binary || bad.Image != nil {
+		t.Fatalf("expected corrupt PNG to fall back cleanly to binary metadata without Image, got %+v", bad)
 	}
 }

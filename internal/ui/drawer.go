@@ -1245,15 +1245,24 @@ func drawDetailActionBarInto(
 
 	refChip := HotkeyChip{Label: "@Ref", HotkeyIdx: 0, Tone: ChipIdle}
 	editChip := HotkeyChip{Label: "Edit", HotkeyIdx: 0, Tone: ChipIdle}
+	openChip := HotkeyChip{Label: "Open", HotkeyIdx: 0, Tone: ChipPrimary}
 
 	if vm.Tab == DrawerTabFiles {
 		if vm.Preview == nil {
 			return
 		}
-		// Right-aligned hotkey chips: @Ref, Edit
-		chips := []actionChipSpec{
-			{id: "edit", chip: editChip},
-			{id: "ref", chip: refChip},
+		// Right-aligned hotkey chips: Open (for images/binary), Edit, @Ref
+		var chips []actionChipSpec
+		if vm.Preview.Image != nil || vm.Preview.Binary {
+			chips = []actionChipSpec{
+				{id: "open", chip: openChip},
+				{id: "ref", chip: refChip},
+			}
+		} else {
+			chips = []actionChipSpec{
+				{id: "edit", chip: editChip},
+				{id: "ref", chip: refChip},
+			}
 		}
 		for _, ch := range chips {
 			cw := ch.chip.Width()
@@ -1275,6 +1284,14 @@ func drawDetailActionBarInto(
 				title = vm.Preview.RelPath
 			}
 			sizeStr := FormatByteSize(vm.Preview.SizeBytes)
+			if vm.Preview.Image != nil {
+				fmtLabel := strings.ToUpper(vm.Preview.Image.Format)
+				if fmtLabel != "" {
+					sizeStr = fmt.Sprintf("%s %d×%d · %s", fmtLabel, vm.Preview.Image.Width, vm.Preview.Image.Height, sizeStr)
+				} else {
+					sizeStr = fmt.Sprintf("%d×%d · %s", vm.Preview.Image.Width, vm.Preview.Image.Height, sizeStr)
+				}
+			}
 			truncTag := ""
 			if vm.Preview.Truncated {
 				truncTag = " [trunc]"
@@ -1462,10 +1479,27 @@ func drawPreviewBodyRowInto(
 		}
 		return
 	}
+	if vm.Preview.Image != nil {
+		switch bodyRow {
+		case 1:
+			fmtLabel := strings.ToUpper(vm.Preview.Image.Format)
+			if fmtLabel == "" {
+				fmtLabel = "Image"
+			}
+			msg := fmt.Sprintf("%s image · %d×%d · %s", fmtLabel, vm.Preview.Image.Width, vm.Preview.Image.Height, FormatByteSize(vm.Preview.SizeBytes))
+			lb.drawText(colStart+2, maxInt(1, width-3), msg, tcell.StyleDefault.Background(bg).Foreground(pal.Text).Bold(true))
+		case 3:
+			drawSystemOpenHintInto(lb, colStart+2, maxInt(1, width-3), pal, bg)
+		}
+		return
+	}
 	if vm.Preview.Binary {
-		if bodyRow == 0 {
+		switch bodyRow {
+		case 0:
 			msg := fmt.Sprintf("Binary file (%s) — preview unavailable", FormatByteSize(vm.Preview.SizeBytes))
 			lb.drawText(colStart+1, width-1, msg, tcell.StyleDefault.Background(bg).Foreground(pal.Yellow))
+		case 2:
+			drawSystemOpenHintInto(lb, colStart+1, maxInt(1, width-2), pal, bg)
 		}
 		return
 	}
@@ -1533,6 +1567,35 @@ func drawPreviewBodyRowInto(
 		expanded := expandTabs(vm.Preview.Lines[lineIdx], 4)
 		drawSyntaxTintedLine(lb, col, textAvail, expanded, ext, rowBg, pal)
 	}
+}
+
+func drawSystemOpenHintInto(lb *lineBuf, col, avail int, pal config.Palette, bg tcell.Color) {
+	if avail <= 0 {
+		return
+	}
+	prefix := "Press "
+	key := "Shift+O"
+	suffix := " to open in the system application"
+	if avail < runewidth.StringWidth(prefix+key+suffix) {
+		suffix = " to open in system app"
+	}
+	base := tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0)
+	keySt := tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
+	pw := runewidth.StringWidth(prefix)
+	kw := runewidth.StringWidth(key)
+	lb.drawText(col, avail, prefix, base)
+	col += pw
+	avail -= pw
+	if avail <= 0 {
+		return
+	}
+	lb.drawText(col, avail, key, keySt)
+	col += kw
+	avail -= kw
+	if avail <= 0 {
+		return
+	}
+	lb.drawText(col, avail, suffix, base)
 }
 
 func drawDiffBodyRowInto(

@@ -990,6 +990,59 @@ func (a *App) openDrawerInEditor(ctx context.Context) {
 	a.openPathInEditorTab(ctx, rootDir, relPath, ws.Machine, line)
 }
 
+func (a *App) openDrawerInSystemApp() {
+	relPath, _, isDir := a.selectedDrawerFileAndLine()
+	if relPath == "" || isDir {
+		a.state.SetToast("Select a file to open in the system application", true, 1800*time.Millisecond)
+		return
+	}
+	ws := a.state.CurrentWorkspace()
+	machine := a.state.Drawer.Machine
+	if machine == "" && ws != nil {
+		machine = ws.Machine
+	}
+	if machine != "" {
+		a.state.SetToast("Remote file — cannot open locally in a system app", true, 2500*time.Millisecond)
+		return
+	}
+	rootDir := a.state.Drawer.RootDir
+	if a.state.Drawer.Tab == int(ui.DrawerTabChanges) && a.state.Drawer.Repo.Root != "" {
+		rootDir = a.state.Drawer.Repo.Root
+	}
+	if rootDir == "" && ws != nil {
+		rootDir = ws.Cwd
+	}
+	if rootDir == "" {
+		a.state.SetToast("No workspace directory available", true, 2000*time.Millisecond)
+		return
+	}
+	cleanRoot := filepath.Clean(rootDir)
+	root, err := os.OpenRoot(cleanRoot)
+	if err != nil {
+		a.state.SetToast("Open failed: "+err.Error(), true, 3*time.Second)
+		return
+	}
+	defer root.Close()
+	relOS := filepath.FromSlash(relPath)
+	f, err := root.Open(relOS)
+	if err != nil {
+		a.state.SetToast("Open failed: "+err.Error(), true, 3*time.Second)
+		return
+	}
+	_ = f.Close()
+
+	absPath := filepath.Join(cleanRoot, relOS)
+	opener := a.openPathFn
+	if opener == nil {
+		opener = defaultOpenPath
+	}
+	if err := opener(absPath); err != nil {
+		a.state.SetToast("Open failed: "+err.Error(), true, 3*time.Second)
+		return
+	}
+	a.state.SetToast("Opened "+filepath.Base(relOS)+" in system app", false, 2*time.Second)
+}
+
 // splitEditorCommand splits an $EDITOR / $VISUAL command string respecting POSIX
 // single/double quotes and backslash escapes, falling back to ["vi"] when empty.
 func splitEditorCommand(raw string) []string {
@@ -1377,6 +1430,8 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 		a.insertDrawerAgentRef(ctx)
 	case 'e':
 		a.openDrawerInEditor(ctx)
+	case 'O':
+		a.openDrawerInSystemApp()
 	}
 }
 
@@ -1521,6 +1576,8 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int) bool {
 			a.insertDrawerAgentRef(ctx)
 		case "edit":
 			a.openDrawerInEditor(ctx)
+		case "open":
+			a.openDrawerInSystemApp()
 		}
 		return true
 	}
