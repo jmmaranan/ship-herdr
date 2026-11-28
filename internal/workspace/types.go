@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/herdrdev/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
 )
 
 const (

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/herdrdev/ship-herdr/internal/layout"
-	"github.com/herdrdev/ship-herdr/internal/vt"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/vt"
 )
 
 func defaultOpenURL(rawURL string) error {

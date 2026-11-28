@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/herdrdev/ship-herdr/internal/state"
-	"github.com/herdrdev/ship-herdr/internal/workspace"
+	"github.com/jmmaranan/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/workspace"
 )
 
 const (

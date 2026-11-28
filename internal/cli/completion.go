@@ -5,8 +5,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/herdrdev/ship-herdr/internal/config"
-	"github.com/herdrdev/ship-herdr/internal/control"
+	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/control"
 )
 
 const completionUsage = `usage: ship completion <bash|zsh|fish>

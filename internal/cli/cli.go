@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/herdrdev/ship-herdr/internal/config"
-	"github.com/herdrdev/ship-herdr/internal/control"
-	"github.com/herdrdev/ship-herdr/internal/hc"
-	"github.com/herdrdev/ship-herdr/internal/programs"
-	"github.com/herdrdev/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/control"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/programs"
+	"github.com/jmmaranan/ship-herdr/internal/state"
 )
 
 //go:embed skill.md

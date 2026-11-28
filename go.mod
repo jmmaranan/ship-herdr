@@ -1,6 +1,6 @@
-module github.com/herdrdev/ship-herdr
+module github.com/jmmaranan/ship-herdr
 
-go 1.27.4
+go 1.24.2
 
 require (
 	github.com/BurntSushi/toml v1.6.0 // indirect

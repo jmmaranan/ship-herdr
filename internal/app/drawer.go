@@ -11,9 +11,9 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
-	"github.com/herdrdev/ship-herdr/internal/state"
-	"github.com/herdrdev/ship-herdr/internal/ui"
-	"github.com/herdrdev/ship-herdr/internal/workspace"
+	"github.com/jmmaranan/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/ui"
+	"github.com/jmmaranan/ship-herdr/internal/workspace"
 )
 
 func decodeExecOutput(encoded string) string {

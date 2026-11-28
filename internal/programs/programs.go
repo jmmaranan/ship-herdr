@@ -12,7 +12,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
-	"github.com/herdrdev/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
 )
 
 // IconStyle controls which icon glyph set is rendered in the TUI.

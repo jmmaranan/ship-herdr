@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/herdrdev/ship-herdr/internal/hc"
-	"github.com/herdrdev/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
 )
 
 // HerdrAppDocName is the herdr-core document written by herdr-app (the desktop client).

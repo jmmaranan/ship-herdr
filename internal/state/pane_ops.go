@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/herdrdev/ship-herdr/internal/layout"
-	"github.com/herdrdev/ship-herdr/internal/programs"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/programs"
 )
 
 // BreakFocusedPaneToTab breaks the currently focused split pane out into a new tab in the active workspace.

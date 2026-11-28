@@ -8,10 +8,10 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
-	"github.com/herdrdev/ship-herdr/internal/config"
-	"github.com/herdrdev/ship-herdr/internal/layout"
-	"github.com/herdrdev/ship-herdr/internal/state"
-	"github.com/herdrdev/ship-herdr/internal/ui"
+	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/ui"
 )
 
 func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {

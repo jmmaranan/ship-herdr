@@ -5,7 +5,7 @@ import (
 
 	"github.com/mattn/go-runewidth"
 
-	"github.com/herdrdev/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
 )
 
 func TestAllUnicodeIconsAreSingleCellWidth(t *testing.T) {

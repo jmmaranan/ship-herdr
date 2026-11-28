@@ -11,11 +11,11 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
 
-	"github.com/herdrdev/ship-herdr/internal/config"
-	"github.com/herdrdev/ship-herdr/internal/layout"
-	"github.com/herdrdev/ship-herdr/internal/programs"
-	"github.com/herdrdev/ship-herdr/internal/state"
-	"github.com/herdrdev/ship-herdr/internal/vt"
+	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/programs"
+	"github.com/jmmaranan/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/vt"
 )
 
 // VTProvider resolves a pane ID to its live PaneVT emulator.

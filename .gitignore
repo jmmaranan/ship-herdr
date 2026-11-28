@@ -1,6 +1,8 @@
-# Built binary
+# Built binary & release artifacts
 /ship
 /ship-herdr
+/dist/
+/completions/
 
 # Go test/coverage artifacts
 *.test
@@ -11,3 +13,4 @@ coverage.txt
 .DS_Store
 *.swp
 *~
+.ruby-lsp/

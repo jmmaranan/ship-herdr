@@ -5,10 +5,10 @@ import (
 	"encoding/hex"
 	"time"
 
-	"github.com/herdrdev/ship-herdr/internal/hc"
-	"github.com/herdrdev/ship-herdr/internal/layout"
-	"github.com/herdrdev/ship-herdr/internal/programs"
-	"github.com/herdrdev/ship-herdr/internal/workspace"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/programs"
+	"github.com/jmmaranan/ship-herdr/internal/workspace"
 )
 
 // InputMode represents the top-level modal input state of the TUI.

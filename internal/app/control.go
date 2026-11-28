@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/herdrdev/ship-herdr/internal/config"
-	"github.com/herdrdev/ship-herdr/internal/control"
-	"github.com/herdrdev/ship-herdr/internal/layout"
-	"github.com/herdrdev/ship-herdr/internal/programs"
-	"github.com/herdrdev/ship-herdr/internal/state"
-	"github.com/herdrdev/ship-herdr/internal/ui"
+	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/control"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/programs"
+	"github.com/jmmaranan/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/ui"
 )
 
 // ControlSocketPath returns the Unix control socket path served by this App (empty if not serving).

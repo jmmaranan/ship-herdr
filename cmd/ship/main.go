@@ -11,9 +11,9 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
-	"github.com/herdrdev/ship-herdr/internal/app"
-	"github.com/herdrdev/ship-herdr/internal/cli"
-	"github.com/herdrdev/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/app"
+	"github.com/jmmaranan/ship-herdr/internal/cli"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
 )
 
 var (

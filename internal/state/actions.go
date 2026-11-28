@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/herdrdev/ship-herdr/internal/control"
-	"github.com/herdrdev/ship-herdr/internal/hc"
-	"github.com/herdrdev/ship-herdr/internal/layout"
-	"github.com/herdrdev/ship-herdr/internal/programs"
+	"github.com/jmmaranan/ship-herdr/internal/control"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/programs"
 )
 
 // AddWorkspace creates a new workspace with one auto-named tab and one pane bound to termAddr.

@@ -14,14 +14,14 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
-	"github.com/herdrdev/ship-herdr/internal/cli"
-	"github.com/herdrdev/ship-herdr/internal/config"
-	"github.com/herdrdev/ship-herdr/internal/control"
-	"github.com/herdrdev/ship-herdr/internal/hc"
-	"github.com/herdrdev/ship-herdr/internal/layout"
-	"github.com/herdrdev/ship-herdr/internal/state"
-	"github.com/herdrdev/ship-herdr/internal/ui"
-	"github.com/herdrdev/ship-herdr/internal/vt"
+	"github.com/jmmaranan/ship-herdr/internal/cli"
+	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/control"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/ui"
+	"github.com/jmmaranan/ship-herdr/internal/vt"
 )
 
 func simText(s tcell.SimulationScreen) string {

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/herdrdev/ship-herdr/internal/config"
-	"github.com/herdrdev/ship-herdr/internal/control"
+	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/control"
 )
 
 func TestResolveLaunchArgvSmartAgentWrapping(t *testing.T) {

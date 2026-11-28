@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/herdrdev/ship-herdr/internal/hc"
-	"github.com/herdrdev/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
 )
 
 func TestWorkspaceTabPaneLifecycleAndPersistence(t *testing.T) {

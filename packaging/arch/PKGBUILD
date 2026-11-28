@@ -1,10 +1,10 @@
-# Maintainer: herdrdev <https://github.com/herdrdev/ship-herdr>
+# Maintainer: Jose Maranan <https://github.com/jmmaranan/ship-herdr>
 pkgname=ship-herdr
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="Go terminal workspace manager & TUI frontend powered by herdr-core (hc)"
+pkgdesc="Unofficial terminal workspace manager & TUI written in Go for herdr-core (hc)"
 arch=('x86_64' 'aarch64')
-url="https://github.com/herdrdev/ship-herdr"
+url="https://github.com/jmmaranan/ship-herdr"
 license=('MIT')
 depends=('glibc')
 optdepends=(

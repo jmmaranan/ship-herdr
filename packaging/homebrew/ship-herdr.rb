@@ -1,10 +1,10 @@
 class ShipHerdr < Formula
-  desc "Go terminal workspace manager & TUI frontend powered by herdr-core (hc)"
-  homepage "https://github.com/herdrdev/ship-herdr"
-  url "https://github.com/herdrdev/ship-herdr/archive/refs/tags/v0.1.0.tar.gz"
+  desc "Unofficial terminal workspace manager & TUI written in Go for herdr-core (hc)"
+  homepage "https://github.com/jmmaranan/ship-herdr"
+  url "https://github.com/jmmaranan/ship-herdr/archive/refs/tags/v0.1.0.tar.gz"
   sha256 "REPLACE_WITH_RELEASE_TARBALL_SHA256"
   license "MIT"
-  head "https://github.com/herdrdev/ship-herdr.git", branch: "master"
+  head "https://github.com/jmmaranan/ship-herdr.git", branch: "main"
 
   depends_on "go" => :build
 

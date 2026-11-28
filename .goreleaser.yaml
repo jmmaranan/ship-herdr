@@ -4,7 +4,6 @@ project_name: ship-herdr
 
 before:
   hooks:
-    - go mod tidy
     - sh -c 'mkdir -p completions && go run ./cmd/ship completion bash > completions/ship.bash && go run ./cmd/ship completion zsh > completions/_ship && go run ./cmd/ship completion fish > completions/ship.fish'
 
 builds:
@@ -37,6 +36,33 @@ archives:
       - src: completions/*
         dst: completions
 
+nfpms:
+  - id: ship-packages
+    package_name: ship-herdr
+    ids:
+      - ship
+    vendor: jmmaranan
+    homepage: https://github.com/jmmaranan/ship-herdr
+    maintainer: jmmaranan <https://github.com/jmmaranan>
+    description: Unofficial terminal workspace manager & TUI written in Go for herdr-core (hc)
+    license: MIT
+    formats:
+      - deb
+      - rpm
+      - archlinux
+    bindir: /usr/bin
+    contents:
+      - src: completions/ship.bash
+        dst: /usr/share/bash-completion/completions/ship
+      - src: completions/_ship
+        dst: /usr/share/zsh/site-functions/_ship
+      - src: completions/ship.fish
+        dst: /usr/share/fish/vendor_completions.d/ship.fish
+      - src: README.md
+        dst: /usr/share/doc/ship-herdr/README.md
+      - src: LICENSE
+        dst: /usr/share/licenses/ship-herdr/LICENSE
+
 checksum:
   name_template: checksums.txt
   algorithm: sha256
@@ -46,7 +72,7 @@ snapshot:
 
 changelog:
   sort: asc
-  use: github
+  use: git
   filters:
     exclude:
       - "^docs:"
@@ -66,7 +92,7 @@ changelog:
 
 release:
   github:
-    owner: herdrdev
+    owner: jmmaranan
     name: ship-herdr
   draft: false
   prerelease: auto

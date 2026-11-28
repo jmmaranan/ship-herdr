@@ -1,6 +1,8 @@
 # ship-herdr (`ship`)
 
-A Go terminal workspace manager & TUI frontend powered by [`herdr-core`](https://github.com/herdrdev/herdr-core) (`hc`), built with `tcell/v2` and `charmbracelet/x/vt`.
+An **unofficial** terminal workspace manager & TUI written in Go for [`herdr-core`](https://github.com/herdrdev/herdr-core) (`hc`), built with `tcell/v2` and `charmbracelet/x/vt`.
+
+> **Note:** `ship-herdr` is an independent, unofficial community TUI client for `herdr-core` and is not affiliated with or endorsed by the official `herdr` project.
 
 All terminals live inside `herdr-core`'s persistent holders—detaching or restarting `ship` leaves every shell and coding agent running untouched, and workspaces/tabs/splits persist across sessions via `herdr-core`'s `doc.get`/`doc.set` API.
 
@@ -28,13 +30,21 @@ All terminals live inside `herdr-core`'s persistent holders—detaching or resta
 
 Requires [`herdr-core`](https://github.com/herdrdev/herdr-core) (`hc`) on `PATH`.
 
-### Prebuilt Releases (GitHub / GoReleaser)
+### Quick Install (`curl | sh`)
 
-Download the archive for your OS/arch (`linux` or `darwin`, `amd64` or `arm64`) from GitHub Releases, extract `ship` onto your `PATH`, and install the bundled shell completions from `completions/`.
+Installs the latest prebuilt `ship` binary (`linux` / `darwin`, `amd64` / `arm64`) with SHA-256 verification into `~/.local/bin` (override with `SHIP_INSTALL_DIR` or pin with `SHIP_VERSION=v0.1.0`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jmmaranan/ship-herdr/main/install.sh | sh
+```
+
+### Prebuilt Releases & Packages (GitHub / GoReleaser)
+
+Download tarballs (`.tar.gz` with bundled `completions/`) or native Linux packages (`.pkg.tar.zst` for Arch/Omarchy, `.deb` for Debian/Ubuntu, `.rpm` for Fedora/RHEL) from [GitHub Releases](https://github.com/jmmaranan/ship-herdr/releases).
 
 ### Arch Linux / Omarchy
 
-Build and install from the included [PKGBUILD](packaging/arch/PKGBUILD) (automatically installs `ship` plus `bash`, `zsh`, and `fish` completions):
+Install the prebuilt `.pkg.tar.zst` from [GitHub Releases](https://github.com/jmmaranan/ship-herdr/releases) (`sudo pacman -U ship-herdr_*.pkg.tar.zst`), or build from source using the included [PKGBUILD](packaging/arch/PKGBUILD) (automatically installs `ship` plus `bash`, `zsh`, and `fish` completions):
 
 ```sh
 cd packaging/arch
@@ -51,10 +61,10 @@ brew install --formula packaging/homebrew/ship-herdr.rb
 
 ### Go Install
 
-Requires Go 1.24+:
+Requires Go 1.24.2+:
 
 ```sh
-go install github.com/herdrdev/ship-herdr/cmd/ship@latest
+go install github.com/jmmaranan/ship-herdr/cmd/ship@latest
 ```
 
 ### Build From Source

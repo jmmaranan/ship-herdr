@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/herdrdev/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
 )
 
 func runGit(t *testing.T, dir string, args ...string) string {
