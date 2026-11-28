@@ -699,7 +699,7 @@ func (a *App) toggleSpacesPanel(ctx context.Context, wasFocused bool) {
 	a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
 }
 
-// toggleHerdPanel focuses the HERD (agents) section directly (`prefix+shift+a`), or closes the
+// toggleHerdPanel focuses the HERD (agents) section directly (`prefix+a`), or closes the
 // Spaces panel if HERD is already focused (mirroring focus-first toggle semantics of Files/Changes).
 func (a *App) toggleHerdPanel(ctx context.Context, wasFocused bool) {
 	selectInitialAgent := func() {

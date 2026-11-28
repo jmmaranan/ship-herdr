@@ -192,9 +192,9 @@ func TestPillar6PaneOpsUnreadToggleAndDetachPersist(t *testing.T) {
 		return readState(func(st *state.AppState) bool { return st.UnreadNotificationCount() == 0 })
 	})
 
-	// 1c. Focus HERD (`ctrl+b A`) and press single key `u` to toggle unread -> read!
+	// 1c. Focus HERD (`ctrl+b a`) and press single key `u` to toggle unread -> read!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
-	sim.InjectKey(tcell.KeyRune, 'A', tcell.ModShift)
+	sim.InjectKey(tcell.KeyRune, 'a', tcell.ModNone)
 	waitFor("HERD focused", func() bool {
 		return readState(func(st *state.AppState) bool {
 			return st.Mode == state.ModeNavigate && st.NavigateSection == 1

@@ -809,9 +809,9 @@ func TestAppLauncherFocusWindowAlertsAndShiftEnterLive(t *testing.T) {
 		return <-ch
 	})
 
-	// 1. Open Quick Agent Launcher via ctrl+b a, then launch Terminal (row 0) via Enter.
+	// 1. Open Quick Agent Launcher via ctrl+b A, then launch Terminal (row 0) via Enter.
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
-	sim.InjectKey(tcell.KeyRune, 'a', tcell.ModNone)
+	sim.InjectKey(tcell.KeyRune, 'A', tcell.ModShift)
 	waitFor("launcher modal rendered", func() bool {
 		return strings.Contains(readScreen(), "Launch Agent / Terminal")
 	})
@@ -3070,10 +3070,10 @@ func TestAgentTriagePeekQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T
 		return err == nil && strings.Contains(res.Text, "QUICK_REPLY_OK")
 	})
 
-	// 3. Focus HERD directly via ctrl+b A -> press 'p' to open spacious Agent Peek pop-up -> quick-approve 'y'!
+	// 3. Focus HERD directly via ctrl+b a -> press 'p' to open spacious Agent Peek pop-up -> quick-approve 'y'!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
-	sim.InjectKey(tcell.KeyRune, 'A', tcell.ModShift)
-	waitFor("ctrl+b A focused HERD panel directly", func() bool {
+	sim.InjectKey(tcell.KeyRune, 'a', tcell.ModNone)
+	waitFor("ctrl+b a focused HERD panel directly", func() bool {
 		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 1 })
 	})
 	a.post(func() {
@@ -3130,16 +3130,16 @@ func TestAgentTriagePeekQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T
 	waitFor("ctrl+b w from HERD focused SPACES without collapsing sidebar", func() bool {
 		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0 })
 	})
-	// On SPACES -> ctrl+b A focuses HERD without collapsing sidebar!
+	// On SPACES -> ctrl+b a focuses HERD without collapsing sidebar!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
-	sim.InjectKey(tcell.KeyRune, 'A', tcell.ModShift)
-	waitFor("ctrl+b A from SPACES focused HERD without collapsing sidebar", func() bool {
+	sim.InjectKey(tcell.KeyRune, 'a', tcell.ModNone)
+	waitFor("ctrl+b a from SPACES focused HERD without collapsing sidebar", func() bool {
 		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 1 })
 	})
-	// On HERD -> ctrl+b A AGAIN toggles sidebar closed!
+	// On HERD -> ctrl+b a AGAIN toggles sidebar closed!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
-	sim.InjectKey(tcell.KeyRune, 'A', tcell.ModShift)
-	waitFor("ctrl+b A while HERD already focused toggled sidebar closed", func() bool {
+	sim.InjectKey(tcell.KeyRune, 'a', tcell.ModNone)
+	waitFor("ctrl+b a while HERD already focused toggled sidebar closed", func() bool {
 		return readState(func(st *state.AppState) bool { return !st.SidebarVisible && st.Mode == state.ModeNormal })
 	})
 	// Open SPACES -> ctrl+b w AGAIN toggles sidebar closed!

@@ -1461,9 +1461,9 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	switch st.Mode {
 	case state.ModePrefix:
 		if narrow {
-			hint = "a new · w spaces · A herd · i alerts · b sync · f/d code · Z zen · ? help"
+			hint = "w spaces · a herd · A new · i alerts · b sync · f/d code · Z zen · ? help"
 		} else {
-			hint = "a launch · w spaces · A herd · i alerts · b sync · f files · d diff · v/- split · h/j/k/l focus · c tab · g goto · [ copy · / search · z/Z zoom/zen · ? help"
+			hint = "w spaces · a herd · A launch · i alerts · b sync · f files · d diff · v/- split · h/j/k/l focus · c tab · g goto · [ copy · / search · z/Z zoom/zen · ? help"
 		}
 	case state.ModeDrawer:
 		if narrow {

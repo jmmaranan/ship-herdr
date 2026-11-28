@@ -266,7 +266,7 @@ type NavigatorItem struct {
 }
 
 // LauncherItem represents a launchable shell, detected coding agent, or hc template
-// inside the Quick Agent Launcher (`prefix+a` or tab-bar `+`).
+// inside the Quick Agent Launcher (`prefix+shift+a` or tab-bar `+`).
 type LauncherItem struct {
 	Kind        string // "shell", "agent", "template"
 	Key         string
