@@ -342,6 +342,7 @@ func Save(path string, cfg Config) error {
 	}
 	var sb strings.Builder
 	enc := toml.NewEncoder(&sb)
+	enc.Indent = ""
 	if err := enc.Encode(cfg); err != nil {
 		return err
 	}

@@ -122,6 +122,15 @@ func TestRecipeSaveLoadRoundTripAndMalformedDiagnostics(t *testing.T) {
 	if err := Save(cfgPath, cfg); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
+	rawBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("ReadFile saved config.toml: %v", err)
+	}
+	for _, line := range strings.Split(string(rawBytes), "\n") {
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			t.Fatalf("expected unindented config.toml, found indented line: %q", line)
+		}
+	}
 
 	loaded, _, diags := Load(cfgPath)
 	if len(diags) != 0 {

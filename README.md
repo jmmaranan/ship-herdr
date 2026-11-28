@@ -142,23 +142,26 @@ name = "fullstack"
 description = "Claude + test watcher + logs"
 cwd = "~/code/my-app"
 
-  [[recipe.tabs]]
-  name = "Code"
-    [[recipe.tabs.panes]]
-    name = "Agent"
-    agent = "claude"
-    [[recipe.tabs.panes]]
-    name = "Tests"
-    command = "go test ./..."
-    split = "vertical"
-    ratio = 0.65
-    target = 0
-    [[recipe.tabs.panes]]
-    name = "Logs"
-    command = "tail -f dev.log"
-    split = "horizontal"
-    ratio = 0.50
-    target = 1
+[[recipe.tabs]]
+name = "Code"
+
+[[recipe.tabs.panes]]
+name = "Agent"
+agent = "claude"
+
+[[recipe.tabs.panes]]
+name = "Tests"
+command = "go test ./..."
+split = "vertical"
+ratio = 0.65
+target = 0
+
+[[recipe.tabs.panes]]
+name = "Logs"
+command = "tail -f dev.log"
+split = "horizontal"
+ratio = 0.50
+target = 1
 ```
 
 ## Default Keybindings (`ctrl+b` prefix)
