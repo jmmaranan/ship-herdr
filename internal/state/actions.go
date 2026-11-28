@@ -190,9 +190,25 @@ func TerminalCustomName(t *hc.Terminal, pane *Pane) string {
 	return ""
 }
 
+// folderBaseName returns the last path segment of a directory path (or "/" for root, "" if empty).
+func folderBaseName(cwd string) string {
+	c := strings.TrimSpace(cwd)
+	if c == "" {
+		return ""
+	}
+	c = strings.TrimRight(c, "/\\")
+	if c == "" {
+		return "/"
+	}
+	if idx := strings.LastIndexAny(c, "/\\"); idx >= 0 {
+		return c[idx+1:]
+	}
+	return c
+}
+
 // TabDisplayName resolves a tab's visible label, matching herdr-app's inheritance rules:
 // explicit custom names stick, while auto-named tabs (or tabs named after their program)
-// dynamically inherit their lead agent's cleaned live title, program/agent name, or terminal name.
+// dynamically inherit their lead agent's cleaned live title, program/agent name, or folder basename for plain shells.
 func (s *AppState) TabDisplayName(tab *Tab) string {
 	if tab == nil {
 		return "Terminal"
@@ -207,8 +223,23 @@ func (s *AppState) TabDisplayName(tab *Tab) string {
 			base = TerminalCustomName(term, lead)
 		case term != nil && term.Name != nil && *term.Name != "":
 			base = *term.Name
-		case term != nil && term.Template != nil && *term.Template != "":
+		case !prog.IsShell && term != nil && term.Template != nil && *term.Template != "":
 			base = *term.Template
+		case prog.IsShell:
+			cwd := ""
+			if term != nil {
+				cwd = term.EffectiveCwd()
+			}
+			if cwd == "" && lead != nil {
+				cwd = lead.LastKnownCwd
+			}
+			if dir := folderBaseName(cwd); dir != "" {
+				base = dir
+			} else if prog.Name != "" {
+				base = prog.Name
+			} else {
+				base = "Terminal"
+			}
 		case prog.Name != "":
 			base = prog.Name
 		default:
@@ -932,22 +963,17 @@ func (s *AppState) PushRichNotification(n Notification) {
 	if n.WorkspaceName == "" && n.Target.WorkspaceIdx >= 0 && n.Target.WorkspaceIdx < len(s.Workspaces) {
 		n.WorkspaceName = s.Workspaces[n.Target.WorkspaceIdx].Name
 	}
-	// Dedupe consecutive identical alert for the same terminal at the head of history.
-	if len(s.Notifications) > 0 {
-		head := &s.Notifications[0]
-		if head.Target.TerminalAddr == n.Target.TerminalAddr && head.Status == n.Status && head.Summary == n.Summary {
-			head.CreatedAt = n.CreatedAt
-			head.Message = n.Message
-			head.StatusKind = n.StatusKind
-			head.Target = n.Target
-			head.Read = false
-			return
+	// Collapse any existing notification for the same terminal so Alert Inbox keeps at most
+	// one up-to-date row per agent/terminal (preventing duplicate idle rows for the same agent).
+	if addr := n.Target.TerminalAddr; addr != "" {
+		filtered := s.Notifications[:0]
+		for _, existing := range s.Notifications {
+			if existing.Target.TerminalAddr == addr {
+				continue
+			}
+			filtered = append(filtered, existing)
 		}
-	}
-	// Supersede any prior unread alerts for the same terminal so UnreadNotificationCount stays
-	// 1:1 with distinct agents needing attention in HERD while preserving full history.
-	if n.Target.TerminalAddr != "" {
-		s.MarkTerminalNotificationsRead(n.Target.TerminalAddr)
+		s.Notifications = filtered
 	}
 	s.notifSeq++
 	n.ID = s.notifSeq
@@ -1685,12 +1711,25 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 		}
 	}
 
+	terminalStatusMs := func(t *hc.Terminal) uint64 {
+		if t == nil {
+			return 0
+		}
+		if t.StatusMs != nil && *t.StatusMs > 0 {
+			return *t.StatusMs
+		}
+		if t.CreatedMs > 0 {
+			return t.CreatedMs
+		}
+		return s.TerminalLastUpdatedMs(t)
+	}
+
 	buildMountedEntry := func(rec mountedRecord) AgentEntry {
 		pane := rec.pane
 		t := s.Terminals[pane.TerminalAddr]
 		prog := programs.Resolve(t)
 		st, kind, msg, progPct, unseen := EffectiveTerminalStatus(t, pane)
-		isAgent := prog.IsAgent || (t != nil && (t.Reported || t.Status != nil))
+		isAgent := prog.IsAgent || (!prog.IsShell && t != nil && t.Status != nil)
 
 		name := TerminalCustomName(t, pane)
 		title := ""
@@ -1713,6 +1752,14 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 					name = rec.tabDisplay
 				} else if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok && prog.IsAgent {
 					name = live
+				} else if prog.IsShell {
+					if dir := folderBaseName(cwd); dir != "" && !strings.EqualFold(dir, rec.ws.Name) {
+						name = dir
+					} else if prog.Name != "" {
+						name = prog.Name
+					} else {
+						name = t.DisplayName()
+					}
 				} else if prog.Name != "" {
 					name = prog.Name
 				} else {
@@ -1743,6 +1790,7 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 			Parent:        parent,
 			Cwd:           cwd,
 			StatusSeq:     pane.LastStatusChangeSeq,
+			StatusMs:      terminalStatusMs(t),
 			LastUpdatedMs: s.TerminalLastUpdatedMs(t),
 			IsAgent:       isAgent,
 			Pinned:        IsTerminalPinned(t),
@@ -1771,7 +1819,7 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 	buildUnmountedSubEntry := func(k *hc.Terminal) AgentEntry {
 		prog := programs.Resolve(k)
 		st, kind, msg, progPct, _ := EffectiveTerminalStatus(k, nil)
-		isAgent := prog.IsAgent || k.Reported || k.Status != nil
+		isAgent := prog.IsAgent || (!prog.IsShell && k.Status != nil)
 		// Per herdr-app/defaults/mods/agents/main.js: an unmounted sub-agent's error
 		// counts as blocked; its done counts as idle (it reports to its parent).
 		if st == "error" {
@@ -1816,6 +1864,7 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 			Progress:      progPct,
 			Parent:        parent,
 			Cwd:           k.EffectiveCwd(),
+			StatusMs:      terminalStatusMs(k),
 			LastUpdatedMs: s.TerminalLastUpdatedMs(k),
 			IsAgent:       isAgent,
 			Pinned:        IsTerminalPinned(k),
@@ -2040,6 +2089,16 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 			appendNode(n)
 		}
 	case "agent":
+		var pinnedNodes, restNodes []topNode
+		for _, n := range nodes {
+			if n.entry.Pinned {
+				pinnedNodes = append(pinnedNodes, n)
+			} else {
+				restNodes = append(restNodes, n)
+			}
+		}
+		appendGroup("pinned", "PINNED", programs.Info{}, false, pinnedNodes)
+
 		type agentBucket struct {
 			key       string
 			title     string
@@ -2053,7 +2112,7 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 		var bucketList []*agentBucket
 		var termNodes []topNode
 
-		for _, n := range nodes {
+		for _, n := range restNodes {
 			if !n.isAgent {
 				termNodes = append(termNodes, n)
 				continue
@@ -2127,15 +2186,18 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 		}
 		appendGroup("terminals", "TERMINALS", programs.ShellInfo(), false, termNodes)
 
-	default: // "type": AGENTS + TERMINALS
-		var agentNodes, termNodes []topNode
+	default: // "type": PINNED (when non-empty) + AGENTS + TERMINALS
+		var pinnedNodes, agentNodes, termNodes []topNode
 		for _, n := range nodes {
-			if n.isAgent {
+			if n.entry.Pinned {
+				pinnedNodes = append(pinnedNodes, n)
+			} else if n.isAgent {
 				agentNodes = append(agentNodes, n)
 			} else {
 				termNodes = append(termNodes, n)
 			}
 		}
+		appendGroup("pinned", "PINNED", programs.Info{}, false, pinnedNodes)
 		appendGroup("agents", "AGENTS", programs.Info{}, false, agentNodes)
 		appendGroup("terminals", "TERMINALS", programs.ShellInfo(), false, termNodes)
 	}

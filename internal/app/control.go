@@ -186,8 +186,6 @@ func modalString(k state.ModalKind) string {
 		return "notifications"
 	case state.ModalPaneTransfer:
 		return "pane_transfer"
-	case state.ModalAgentPeek:
-		return "agent_peek"
 	default:
 		return ""
 	}

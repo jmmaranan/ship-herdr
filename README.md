@@ -6,13 +6,6 @@ An **unofficial** terminal workspace manager & TUI written in Go for [`herdr-cor
 
 ![ship-herdr workspace preview](assets/preview.png)
 
-<details>
-<summary><strong>Preview: Agent Peek &amp; Triage Pop-up (<code>p</code> in HERD)</strong></summary>
-
-![ship-herdr Agent Peek pop-up preview](assets/preview-peek.png)
-
-</details>
-
 All terminals live inside `herdr-core`'s persistent holders—detaching or restarting `ship` leaves every shell and coding agent running untouched, and workspaces/tabs/splits persist across sessions via `herdr-core`'s `doc.get`/`doc.set` API.
 
 ## Features
@@ -20,9 +13,9 @@ All terminals live inside `herdr-core`'s persistent holders—detaching or resta
 - **Persistent headless backend (`herdr-core`):** Connects over `hc connect` (or direct Unix socket) using `herdr-core`'s multiplexed framed protocol (`hello {framed:true}`, `events.subscribe`, `terminal.attach` with credit flow control and `AUTOMATIC_INPUT`), with automatic exponential-backoff reconnect on core restart or socket drop.
 - **Workspaces, Tabs & Advanced BSP Splits:** Create/rename/switch/close workspaces and tabs, vertical/horizontal BSP splits, directional focus (`h/j/k/l`), pane swapping, **break pane to new tab** (`ctrl+b !`), **interactive Move / Join pane picker** (`ctrl+b M` / Command Palette), **BSP layout presets** (`ctrl+b E`: `equalize`, `main-left`, `main-top`, `tiled`, `even-horizontal`, `even-vertical`, `rotate-splits`), zoom (`ctrl+b z`), **Zen mode** (`ctrl+b Z` hides both `Spaces` & `Code` panels and zooms the active pane, restoring on toggle), resize mode, and `last_pane` jumping. Automatically inherits spaces, tab names, tab ordering, and split layouts from `herdr-app`, live-adopts `herdr.space`/`herdr.tab`-labeled terminals, syncs `herdr.seen`, `herdr.pinned`, `where`, and `herdr-app` renames bidirectionally, and synchronously persists layout & panel state across restarts.
 - **Focus-First Symmetric Panel System (`Spaces` ↔ `Code`):** Persistent tab-bar toggle pills (`▤ Spaces` / `Code ▤`, flipping sides when swapped, showing live `•N` attention and `±N` git-dirty badges even while collapsed) control two mirror-consistent panel groups—**`Spaces`** (`SPACES` + `HERD`) and **`Code`** (`FILES` + `CHANGES`). Opening or pressing a panel shortcut focuses that panel first before toggling closed; pressing `ctrl+b a` jumps straight into `HERD`. Each group switches independently between **Split** (with draggable dividers) and **Tabbed** (`⊟`/`◫` or `m`), **Swaps** (`ctrl+b B`: Left↔Right or Top↔Bottom), and **Rotates** (`ctrl+b O` / `panel_orientation: auto|horizontal|vertical`) so portrait/vertical desktop monitors (`rows > cols && cols >= 80`) automatically dock panels Top/Bottom keeping terminals full-width. The `Code` panel works over both local workspaces and remote SSH machines via `hc` with `.gitignore`-aware tree, `/` fuzzy filter, `.dot` toggle, git status + `+ins/-del` diffstats, drill-in file preview & colorized unified diff (auto side-by-side when wide `≥72` cols), hunk jumps (`[`/`]`), stage/unstage (`s`), `$EDITOR` at line (`e`), and `@relative/path[:line]` insertion (`@`).
-- **Agent Triage, Peek, Alert Inbox & Broadcast:**
-  - **HERD Triage & Peek Pop-up (`ctrl+b w` / `ctrl+b a`):** Press `p` (or `Space`) in `HERD` to open a spacious scrollable **Agent Peek pop-up** (`↑↓` scroll, `Tab`/`[`/`]` prev/next agent, `y`/`n`/`r`/`R`/`u`/`c`/`Enter` triage) or quick-triage directly from `HERD` (`y` approve, `n` deny, `r` quick reply, `R` rename agent, `c` send Ctrl+C, `u` toggle read/unread, `*` pin/unpin).
-  - **Alert Inbox (`ctrl+b i`):** Persistent in-session notification history modal with `All`/`Unread`/`Blocked` filtering and inline triage (`y`/`n`/`r`/`d`/`C`), also scriptable via `ship do ui.notifications`.
+- **Agent Triage, Pinned HERD Section, Alert Inbox & Broadcast:**
+  - **HERD Triage & `PINNED` Section (`ctrl+b w` / `ctrl+b a`):** Dedicated collapsible `★ PINNED` section at the top of `HERD` (`*` pin/unpin via shared `herdr.pinned`), live compact elapsed-time timers (`12s`, `4m`, `2h`) colored by status urgency, and direct quick-triage right from `HERD` (`y` approve, `n` deny, `r` quick reply, `R` rename agent, `c` send Ctrl+C, `u` toggle read/unread).
+  - **Alert Inbox (`ctrl+b i`):** Persistent in-session notification history modal (deduplicated per agent terminal) with `All`/`Unread`/`Blocked` filtering and inline triage (`y`/`n`/`r`/`d`/`C`), also scriptable via `ship do ui.notifications`.
   - **Broadcast / Sync Panes (`ctrl+b b` / `ship broadcast`):** Per-tab synchronized keyboard input across all visible split panes (`SYNC (N)` status badge, tab `⇄`, pane `[SYNC]`).
 - **Live Async Git Context & Workspace Layout Recipes:**
   - **Live Git Context:** Lightweight async `git status --porcelain=v2 --branch` polling (local and remote SSH via `hc`, with in-flight dedupe and zero idle spin) displays compact `⎇ branch ±N ↑A ↓B` badges in the desktop tab bar and compact dirty/branch hints in `SPACES` rows.
@@ -180,7 +173,7 @@ target = 1
 | `ctrl+b space` / `ctrl+b ctrl+p` | Fuzzy Command Palette (actions, recipes, themes, focus colors, layouts, custom commands) |
 | `ctrl+b ?` | Interactive Keybindings & Editor (`Enter` rebind, `Ctrl+R` reset, `Ctrl+S` save) |
 | `ctrl+b g` | Fuzzy session navigator (workspaces, panes, unmounted live terminals) |
-| `ctrl+b w` / `ctrl+b a` | Focus / toggle **Spaces** panel (`w`) or jump directly to **HERD** agents (`a`) (`Tab` section, `↑↓/jk` select, `y/n/r/R/c/p/u/*` triage, rename, peek & read/pin, `Enter` open, `q` close) |
+| `ctrl+b w` / `ctrl+b a` | Focus / toggle **Spaces** panel (`w`) or jump directly to **HERD** agents (`a`) (`Tab` section, `↑↓/jk` select, `y/n/r/R/c/u/*` triage, rename, read/pin, `Enter` open, `q` close) |
 | `ctrl+b s` | Live settings & theme switcher |
 | `ctrl+b v` / `ctrl+b -` | Split vertical / horizontal |
 | `ctrl+b !` / `ctrl+b M` / `ctrl+b E` | **Break pane** to new tab / **Move pane** picker (`Tab` split dir) / **Cycle BSP layout presets** |

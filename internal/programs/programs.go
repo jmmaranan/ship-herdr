@@ -178,6 +178,55 @@ func baseExec(s string) string {
 	return s
 }
 
+// interactiveShellForeground reports whether fg is a plain interactive shell
+// (not running a command/script via -c or a script file) and returns its executable name.
+func interactiveShellForeground(fg *hc.Foreground) (string, bool) {
+	if fg == nil {
+		return "", false
+	}
+	first := ""
+	if len(fg.Argv) > 0 {
+		first = baseExec(fg.Argv[0])
+	}
+	if first == "" {
+		first = baseExec(fg.Name)
+	}
+	if first == "" || !shells[strings.ToLower(first)] {
+		return "", false
+	}
+	// If argv has non-flag args or a -c / -ic / -lc command flag, the shell is running a command/script.
+	if len(fg.Argv) > 1 {
+		for _, arg := range fg.Argv[1:] {
+			if arg == "" {
+				continue
+			}
+			if strings.HasPrefix(arg, "-") {
+				// Single-dash short flag bundle containing 'c' (e.g. -c, -ic, -lc) or --command.
+				if arg == "--command" || (!strings.HasPrefix(arg, "--") && strings.ContainsRune(arg[1:], 'c')) {
+					return "", false
+				}
+				continue
+			}
+			return "", false
+		}
+	}
+	return first, true
+}
+
+// isActiveAgentStatus reports whether st represents an actively running/alerting agent state
+// (as opposed to nil or a lingering idle/done state left behind after an agent exits back to a shell).
+func isActiveAgentStatus(st *hc.Status) bool {
+	if st == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(st.State)) {
+	case "working", "blocked", "error":
+		return true
+	default:
+		return false
+	}
+}
+
 // Resolve identifies the running agent or program for a herdr-core Terminal,
 // following the same resolution priority as herdr-app/src/programs.rs.
 func Resolve(t *hc.Terminal) Info {
@@ -185,7 +234,18 @@ func Resolve(t *hc.Terminal) Info {
 		return genericShell
 	}
 
-	// 1. Authoritative OSC 7501 `app` self-report.
+	// 0. If the live foreground process is a plain interactive shell and there is no active
+	//    working/blocked/error status, revert cleanly to the shell icon/name (e.g. after exiting
+	//    an agent harness that left behind `reported=true` or a lingering `idle` status).
+	if shellName, ok := interactiveShellForeground(t.Foreground); ok && !isActiveAgentStatus(t.Status) {
+		out := genericShell
+		out.Name = shellName
+		return out
+	}
+
+	activeReport := t.Status != nil
+
+	// 1. Authoritative active OSC 7501 `app` self-report.
 	if t.Status != nil && strings.TrimSpace(t.Status.App) != "" {
 		appName := strings.TrimSpace(t.Status.App)
 		if info, ok := lookup(appName); ok {
@@ -196,36 +256,38 @@ func Resolve(t *hc.Terminal) Info {
 		return out
 	}
 
-	// 2. Template name if it maps to a known agent/program.
+	// 2. Live foreground process argv / name (takes precedence over static launch template/argv
+	//    so exiting an agent harness back into zsh/bash immediately reverts to the shell icon/name
+	//    instead of staying stuck on generic "Agent" or the exited template).
+	if t.Foreground != nil {
+		if len(t.Foreground.Argv) > 0 {
+			if info, ok := resolveArgv(t.Foreground.Argv, activeReport); ok {
+				return info
+			}
+		}
+		if t.Foreground.Name != "" {
+			if info, ok := resolveArgv([]string{t.Foreground.Name}, activeReport); ok {
+				return info
+			}
+		}
+	}
+
+	// 3. Template name if it maps to a known agent/program (when foreground is absent).
 	if t.Template != nil && *t.Template != "" {
 		if info, ok := lookup(*t.Template); ok {
 			return info
 		}
 	}
 
-	// 3. Live foreground process argv / name.
-	if t.Foreground != nil {
-		if len(t.Foreground.Argv) > 0 {
-			if info, ok := resolveArgv(t.Foreground.Argv, t.Reported); ok {
-				return info
-			}
-		}
-		if t.Foreground.Name != "" {
-			if info, ok := resolveArgv([]string{t.Foreground.Name}, t.Reported); ok {
-				return info
-			}
-		}
-	}
-
 	// 4. Terminal launch argv.
 	if len(t.Argv) > 0 {
-		if info, ok := resolveArgv(t.Argv, t.Reported); ok {
+		if info, ok := resolveArgv(t.Argv, activeReport); ok {
 			return info
 		}
 	}
 
-	// 5. If the program ever reported OSC 7501 status, treat it as an agent.
-	if t.Reported {
+	// 5. If the program is actively reporting OSC 7501 status without an app name, treat as agent.
+	if activeReport {
 		return genericAgent
 	}
 	return genericShell

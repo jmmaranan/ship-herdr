@@ -119,6 +119,7 @@ type AgentEntry struct {
 	Parent       string
 	Cwd          string
 	StatusSeq     uint64
+	StatusMs      uint64 // Unix ms when status last changed (or created_ms fallback) for HERD elapsed time
 	LastUpdatedMs uint64
 	IsAgent       bool
 	Pinned        bool
@@ -174,15 +175,6 @@ type Notification struct {
 	Read          bool
 }
 
-// PeekSnapshot caches recent plain-text terminal output lines for the HERD / Alert Peek preview card.
-type PeekSnapshot struct {
-	Addr      string
-	Lines     []string
-	Loading   bool
-	Error     string
-	FetchedAt time.Time
-}
-
 // CopyModeState tracks vim-style cursor, selection, and search inside a pane's scrollback+screen.
 type CopyModeState struct {
 	PaneID        layout.PaneID
@@ -219,7 +211,6 @@ const (
 	ModalPalette
 	ModalNotifications
 	ModalPaneTransfer
-	ModalAgentPeek
 )
 
 // InputAction identifies what a text input modal applies to on Enter.
@@ -392,9 +383,7 @@ type AppState struct {
 	SidebarSortBy          string // "attention", "updated", "name"
 	SidebarSortDir         string // "desc", "asc"
 	SidebarAttentionOnly   bool
-	SidebarPeekEnabled     bool // show live Agent Peek card at bottom of focused HERD list
 	SidebarCollapsedGroups map[string]bool
-	PeekCache              map[string]*PeekSnapshot
 	SidebarWSScroll        int
 	SidebarAgentScroll     int
 	NavigateSection        int    // 0 = workspaces, 1 = agents/terminals
@@ -455,9 +444,7 @@ func NewAppState() *AppState {
 		SidebarGroupBy:         "type",
 		SidebarSortBy:          "attention",
 		SidebarSortDir:         "desc",
-		SidebarPeekEnabled:     true,
 		SidebarCollapsedGroups: make(map[string]bool),
-		PeekCache:              make(map[string]*PeekSnapshot),
 		LastActivityMs:         make(map[string]uint64),
 		TabBarVisible:          true,
 		StatusBarVisible:       true,

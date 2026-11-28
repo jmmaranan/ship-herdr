@@ -664,9 +664,15 @@ func drawSidebarLowerRow(
 				lb.setRune(col, icon, tcell.StyleDefault.Background(rowBg).Foreground(ic))
 				col += 2
 			}
+		} else if row.GroupKey == "pinned" && col+2 < endCol {
+			lb.setRune(col, '★', tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow))
+			col += 2
 		}
 		hdrText := fmt.Sprintf("%s (%d)", row.GroupTitle, row.GroupCount)
 		hdrCol := pal.Subtext0
+		if row.GroupKey == "pinned" {
+			hdrCol = pal.Yellow
+		}
 		if isNavSelected {
 			hdrCol = pal.Text
 		}
@@ -725,12 +731,12 @@ func drawSidebarLowerRow(
 		col += 2
 	}
 
-	statusTag := entry.Status
+	statusTag := ""
 	if entry.Progress != nil && entry.Status == "working" {
 		statusTag = fmt.Sprintf("%d%%", *entry.Progress)
-	}
-	if entry.Unseen && statusTag == "done" {
-		statusTag = "done!"
+	} else if entry.StatusMs > 0 {
+		elapsed := now.Sub(time.UnixMilli(int64(entry.StatusMs)))
+		statusTag = formatRelativeAge(elapsed)
 	}
 	tw := runewidth.StringWidth(statusTag)
 	avail := endCol - col - tw - 1
@@ -753,7 +759,25 @@ func drawSidebarLowerRow(
 		lb.drawText(col, avail, label, lblStyle)
 	}
 	if tw > 0 && endCol-tw-1 >= col {
-		lb.drawText(endCol-tw-1, tw, statusTag, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+		tagCol := pal.Overlay0
+		tagBold := false
+		switch entry.Status {
+		case "blocked", "error":
+			tagCol = dotCol
+			tagBold = true
+		case "working", "lost":
+			tagCol = dotCol
+		case "done":
+			if entry.Unseen {
+				tagCol = dotCol
+				tagBold = true
+			}
+		}
+		tagStyle := tcell.StyleDefault.Background(rowBg).Foreground(tagCol)
+		if tagBold {
+			tagStyle = tagStyle.Bold(true)
+		}
+		lb.drawText(endCol-tw-1, tw, statusTag, tagStyle)
 	}
 }
 

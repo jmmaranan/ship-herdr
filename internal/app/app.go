@@ -123,7 +123,6 @@ type App struct {
 	windowFocused   bool
 	installedAgents map[string]map[string]bool
 	lastAlertAt     map[string]time.Time
-	peekInFlight    map[string]bool
 	alertFn         func(mode string, bell bool, screen tcell.Screen, title, body string)
 	openURLFn       func(rawURL string) error
 	gitExecFn       func(machine string) workspace.Executor
@@ -180,7 +179,6 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 	st.SidebarSortBy = cfg.SidebarSortBy
 	st.SidebarSortDir = cfg.SidebarSortDir
 	st.SidebarAttentionOnly = cfg.SidebarAttentionOnly
-	st.SidebarPeekEnabled = cfg.SidebarPeek
 	st.Drawer.PanelMode = cfg.DrawerPanelMode
 	st.Drawer.Width = cfg.DrawerWidth
 	st.Drawer.Height = cfg.DrawerHeight
@@ -217,7 +215,6 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		windowFocused:   true,
 		installedAgents: make(map[string]map[string]bool),
 		lastAlertAt:     make(map[string]time.Time),
-		peekInFlight:    make(map[string]bool),
 		alertFn:         ui.SendHostAlert,
 		openURLFn:       defaultOpenURL,
 		actions:         make(chan func(), 512),
@@ -336,6 +333,8 @@ func (a *App) Run(ctx context.Context) error {
 
 	spinnerTicker := time.NewTicker(100 * time.Millisecond)
 	defer spinnerTicker.Stop()
+	elapsedTicker := time.NewTicker(time.Second)
+	defer elapsedTicker.Stop()
 	persistTicker := time.NewTicker(600 * time.Millisecond)
 	defer persistTicker.Stop()
 	gitTicker := time.NewTicker(10 * time.Second)
@@ -390,6 +389,10 @@ func (a *App) Run(ctx context.Context) error {
 			flushRender()
 		case <-spinnerTicker.C:
 			if a.cfg.AnimateSpinner && a.state.HasWorkingTerminal() {
+				a.markDirty()
+			}
+		case <-elapsedTicker.C:
+			if a.windowFocused && a.state.SidebarVisible && len(a.state.Terminals) > 0 {
 				a.markDirty()
 			}
 		case <-persistTicker.C:
@@ -1256,6 +1259,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 	case "status":
 		var d struct {
 			Status   *hc.Status            `json:"status"`
+			StatusMs *uint64               `json:"status_ms"`
 			Records  map[string]*hc.Status `json:"records"`
 			Reported bool                  `json:"reported"`
 		}
@@ -1270,10 +1274,11 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		if t.Status != nil {
 			prevState = t.Status.State
 		}
+		nowMs := uint64(time.Now().UnixMilli())
 		t.Status = d.Status
 		t.Records = d.Records
 		t.Reported = d.Reported
-		a.state.TouchTerminalActivity(n.Terminal, uint64(time.Now().UnixMilli()))
+		a.state.TouchTerminalActivity(n.Terminal, nowMs)
 
 		newState := ""
 		statusKind := ""
@@ -1282,6 +1287,15 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			newState = d.Status.State
 			statusKind = d.Status.Kind
 			msg = d.Status.Message
+		}
+		switch {
+		case d.StatusMs != nil:
+			t.StatusMs = d.StatusMs
+		case d.Status == nil:
+			t.StatusMs = nil
+		case newState != prevState || t.StatusMs == nil:
+			ts := nowMs
+			t.StatusMs = &ts
 		}
 		isSubAgent := t.Parent != nil && *t.Parent != ""
 		_, hasSeenLabel := state.ParseSeenTurn(t)
@@ -1314,9 +1328,6 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 					a.emitHostAlert(n.Terminal, t.DisplayName(), body)
 				}
 			}
-		}
-		if a.currentPeekTargetAddr() == n.Terminal {
-			a.refreshPeekForAddr(ctx, n.Terminal, true)
 		}
 		a.state.SyncTerminalNotificationState(n.Terminal)
 		a.syncSeenLabels()
@@ -1354,9 +1365,6 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 					a.emitHostAlert(n.Terminal, t.DisplayName(), "done")
 				}
 			}
-		}
-		if a.currentPeekTargetAddr() == n.Terminal {
-			a.refreshPeekForAddr(ctx, n.Terminal, true)
 		}
 
 	case "title":
@@ -2604,7 +2612,6 @@ func (a *App) reloadConfig() {
 	a.state.SidebarSortBy = cfg.SidebarSortBy
 	a.state.SidebarSortDir = cfg.SidebarSortDir
 	a.state.SidebarAttentionOnly = cfg.SidebarAttentionOnly
-	a.state.SidebarPeekEnabled = cfg.SidebarPeek
 	a.state.TabBarVisible = cfg.ShowTabBar
 	a.state.StatusBarVisible = cfg.ShowStatusBar
 	if len(diags) > 0 {

@@ -143,7 +143,6 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		a.state.SidebarActiveTab = 1
 		focusSidebar(1)
 		a.recomputeAndSync(ctx)
-		a.refreshSelectedHerdPeek(ctx, false)
 		return
 	}
 
@@ -170,7 +169,6 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	// 2b. Sidebar divider drag (resize workspaces / agents split) also focuses HERD.
 	if a.geom.SidebarDividerRect.Contains(x, y) {
 		focusSidebar(1)
-		a.refreshSelectedHerdPeek(ctx, false)
 		a.drag = mouseDragState{kind: dragSidebarDivider}
 		return
 	}
@@ -229,7 +227,6 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 				a.state.MobileInboxOpen = false
 			} else {
 				focusSidebar(1)
-				a.refreshPeekForAddr(ctx, e.TerminalAddr, false)
 			}
 			a.recomputeAndSync(ctx)
 			return
@@ -242,12 +239,8 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		switch {
 		case a.geom.SidebarAgentRect.Contains(x, y) || a.geom.SidebarAgentHeaderRect.Contains(x, y):
 			focusSidebar(1)
-			a.refreshSelectedHerdPeek(ctx, false)
 		case a.state.SidebarPanelMode == "tabbed":
 			focusSidebar(a.state.SidebarActiveTab)
-			if a.state.NavigateSection == 1 {
-				a.refreshSelectedHerdPeek(ctx, false)
-			}
 		default:
 			focusSidebar(0)
 		}
@@ -785,10 +778,6 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		if btn&tcell.WheelUp != 0 {
 			delta = -3
 		}
-		if m.Kind == state.ModalAgentPeek {
-			a.scrollAgentPeekModal(m, delta)
-			return
-		}
 		maxIdx := -1
 		switch m.Kind {
 		case state.ModalNavigator:
@@ -910,8 +899,6 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			a.handleNotificationsModalAction(ctx, m, b.ID)
 		case "pane:split_dir":
 			a.togglePaneTransferSplitDir(m)
-		case "peek:yes", "peek:no", "peek:reply", "peek:interrupt", "peek:unread", "peek:rename", "peek:open", "peek:prev", "peek:next":
-			a.handleHerdPeekButton(ctx, b.ID)
 		}
 		return
 	}
@@ -960,7 +947,6 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 				a.handleNotificationsModalAction(ctx, m, "notif:jump")
 			} else {
 				m.Selected = hit.Index
-				a.refreshSelectedNotificationPeek(ctx, m)
 			}
 		}
 		return

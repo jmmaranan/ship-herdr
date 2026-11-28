@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -55,9 +54,6 @@ func RenderModal(
 		return renderNotificationsModal(screen, full, st, m, cfg, pal)
 	case state.ModalPaneTransfer:
 		return renderPaneTransferModal(screen, full, st, m, cfg, pal)
-	case state.ModalAgentPeek:
-		mg = renderAgentPeekModal(screen, full, st, m, cfg, pal)
-		return 0, 0, false, mg
 	}
 	return 0, 0, false, ModalGeometry{}
 }
@@ -1526,17 +1522,12 @@ func renderNotificationsModal(
 		sel = len(items) - 1
 	}
 
-	// Reserve bottom action chip row + optional 4-row peek box when enough height exists.
+	// Reserve bottom action chip row.
 	footerH := 1
-	peekH := 0
-	if len(items) > 0 && inner.H >= 11 {
-		peekH = 4
-	}
 	listY := inner.Y + 2
-	listH := inner.H - 2 - footerH - peekH
+	listH := inner.H - 2 - footerH
 	if listH < 1 {
 		listH = 1
-		peekH = 0
 	}
 
 	if len(items) == 0 {
@@ -1629,49 +1620,9 @@ func renderNotificationsModal(
 		}
 	}
 
-	// Live agent peek preview strip for the highlighted notification.
 	var selNotif *state.Notification
 	if len(items) > 0 && sel >= 0 && sel < len(items) {
 		selNotif = &items[sel]
-	}
-	if peekH > 0 && selNotif != nil {
-		py := listY + listH
-		for sx := inner.X; sx < inner.X+inner.W; sx++ {
-			screen.SetContent(sx, py, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
-		}
-		selLiveStatus, _, selLiveMsg := st.NotificationLiveStatus(*selNotif)
-		selTermName, _ := st.NotificationLiveNames(*selNotif)
-		hdr := fmt.Sprintf(" Preview · %s (%s) ", selTermName, selLiveStatus)
-		drawText(screen, inner.X+2, py, inner.W-4, hdr, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
-
-		snap := st.PeekCache[selNotif.Target.TerminalAddr]
-		var previewLines []string
-		if selLiveMsg != "" {
-			previewLines = append(previewLines, "▸ "+selLiveMsg)
-		}
-		maxLines := peekH - 1
-		rem := maxLines - len(previewLines)
-		if rem > 0 {
-			switch {
-			case snap != nil && len(snap.Lines) > 0:
-				src := snap.Lines
-				if len(src) > rem {
-					src = src[len(src)-rem:]
-				}
-				previewLines = append(previewLines, src...)
-			case snap != nil && snap.Loading:
-				previewLines = append(previewLines, "loading terminal preview…")
-			default:
-				previewLines = append(previewLines, "no preview output yet")
-			}
-		}
-		for i := 0; i < maxLines && i < len(previewLines); i++ {
-			stLine := tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0)
-			if i == 0 && selNotif.Message != "" {
-				stLine = tcell.StyleDefault.Background(bg).Foreground(pal.Yellow).Bold(true)
-			}
-			drawText(screen, inner.X+2, py+1+i, inner.W-4, previewLines[i], stLine)
-		}
 	}
 
 	// Bottom action chips.
@@ -1722,263 +1673,6 @@ func renderNotificationsModal(
 		}
 	}
 	return curX, curY, curVis, mg
-}
-
-func shortenHome(p string) string {
-	if p == "" {
-		return ""
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if p == home {
-			return "~"
-		}
-		if strings.HasPrefix(p, home+"/") {
-			return "~" + p[len(home):]
-		}
-	}
-	return p
-}
-
-func renderAgentPeekModal(
-	screen tcell.Screen,
-	full layout.Rect,
-	st *state.AppState,
-	m *state.ModalState,
-	cfg config.Config,
-	pal config.Palette,
-) ModalGeometry {
-	addr := m.TargetAddr
-	var entry *state.AgentEntry
-	entries := st.AgentEntries()
-	entryIdx := -1
-	for i := range entries {
-		if entries[i].TerminalAddr == addr {
-			e := entries[i]
-			entry = &e
-			entryIdx = i
-			break
-		}
-	}
-	name := addr
-	status := ""
-	statusKind := ""
-	statusMsg := ""
-	unseen := false
-	pinned := false
-	wsTab := ""
-	var prog programs.Info
-	if entry != nil {
-		if entry.PaneName != "" {
-			name = entry.PaneName
-		}
-		status = entry.Status
-		statusKind = entry.StatusKind
-		statusMsg = entry.Message
-		unseen = entry.Unseen
-		pinned = entry.Pinned
-		prog = entry.Program
-		if entry.Workspace != "" {
-			wsTab = entry.Workspace
-			if entry.TabName != "" && entry.TabName != name {
-				wsTab += " / " + entry.TabName
-			}
-		} else if entry.IsSubAgent && entry.Parent != "" {
-			wsTab = "sub-agent of " + entry.Parent
-		}
-	} else if t := st.Terminals[addr]; t != nil {
-		if cn := state.TerminalCustomName(t, nil); cn != "" {
-			name = cn
-		} else {
-			name = t.DisplayName()
-		}
-		prog = programs.Resolve(t)
-		status, statusKind, statusMsg, _, unseen = state.EffectiveTerminalStatus(t, nil)
-		pinned = state.IsTerminalPinned(t)
-	}
-
-	title := "Agent Peek · " + name
-	if status != "" {
-		title += " · " + status
-		if statusKind != "" {
-			title += " (" + statusKind + ")"
-		}
-	}
-	box := centeredRect(full, 96, 26)
-	compact := box.W < 58
-	footer := modalFooter(box.W, "↑↓ scroll  tab next  y/n approve  r reply  R rename  u read  c ^C  enter open  p/esc close", "↑↓ · tab · y/n/r · enter · esc")
-	inner, mg := drawBox(screen, box, title, footer, pal)
-	if inner.Empty() {
-		return mg
-	}
-	bg := pal.PanelBg
-	maxX := inner.X + inner.W - 1
-
-	// Row 0: status dot + program icon + workspace/tab + addr on left; prev/next nav chips on right.
-	rx := inner.X + 1
-	rightBound := maxX
-	if len(entries) > 1 && inner.W >= 34 {
-		nextChip := HotkeyChip{Label: "Next ›", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
-		prevChip := HotkeyChip{Label: "‹ Prev", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
-		nw := nextChip.Width()
-		pw := prevChip.Width()
-		if rightBound-nw >= rx+10 {
-			rightBound -= nw
-			drawModalHotkeyChip(screen, rightBound, inner.Y, maxX, nextChip, pal, "peek:next", &mg)
-			rightBound--
-		}
-		if rightBound-pw >= rx+10 {
-			rightBound -= pw
-			drawModalHotkeyChip(screen, rightBound, inner.Y, maxX, prevChip, pal, "peek:prev", &mg)
-			rightBound--
-		}
-		if entryIdx >= 0 && rightBound-rx >= 12 {
-			posLbl := fmt.Sprintf("%d/%d", entryIdx+1, len(entries))
-			pwLbl := runewidth.StringWidth(posLbl)
-			rightBound -= pwLbl + 1
-			drawText(screen, rightBound, inner.Y, pwLbl, posLbl, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
-			rightBound--
-		}
-	}
-
-	dot, dotCol := StatusDotForWordStyled(status, unseen, cfg.StatusIndicators, pal)
-	screen.SetContent(rx, inner.Y, dot, nil, tcell.StyleDefault.Background(bg).Foreground(dotCol))
-	rx += 2
-	if icon := prog.Icon(programs.IconStyle(cfg.IconStyle)); icon != 0 && rx+2 < rightBound {
-		ic := prog.Color
-		if ic == tcell.ColorDefault {
-			ic = pal.Overlay1
-		}
-		screen.SetContent(rx, inner.Y, icon, nil, tcell.StyleDefault.Background(bg).Foreground(ic))
-		rx += 2
-	}
-	metaParts := []string{}
-	if pinned {
-		metaParts = append(metaParts, "★")
-	}
-	if wsTab != "" {
-		metaParts = append(metaParts, wsTab)
-	}
-	if addr != "" {
-		metaParts = append(metaParts, addr)
-	}
-	if entry != nil && entry.Cwd != "" && !compact {
-		metaParts = append(metaParts, shortenHome(entry.Cwd))
-	}
-	metaLine := strings.Join(metaParts, " · ")
-	if rightBound > rx {
-		drawText(screen, rx, inner.Y, rightBound-rx, metaLine, tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
-	}
-
-	if inner.H < 3 {
-		return mg
-	}
-	// Row 1: hairline separator.
-	for sx := inner.X; sx < inner.X+inner.W; sx++ {
-		screen.SetContent(sx, inner.Y+1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
-	}
-
-	bodyY := inner.Y + 2
-	footerH := 2 // hairline + chip bar
-	if inner.H <= 5 {
-		footerH = 1
-	}
-	bodyH := inner.H - 2 - footerH
-	if bodyH < 1 {
-		bodyH = 1
-	}
-
-	// Optional highlighted OSC 7501 status message banner at top of body.
-	if statusMsg != "" && bodyH >= 2 {
-		msgCol := pal.Yellow
-		if status == "blocked" || status == "error" {
-			msgCol = pal.Red
-		} else if status == "done" {
-			msgCol = pal.Green
-		}
-		drawText(screen, inner.X+1, bodyY, inner.W-2, "▸ "+statusMsg, tcell.StyleDefault.Background(bg).Foreground(msgCol).Bold(true))
-		bodyY++
-		bodyH--
-	}
-
-	// Scrollable live terminal output preview lines.
-	snap := st.PeekCache[addr]
-	var outLines []string
-	placeholder := ""
-	placeholderCol := pal.Overlay0
-	switch {
-	case snap != nil && len(snap.Lines) > 0:
-		outLines = snap.Lines
-	case snap != nil && snap.Loading:
-		placeholder = "loading terminal output…"
-	case snap != nil && snap.Error != "":
-		placeholder = snap.Error
-		placeholderCol = pal.Red
-	default:
-		placeholder = "no terminal output yet"
-	}
-
-	if len(outLines) == 0 {
-		drawText(screen, inner.X+2, bodyY, inner.W-4, placeholder, tcell.StyleDefault.Background(bg).Foreground(placeholderCol))
-	} else {
-		maxScroll := len(outLines) - bodyH
-		if maxScroll < 0 {
-			maxScroll = 0
-		}
-		scroll := m.Scroll
-		if scroll < 0 || scroll > maxScroll {
-			scroll = maxScroll
-		}
-		for row := 0; row < bodyH && scroll+row < len(outLines); row++ {
-			line := outLines[scroll+row]
-			y := bodyY + row
-			drawText(screen, inner.X+1, y, inner.W-2, line, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
-		}
-		if scroll > 0 && inner.W > 6 {
-			drawText(screen, maxX-3, bodyY, 3, "▲", tcell.StyleDefault.Background(bg).Foreground(pal.Accent))
-		}
-		if scroll < maxScroll && inner.W > 6 {
-			drawText(screen, maxX-3, bodyY+bodyH-1, 3, "▼", tcell.StyleDefault.Background(bg).Foreground(pal.Accent))
-		}
-	}
-
-	// Bottom separator + clickable Option D triage chips.
-	btnY := inner.Y + inner.H - 1
-	if footerH == 2 && btnY-1 >= inner.Y+2 {
-		for sx := inner.X; sx < inner.X+inner.W; sx++ {
-			screen.SetContent(sx, btnY-1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
-		}
-	}
-	type peekChip struct {
-		id   string
-		chip HotkeyChip
-	}
-	var chips []peekChip
-	if status == "blocked" {
-		chips = append(chips,
-			peekChip{"peek:yes", HotkeyChip{Label: "Yes", HotkeyIdx: 0, Tone: ChipSuccessFill, Compact: compact}},
-			peekChip{"peek:no", HotkeyChip{Label: "No", HotkeyIdx: 0, Tone: ChipDanger, Compact: compact}},
-		)
-	}
-	chips = append(chips, peekChip{"peek:reply", HotkeyChip{Label: "Reply", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}})
-	if status == "working" || status == "idle" || status == "done" || status == "" || status == "blocked" {
-		chips = append(chips, peekChip{"peek:interrupt", HotkeyChip{Label: "^C", HotkeyIdx: -1, Tone: ChipDanger, Compact: compact}})
-	}
-	readLbl := "Unread"
-	if unseen || st.HasUnreadNotification(addr) {
-		readLbl = "Read"
-	}
-	chips = append(chips,
-		peekChip{"peek:unread", HotkeyChip{Label: readLbl, HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
-		peekChip{"peek:rename", HotkeyChip{Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
-		peekChip{"peek:open", HotkeyChip{Label: "Open", HotkeyIdx: -1, Tone: ChipPrimary, Compact: compact}},
-	)
-	bx := inner.X + 1
-	for _, c := range chips {
-		if cw := drawModalHotkeyChip(screen, bx, btnY, maxX, c.chip, pal, c.id, &mg); cw > 0 {
-			bx += cw + 1
-		}
-	}
-	return mg
 }
 
 // RenderToast draws a floating toast banner in the top-right of the terminal area.

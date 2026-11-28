@@ -60,12 +60,61 @@ func TestResolveAgentsShellsAndWrappers(t *testing.T) {
 			wantKey:   "nvim",
 			wantAgent: false,
 		},
+		{
+			name: "exited agent back in interactive zsh with reported=true",
+			term: hc.Terminal{
+				Address:    "t7",
+				Reported:   true,
+				Status:     nil,
+				Argv:       []string{"zsh", "-ic", `"$@"; exec "$0" -i`, "zsh", "claude"},
+				Foreground: &hc.Foreground{Name: "-zsh", Argv: []string{"-zsh"}},
+			},
+			wantKey:   "shell",
+			wantAgent: false,
+		},
+		{
+			name: "exited agent back in interactive zsh with lingering idle status",
+			term: hc.Terminal{
+				Address:    "t8",
+				Reported:   true,
+				Status:     &hc.Status{State: "idle"},
+				Argv:       []string{"zsh", "-ic", `"$@"; exec "$0" -i`, "zsh", "gemini"},
+				Foreground: &hc.Foreground{Name: "zsh", Argv: []string{"/bin/zsh", "-i"}},
+			},
+			wantKey:   "shell",
+			wantAgent: false,
+		},
+		{
+			name: "exited agent back in interactive bash with stale app+idle status",
+			term: hc.Terminal{
+				Address:    "t9",
+				Reported:   true,
+				Status:     &hc.Status{State: "idle", App: "claude"},
+				Foreground: &hc.Foreground{Name: "bash", Argv: []string{"-bash"}},
+			},
+			wantKey:   "shell",
+			wantAgent: false,
+		},
+		{
+			name: "active blocked OSC 7501 status on shell stays agent",
+			term: hc.Terminal{
+				Address:    "t10",
+				Reported:   true,
+				Status:     &hc.Status{State: "blocked", Message: "Allow tool?"},
+				Foreground: &hc.Foreground{Name: "sh", Argv: []string{"/bin/sh"}},
+			},
+			wantKey:   "agent",
+			wantAgent: true,
+		},
 	}
 
 	for _, tc := range cases {
 		got := Resolve(&tc.term)
 		if got.Key != tc.wantKey || got.IsAgent != tc.wantAgent {
 			t.Errorf("%s: got key=%q isAgent=%v, want key=%q isAgent=%v", tc.name, got.Key, got.IsAgent, tc.wantKey, tc.wantAgent)
+		}
+		if tc.wantKey == "shell" && (got.UnicodeIcon != '❯' || !got.IsShell) {
+			t.Errorf("%s: expected shell icon '❯' and IsShell=true, got %+v", tc.name, got)
 		}
 	}
 }

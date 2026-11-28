@@ -736,7 +736,6 @@ func (a *App) toggleHerdPanel(ctx context.Context, wasFocused bool) {
 		a.recomputeAndSync(ctx)
 		selectInitialAgent()
 		a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
-		a.refreshSelectedHerdPeek(ctx, false)
 		return
 	}
 	if a.state.SidebarVisible && wasFocused && a.state.NavigateSection == 1 {
@@ -760,7 +759,6 @@ func (a *App) toggleHerdPanel(ctx context.Context, wasFocused bool) {
 	a.recomputeAndSync(ctx)
 	selectInitialAgent()
 	a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
-	a.refreshSelectedHerdPeek(ctx, false)
 }
 
 func (a *App) ensureWorkspaceVisibleInSidebar(idx int) {
@@ -810,7 +808,6 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 				next := (a.state.SelectedAgentRow + delta + len(rows)) % len(rows)
 				a.state.SelectAgentRow(rows, next)
 				a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
-				a.refreshSelectedHerdPeek(ctx, false)
 			}
 		} else if len(a.state.Workspaces) > 0 {
 			a.state.SelectedWorkspace = (a.state.SelectedWorkspace + delta + len(a.state.Workspaces)) % len(a.state.Workspaces)
@@ -847,7 +844,6 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 			rows := lowerRows()
 			a.state.SyncSelectedAgentRow(rows)
 			a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
-			a.refreshSelectedHerdPeek(ctx, false)
 		} else {
 			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
 		}
@@ -941,9 +937,13 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 					a.quickInterruptAgent(ctx, e.TerminalAddr, e.PaneName)
 				}
 			}
-		case 'p', ' ':
+		case ' ':
 			if a.state.NavigateSection == 1 {
-				a.openAgentPeekModal(ctx)
+				rows := lowerRows()
+				if a.state.SelectedAgentRow >= 0 && a.state.SelectedAgentRow < len(rows) && rows[a.state.SelectedAgentRow].Kind == state.SidebarRowGroupHeader {
+					a.state.ToggleSidebarGroupCollapse(rows[a.state.SelectedAgentRow].GroupKey)
+					a.recomputeAndSync(ctx)
+				}
 			}
 		case 'u':
 			if a.state.NavigateSection == 1 {
@@ -1414,8 +1414,6 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleNotificationsModalKey(ctx, m, ev)
 	case state.ModalPaneTransfer:
 		a.handlePaneTransferModalKey(ctx, m, ev)
-	case state.ModalAgentPeek:
-		a.handleAgentPeekModalKey(ctx, m, ev)
 	}
 }
 
@@ -1837,10 +1835,6 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		a.recomputeAndSync(ctx)
 	case "sidebar_attention_only":
 		a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
-		a.recomputeAndSync(ctx)
-	case "sidebar_peek":
-		a.cfg.SidebarPeek = !a.cfg.SidebarPeek
-		a.state.SidebarPeekEnabled = a.cfg.SidebarPeek
 		a.recomputeAndSync(ctx)
 	case "show_tab_bar":
 		a.cfg.ShowTabBar = !a.cfg.ShowTabBar

@@ -577,9 +577,9 @@ func TestSidebarGroupingSortingAndAttentionFilter(t *testing.T) {
 	st.AddTab(0, "", "t4")
 	st.AddTab(0, "", "t5")
 
-	// 1. Default grouping = "type" -> AGENTS (3) + TERMINALS (2) headers, pinned Codex first.
+	// 1. Default grouping = "type" -> PINNED (1) + AGENTS (2) + TERMINALS (2) headers, pinned Codex in PINNED.
 	rows, entries := st.SidebarLowerRows()
-	if len(entries) != 6 { // t3, t1, t6(sub), t2, t5, t4
+	if len(entries) != 6 { // t3(pinned), t1, t6(sub), t2, t5, t4
 		t.Fatalf("expected 6 entries in type mode, got %d", len(entries))
 	}
 	var headers []string
@@ -588,39 +588,56 @@ func TestSidebarGroupingSortingAndAttentionFilter(t *testing.T) {
 			headers = append(headers, r.GroupKey+":"+r.GroupTitle)
 		}
 	}
-	if len(headers) != 2 || headers[0] != "agents:AGENTS" || headers[1] != "terminals:TERMINALS" {
+	if len(headers) != 3 || headers[0] != "pinned:PINNED" || headers[1] != "agents:AGENTS" || headers[2] != "terminals:TERMINALS" {
 		t.Fatalf("unexpected type group headers: %v", headers)
 	}
 	if entries[0].TerminalAddr != "t3" || entries[1].TerminalAddr != "t1" || entries[2].TerminalAddr != claudeChild || entries[3].TerminalAddr != "t2" {
-		t.Fatalf("unexpected attention order in agents group: %v %v %v %v",
+		t.Fatalf("unexpected attention order in pinned+agents groups: %v %v %v %v",
 			entries[0].TerminalAddr, entries[1].TerminalAddr, entries[2].TerminalAddr, entries[3].TerminalAddr)
 	}
 
-	// Collapsing "agents" hides agent entries while preserving header and terminals.
+	// Collapsing "pinned" hides pinned t3 while keeping agents and terminals.
+	st.ToggleSidebarGroupCollapse("pinned")
+	rowsPinCol, entriesPinCol := st.SidebarLowerRows()
+	if len(entriesPinCol) != 5 {
+		t.Fatalf("expected 5 entries when pinned collapsed, got %d", len(entriesPinCol))
+	}
+	if !rowsPinCol[0].Collapsed || rowsPinCol[0].GroupKey != "pinned" {
+		t.Fatalf("expected first row to be collapsed pinned header, got %+v", rowsPinCol[0])
+	}
+	st.ToggleSidebarGroupCollapse("pinned") // expand again
+
+	// Collapsing "agents" hides non-pinned agent entries while preserving pinned t3 and terminals.
 	st.ToggleSidebarGroupCollapse("agents")
 	rowsCol, entriesCol := st.SidebarLowerRows()
-	if len(entriesCol) != 2 || entriesCol[0].IsAgent || entriesCol[1].IsAgent {
-		t.Fatalf("expected only 2 terminal entries when agents collapsed, got %d", len(entriesCol))
+	if len(entriesCol) != 3 || entriesCol[0].TerminalAddr != "t3" || entriesCol[1].IsAgent || entriesCol[2].IsAgent {
+		t.Fatalf("expected pinned t3 + 2 terminal entries when agents collapsed, got %+v", entriesCol)
 	}
-	if !rowsCol[0].Collapsed || rowsCol[0].GroupKey != "agents" {
-		t.Fatalf("expected first row to be collapsed agents header, got %+v", rowsCol[0])
+	foundCollapsedAgents := false
+	for _, r := range rowsCol {
+		if r.Kind == SidebarRowGroupHeader && r.GroupKey == "agents" && r.Collapsed {
+			foundCollapsedAgents = true
+		}
+	}
+	if !foundCollapsedAgents {
+		t.Fatalf("expected collapsed agents header, got %+v", rowsCol)
 	}
 	st.ToggleSidebarGroupCollapse("agents") // expand again
 
-	// 2. Grouping = "agent" -> separate Claude Code, Codex, Gemini headers (with program icon) + Terminals.
+	// 2. Grouping = "agent" -> PINNED at top, then Claude Code & Gemini (with program icon) + Terminals.
 	st.SidebarGroupBy = "agent"
 	rowsAg, _ := st.SidebarLowerRows()
 	headers = nil
 	for _, r := range rowsAg {
 		if r.Kind == SidebarRowGroupHeader {
-			if r.GroupKey != "terminals" && !r.HasProgram {
+			if r.GroupKey != "pinned" && r.GroupKey != "terminals" && !r.HasProgram {
 				t.Errorf("agent group header %q missing program metadata", r.GroupKey)
 			}
 			headers = append(headers, r.GroupKey)
 		}
 	}
-	if len(headers) != 4 || headers[len(headers)-1] != "terminals" {
-		t.Fatalf("expected 3 agent groups + terminals at bottom, got %v", headers)
+	if len(headers) != 4 || headers[0] != "pinned" || headers[len(headers)-1] != "terminals" {
+		t.Fatalf("expected pinned + 2 agent groups + terminals at bottom, got %v", headers)
 	}
 
 	// 3. Grouping = "none" + Sort by "updated" desc -> pinned t3 first, then t1 (bubbled 9999 from child t6!), then t2 (3000), then t5 (900), then t4 (500).
@@ -705,12 +722,18 @@ func TestNotificationHistoryDedupeReadFilterAndDismiss(t *testing.T) {
 	loc2 := PaneLocation{WorkspaceIdx: 1, TabIdx: 0, PaneID: p2.ID, TerminalAddr: "t2"}
 
 	st.PushRichNotification(Notification{Target: loc2, Status: "blocked", Message: "Allow bash?", Summary: "codex: blocked — Allow bash?"})
-	// Consecutive duplicate refreshes head instead of adding a duplicate row.
+	// Subsequent alerts for the same terminal collapse into a single row (never duplicate rows per agent).
+	st.PushRichNotification(Notification{Target: loc2, Status: "done", Message: "First turn done", Summary: "codex: done"})
 	st.PushRichNotification(Notification{Target: loc2, Status: "blocked", Message: "Allow bash?", Summary: "codex: blocked — Allow bash?"})
 	if len(st.Notifications) != 1 {
-		t.Fatalf("expected consecutive duplicate to dedupe to 1, got %d", len(st.Notifications))
+		t.Fatalf("expected same-terminal alerts to collapse to 1 row, got %d", len(st.Notifications))
 	}
 	st.PushRichNotification(Notification{Target: loc1, Status: "done", Summary: "claude: done"})
+	// Another alert for loc2 replaces the older loc2 row and lifts it back to top without duplicating.
+	st.PushRichNotification(Notification{Target: loc2, Status: "blocked", Message: "Allow bash?", Summary: "codex: blocked — Allow bash?"})
+	if len(st.Notifications) != 2 || st.Notifications[0].Target.TerminalAddr != "t2" || st.Notifications[1].Target.TerminalAddr != "t1" {
+		t.Fatalf("expected deduplicated [t2, t1], got %+v", st.Notifications)
+	}
 	if got := st.UnreadNotificationCount(); got != 2 {
 		t.Fatalf("UnreadNotificationCount = %d, want 2", got)
 	}
@@ -726,7 +749,7 @@ func TestNotificationHistoryDedupeReadFilterAndDismiss(t *testing.T) {
 		t.Fatalf("query filter = %d, want 1", got)
 	}
 
-	// OpenLatestNotification focuses newest unread (t1) and marks it read WITHOUT erasing history.
+	// OpenLatestNotification focuses newest unread (t2) and marks it read WITHOUT erasing history.
 	if !st.OpenLatestNotification() {
 		t.Fatalf("expected OpenLatestNotification to succeed")
 	}
@@ -734,17 +757,18 @@ func TestNotificationHistoryDedupeReadFilterAndDismiss(t *testing.T) {
 		t.Fatalf("expected 2 history items with 1 unread after OpenLatestNotification, got len=%d unread=%d",
 			len(st.Notifications), st.UnreadNotificationCount())
 	}
-	if got := len(st.FilteredNotifications("unread", "")); got != 1 || st.FilteredNotifications("unread", "")[0].Target.TerminalAddr != "t2" {
-		t.Fatalf("expected t2 to remain unread, got %+v", st.FilteredNotifications("unread", ""))
+	if got := len(st.FilteredNotifications("unread", "")); got != 1 || st.FilteredNotifications("unread", "")[0].Target.TerminalAddr != "t1" {
+		t.Fatalf("expected t1 to remain unread, got %+v", st.FilteredNotifications("unread", ""))
 	}
 
-	// Dismiss single entry and verify cap at 50 + ClearNotifications.
+	// Dismiss single entry and verify cap at 50 across distinct terminals + ClearNotifications.
 	dismissID := st.Notifications[0].ID
 	if !st.DismissNotification(dismissID) || len(st.Notifications) != 1 {
 		t.Fatalf("DismissNotification failed, len=%d", len(st.Notifications))
 	}
 	for i := 0; i < 60; i++ {
-		st.PushNotification(loc2, "done", fmt.Sprintf("done #%d", i))
+		locN := PaneLocation{WorkspaceIdx: 0, TabIdx: 0, PaneID: p1.ID, TerminalAddr: fmt.Sprintf("tx%d", i)}
+		st.PushNotification(locN, "done", fmt.Sprintf("done #%d", i))
 	}
 	if len(st.Notifications) != 50 {
 		t.Fatalf("expected history cap 50, got %d", len(st.Notifications))
@@ -752,6 +776,47 @@ func TestNotificationHistoryDedupeReadFilterAndDismiss(t *testing.T) {
 	st.ClearNotifications()
 	if len(st.Notifications) != 0 {
 		t.Fatalf("expected ClearNotifications to empty history, got %d", len(st.Notifications))
+	}
+}
+
+func TestExitedAgentTabFallsBackToFolderNameAndShellIcon(t *testing.T) {
+	st := NewAppState()
+	tmpl := "claude"
+	st.Terminals["t1"] = &hc.Terminal{
+		Address:    "t1",
+		State:      "live",
+		Cwd:        "/home/dev/ship-herdr",
+		Reported:   true,
+		Template:   &tmpl,
+		Argv:       []string{"zsh", "-ic", `"$@"; exec "$0" -i`, "zsh", "claude"},
+		Status:     &hc.Status{State: "idle"},
+		Foreground: &hc.Foreground{Name: "-zsh", Argv: []string{"-zsh"}, Cwd: "/home/dev/ship-herdr"},
+	}
+	_, tab, _ := st.AddWorkspace("gemini", "/home/dev", "", "t1")
+
+	_, _, prog := st.TabLeadPane(tab)
+	if !prog.IsShell || prog.IsAgent || prog.UnicodeIcon != '❯' {
+		t.Fatalf("expected exited agent to revert to shell icon '❯', got %+v", prog)
+	}
+	if got := st.TabDisplayName(tab); got != "ship-herdr" {
+		t.Fatalf("TabDisplayName after agent exit = %q, want %q", got, "ship-herdr")
+	}
+
+	// Entry must move into TERMINALS (not AGENTS) in HERD.
+	rows, entries := st.SidebarLowerRows()
+	if len(entries) != 1 || entries[0].IsAgent {
+		t.Fatalf("expected exited agent to move to TERMINALS, got %+v", entries)
+	}
+	if len(rows) < 2 || rows[0].GroupKey != "terminals" {
+		t.Fatalf("expected TERMINALS header for exited agent, got %+v", rows)
+	}
+
+	// When cwd is empty, fall back to shell name ("zsh").
+	st.Terminals["t1"].Cwd = ""
+	st.Terminals["t1"].Foreground.Cwd = ""
+	tab.Panes[tab.Layout.Focus].LastKnownCwd = ""
+	if got := st.TabDisplayName(tab); got != "zsh" {
+		t.Fatalf("TabDisplayName with empty cwd = %q, want %q", got, "zsh")
 	}
 }
 

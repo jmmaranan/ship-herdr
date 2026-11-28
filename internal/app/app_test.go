@@ -2901,7 +2901,7 @@ func TestTerminalLinksMultiClickSelectionAndScrollbackSearch(t *testing.T) {
 	}
 }
 
-func TestAgentTriagePeekQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
+func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 	hcPath, err := exec.LookPath("hc")
 	if err != nil {
 		t.Skip("hc binary not installed on PATH")
@@ -3036,19 +3036,12 @@ func TestAgentTriagePeekQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T
 		})
 	})
 
-	// 2. Open Alert Inbox via ctrl+b i -> verify live peek loads PEEK_PROMPT_LINE -> Quick Reply ('r') sends without switching workspace!
+	// 2. Open Alert Inbox via ctrl+b i -> Quick Reply ('r') sends without switching workspace!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'i', tcell.ModNone)
-	waitFor("Alert Inbox modal opened and peeked PEEK_PROMPT_LINE", func() bool {
+	waitFor("Alert Inbox modal opened", func() bool {
 		return readState(func(st *state.AppState) bool {
-			if st.Modal == nil || st.Modal.Kind != state.ModalNotifications {
-				return false
-			}
-			snap := st.PeekCache[bgAddr]
-			if snap == nil {
-				return false
-			}
-			return strings.Contains(strings.Join(snap.Lines, "\n"), "PEEK_PROMPT_LINE")
+			return st.Modal != nil && st.Modal.Kind == state.ModalNotifications
 		})
 	})
 	sim.InjectKey(tcell.KeyRune, 'r', tcell.ModNone)
@@ -3070,7 +3063,7 @@ func TestAgentTriagePeekQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T
 		return err == nil && strings.Contains(res.Text, "QUICK_REPLY_OK")
 	})
 
-	// 3. Focus HERD directly via ctrl+b a -> press 'p' to open spacious Agent Peek pop-up -> quick-approve 'y'!
+	// 3. Focus HERD directly via ctrl+b a -> quick-approve 'y' directly from HERD!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'a', tcell.ModNone)
 	waitFor("ctrl+b a focused HERD panel directly", func() bool {
@@ -3087,25 +3080,7 @@ func TestAgentTriagePeekQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T
 		a.recomputeAndSync(ctx)
 		a.markDirty()
 	})
-	sim.InjectKey(tcell.KeyRune, 'p', tcell.ModNone)
-	waitFor("Agent Peek pop-up modal open with peek:yes chip and live preview", func() bool {
-		ch := make(chan bool, 1)
-		a.post(func() {
-			if a.state.Modal == nil || a.state.Modal.Kind != state.ModalAgentPeek || a.state.Modal.TargetAddr != bgAddr {
-				ch <- false
-				return
-			}
-			for _, b := range a.geom.Modal.Buttons {
-				if b.ID == "peek:yes" {
-					ch <- true
-					return
-				}
-			}
-			ch <- false
-		})
-		return <-ch
-	})
-	// Prime a read command in bgAddr to capture quick-approve 'y' + Enter cleanly right inside the Agent Peek pop-up.
+	// Prime a read command in bgAddr to capture quick-approve 'y' + Enter cleanly right from HERD.
 	if err := client.SendTerminal(ctx, bgAddr, "read ans && echo GOT_ANS=$ans", true); err != nil {
 		t.Fatalf("SendTerminal read: %v", err)
 	}
@@ -3117,11 +3092,6 @@ func TestAgentTriagePeekQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T
 		}
 		res, err := client.ReadTerminal(ctx, bgAddr, 12)
 		return err == nil && strings.Contains(res.Text, "GOT_ANS=y")
-	})
-	// Close Agent Peek pop-up via 'p' back to HERD, then Esc to terminal.
-	sim.InjectKey(tcell.KeyRune, 'p', tcell.ModNone)
-	waitFor("closed Agent Peek pop-up back to HERD", func() bool {
-		return readState(func(st *state.AppState) bool { return st.Modal == nil && st.Mode == state.ModeNavigate && st.NavigateSection == 1 })
 	})
 	// Verify strict exact-section focus-first panel toggles across all 4 panels (SPACES, HERD, FILES, CHANGES):
 	// On HERD -> ctrl+b w focuses SPACES without collapsing sidebar!

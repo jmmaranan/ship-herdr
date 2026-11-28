@@ -1059,7 +1059,7 @@ func TestRenderCopyModeHighlightsMatchCountAndOSC8Underline(t *testing.T) {
 	}
 }
 
-func TestRenderSidebarPeekCardBroadcastAndNotificationsModal(t *testing.T) {
+func TestRenderSidebarPinnedElapsedBroadcastAndNotificationsModal(t *testing.T) {
 	sim := tcell.NewSimulationScreen("UTF-8")
 	if err := sim.Init(); err != nil {
 		t.Fatalf("sim.Init: %v", err)
@@ -1071,22 +1071,29 @@ func TestRenderSidebarPeekCardBroadcastAndNotificationsModal(t *testing.T) {
 	pal := config.PaletteForConfig(cfg)
 	km, _ := config.BuildKeymap(cfg.Keys)
 
+	now := time.Now()
+	t1StatusMs := uint64(now.Add(-4 * time.Minute).UnixMilli())
+	t2CreatedMs := uint64(now.Add(-2 * time.Hour).UnixMilli())
+
 	st := state.NewAppState()
 	st.CoreConnected = true
 	st.CoreVersion = "0.1.22"
 	n1, n2 := "claude", "shell"
 	st.Terminals["t1"] = &hc.Terminal{
-		Address: "t1",
-		Name:    &n1,
-		Argv:    []string{"claude"},
-		State:   "running",
-		Status:  &hc.Status{State: "blocked", Kind: "permission", Message: "Allow bash: git status?"},
+		Address:  "t1",
+		Name:     &n1,
+		Argv:     []string{"claude"},
+		State:    "live",
+		StatusMs: &t1StatusMs,
+		Status:   &hc.Status{State: "blocked", Kind: "permission", Message: "Allow bash: git status?"},
+		Labels:   map[string]string{"herdr.pinned": "1"},
 	}
 	st.Terminals["t2"] = &hc.Terminal{
-		Address: "t2",
-		Name:    &n2,
-		Argv:    []string{"bash"},
-		State:   "running",
+		Address:   "t2",
+		Name:      &n2,
+		Argv:      []string{"bash"},
+		State:     "live",
+		CreatedMs: t2CreatedMs,
 	}
 	_, tab, p1 := st.AddWorkspace("demo", "/tmp/demo", "", "t1")
 	p2 := st.SplitFocusedPane(layout.SplitVertical, "t2")
@@ -1094,12 +1101,8 @@ func TestRenderSidebarPeekCardBroadcastAndNotificationsModal(t *testing.T) {
 		t.Fatalf("failed to create 2 split panes")
 	}
 	tab.Broadcast = true
-	st.PeekCache["t1"] = &state.PeekSnapshot{
-		Addr:  "t1",
-		Lines: []string{"Running tool check...", "Allow bash: git status? [y/n]"},
-	}
 
-	// 1. Focused in HERD on blocked agent t1 -> Broadcast SYNC (2) & [SYNC], and pressing 'p' opens spacious ModalAgentPeek pop-up!
+	// 1. Focused in HERD -> PINNED (1) section, compact elapsed times (4m, 2h) instead of status words, and Broadcast SYNC (2) & [SYNC].
 	st.Mode = state.ModeNavigate
 	st.NavigateSection = 1
 	rows, _ := st.SidebarLowerRows()
@@ -1109,34 +1112,19 @@ func TestRenderSidebarPeekCardBroadcastAndNotificationsModal(t *testing.T) {
 			break
 		}
 	}
-	_ = Render(sim, st, nil, cfg, pal, km, time.Now())
+	_ = Render(sim, st, nil, cfg, pal, km, now)
 	txt := screenText(sim)
 	if !strings.Contains(txt, "SYNC (2)") || !strings.Contains(txt, "[SYNC]") || !strings.Contains(txt, "⇄") {
 		t.Fatalf("expected broadcast SYNC (2), [SYNC], and ⇄ indicators in screen:\n%s", txt)
 	}
+	if !strings.Contains(txt, "PINNED (1)") {
+		t.Fatalf("expected PINNED (1) section header in HERD:\n%s", txt)
+	}
+	if !strings.Contains(txt, "4m") || !strings.Contains(txt, "2h") {
+		t.Fatalf("expected compact elapsed times 4m and 2h in HERD:\n%s", txt)
+	}
 
-	// Open Agent Peek pop-up modal for blocked agent t1.
-	st.Modal = &state.ModalState{Kind: state.ModalAgentPeek, Title: "Agent Peek", TargetAddr: "t1", Scroll: -1}
-	g := Render(sim, st, nil, cfg, pal, km, time.Now())
-	if g.Modal.Box.W < 60 || g.Modal.Box.H < 14 {
-		t.Fatalf("expected spacious Agent Peek pop-up box, got %+v", g.Modal.Box)
-	}
-	btnIDs := make(map[string]bool)
-	for _, b := range g.Modal.Buttons {
-		btnIDs[b.ID] = true
-	}
-	for _, want := range []string{"peek:yes", "peek:no", "peek:reply", "peek:unread", "peek:rename", "peek:open", "peek:prev", "peek:next"} {
-		if !btnIDs[want] {
-			t.Fatalf("expected peek pop-up button %q in Modal.Buttons=%+v", want, g.Modal.Buttons)
-		}
-	}
-	peekTxt := screenText(sim)
-	if !strings.Contains(peekTxt, "Agent Peek · Claude Code") || !strings.Contains(peekTxt, "Allow bash") {
-		t.Fatalf("expected live Agent Peek pop-up title and terminal output:\n%s", peekTxt)
-	}
-	st.Modal = nil
-
-	// 2. Alert Inbox modal (ModalNotifications) renders filter chips, rows, peek strip, and triage action chips.
+	// 2. Alert Inbox modal (ModalNotifications) renders filter chips, rows, and triage action chips (without removed preview strip).
 	st.Mode = state.ModeNormal
 	st.PushRichNotification(state.Notification{
 		Target:        state.PaneLocation{WorkspaceIdx: 0, TabIdx: 0, PaneID: p1.ID, TerminalAddr: "t1"},
@@ -1148,7 +1136,7 @@ func TestRenderSidebarPeekCardBroadcastAndNotificationsModal(t *testing.T) {
 		Summary:       "claude: blocked — Allow bash: git status?",
 	})
 	st.Modal = &state.ModalState{Kind: state.ModalNotifications, Title: "Alert Inbox"}
-	gMod := Render(sim, st, nil, cfg, pal, km, time.Now())
+	gMod := Render(sim, st, nil, cfg, pal, km, now)
 	if len(gMod.Modal.Rows) != 1 {
 		t.Fatalf("expected 1 clickable notification row, got %d", len(gMod.Modal.Rows))
 	}
@@ -1162,8 +1150,11 @@ func TestRenderSidebarPeekCardBroadcastAndNotificationsModal(t *testing.T) {
 		}
 	}
 	modTxt := screenText(sim)
-	if !strings.Contains(modTxt, "Alert Inbox (1 unread)") || !strings.Contains(modTxt, "Preview · claude") {
-		t.Fatalf("expected Alert Inbox title and live preview strip:\n%s", modTxt)
+	if !strings.Contains(modTxt, "Alert Inbox (1 unread)") {
+		t.Fatalf("expected Alert Inbox title:\n%s", modTxt)
+	}
+	if strings.Contains(modTxt, "Preview ·") {
+		t.Fatalf("expected Alert Inbox preview strip to be removed:\n%s", modTxt)
 	}
 }
 

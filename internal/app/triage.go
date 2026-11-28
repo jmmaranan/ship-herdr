@@ -6,16 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/x/ansi"
 	"github.com/gdamore/tcell/v2"
 
 	"github.com/jmmaranan/ship-herdr/internal/programs"
 	"github.com/jmmaranan/ship-herdr/internal/state"
-)
-
-const (
-	peekMaxLines      = 32
-	peekMinRefreshGap = 400 * time.Millisecond
 )
 
 // selectedHerdAgent returns the currently highlighted HERD agent entry (false if on a group header or out of bounds).
@@ -32,328 +26,6 @@ func (a *App) selectedHerdAgent() (state.AgentEntry, bool) {
 		return state.AgentEntry{}, false
 	}
 	return row.Entry, true
-}
-
-// currentPeekTargetAddr returns the terminal address currently displayed in the
-// Agent Peek pop-up modal or the open Alert Inbox modal, if any.
-func (a *App) currentPeekTargetAddr() string {
-	if m := a.state.Modal; m != nil {
-		if m.Kind == state.ModalAgentPeek {
-			return m.TargetAddr
-		}
-		if m.Kind == state.ModalNotifications {
-			items := a.state.FilteredNotifications(m.NotifFilter, m.Query)
-			if len(items) > 0 {
-				idx := m.Selected
-				if idx < 0 {
-					idx = 0
-				}
-				if idx >= len(items) {
-					idx = len(items) - 1
-				}
-				return items[idx].Target.TerminalAddr
-			}
-			return ""
-		}
-	}
-	return ""
-}
-
-// refreshSelectedHerdPeek preloads or refreshes the Agent Peek cache for the highlighted HERD agent.
-func (a *App) refreshSelectedHerdPeek(ctx context.Context, forceRPC bool) {
-	if e, ok := a.selectedHerdAgent(); ok && e.TerminalAddr != "" {
-		a.refreshPeekForAddr(ctx, e.TerminalAddr, forceRPC)
-	}
-}
-
-// openAgentPeekModal opens the spacious Agent Peek pop-up modal for the highlighted HERD agent
-// (or the focused pane if invoked outside HERD).
-func (a *App) openAgentPeekModal(ctx context.Context) {
-	addr := ""
-	if e, ok := a.selectedHerdAgent(); ok && e.TerminalAddr != "" {
-		addr = e.TerminalAddr
-	} else if _, _, p := a.state.FocusedPane(); p != nil {
-		addr = p.TerminalAddr
-	}
-	if addr == "" {
-		a.state.SetToast("Select an agent in HERD to peek", false, 1800*time.Millisecond)
-		return
-	}
-	a.state.Modal = &state.ModalState{
-		Kind:       state.ModalAgentPeek,
-		Title:      "Agent Peek",
-		TargetAddr: addr,
-		Scroll:     -1, // -1 sticks to the newest (bottom) output lines
-	}
-	a.refreshPeekForAddr(ctx, addr, true)
-}
-
-func (a *App) peekModalAgentEntry(m *state.ModalState) (state.AgentEntry, bool) {
-	if m == nil || m.TargetAddr == "" {
-		return state.AgentEntry{}, false
-	}
-	for _, e := range a.state.AgentEntries() {
-		if e.TerminalAddr == m.TargetAddr {
-			return e, true
-		}
-	}
-	if t := a.state.Terminals[m.TargetAddr]; t != nil {
-		w, k, msg, _, unseen := state.EffectiveTerminalStatus(t, nil)
-		name := state.TerminalCustomName(t, nil)
-		if name == "" {
-			name = t.DisplayName()
-		}
-		return state.AgentEntry{
-			TerminalAddr: m.TargetAddr,
-			PaneName:     name,
-			Status:       w,
-			StatusKind:   k,
-			Message:      msg,
-			Unseen:       unseen,
-		}, true
-	}
-	return state.AgentEntry{}, false
-}
-
-func (a *App) stepAgentPeekModal(ctx context.Context, m *state.ModalState, delta int) {
-	if m == nil {
-		return
-	}
-	entries := a.state.AgentEntries()
-	if len(entries) <= 1 {
-		return
-	}
-	cur := 0
-	for i, e := range entries {
-		if e.TerminalAddr == m.TargetAddr {
-			cur = i
-			break
-		}
-	}
-	next := (cur + delta + len(entries)) % len(entries)
-	nextAddr := entries[next].TerminalAddr
-	m.TargetAddr = nextAddr
-	m.Scroll = -1
-	rows := a.geom.SidebarLowerRows
-	if len(rows) == 0 {
-		rows, _ = a.state.SidebarLowerRows()
-	}
-	for i, r := range rows {
-		if r.Kind == state.SidebarRowEntry && r.Entry.TerminalAddr == nextAddr {
-			a.state.SelectAgentRow(rows, i)
-			a.ensureAgentRowVisibleInSidebar(i)
-			break
-		}
-	}
-	a.refreshPeekForAddr(ctx, nextAddr, true)
-}
-
-func (a *App) scrollAgentPeekModal(m *state.ModalState, delta int) {
-	if m == nil {
-		return
-	}
-	snap := a.state.PeekCache[m.TargetAddr]
-	if snap == nil || len(snap.Lines) == 0 {
-		m.Scroll = -1
-		return
-	}
-	vis := 16
-	if a.geom.Modal.Box.H > 8 {
-		vis = a.geom.Modal.Box.H - 7
-	}
-	if vis < 4 {
-		vis = 4
-	}
-	maxScroll := len(snap.Lines) - vis
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	cur := m.Scroll
-	if cur < 0 || cur > maxScroll {
-		cur = maxScroll
-	}
-	next := cur + delta
-	if next < 0 {
-		next = 0
-	}
-	if next >= maxScroll {
-		m.Scroll = -1 // snap back to live tail at bottom
-		return
-	}
-	m.Scroll = next
-}
-
-func (a *App) handleAgentPeekModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
-	switch ev.Key() {
-	case tcell.KeyEscape:
-		a.state.Modal = nil
-	case tcell.KeyEnter:
-		a.handleHerdPeekButton(ctx, "peek:open")
-	case tcell.KeyTab:
-		a.stepAgentPeekModal(ctx, m, +1)
-	case tcell.KeyBacktab:
-		a.stepAgentPeekModal(ctx, m, -1)
-	case tcell.KeyUp:
-		a.scrollAgentPeekModal(m, -1)
-	case tcell.KeyDown:
-		a.scrollAgentPeekModal(m, +1)
-	case tcell.KeyPgUp, tcell.KeyCtrlU:
-		a.scrollAgentPeekModal(m, -8)
-	case tcell.KeyPgDn, tcell.KeyCtrlD:
-		a.scrollAgentPeekModal(m, +8)
-	case tcell.KeyHome:
-		m.Scroll = 0
-	case tcell.KeyEnd:
-		m.Scroll = -1
-	case tcell.KeyRune:
-		switch ev.Rune() {
-		case 'q', 'p':
-			a.state.Modal = nil
-		case 'k':
-			a.scrollAgentPeekModal(m, -1)
-		case 'j':
-			a.scrollAgentPeekModal(m, +1)
-		case 'g':
-			m.Scroll = 0
-		case 'G':
-			m.Scroll = -1
-		case '[':
-			a.stepAgentPeekModal(ctx, m, -1)
-		case ']':
-			a.stepAgentPeekModal(ctx, m, +1)
-		case 'y':
-			a.handleHerdPeekButton(ctx, "peek:yes")
-		case 'n':
-			a.handleHerdPeekButton(ctx, "peek:no")
-		case 'r':
-			a.handleHerdPeekButton(ctx, "peek:reply")
-		case 'c':
-			a.handleHerdPeekButton(ctx, "peek:interrupt")
-		case 'u':
-			a.handleHerdPeekButton(ctx, "peek:unread")
-		case 'R':
-			a.handleHerdPeekButton(ctx, "peek:rename")
-		}
-	}
-}
-
-// parsePeekOutput strips ANSI escapes from hc terminal.read output and returns the last maxLines non-empty lines.
-func parsePeekOutput(raw string, maxLines int) []string {
-	if maxLines <= 0 || raw == "" {
-		return nil
-	}
-	clean := ansi.Strip(raw)
-	clean = strings.ReplaceAll(clean, "\r\n", "\n")
-	clean = strings.ReplaceAll(clean, "\r", "\n")
-	parts := strings.Split(clean, "\n")
-	rev := make([]string, 0, maxLines)
-	for i := len(parts) - 1; i >= 0 && len(rev) < maxLines; i-- {
-		line := strings.TrimSpace(parts[i])
-		if line == "" {
-			continue
-		}
-		rev = append(rev, line)
-	}
-	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
-		rev[i], rev[j] = rev[j], rev[i]
-	}
-	return rev
-}
-
-// refreshPeekForAddr updates AppState.PeekCache[addr] using zero-latency local PaneVT when mounted,
-// falling back to an async bounded hc terminal.read RPC for background/unmounted/SSH terminals.
-func (a *App) refreshPeekForAddr(ctx context.Context, addr string, forceRPC bool) {
-	if addr == "" {
-		return
-	}
-	if a.state.PeekCache == nil {
-		a.state.PeekCache = make(map[string]*state.PeekSnapshot)
-	}
-	// 1. Fast path: locally attached PaneVT has live screen + scrollback in memory.
-	if _, pane, ok := a.state.FindPaneByTerminal(addr); ok && pane != nil {
-		if pvt := a.PaneVT(pane.ID); pvt != nil {
-			if lines := pvt.TailLines(peekMaxLines); len(lines) > 0 {
-				a.state.PeekCache[addr] = &state.PeekSnapshot{
-					Addr:      addr,
-					Lines:     lines,
-					FetchedAt: time.Now(),
-				}
-				if !forceRPC {
-					return
-				}
-			}
-		}
-	}
-
-	// 2. Async hc terminal.read fallback (covers background/unmounted/remote SSH terminals).
-	c := a.currentClient()
-	if c == nil || !a.state.CoreConnected {
-		return
-	}
-	if a.peekInFlight[addr] {
-		return
-	}
-	existing := a.state.PeekCache[addr]
-	if !forceRPC && existing != nil && len(existing.Lines) > 0 && time.Since(existing.FetchedAt) < peekMinRefreshGap {
-		return
-	}
-	a.peekInFlight[addr] = true
-	if existing == nil {
-		a.state.PeekCache[addr] = &state.PeekSnapshot{Addr: addr, Loading: true}
-	} else {
-		existing.Loading = true
-		existing.Error = ""
-	}
-
-	go func() {
-		rctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-		defer cancel()
-		res, err := c.ReadTerminal(rctx, addr, 40)
-		a.post(func() {
-			delete(a.peekInFlight, addr)
-			if a.state.PeekCache == nil {
-				a.state.PeekCache = make(map[string]*state.PeekSnapshot)
-			}
-			if err != nil {
-				prev := a.state.PeekCache[addr]
-				if prev != nil && len(prev.Lines) > 0 {
-					prev.Loading = false
-				} else {
-					a.state.PeekCache[addr] = &state.PeekSnapshot{
-						Addr:      addr,
-						Error:     "preview unavailable",
-						FetchedAt: time.Now(),
-					}
-				}
-			} else {
-				a.state.PeekCache[addr] = &state.PeekSnapshot{
-					Addr:      addr,
-					Lines:     parsePeekOutput(res.Text, peekMaxLines),
-					FetchedAt: time.Now(),
-				}
-			}
-			a.markDirty()
-		})
-	}()
-}
-
-func (a *App) scheduleDelayedPeekRefresh(ctx context.Context, addr string) {
-	if addr == "" {
-		return
-	}
-	go func() {
-		timer := time.NewTimer(350 * time.Millisecond)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-		a.post(func() {
-			a.refreshPeekForAddr(ctx, addr, true)
-			a.markDirty()
-		})
-	}()
 }
 
 // quickApproveOrDeny sends 'y'+Enter or 'n'+Enter to a blocked agent via hc terminal.keys
@@ -400,7 +72,6 @@ func (a *App) quickSendKeys(ctx context.Context, addr, displayName string, keys 
 				a.state.SetToast("Send failed: "+err.Error(), true, 3*time.Second)
 			} else {
 				a.state.SetToast(fmt.Sprintf("Sent %s to %s", label, displayName), false, 2*time.Second)
-				a.scheduleDelayedPeekRefresh(ctx, addr)
 			}
 			a.markDirty()
 		})
@@ -456,7 +127,6 @@ func (a *App) sendQuickReply(ctx context.Context, addr, displayName, text string
 				a.state.SetToast("Reply failed: "+err.Error(), true, 3*time.Second)
 			} else {
 				a.state.SetToast("Replied to "+displayName, false, 2*time.Second)
-				a.scheduleDelayedPeekRefresh(ctx, addr)
 			}
 			a.markDirty()
 		})
@@ -485,84 +155,10 @@ func (a *App) quickInterruptAgent(ctx context.Context, addr, displayName string)
 				a.state.SetToast("Interrupt failed: "+err.Error(), true, 3*time.Second)
 			} else {
 				a.state.SetToast("Sent Ctrl+C to "+displayName, false, 2*time.Second)
-				a.scheduleDelayedPeekRefresh(ctx, addr)
 			}
 			a.markDirty()
 		})
 	}()
-}
-
-// handleHerdPeekButton dispatches clicks/actions on the Option D triage chips inside the Agent Peek pop-up.
-func (a *App) handleHerdPeekButton(ctx context.Context, btnID string) {
-	m := a.state.Modal
-	if m != nil && m.Kind == state.ModalAgentPeek {
-		switch btnID {
-		case "peek:prev":
-			a.stepAgentPeekModal(ctx, m, -1)
-			return
-		case "peek:next":
-			a.stepAgentPeekModal(ctx, m, +1)
-			return
-		}
-	}
-	var (
-		e  state.AgentEntry
-		ok bool
-	)
-	if m != nil && m.Kind == state.ModalAgentPeek {
-		e, ok = a.peekModalAgentEntry(m)
-	} else {
-		e, ok = a.selectedHerdAgent()
-	}
-	if !ok {
-		return
-	}
-	switch btnID {
-	case "peek:yes":
-		a.quickApproveOrDeny(ctx, e.TerminalAddr, e.PaneName, e.Status, true)
-	case "peek:no":
-		a.quickApproveOrDeny(ctx, e.TerminalAddr, e.PaneName, e.Status, false)
-	case "peek:reply":
-		a.openQuickReplyModal(e.TerminalAddr, e.PaneName, e.Message)
-	case "peek:interrupt":
-		a.quickInterruptAgent(ctx, e.TerminalAddr, e.PaneName)
-	case "peek:unread":
-		_, msg, err := a.applyTerminalReadUnread(e.TerminalAddr, "toggle", false)
-		if err != nil {
-			a.state.SetToast(err.Error(), !strings.Contains(err.Error(), "turn 0"), 2*time.Second)
-		} else if msg != "" {
-			a.state.SetToast(msg, false, 2*time.Second)
-		}
-	case "peek:rename":
-		t := a.state.Terminals[e.TerminalAddr]
-		_, pane, _ := a.state.FindPaneByTerminal(e.TerminalAddr)
-		a.state.Modal = &state.ModalState{
-			Kind:        state.ModalInput,
-			Title:       "Rename Agent (" + e.TerminalAddr + ")",
-			Prompt:      "Agent name (saved via ship.name label; empty resets to auto):",
-			Query:       state.TerminalCustomName(t, pane),
-			InputAction: state.InputRenameAgent,
-			TargetAddr:  e.TerminalAddr,
-		}
-	case "peek:open":
-		a.state.Modal = nil
-		if !e.Mounted {
-			if _, ok := a.state.MountSubAgent(e.Parent, e.TerminalAddr); ok {
-				a.syncWhereLabels()
-			}
-		} else {
-			a.state.FocusLocation(state.PaneLocation{
-				WorkspaceIdx: e.WorkspaceIdx,
-				TabIdx:       e.TabIdx,
-				PaneID:       e.PaneID,
-				TerminalAddr: e.TerminalAddr,
-			})
-		}
-		a.state.MarkTerminalNotificationsRead(e.TerminalAddr)
-		a.state.Mode = state.ModeNormal
-		a.state.MobileInboxOpen = false
-		a.recomputeAndSync(ctx)
-	}
 }
 
 // toggleTabBroadcast toggles per-tab Broadcast / Sync Panes (`prefix+b`) with safety guardrails.
@@ -594,7 +190,7 @@ func (a *App) toggleTabBroadcast(ctx context.Context) {
 }
 
 // openNotificationsModal opens the persistent Alert Inbox / Notification History modal (`prefix+i`).
-func (a *App) openNotificationsModal(ctx context.Context) {
+func (a *App) openNotificationsModal(_ context.Context) {
 	filter := ""
 	m := &state.ModalState{
 		Kind:        state.ModalNotifications,
@@ -602,7 +198,6 @@ func (a *App) openNotificationsModal(ctx context.Context) {
 		NotifFilter: filter,
 	}
 	a.state.Modal = m
-	a.refreshSelectedNotificationPeek(ctx, m)
 }
 
 func (a *App) selectedNotification(m *state.ModalState) (state.Notification, bool) {
@@ -622,12 +217,6 @@ func (a *App) selectedNotification(m *state.ModalState) (state.Notification, boo
 	return items[m.Selected], true
 }
 
-func (a *App) refreshSelectedNotificationPeek(ctx context.Context, m *state.ModalState) {
-	if n, ok := a.selectedNotification(m); ok && n.Target.TerminalAddr != "" {
-		a.refreshPeekForAddr(ctx, n.Target.TerminalAddr, false)
-	}
-}
-
 func (a *App) handleNotificationsModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
 	items := a.state.FilteredNotifications(m.NotifFilter, m.Query)
 
@@ -640,25 +229,20 @@ func (a *App) handleNotificationsModalKey(ctx context.Context, m *state.ModalSta
 				m.Selected = 0
 			}
 			m.PromptMode = false
-			a.refreshSelectedNotificationPeek(ctx, m)
 		case tcell.KeyEnter, tcell.KeyDown, tcell.KeyTab:
 			m.PromptMode = false
-			a.refreshSelectedNotificationPeek(ctx, m)
 		case tcell.KeyCtrlU:
 			m.Query = ""
 			m.Selected = 0
-			a.refreshSelectedNotificationPeek(ctx, m)
 		case tcell.KeyBackspace, tcell.KeyBackspace2:
 			runes := []rune(m.Query)
 			if len(runes) > 0 {
 				m.Query = string(runes[:len(runes)-1])
 				m.Selected = 0
-				a.refreshSelectedNotificationPeek(ctx, m)
 			}
 		case tcell.KeyRune:
 			m.Query += string(ev.Rune())
 			m.Selected = 0
-			a.refreshSelectedNotificationPeek(ctx, m)
 		}
 		return
 	}
@@ -674,7 +258,6 @@ func (a *App) handleNotificationsModalKey(ctx context.Context, m *state.ModalSta
 		if m.Selected >= len(items) {
 			m.Selected = len(items) - 1
 		}
-		a.refreshSelectedNotificationPeek(ctx, m)
 	}
 
 	switch ev.Key() {
@@ -694,7 +277,6 @@ func (a *App) handleNotificationsModalKey(ctx context.Context, m *state.ModalSta
 			m.NotifFilter = ""
 		}
 		m.Selected = 0
-		a.refreshSelectedNotificationPeek(ctx, m)
 	case tcell.KeyEnter:
 		a.handleNotificationsModalAction(ctx, m, "notif:jump")
 	case tcell.KeyRune:
@@ -726,17 +308,14 @@ func (a *App) handleNotificationsModalAction(ctx context.Context, m *state.Modal
 	case "notif:all":
 		m.NotifFilter = ""
 		m.Selected = 0
-		a.refreshSelectedNotificationPeek(ctx, m)
 		return
 	case "notif:unread":
 		m.NotifFilter = "unread"
 		m.Selected = 0
-		a.refreshSelectedNotificationPeek(ctx, m)
 		return
 	case "notif:blocked":
 		m.NotifFilter = "blocked"
 		m.Selected = 0
-		a.refreshSelectedNotificationPeek(ctx, m)
 		return
 	case "notif:clear":
 		a.clearNotificationsAndSyncSeen()
@@ -780,7 +359,6 @@ func (a *App) handleNotificationsModalAction(ctx context.Context, m *state.Modal
 		if m.Selected >= len(items) && m.Selected > 0 {
 			m.Selected = len(items) - 1
 		}
-		a.refreshSelectedNotificationPeek(ctx, m)
 	}
 }
 

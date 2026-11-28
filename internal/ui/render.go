@@ -1474,9 +1474,9 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	case state.ModeNavigate:
 		if st.NavigateSection == 1 {
 			if narrow {
-				hint = "↑↓ · y/n/r · R ren · u · p · enter"
+				hint = "↑↓ · y/n/r · R ren · u · * · enter"
 			} else {
-				hint = "↑↓/jk move · tab spaces · y/n approve · r reply · R rename · u read · c ^C · p peek · g/s/f · enter open · esc back · q close"
+				hint = "↑↓/jk move · tab spaces · y/n approve · r reply · R rename · u read · * pin · c ^C · g/s/f · enter open · esc back · q close"
 			}
 		} else {
 			if narrow {
