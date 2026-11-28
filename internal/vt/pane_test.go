@@ -312,3 +312,83 @@ func BenchmarkScanKeyboardModesSGR(b *testing.B) {
 		p.mu.Unlock()
 	}
 }
+
+func TestPaneVTSynchronizedOutputMode2026(t *testing.T) {
+	p := NewPaneVT(40, 6, 100)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	screenLine := func(vy int) string {
+		return p.LineText(p.ViewportTopAbsRow() + vy)
+	}
+
+	p.Write([]byte("OLD_FRAME_READY"))
+	if p.SyncActive() {
+		t.Fatalf("expected SyncActive=false after normal write")
+	}
+	if !strings.Contains(screenLine(0), "OLD_FRAME_READY") {
+		t.Fatalf("expected OLD_FRAME_READY, got %q", screenLine(0))
+	}
+
+	// 1. Multi-chunk synchronized redraw: screen must stay on OLD_FRAME_READY until ?2026l arrives.
+	p.Write([]byte("\x1b[?2026h\x1b[2J\x1b[HLINE_1\r\n"))
+	if !p.SyncActive() {
+		t.Fatalf("expected SyncActive=true after CSI ? 2026 h")
+	}
+	if !strings.Contains(screenLine(0), "OLD_FRAME_READY") {
+		t.Fatalf("pane must NOT show intermediate cleared screen during ?2026h, got %q", screenLine(0))
+	}
+
+	// Split the closing sequence `\x1b[?2026l` across two chunks!
+	p.Write([]byte("LINE_2\r\nBOTTOM_PROMPT> \x1b[?20"))
+	if !p.SyncActive() || !strings.Contains(screenLine(0), "OLD_FRAME_READY") {
+		t.Fatalf("pane must stay frozen while closing ?2026l is split across chunks, got %q", screenLine(0))
+	}
+
+	p.Write([]byte("26l"))
+	if p.SyncActive() {
+		t.Fatalf("expected SyncActive=false after split ?2026l completed")
+	}
+	if !strings.Contains(screenLine(0), "LINE_1") || !strings.Contains(screenLine(1), "LINE_2") || !strings.Contains(screenLine(2), "BOTTOM_PROMPT>") {
+		t.Fatalf("expected atomic redraw after ?2026l, got lines %q | %q | %q", screenLine(0), screenLine(1), screenLine(2))
+	}
+
+	// 2. Split opening sequence `\x1b[?202` + `6h` across chunks + compound mode `\x1b[?2026;2048h`.
+	p.Write([]byte("\x1b[?202"))
+	p.Write([]byte("6;2048h\x1b[2J\x1b[HCOMPOUND_NEW"))
+	if !p.SyncActive() || !p.InBandResizeEnabled() {
+		t.Fatalf("expected both SyncActive and InBandResizeEnabled on compound ?2026;2048h")
+	}
+	if !strings.Contains(screenLine(0), "LINE_1") {
+		t.Fatalf("expected previous frame held during compound sync, got %q", screenLine(0))
+	}
+	p.Write([]byte("\x1b[?2026;25l"))
+	if p.SyncActive() || !strings.Contains(screenLine(0), "COMPOUND_NEW") {
+		t.Fatalf("expected compound ?2026;25l to flush COMPOUND_NEW, sync=%v line=%q", p.SyncActive(), screenLine(0))
+	}
+
+	// 3. DECSTR (`CSI ! p`) closes an open sync block and flushes cleanly.
+	p.Write([]byte("\x1b[?2026h\x1b[2J\x1b[HAFTER_DECSTR\x1b[!p"))
+	if p.SyncActive() || !strings.Contains(screenLine(0), "AFTER_DECSTR") {
+		t.Fatalf("expected DECSTR to flush open sync block, sync=%v line=%q", p.SyncActive(), screenLine(0))
+	}
+
+	// 4. Explicit FlushSync (safety timer path) applies buffered content.
+	p.Write([]byte("\x1b[?2026h\x1b[2J\x1b[HTIMED_OUT_FRAME"))
+	if !p.SyncActive() || !strings.Contains(screenLine(0), "AFTER_DECSTR") {
+		t.Fatalf("expected frame held before FlushSync, line=%q", screenLine(0))
+	}
+	if !p.FlushSync() {
+		t.Fatalf("expected FlushSync to report flushed data")
+	}
+	if p.SyncActive() || !strings.Contains(screenLine(0), "TIMED_OUT_FRAME") {
+		t.Fatalf("expected FlushSync to paint TIMED_OUT_FRAME, sync=%v line=%q", p.SyncActive(), screenLine(0))
+	}
+
+	// 5. Resize flushes pending sync bytes before resizing grid.
+	p.Write([]byte("\x1b[?2026h\x1b[2J\x1b[HBEFORE_RESIZE"))
+	p.Resize(50, 8)
+	if p.SyncActive() || !strings.Contains(screenLine(0), "BEFORE_RESIZE") {
+		t.Fatalf("expected Resize to flush pending sync bytes, sync=%v line=%q", p.SyncActive(), screenLine(0))
+	}
+}

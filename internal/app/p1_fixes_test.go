@@ -467,3 +467,124 @@ func TestAccidentPreventionGuards(t *testing.T) {
 		t.Fatalf("unexpected workspace confirm message: %q", a.state.Modal.ConfirmMessage)
 	}
 }
+
+func TestReadStreamLoopMode2026TimeoutFlush(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+
+	readyCh := make(chan struct{})
+	go func() {
+		defer serverConn.Close()
+		br := bufio.NewReader(serverConn)
+		if _, err := br.ReadBytes('\n'); err != nil {
+			return
+		}
+		_, _ = serverConn.Write([]byte(`{"jsonrpc":"2.0","id":0,"result":{"generation":1,"framed":true,"version":"test","features":["resize_notifications","automatic_input"]}}` + "\n"))
+		for {
+			f, err := hc.ReadFrame(serverConn)
+			if err != nil {
+				return
+			}
+			if f.Channel != 0 || f.Kind != hc.FrameData {
+				continue
+			}
+			var req struct {
+				ID     uint64 `json:"id"`
+				Method string `json:"method"`
+			}
+			if err := json.Unmarshal(f.Payload, &req); err != nil {
+				continue
+			}
+			if req.Method == "terminal.attach" {
+				reply, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"channel":              1,
+						"terminal":             map[string]any{"address": "t1", "cols": 40, "rows": 6, "state": "live"},
+						"resize_notifications": true,
+					},
+				})
+				_, _ = serverConn.Write(hc.EncodeFrame(0, hc.FrameData, reply))
+				close(readyCh)
+				// Drain incoming client credit/control frames concurrently so synchronous net.Pipe never deadlocks.
+				go func() {
+					for {
+						if _, err := hc.ReadFrame(serverConn); err != nil {
+							return
+						}
+					}
+				}()
+				// Send initial frame, then an unclosed ?2026h redraw to verify 200ms safety flush.
+				_, _ = serverConn.Write(hc.EncodeFrame(1, hc.FrameData, []byte("STABLE_FRAME")))
+				time.Sleep(30 * time.Millisecond)
+				_, _ = serverConn.Write(hc.EncodeFrame(1, hc.FrameData, []byte("\x1b[?2026h\x1b[2J\x1b[HFLUSHED_BY_TIMER")))
+				// Keep pipe open until test completes.
+				time.Sleep(2 * time.Second)
+				return
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	client, err := hc.NewClient(ctx, clientConn, clientConn, clientConn.Close)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	a := newOfflineApp(t, t.TempDir())
+	pvt := vt.NewPaneVT(40, 6, 100)
+	pvt.DrainReplies(func([]byte) {})
+	defer pvt.Close()
+	stream, err := client.Attach(ctx, hc.AttachParams{Terminal: "t1", Cols: 40, Rows: 6})
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	<-readyCh
+
+	rt := &paneRuntime{paneID: 1, addr: "t1", vt: pvt, stream: stream, ptyCols: 40, ptyRows: 6}
+	a.runtimesMu.Lock()
+	a.runtimes[1] = rt
+	a.runtimesMu.Unlock()
+
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		a.readStreamLoop(rt, stream)
+	}()
+
+	topLine := func() string {
+		return pvt.LineText(pvt.ViewportTopAbsRow())
+	}
+
+	// Wait for STABLE_FRAME first.
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(topLine(), "STABLE_FRAME") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !strings.Contains(topLine(), "STABLE_FRAME") {
+		t.Fatalf("expected STABLE_FRAME, got %q", topLine())
+	}
+
+	// Wait for the 200ms safety timer to auto-flush FLUSHED_BY_TIMER even though ?2026l never arrived.
+	deadline = time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if strings.Contains(topLine(), "FLUSHED_BY_TIMER") && !pvt.SyncActive() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(topLine(), "FLUSHED_BY_TIMER") || pvt.SyncActive() {
+		t.Fatalf("expected 200ms safety timer to flush FLUSHED_BY_TIMER, sync=%v line=%q", pvt.SyncActive(), topLine())
+	}
+	_ = stream.Close()
+	<-loopDone
+}

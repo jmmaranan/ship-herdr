@@ -766,8 +766,9 @@ func (a *App) renderNow() {
 	a.geom = ui.Render(a.screen, a.state, a, a.cfg, a.palette, a.keymap, time.Now())
 }
 
-// recomputeAndSync updates geometry, ensures all visible panes are attached, and syncs PTY sizes/focus.
-func (a *App) recomputeAndSync(ctx context.Context) {
+// recomputeLayoutGeometry updates a.geom for the current screen size without pushing PTY Resize RPCs
+// (used during live mouse border drags so borders track at 60fps and send one Resize on mouse-up).
+func (a *App) recomputeLayoutGeometry() {
 	prevGeom := a.geom
 	w, h := a.screen.Size()
 	a.geom = ui.ComputeGeometryWithConfig(w, h, a.state, a.cfg)
@@ -785,6 +786,11 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 		a.geom.StatusNotifRect = prevGeom.StatusNotifRect
 		a.geom.StatusUpdateRect = prevGeom.StatusUpdateRect
 	}
+}
+
+// recomputeAndSync updates geometry, ensures all visible panes are attached, and syncs PTY sizes/focus.
+func (a *App) recomputeAndSync(ctx context.Context) {
+	a.recomputeLayoutGeometry()
 	a.syncDrawerWorkspace(ctx)
 	a.maybeRefreshActiveGitContext(false)
 	tab := a.state.CurrentTab()
@@ -1036,13 +1042,44 @@ func (a *App) syncTerminalPTYSize(addr string, cols, rows int) {
 }
 
 func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
+	const syncFlushTimeout = 200 * time.Millisecond
 	isActive := func() bool {
 		a.runtimesMu.RLock()
 		ok := a.runtimes[rt.paneID] == rt && rt.stream == stream
 		a.runtimesMu.RUnlock()
 		return ok
 	}
+	var syncTimer *time.Timer
+	var syncTimerC <-chan time.Time
+	stopSyncTimer := func() {
+		if syncTimer != nil {
+			if !syncTimer.Stop() {
+				select {
+				case <-syncTimer.C:
+				default:
+				}
+			}
+			syncTimerC = nil
+		}
+	}
+	armSyncTimer := func() {
+		if syncTimerC != nil {
+			return
+		}
+		if syncTimer == nil {
+			syncTimer = time.NewTimer(syncFlushTimeout)
+		} else {
+			syncTimer.Reset(syncFlushTimeout)
+		}
+		syncTimerC = syncTimer.C
+	}
+	defer stopSyncTimer()
+
 	detach := func() {
+		stopSyncTimer()
+		if rt.vt != nil && rt.vt.FlushSync() {
+			a.markDirty()
+		}
 		a.runtimesMu.Lock()
 		if cur := a.runtimes[rt.paneID]; cur == rt && cur.stream == stream {
 			cur.stream = nil
@@ -1055,6 +1092,11 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 		case <-stream.Done():
 			detach()
 			return
+		case <-syncTimerC:
+			syncTimerC = nil
+			if rt.vt != nil && rt.vt.FlushSync() {
+				a.markDirty()
+			}
 		case ev, ok := <-stream.Events():
 			if !ok {
 				detach()
@@ -1077,6 +1119,7 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 						if !ok {
 							rt.vt.Write(data)
 							_ = stream.SendCredit(uint32(len(data)))
+							rt.vt.FlushSync()
 							a.markDirty()
 							detach()
 							return
@@ -1117,10 +1160,18 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 					addr := rt.addr
 					a.post(func() { a.state.TouchTerminalActivity(addr, nowMs) })
 				}
-				a.markDirty()
+				// Hold dirty notification while DEC Mode 2026 synchronized output is open
+				// (with a 200ms safety timer) so full-screen redraws paint atomically.
+				if rt.vt.SyncActive() {
+					armSyncTimer()
+				} else {
+					stopSyncTimer()
+					a.markDirty()
+				}
 				if pending != nil {
 					switch pending.Kind {
 					case hc.FrameResize:
+						stopSyncTimer()
 						a.syncTerminalPTYSize(rt.addr, int(pending.Cols), int(pending.Rows))
 						a.markDirty()
 					case hc.FrameClose:
@@ -1129,6 +1180,7 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 					}
 				}
 			case hc.FrameResize:
+				stopSyncTimer()
 				a.syncTerminalPTYSize(rt.addr, int(ev.Cols), int(ev.Rows))
 				a.markDirty()
 			case hc.FrameClose:

@@ -34,7 +34,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	// Ongoing drag handling.
 	if a.drag.kind != dragNone {
 		if btn&tcell.Button1 == 0 {
-			a.finishMouseDrag()
+			a.finishMouseDrag(ctx)
 			return
 		}
 		a.updateMouseDrag(ctx, x, y)
@@ -498,7 +498,7 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 			a.state.SidebarWidth = nw
 			a.cfg.SidebarWidth = nw
 			a.state.StateDirty = true
-			a.recomputeAndSync(ctx)
+			a.recomputeLayoutGeometry()
 		}
 	case dragSidebarHeight:
 		_, h := a.screen.Size()
@@ -521,7 +521,7 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 		if nh != a.state.SidebarHeight {
 			a.state.SidebarHeight = nh
 			a.cfg.SidebarHeight = nh
-			a.recomputeAndSync(ctx)
+			a.recomputeLayoutGeometry()
 		}
 	case dragSidebarDivider:
 		if a.geom.SidebarDividerVertical {
@@ -576,7 +576,7 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 		if nw >= 28 && nw != a.state.Drawer.Width {
 			a.state.Drawer.Width = nw
 			a.cfg.DrawerWidth = nw
-			a.recomputeAndSync(ctx)
+			a.recomputeLayoutGeometry()
 		}
 	case dragDrawerHeight:
 		_, h := a.screen.Size()
@@ -599,7 +599,7 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 		if nh != a.state.Drawer.Height {
 			a.state.Drawer.Height = nh
 			a.cfg.DrawerHeight = nh
-			a.recomputeAndSync(ctx)
+			a.recomputeLayoutGeometry()
 		}
 	case dragDrawerDivider:
 		dr := a.geom.Drawer.Rect
@@ -643,7 +643,7 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 		}
 		if tab.Layout.SetSplitRatio(a.drag.splitPath, ratio) {
 			a.state.StateDirty = true
-			a.recomputeAndSync(ctx)
+			a.recomputeLayoutGeometry()
 		}
 	case dragPaneSelect:
 		pvt := a.PaneVT(a.drag.paneID)
@@ -697,8 +697,9 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 	}
 }
 
-func (a *App) finishMouseDrag() {
-	if a.drag.kind == dragPaneSelect && a.drag.moved {
+func (a *App) finishMouseDrag(ctx context.Context) {
+	kind := a.drag.kind
+	if kind == dragPaneSelect && a.drag.moved {
 		if pvt := a.PaneVT(a.drag.paneID); pvt != nil {
 			if active, r0, c0, r1, c1 := pvt.SelectionBounds(); active {
 				text := pvt.ExtractSelection(r0, c0, r1, c1, false)
@@ -717,6 +718,10 @@ func (a *App) finishMouseDrag() {
 		}
 	}
 	a.drag = mouseDragState{}
+	switch kind {
+	case dragSidebarWidth, dragSidebarHeight, dragDrawerWidth, dragDrawerHeight, dragSplitBorder:
+		a.recomputeAndSync(ctx)
+	}
 }
 
 func (a *App) handleMouseWheel(x, y int, up bool) {

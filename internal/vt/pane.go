@@ -13,7 +13,11 @@ import (
 	"github.com/gdamore/tcell/v2"
 )
 
-const DefaultScrollbackLines = 10000
+const (
+	DefaultScrollbackLines = 10000
+	maxSyncBufBytes        = 2 * 1024 * 1024 // 2 MiB safety cap for DEC Mode 2026 synchronized output
+	maxSyncReuseCap        = 128 * 1024      // release backing arrays larger than 128 KiB after flush
+)
 
 // PaneVT wraps charmbracelet/x/vt.SafeEmulator with scrollback navigation,
 // text selection/search for Copy Mode, and tcell key/mouse translation.
@@ -23,11 +27,19 @@ type PaneVT struct {
 	scrollOffset int // 0 = live bottom; >0 = lines scrolled up into scrollback
 	scrolled     atomic.Bool
 	selActive    atomic.Bool
+	syncAtomic   atomic.Bool
 	closed       bool
 	draining     bool
 	drainDone    chan struct{}
 	replyMu      sync.RWMutex
 	onReply      func([]byte)
+
+	// DEC Mode 2026 synchronized output buffering (`CSI ? 2026 h` ... `CSI ? 2026 l`).
+	// Buffers visual writes until the matching end sequence (or FlushSync timeout) so full-screen
+	// redraws from Ink/coding agents paint atomically without mid-redraw top-to-bottom scrolling.
+	syncActive bool
+	syncBuf    []byte
+	syncCarry  []byte
 
 	// Kitty keyboard protocol stacks (main & alt screen), xterm modifyOtherKeys, and Mode 2048 in-band resize.
 	kittyMain       []uint8
@@ -147,6 +159,10 @@ func (p *PaneVT) Close() error {
 	emu.ClearScrollback()
 	p.scrollOffset = 0
 	p.scrolled.Store(false)
+	p.syncActive = false
+	p.syncAtomic.Store(false)
+	p.syncBuf = nil
+	p.syncCarry = nil
 	p.contentGen++
 	p.searchCacheHits = nil
 	p.searchCacheQuery = ""
@@ -154,23 +170,48 @@ func (p *PaneVT) Close() error {
 	return err
 }
 
-// Write feeds raw PTY/attach output bytes into the emulator, stripping ConPTY win32-input-mode toggles
-// and tracking Kitty keyboard protocol / modifyOtherKeys state transitions.
-func (p *PaneVT) Write(data []byte) {
+// SyncActive reports whether the terminal is currently buffering an open DEC Mode 2026
+// synchronized output block (`CSI ? 2026 h` awaiting `CSI ? 2026 l`).
+func (p *PaneVT) SyncActive() bool {
+	return p.syncAtomic.Load()
+}
+
+// FlushSync flushes any buffered DEC Mode 2026 synchronized output into the emulator immediately.
+// Returns true if buffered bytes were applied to the emulator.
+func (p *PaneVT) FlushSync() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false
+	}
+	return p.flushSyncLocked()
+}
+
+func (p *PaneVT) flushSyncLocked() bool {
+	hadData := len(p.syncBuf) > 0 || len(p.syncCarry) > 0
+	if len(p.syncCarry) > 0 {
+		p.syncBuf = append(p.syncBuf, p.syncCarry...)
+		p.syncCarry = nil
+	}
+	if len(p.syncBuf) > 0 {
+		p.applyToEmuLocked(p.syncBuf)
+		if cap(p.syncBuf) > maxSyncReuseCap {
+			p.syncBuf = nil
+		} else {
+			p.syncBuf = p.syncBuf[:0]
+		}
+	}
+	p.syncActive = false
+	p.syncAtomic.Store(false)
+	return hadData
+}
+
+func (p *PaneVT) applyToEmuLocked(data []byte) {
 	if len(data) == 0 {
 		return
 	}
-	cleaned := stripWin32Input(data)
-	var kittyReplies [][]byte
-
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return
-	}
-	kittyReplies = p.scanKeyboardModesLocked(cleaned)
 	prevSB := p.emu.ScrollbackLen()
-	_, _ = p.emu.Write(cleaned)
+	_, _ = p.emu.Write(data)
 	p.contentGen++
 	// Preserve visual viewport when user is scrolled up in scrollback.
 	if p.scrollOffset > 0 {
@@ -184,6 +225,27 @@ func (p *PaneVT) Write(data []byte) {
 		}
 		p.scrolled.Store(p.scrollOffset > 0)
 	}
+}
+
+var decPrivPrefix = []byte("\x1b[?")
+
+// Write feeds raw PTY/attach output bytes into the emulator, stripping ConPTY win32-input-mode toggles,
+// tracking Kitty keyboard protocol / modifyOtherKeys state transitions, and buffering DEC Mode 2026
+// synchronized output blocks (`CSI ? 2026 h` ... `CSI ? 2026 l`) for atomic frame updates.
+func (p *PaneVT) Write(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	cleaned := stripWin32Input(data)
+	var kittyReplies [][]byte
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	kittyReplies = p.scanKeyboardModesLocked(cleaned)
+	p.writeWithSyncLocked(cleaned)
 	p.mu.Unlock()
 
 	if len(kittyReplies) > 0 {
@@ -196,6 +258,141 @@ func (p *PaneVT) Write(data []byte) {
 			}
 		}
 	}
+}
+
+// writeWithSyncLocked parses DEC Mode 2026 synchronized output transitions (`CSI ? ... 2026 ... h/l`
+// and `DECSTR` soft reset `CSI ! p`) and applies visual updates to p.emu atomically.
+func (p *PaneVT) writeWithSyncLocked(data []byte) {
+	if !p.syncActive && len(p.syncCarry) == 0 && !bytes.Contains(data, decPrivPrefix) {
+		p.applyToEmuLocked(data)
+		return
+	}
+
+	buf := data
+	if len(p.syncCarry) > 0 {
+		combined := make([]byte, len(p.syncCarry)+len(data))
+		copy(combined, p.syncCarry)
+		copy(combined[len(p.syncCarry):], data)
+		buf = combined
+		p.syncCarry = nil
+	}
+
+	segStart := 0
+	i := 0
+	for i < len(buf) {
+		esc := bytes.IndexByte(buf[i:], 0x1b)
+		if esc < 0 {
+			break
+		}
+		seqStart := i + esc
+		if seqStart+1 >= len(buf) {
+			if p.syncActive {
+				// Trailing ESC while inside sync block may be start of `\x1b[?2026l`.
+				p.syncBuf = append(p.syncBuf, buf[segStart:seqStart]...)
+				p.syncCarry = append([]byte(nil), buf[seqStart:]...)
+				segStart = len(buf)
+			}
+			break
+		}
+		if buf[seqStart+1] != '[' {
+			i = seqStart + 2
+			continue
+		}
+		if seqStart+2 >= len(buf) {
+			if p.syncActive {
+				p.syncBuf = append(p.syncBuf, buf[segStart:seqStart]...)
+				p.syncCarry = append([]byte(nil), buf[seqStart:]...)
+				segStart = len(buf)
+			}
+			break
+		}
+
+		// Scan CSI parameters/intermediates until final byte 0x40..0x7E.
+		j := seqStart + 2
+		for j < len(buf) && (buf[j] < 0x40 || buf[j] > 0x7e) {
+			if j-seqStart > 48 {
+				break
+			}
+			j++
+		}
+		if j >= len(buf) {
+			// Incomplete CSI at chunk end: carry if inside sync block or if it starts with `\x1b[?`.
+			if j-seqStart <= 48 && (p.syncActive || buf[seqStart+2] == '?') {
+				if p.syncActive {
+					p.syncBuf = append(p.syncBuf, buf[segStart:seqStart]...)
+				} else if seqStart > segStart {
+					p.applyToEmuLocked(buf[segStart:seqStart])
+				}
+				p.syncCarry = append([]byte(nil), buf[seqStart:]...)
+				segStart = len(buf)
+			}
+			break
+		}
+
+		final := buf[j]
+		params := buf[seqStart+2 : j]
+		seqEnd := j + 1
+
+		isSyncOn := false
+		isSyncOff := false
+		if (final == 'h' || final == 'l') && len(params) > 1 && params[0] == '?' {
+			if decParamsContain(params[1:], 2026) {
+				isSyncOn = final == 'h'
+				isSyncOff = final == 'l'
+			}
+		} else if final == 'p' && len(params) == 1 && params[0] == '!' {
+			// DECSTR soft reset clears synchronized output mode.
+			if p.syncActive {
+				isSyncOff = true
+			}
+		}
+
+		if isSyncOn {
+			if !p.syncActive {
+				if seqStart > segStart {
+					p.applyToEmuLocked(buf[segStart:seqStart])
+				}
+				p.syncActive = true
+				p.syncAtomic.Store(true)
+				p.syncBuf = append(p.syncBuf, buf[seqStart:seqEnd]...)
+				segStart = seqEnd
+			}
+		} else if isSyncOff && p.syncActive {
+			p.syncBuf = append(p.syncBuf, buf[segStart:seqEnd]...)
+			p.flushSyncLocked()
+			segStart = seqEnd
+		}
+
+		i = seqEnd
+	}
+
+	if segStart < len(buf) {
+		if p.syncActive {
+			p.syncBuf = append(p.syncBuf, buf[segStart:]...)
+			if len(p.syncBuf) >= maxSyncBufBytes {
+				p.flushSyncLocked()
+			}
+		} else {
+			p.applyToEmuLocked(buf[segStart:])
+		}
+	}
+}
+
+func decParamsContain(rest []byte, target int) bool {
+	for len(rest) > 0 {
+		var tok []byte
+		if semi := bytes.IndexByte(rest, ';'); semi >= 0 {
+			tok = rest[:semi]
+			rest = rest[semi+1:]
+		} else {
+			tok = rest
+			rest = nil
+		}
+		if v, ok := parseASCIIUint(tok); ok && v == target {
+			return true
+		}
+	}
+	return false
 }
 
 // KeyboardState returns the active Kitty keyboard protocol flags and xterm modifyOtherKeys level.
@@ -436,6 +633,9 @@ func (p *PaneVT) Resize(cols, rows int) bool {
 	if p.emu.Width() == cols && p.emu.Height() == rows {
 		return false
 	}
+	if p.syncActive || len(p.syncBuf) > 0 || len(p.syncCarry) > 0 {
+		p.flushSyncLocked()
+	}
 	p.emu.Resize(cols, rows)
 	p.contentGen++
 	if maxOff := p.emu.ScrollbackLen(); p.scrollOffset > maxOff {
@@ -559,6 +759,10 @@ func (p *PaneVT) EnsureRowVisible(absRow int) {
 func (p *PaneVT) Clear() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.syncActive = false
+	p.syncAtomic.Store(false)
+	p.syncBuf = nil
+	p.syncCarry = nil
 	p.emu.ClearScrollback()
 	p.scrollOffset = 0
 	p.scrolled.Store(false)
