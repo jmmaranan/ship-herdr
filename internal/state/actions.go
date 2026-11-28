@@ -1583,6 +1583,117 @@ func (s *AppState) ToggleSidebarAttentionOnly() bool {
 	return s.SidebarAttentionOnly
 }
 
+// IsWorkspaceExpanded reports whether workspace wsID's nested tab accordion is expanded in SPACES.
+func (s *AppState) IsWorkspaceExpanded(wsID string) bool {
+	if s == nil || wsID == "" || s.ExpandedWorkspaces == nil {
+		return false
+	}
+	return s.ExpandedWorkspaces[wsID]
+}
+
+// SetWorkspaceExpanded explicitly expands or collapses workspace wsID's nested tab accordion.
+func (s *AppState) SetWorkspaceExpanded(wsID string, expanded bool) {
+	if s == nil || wsID == "" {
+		return
+	}
+	if s.ExpandedWorkspaces == nil {
+		s.ExpandedWorkspaces = make(map[string]bool)
+	}
+	if expanded {
+		s.ExpandedWorkspaces[wsID] = true
+	} else {
+		delete(s.ExpandedWorkspaces, wsID)
+		if s.SelectedWorkspace >= 0 && s.SelectedWorkspace < len(s.Workspaces) && s.Workspaces[s.SelectedWorkspace].ID == wsID {
+			s.SelectedSpaceTab = -1
+		}
+	}
+}
+
+// ToggleWorkspaceExpanded toggles workspace wsID's nested tab accordion and returns its new state.
+func (s *AppState) ToggleWorkspaceExpanded(wsID string) bool {
+	next := !s.IsWorkspaceExpanded(wsID)
+	s.SetWorkspaceExpanded(wsID, next)
+	return next
+}
+
+// SidebarSpaceRows returns the flattened SPACES accordion rows (each workspace plus its nested tabs
+// when expanded).
+func (s *AppState) SidebarSpaceRows() []SidebarSpaceRow {
+	if s == nil || len(s.Workspaces) == 0 {
+		return nil
+	}
+	rows := make([]SidebarSpaceRow, 0, len(s.Workspaces)*2)
+	for wi, ws := range s.Workspaces {
+		expanded := s.IsWorkspaceExpanded(ws.ID) && len(ws.Tabs) > 0
+		rows = append(rows, SidebarSpaceRow{
+			Kind:         SidebarSpaceRowWorkspace,
+			WorkspaceIdx: wi,
+			TabIdx:       -1,
+			Expanded:     expanded,
+			HasTabs:      len(ws.Tabs) > 0,
+		})
+		if expanded {
+			for ti := range ws.Tabs {
+				rows = append(rows, SidebarSpaceRow{
+					Kind:         SidebarSpaceRowTab,
+					WorkspaceIdx: wi,
+					TabIdx:       ti,
+					IsLastTab:    ti == len(ws.Tabs)-1,
+				})
+			}
+		}
+	}
+	return rows
+}
+
+// SelectedSpaceRowIndex returns the index into rows matching (SelectedWorkspace, SelectedSpaceTab),
+// falling back to the workspace row when the tab row is collapsed or out of range.
+func (s *AppState) SelectedSpaceRowIndex(rows []SidebarSpaceRow) int {
+	if len(rows) == 0 {
+		return 0
+	}
+	wsMatch := -1
+	for i, r := range rows {
+		if r.WorkspaceIdx != s.SelectedWorkspace {
+			continue
+		}
+		if r.Kind == SidebarSpaceRowWorkspace {
+			wsMatch = i
+			if s.SelectedSpaceTab < 0 {
+				return i
+			}
+		} else if r.Kind == SidebarSpaceRowTab && r.TabIdx == s.SelectedSpaceTab {
+			return i
+		}
+	}
+	if wsMatch >= 0 {
+		return wsMatch
+	}
+	return 0
+}
+
+// SelectSpaceRow updates SelectedWorkspace and SelectedSpaceTab from rows[idx].
+func (s *AppState) SelectSpaceRow(rows []SidebarSpaceRow, idx int) {
+	if len(rows) == 0 {
+		s.SelectedWorkspace = 0
+		s.SelectedSpaceTab = -1
+		return
+	}
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(rows) {
+		idx = len(rows) - 1
+	}
+	r := rows[idx]
+	s.SelectedWorkspace = r.WorkspaceIdx
+	if r.Kind == SidebarSpaceRowTab {
+		s.SelectedSpaceTab = r.TabIdx
+	} else {
+		s.SelectedSpaceTab = -1
+	}
+}
+
 // SidebarRowKey returns a stable identity string for a HERD sidebar row so selection stays
 // anchored to the same agent or group even if rows are inserted, removed, or reordered.
 func SidebarRowKey(row SidebarRow) string {

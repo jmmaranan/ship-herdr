@@ -57,6 +57,9 @@ func RenderModal(
 	case state.ModalUpdate:
 		mg = renderUpdateModal(screen, full, st, pal)
 		return 0, 0, false, mg
+	case state.ModalShipMenu:
+		mg = renderShipMenuModal(screen, full, st, pal)
+		return 0, 0, false, mg
 	}
 	return 0, 0, false, ModalGeometry{}
 }
@@ -1867,6 +1870,171 @@ func renderUpdateModal(
 		if cw := drawModalHotkeyChip(screen, bx, btnY, maxX, c.chip, pal, c.id, &mg); cw > 0 {
 			bx += cw + 1
 		}
+	}
+	return mg
+}
+
+// ShipMenuItem defines one selectable entry in the Ship quick-navigation menu modal.
+type ShipMenuItem struct {
+	ID      string
+	Section string // "NAVIGATE" or "ACTIONS"
+	Icon    string
+	Label   string
+	Badge   string
+	Hotkey  rune
+}
+
+// BuildShipMenuItems returns the ordered entries shown when tapping the lower-left SHIP pill.
+func BuildShipMenuItems(st *state.AppState) []ShipMenuItem {
+	updBadge := ""
+	if st != nil && st.Update != nil && st.Update.HasUpdate && !st.Update.Skipped {
+		updBadge = "↑v" + st.Update.LatestVersion
+	}
+	tabBadge := ""
+	if st != nil {
+		if tab := st.CurrentTab(); tab != nil {
+			tabBadge = truncateRunewidth(st.TabDisplayName(tab), 12)
+		}
+	}
+	return []ShipMenuItem{
+		{ID: "menu:active_tab", Section: "NAVIGATE", Icon: "↩", Label: "Back to Tab", Badge: tabBadge, Hotkey: '1'},
+		{ID: "menu:spaces", Section: "NAVIGATE", Icon: "▤", Label: "Spaces", Hotkey: '2'},
+		{ID: "menu:herd", Section: "NAVIGATE", Icon: "✦", Label: "Herd", Hotkey: '3'},
+		{ID: "menu:files", Section: "NAVIGATE", Icon: "⊞", Label: "Files", Hotkey: '4'},
+		{ID: "menu:changes", Section: "NAVIGATE", Icon: "⎇", Label: "Changes", Hotkey: '5'},
+		{ID: "menu:new_tab", Section: "ACTIONS", Icon: "+", Label: "New Tab / Launch Agent", Hotkey: '6'},
+		{ID: "menu:new_space", Section: "ACTIONS", Icon: "＋", Label: "New Space", Hotkey: '7'},
+		{ID: "menu:run_cmd", Section: "ACTIONS", Icon: ">", Label: "Run Command", Hotkey: '8'},
+		{ID: "menu:check_updates", Section: "ACTIONS", Icon: "↑", Label: "Check Updates", Badge: updBadge, Hotkey: '9'},
+	}
+}
+
+func renderShipMenuModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	pal config.Palette,
+) ModalGeometry {
+	items := BuildShipMenuItems(st)
+	m := st.Modal
+	sel := 0
+	if m != nil {
+		sel = m.Selected
+	}
+	if sel < 0 {
+		sel = 0
+	}
+	if sel >= len(items) && len(items) > 0 {
+		sel = len(items) - 1
+	}
+
+	// Count visual rows: items + 2 section headers + 1 blank separator between sections.
+	contentRows := len(items) + 3
+	boxH := contentRows + 4 // borders + breathing padding + footer
+	maxH := full.H - 2
+	if maxH < 7 {
+		maxH = full.H
+	}
+	if boxH > maxH {
+		boxH = maxH
+	}
+	boxW := 36
+	if full.W-2 < boxW {
+		boxW = maxInt(22, full.W-2)
+	}
+	// Anchor cleanly just above the bottom-left SHIP status pill for easy thumb reach on phone.
+	boxX := full.X + 1
+	if boxX+boxW > full.X+full.W {
+		boxX = full.X
+	}
+	boxY := full.Y + full.H - 1 - boxH
+	if boxY < full.Y {
+		boxY = full.Y
+	}
+	box := layout.Rect{X: boxX, Y: boxY, W: boxW, H: boxH}
+
+	title := "Ship"
+	if st != nil && st.ShipVersion != "" {
+		title = "Ship " + st.ShipVersion
+	}
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓/1-9 select · enter open · esc close", "tap · 1-9 · esc"), pal)
+	if inner.Empty() {
+		return mg
+	}
+
+	bg := pal.PanelBg
+	y := inner.Y
+	maxY := inner.Y + inner.H
+	lastSection := ""
+	for i, it := range items {
+		if y >= maxY {
+			break
+		}
+		if it.Section != lastSection {
+			if lastSection != "" && y < maxY {
+				y++ // 1-line breathing gap between NAVIGATE and ACTIONS
+			}
+			if y < maxY {
+				drawText(screen, inner.X+1, y, inner.W-2, it.Section, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+				y++
+			}
+			lastSection = it.Section
+		}
+		if y >= maxY {
+			break
+		}
+		isSel := i == sel
+		rowBg := bg
+		rowFg := pal.Text
+		if isSel {
+			rowBg = pal.SelectionBg
+		} else if i%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+			rowBg = pal.AltRowBg
+		}
+		rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}
+		fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg).Foreground(rowFg))
+		mg.Rows = append(mg.Rows, HitRow{Index: i, Rect: rowRect})
+
+		col := inner.X
+		if isSel {
+			screen.SetContent(col, y, '▎', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+		}
+		col++
+
+		keyStr := string(it.Hotkey)
+		drawText(screen, col, y, 2, keyStr, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+		col += 2
+
+		iconCol := pal.Accent
+		if it.Section == "ACTIONS" {
+			iconCol = pal.Focus
+		}
+		if it.ID == "menu:check_updates" && it.Badge != "" {
+			iconCol = pal.Yellow
+		}
+		drawText(screen, col, y, 2, it.Icon, tcell.StyleDefault.Background(rowBg).Foreground(iconCol).Bold(true))
+		col += 2
+
+		rightLimit := inner.X + inner.W - 1
+		if it.Badge != "" {
+			bw := runewidth.StringWidth(it.Badge)
+			if rightLimit-bw > col+3 {
+				badgeStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1)
+				if it.ID == "menu:check_updates" {
+					badgeStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow).Bold(true)
+				}
+				drawText(screen, rightLimit-bw, y, bw, it.Badge, badgeStyle)
+				rightLimit -= bw + 1
+			}
+		}
+		if avail := rightLimit - col; avail > 0 {
+			stLbl := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
+			if isSel {
+				stLbl = stLbl.Bold(true)
+			}
+			drawText(screen, col, y, avail, it.Label, stLbl)
+		}
+		y++
 	}
 	return mg
 }

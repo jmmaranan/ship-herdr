@@ -799,15 +799,41 @@ func sidebarFilterToast(attentionOnly bool) string {
 }
 
 func (a *App) ensureWorkspaceVisibleInSidebar(idx int) {
-	wsH := a.geom.SidebarWSRect.H - ui.SidebarWSHeaderRows(a.geom.SidebarWSRect.H) - ui.SidebarWSBottomPad(a.geom.SidebarWSRect.H)
-	wsSlots := ui.VisibleRowSlots(wsH, a.cfg.ListRowStep())
-	if wsSlots <= 0 || idx < 0 {
+	if idx < 0 {
 		return
 	}
-	if idx < a.state.SidebarWSScroll {
-		a.state.SidebarWSScroll = idx
-	} else if idx >= a.state.SidebarWSScroll+wsSlots {
-		a.state.SidebarWSScroll = idx - wsSlots + 1
+	rows := a.geom.SidebarSpaceRows
+	if len(rows) == 0 {
+		rows = a.state.SidebarSpaceRows()
+	}
+	target := idx
+	for i, r := range rows {
+		if r.Kind == state.SidebarSpaceRowWorkspace && r.WorkspaceIdx == idx {
+			target = i
+			break
+		}
+	}
+	a.ensureSpaceRowIndexVisible(target)
+}
+
+func (a *App) ensureSelectedSpaceRowVisible() {
+	rows := a.geom.SidebarSpaceRows
+	if len(rows) == 0 {
+		rows = a.state.SidebarSpaceRows()
+	}
+	a.ensureSpaceRowIndexVisible(a.state.SelectedSpaceRowIndex(rows))
+}
+
+func (a *App) ensureSpaceRowIndexVisible(rowIdx int) {
+	wsH := a.geom.SidebarWSRect.H - ui.SidebarWSHeaderRows(a.geom.SidebarWSRect.H) - ui.SidebarWSBottomPad(a.geom.SidebarWSRect.H)
+	wsSlots := ui.VisibleRowSlots(wsH, a.cfg.ListRowStep())
+	if wsSlots <= 0 || rowIdx < 0 {
+		return
+	}
+	if rowIdx < a.state.SidebarWSScroll {
+		a.state.SidebarWSScroll = rowIdx
+	} else if rowIdx >= a.state.SidebarWSScroll+wsSlots {
+		a.state.SidebarWSScroll = rowIdx - wsSlots + 1
 	}
 }
 
@@ -838,6 +864,13 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 		return rows
 	}
 
+	spaceRows := func() []state.SidebarSpaceRow {
+		if len(a.geom.SidebarSpaceRows) > 0 {
+			return a.geom.SidebarSpaceRows
+		}
+		return a.state.SidebarSpaceRows()
+	}
+
 	moveSelection := func(delta int) {
 		if a.state.NavigateSection == 1 {
 			rows := lowerRows()
@@ -847,14 +880,40 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 				a.state.SelectAgentRow(rows, next)
 				a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
 			}
-		} else if len(a.state.Workspaces) > 0 {
-			a.state.SelectedWorkspace = (a.state.SelectedWorkspace + delta + len(a.state.Workspaces)) % len(a.state.Workspaces)
-			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+		} else {
+			srows := spaceRows()
+			if len(srows) > 0 {
+				cur := a.state.SelectedSpaceRowIndex(srows)
+				next := (cur + delta + len(srows)) % len(srows)
+				a.state.SelectSpaceRow(srows, next)
+				a.ensureSpaceRowIndexVisible(next)
+			}
 		}
 	}
 
 	setGroupCollapsed := func(collapse bool) {
-		if a.state.NavigateSection != 1 {
+		if a.state.NavigateSection == 0 {
+			if a.state.SelectedWorkspace < 0 || a.state.SelectedWorkspace >= len(a.state.Workspaces) {
+				return
+			}
+			ws := a.state.Workspaces[a.state.SelectedWorkspace]
+			if collapse {
+				if a.state.SelectedSpaceTab >= 0 {
+					a.state.SelectedSpaceTab = -1
+					a.ensureSelectedSpaceRowVisible()
+				} else if a.state.IsWorkspaceExpanded(ws.ID) {
+					a.state.SetWorkspaceExpanded(ws.ID, false)
+					a.recomputeAndSync(ctx)
+				}
+			} else if len(ws.Tabs) > 0 {
+				if !a.state.IsWorkspaceExpanded(ws.ID) {
+					a.state.SetWorkspaceExpanded(ws.ID, true)
+					a.recomputeAndSync(ctx)
+				} else if a.state.SelectedSpaceTab < 0 {
+					a.state.SelectedSpaceTab = 0
+					a.ensureSelectedSpaceRowVisible()
+				}
+			}
 			return
 		}
 		rows := lowerRows()
@@ -926,6 +985,9 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 			return
 		}
 		a.state.SwitchWorkspace(a.state.SelectedWorkspace)
+		if a.state.SelectedSpaceTab >= 0 {
+			a.state.SwitchTab(a.state.SelectedSpaceTab)
+		}
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false
 		a.recomputeAndSync(ctx)
@@ -984,6 +1046,12 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 				rows := lowerRows()
 				if a.state.SelectedAgentRow >= 0 && a.state.SelectedAgentRow < len(rows) && rows[a.state.SelectedAgentRow].Kind == state.SidebarRowGroupHeader {
 					a.state.ToggleSidebarGroupCollapse(rows[a.state.SelectedAgentRow].GroupKey)
+					a.recomputeAndSync(ctx)
+				}
+			} else if a.state.SelectedWorkspace >= 0 && a.state.SelectedWorkspace < len(a.state.Workspaces) {
+				ws := a.state.Workspaces[a.state.SelectedWorkspace]
+				if len(ws.Tabs) > 0 {
+					a.state.ToggleWorkspaceExpanded(ws.ID)
 					a.recomputeAndSync(ctx)
 				}
 			}
@@ -1458,6 +1526,134 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handlePaneTransferModalKey(ctx, m, ev)
 	case state.ModalUpdate:
 		a.handleUpdateModalKey(ctx, ev)
+	case state.ModalShipMenu:
+		a.handleShipMenuModalKey(ctx, m, ev)
+	}
+}
+
+func (a *App) openShipMenuModal() {
+	if a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu {
+		a.state.Modal = nil
+		return
+	}
+	a.state.Modal = &state.ModalState{
+		Kind:  state.ModalShipMenu,
+		Title: "Ship",
+	}
+}
+
+func (a *App) handleShipMenuModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	items := ui.BuildShipMenuItems(a.state)
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = nil
+	case tcell.KeyUp, tcell.KeyCtrlP:
+		if len(items) > 0 {
+			m.Selected = (m.Selected - 1 + len(items)) % len(items)
+		}
+	case tcell.KeyDown, tcell.KeyCtrlN:
+		if len(items) > 0 {
+			m.Selected = (m.Selected + 1) % len(items)
+		}
+	case tcell.KeyEnter:
+		a.executeShipMenuItem(ctx, m.Selected)
+	case tcell.KeyRune:
+		r := ev.Rune()
+		switch r {
+		case 'q':
+			a.state.Modal = nil
+		case 'j':
+			if len(items) > 0 {
+				m.Selected = (m.Selected + 1) % len(items)
+			}
+		case 'k':
+			if len(items) > 0 {
+				m.Selected = (m.Selected - 1 + len(items)) % len(items)
+			}
+		default:
+			for i, it := range items {
+				if it.Hotkey == r {
+					a.executeShipMenuItem(ctx, i)
+					return
+				}
+			}
+		}
+	}
+}
+
+func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
+	items := ui.BuildShipMenuItems(a.state)
+	if idx < 0 || idx >= len(items) {
+		a.state.Modal = nil
+		return
+	}
+	item := items[idx]
+	a.state.Modal = nil
+
+	closeMobileOverlays := func() {
+		a.state.MobileInboxOpen = false
+		if a.geom.IsMobile {
+			a.state.Drawer.Open = false
+			a.state.Drawer.ShowDetail = false
+		}
+	}
+
+	switch item.ID {
+	case "menu:active_tab":
+		closeMobileOverlays()
+		a.state.Mode = state.ModeNormal
+		a.state.MarkFocusedSeen()
+		a.recomputeAndSync(ctx)
+	case "menu:spaces":
+		if a.geom.IsMobile {
+			a.state.Drawer.Open = false
+			a.state.Drawer.ShowDetail = false
+			a.state.MobileInboxOpen = true
+		} else {
+			a.state.SidebarVisible = true
+			a.cfg.SidebarVisible = true
+		}
+		a.state.Mode = state.ModeNavigate
+		a.state.NavigateSection = 0
+		a.state.SidebarActiveTab = 0
+		if a.state.SelectedWorkspace < 0 || a.state.SelectedWorkspace >= len(a.state.Workspaces) {
+			a.state.SelectedWorkspace = a.state.ActiveWorkspace
+		}
+		a.state.SelectedSpaceTab = -1
+		a.recomputeAndSync(ctx)
+	case "menu:herd":
+		if a.geom.IsMobile {
+			a.state.Drawer.Open = false
+			a.state.Drawer.ShowDetail = false
+			a.state.MobileInboxOpen = true
+		} else {
+			a.state.SidebarVisible = true
+			a.cfg.SidebarVisible = true
+		}
+		a.state.Mode = state.ModeNavigate
+		a.state.NavigateSection = 1
+		a.state.SidebarActiveTab = 1
+		a.recomputeAndSync(ctx)
+	case "menu:files":
+		a.state.MobileInboxOpen = false
+		a.openDrawerTab(ctx, ui.DrawerTabFiles, false)
+	case "menu:changes":
+		a.state.MobileInboxOpen = false
+		a.openDrawerTab(ctx, ui.DrawerTabChanges, false)
+	case "menu:new_tab":
+		closeMobileOverlays()
+		a.state.Mode = state.ModeNormal
+		a.openLauncher(ctx)
+	case "menu:new_space":
+		closeMobileOverlays()
+		a.state.Mode = state.ModeNormal
+		a.executeBinding(ctx, config.Binding{Action: config.ActionNewWorkspace})
+	case "menu:run_cmd":
+		closeMobileOverlays()
+		a.state.Mode = state.ModeNormal
+		a.executeBinding(ctx, config.Binding{Action: config.ActionRunCommand})
+	case "menu:check_updates":
+		a.checkForUpdates(ctx, true, true)
 	}
 }
 

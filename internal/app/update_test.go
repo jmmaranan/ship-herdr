@@ -200,6 +200,262 @@ func TestUpdatePopupStatusClickSkipAndRunInTab(t *testing.T) {
 	}
 }
 
+func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
+	hcPath, tmpDir, session, _, env := startIsolatedHC(t, "sh-ux-")
+	ctrlSock := filepath.Join(tmpDir, "ctrl.sock")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	client, err := hc.Connect(ctx, hc.ConnectOptions{
+		Session:  session,
+		HCBinary: hcPath,
+		ExtraEnv: env,
+	})
+	if err != nil {
+		t.Fatalf("hc.Connect: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	// Start on mobile/phone viewport (56x34).
+	sim.SetSize(56, 34)
+
+	a := New(sim, client, Options{
+		Version:       "0.1.4",
+		Session:       session,
+		InitialCwd:    tmpDir,
+		ConfigPath:    filepath.Join(tmpDir, "config.toml"),
+		ControlSocket: ctrlSock,
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+	})
+	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
+	a.updateCachePath = filepath.Join(tmpDir, "update-check.json")
+	a.updateCheckFn = func(_ context.Context, opts update.CheckOptions) (*update.Result, error) {
+		return &update.Result{CurrentVersion: "0.1.4", LatestVersion: "0.1.4", HasUpdate: false}, nil
+	}
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- a.Run(ctx) }()
+
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		dl := time.Now().Add(8 * time.Second)
+		for time.Now().Before(dl) {
+			if cond() {
+				return
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+	readState := func(fn func() bool) bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- fn() })
+		return <-ch
+	}
+	clickAt := func(x, y int) {
+		sim.InjectMouse(x, y, tcell.Button1, tcell.ModNone)
+		sim.InjectMouse(x, y, tcell.ButtonNone, tcell.ModNone)
+	}
+
+	// Wait for bootstrap + add a second tab in workspace 0 so accordion & tab switching have 2 tabs.
+	waitFor("bootstrapped with 1 workspace and 1 tab", func() bool {
+		return readState(func() bool {
+			ws := a.state.CurrentWorkspace()
+			return ws != nil && len(ws.Tabs) >= 1 && !a.geom.StatusModeRect.Empty()
+		})
+	})
+	a.post(func() {
+		a.executeBinding(ctx, config.Binding{Action: config.ActionNewTab})
+		if ws := a.state.CurrentWorkspace(); ws != nil && len(ws.Tabs) >= 2 {
+			ws.Tabs[0].Name = "tab1"
+			ws.Tabs[0].CustomName = true
+			ws.Tabs[1].Name = "tab2"
+			ws.Tabs[1].CustomName = true
+		}
+		a.state.SwitchTab(0)
+		a.recomputeAndSync(ctx)
+		a.markDirty()
+	})
+	waitFor("second tab created", func() bool {
+		return readState(func() bool {
+			ws := a.state.CurrentWorkspace()
+			return ws != nil && len(ws.Tabs) >= 2 && len(a.geom.TabHits) >= 2
+		})
+	})
+
+	// 1. Tap lower-left SHIP status pill -> opens Ship menu modal.
+	posCh := make(chan [2]int, 1)
+	a.post(func() { posCh <- [2]int{a.geom.StatusModeRect.X + 1, a.geom.StatusModeRect.Y} })
+	pos := <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("Ship menu modal opened", func() bool {
+		return readState(func() bool {
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) == 9
+		})
+	})
+
+	// 2. Tap "Files" (index 3) in Ship menu -> opens mobile Files overlay.
+	a.post(func() {
+		r := a.geom.Modal.Rows[3].Rect
+		posCh <- [2]int{r.X + 2, r.Y}
+	})
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("Files overlay opened from Ship menu", func() bool {
+		return readState(func() bool {
+			return a.state.Modal == nil && a.state.Drawer.Open && a.geom.DrawerOpen && a.state.Drawer.Tab == 0
+		})
+	})
+
+	// 3. While Files overlay is open on phone, tapping Tab 2 in the top tab bar closes Files and focuses Tab 2!
+	a.post(func() {
+		r := a.geom.TabHits[1].Rect
+		posCh <- [2]int{r.X + 1, r.Y}
+	})
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("tapping top tab closed mobile Files overlay and switched to tab 1", func() bool {
+		return readState(func() bool {
+			ws := a.state.CurrentWorkspace()
+			return !a.state.Drawer.Open && a.state.Mode == state.ModeNormal && ws != nil && ws.ActiveTab == 1
+		})
+	})
+
+	// 4. Open Ship menu again -> tap "Spaces" (index 1) -> expand accordion chevron -> tap nested Tab 1!
+	a.post(func() { posCh <- [2]int{a.geom.StatusModeRect.X + 1, a.geom.StatusModeRect.Y} })
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("Ship menu reopened", func() bool {
+		return readState(func() bool { return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu })
+	})
+	a.post(func() {
+		r := a.geom.Modal.Rows[1].Rect
+		posCh <- [2]int{r.X + 2, r.Y}
+	})
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("mobile Spaces opened from Ship menu", func() bool {
+		return readState(func() bool {
+			return a.state.MobileInboxOpen && len(a.geom.WorkspaceToggleRects) > 0
+		})
+	})
+	// Click chevron on workspace 0 to expand accordion.
+	a.post(func() {
+		r := a.geom.WorkspaceToggleRects[0].Rect
+		posCh <- [2]int{r.X + 1, r.Y}
+	})
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("workspace 0 accordion expanded with 2 nested tab rows", func() bool {
+		return readState(func() bool {
+			return len(a.geom.SidebarSpaceRows) >= 3 &&
+				a.geom.SidebarSpaceRows[1].Kind == state.SidebarSpaceRowTab &&
+				len(a.geom.SidebarSpaceVisibleRows) >= 3
+		})
+	})
+	// Click nested Tab 0 row -> switches back to Tab 0 and closes mobile Spaces overlay!
+	a.post(func() {
+		r := a.geom.SidebarSpaceVisibleRows[1].Rect
+		posCh <- [2]int{r.X + 4, r.Y}
+	})
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("clicking nested accordion tab switched to tab 0 and closed overlay", func() bool {
+		return readState(func() bool {
+			ws := a.state.CurrentWorkspace()
+			return !a.state.MobileInboxOpen && a.state.Mode == state.ModeNormal && ws != nil && ws.ActiveTab == 0
+		})
+	})
+
+	// 5. Open Ship menu -> tap "Herd" (index 2) -> tap icon on first HERD entry to pin, tap again to unpin!
+	a.post(func() { posCh <- [2]int{a.geom.StatusModeRect.X + 1, a.geom.StatusModeRect.Y} })
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("Ship menu reopened for Herd", func() bool {
+		return readState(func() bool { return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu })
+	})
+	a.post(func() {
+		r := a.geom.Modal.Rows[2].Rect
+		posCh <- [2]int{r.X + 2, r.Y}
+	})
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("mobile Herd opened with clickable pin icons", func() bool {
+		return readState(func() bool {
+			return a.state.MobileInboxOpen && a.state.NavigateSection == 1 && len(a.geom.SidebarAgentPinRects) > 0
+		})
+	})
+	var pinnedAddr string
+	a.post(func() {
+		hit := a.geom.SidebarAgentPinRects[0]
+		pinnedAddr = a.geom.SidebarLowerRows[hit.Index].Entry.TerminalAddr
+		posCh <- [2]int{hit.Rect.X + 1, hit.Rect.Y}
+	})
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("clicking HERD icon pinned terminal while keeping HERD open", func() bool {
+		return readState(func() bool {
+			term := a.state.Terminals[pinnedAddr]
+			return a.state.MobileInboxOpen && term != nil && state.IsTerminalPinned(term)
+		})
+	})
+	// Click the pinned entry's icon again to unpin it!
+	a.post(func() {
+		for _, hit := range a.geom.SidebarAgentPinRects {
+			if a.geom.SidebarLowerRows[hit.Index].Entry.TerminalAddr == pinnedAddr {
+				posCh <- [2]int{hit.Rect.X + 1, hit.Rect.Y}
+				return
+			}
+		}
+		posCh <- [2]int{-1, -1}
+	})
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("clicking HERD icon again unpinned terminal", func() bool {
+		return readState(func() bool {
+			term := a.state.Terminals[pinnedAddr]
+			return a.state.MobileInboxOpen && term != nil && !state.IsTerminalPinned(term)
+		})
+	})
+
+	// 6. From HERD overlay, open Ship menu -> tap "Back to Tab" (index 0) -> returns straight to active tab!
+	a.post(func() { posCh <- [2]int{a.geom.StatusModeRect.X + 1, a.geom.StatusModeRect.Y} })
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("Ship menu opened from Herd", func() bool {
+		return readState(func() bool { return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu })
+	})
+	a.post(func() {
+		r := a.geom.Modal.Rows[0].Rect
+		posCh <- [2]int{r.X + 2, r.Y}
+	})
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("Back to Tab closed Herd overlay and returned to active tab", func() bool {
+		return readState(func() bool {
+			return !a.state.MobileInboxOpen && !a.state.Drawer.Open && a.state.Mode == state.ModeNormal
+		})
+	})
+
+	// Detach cleanly.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("App.Run did not exit on detach")
+	}
+}
+
 func TestOmarchyThemeAutoHotReload(t *testing.T) {
 	tmp := t.TempDir()
 	xdgState := filepath.Join(tmp, "state")

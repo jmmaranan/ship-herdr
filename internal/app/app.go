@@ -587,6 +587,7 @@ func (a *App) renderNow() {
 
 // recomputeAndSync updates geometry, ensures all visible panes are attached, and syncs PTY sizes/focus.
 func (a *App) recomputeAndSync(ctx context.Context) {
+	prevGeom := a.geom
 	w, h := a.screen.Size()
 	a.geom = ui.ComputeGeometryWithConfig(w, h, a.state, a.cfg)
 	if !a.geom.IsMobile && a.state.MobileInboxOpen {
@@ -595,6 +596,13 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 			a.state.Mode = state.ModeNormal
 		}
 		a.geom = ui.ComputeGeometryWithConfig(w, h, a.state, a.cfg)
+	}
+	// Preserve status-bar hit rects populated during Render until the next frame redraws
+	// so rapid clicks right after a layout recompute never miss the status bar.
+	if a.geom.StatusBarRect == prevGeom.StatusBarRect {
+		a.geom.StatusModeRect = prevGeom.StatusModeRect
+		a.geom.StatusNotifRect = prevGeom.StatusNotifRect
+		a.geom.StatusUpdateRect = prevGeom.StatusUpdateRect
 	}
 	a.syncDrawerWorkspace(ctx)
 	a.maybeRefreshActiveGitContext(false)
@@ -1749,6 +1757,11 @@ func (a *App) togglePinFocusedAgent(fromHerd bool) {
 			addr = pane.TerminalAddr
 		}
 	}
+	a.togglePinTerminal(addr)
+}
+
+// togglePinTerminal toggles the shared `herdr.pinned` label on terminal addr.
+func (a *App) togglePinTerminal(addr string) {
 	if addr == "" {
 		return
 	}

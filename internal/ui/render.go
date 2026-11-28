@@ -85,20 +85,25 @@ type ViewGeometry struct {
 	PaneCount     int
 	PaneCycleRect layout.Rect
 
-	WorkspaceRows        []HitRow
-	SidebarWSHasAbove    bool
-	SidebarWSHasBelow    bool
-	AgentEntries         []state.AgentEntry
-	AgentRows            []HitRow
-	SidebarLowerRows     []state.SidebarRow
-	SidebarVisibleRows   []HitRow
-	SidebarAgentHasAbove bool
-	SidebarAgentHasBelow bool
-	SidebarGroupRect     layout.Rect
-	SidebarSortRect      layout.Rect
-	SidebarFilterRect    layout.Rect
-	StatusNotifRect      layout.Rect
-	StatusUpdateRect     layout.Rect
+	WorkspaceRows           []HitRow
+	SidebarSpaceRows        []state.SidebarSpaceRow
+	SidebarSpaceVisibleRows []HitRow
+	WorkspaceToggleRects    []HitRow
+	SidebarWSHasAbove       bool
+	SidebarWSHasBelow       bool
+	AgentEntries            []state.AgentEntry
+	AgentRows               []HitRow
+	SidebarLowerRows        []state.SidebarRow
+	SidebarVisibleRows      []HitRow
+	SidebarAgentPinRects    []HitRow
+	SidebarAgentHasAbove    bool
+	SidebarAgentHasBelow    bool
+	SidebarGroupRect        layout.Rect
+	SidebarSortRect         layout.Rect
+	SidebarFilterRect       layout.Rect
+	StatusModeRect          layout.Rect
+	StatusNotifRect         layout.Rect
+	StatusUpdateRect        layout.Rect
 	InboxButtonRect      layout.Rect
 	TabHits              []TabHit
 	TabScrollLeftRect    layout.Rect
@@ -562,11 +567,14 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		return
 	}
 
-	// Pre-compute lower rows & entries so tab counts and row hits are always available.
+	// Pre-compute SPACES accordion rows & lower HERD rows so tab counts and hits are always available.
+	spaceRows := st.SidebarSpaceRows()
+	g.SidebarSpaceRows = spaceRows
 	rows, entries := st.SidebarLowerRows()
 	st.SyncSelectedAgentRow(rows)
 	g.SidebarLowerRows = rows
 	g.AgentEntries = entries
+	iconStyle := programs.IconStyle(cfg.IconStyle)
 
 	modeLbl := "⊟"
 	if st.SidebarPanelMode == "tabbed" {
@@ -585,7 +593,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 			wsListH = 0
 		}
 		wsSlots := VisibleRowSlots(wsListH, rowStep)
-		maxWSScroll := len(st.Workspaces) - wsSlots
+		maxWSScroll := len(spaceRows) - wsSlots
 		if maxWSScroll < 0 {
 			maxWSScroll = 0
 		}
@@ -596,14 +604,42 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 			st.SidebarWSScroll = 0
 		}
 		g.SidebarWSHasAbove = st.SidebarWSScroll > 0
-		g.SidebarWSHasBelow = st.SidebarWSScroll+wsSlots < len(st.Workspaces)
-		for slot := 0; slot < wsSlots && st.SidebarWSScroll+slot < len(st.Workspaces); slot++ {
-			idx := st.SidebarWSScroll + slot
+		g.SidebarWSHasBelow = st.SidebarWSScroll+wsSlots < len(spaceRows)
+		for slot := 0; slot < wsSlots && st.SidebarWSScroll+slot < len(spaceRows); slot++ {
+			sIdx := st.SidebarWSScroll + slot
+			sr := spaceRows[sIdx]
 			y := wsRect.Y + hdrRows + slot*rowStep
-			g.WorkspaceRows = append(g.WorkspaceRows, HitRow{
-				Index: idx,
-				Rect:  layout.Rect{X: wsRect.X, Y: y, W: wsRect.W, H: 1},
+			rowRect := layout.Rect{X: wsRect.X, Y: y, W: wsRect.W, H: 1}
+			g.SidebarSpaceVisibleRows = append(g.SidebarSpaceVisibleRows, HitRow{
+				Index: sIdx,
+				Rect:  rowRect,
 			})
+			if sr.Kind == state.SidebarSpaceRowWorkspace {
+				g.WorkspaceRows = append(g.WorkspaceRows, HitRow{
+					Index: sr.WorkspaceIdx,
+					Rect:  rowRect,
+				})
+				if sr.HasTabs && wsRect.W >= 3 {
+					// Left chevron hitbox (cols 0..1: `▎▸`), plus right `Nt` count badge when multi-tab.
+					g.WorkspaceToggleRects = append(g.WorkspaceToggleRects, HitRow{
+						Index: sr.WorkspaceIdx,
+						Rect:  layout.Rect{X: wsRect.X, Y: y, W: 2, H: 1},
+					})
+					if sr.WorkspaceIdx >= 0 && sr.WorkspaceIdx < len(st.Workspaces) {
+						ws := st.Workspaces[sr.WorkspaceIdx]
+						if ws.Machine == "" && len(ws.Tabs) > 1 {
+							sufW := runewidth.StringWidth(fmt.Sprintf("%dt", len(ws.Tabs)))
+							sx := wsRect.X + wsRect.W - 1 - sufW
+							if sx > wsRect.X+4 && sufW > 0 {
+								g.WorkspaceToggleRects = append(g.WorkspaceToggleRects, HitRow{
+									Index: sr.WorkspaceIdx,
+									Rect:  layout.Rect{X: sx, Y: y, W: sufW, H: 1},
+								})
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 
@@ -643,6 +679,12 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 					Index: rows[rowIdx].EntryIndex,
 					Rect:  r,
 				})
+				if pinOff, pinW := SidebarHerdPinRange(rows[rowIdx].Entry, iconStyle, agRect.W); pinW > 0 {
+					g.SidebarAgentPinRects = append(g.SidebarAgentPinRects, HitRow{
+						Index: rowIdx,
+						Rect:  layout.Rect{X: agRect.X + pinOff, Y: y, W: pinW, H: 1},
+					})
+				}
 			}
 		}
 	}
@@ -1523,6 +1565,7 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	if area.Empty() {
 		return
 	}
+	geom.StatusModeRect = layout.Rect{}
 	geom.StatusNotifRect = layout.Rect{}
 	geom.StatusUpdateRect = layout.Rect{}
 	bg := pal.PanelBg
@@ -1590,12 +1633,15 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	}
 	mw := runewidth.StringWidth(modeText)
 	lb.drawText(col, mw, modeText, tcell.StyleDefault.Background(modeBg).Foreground(modeFg).Bold(true))
+	if mw > 0 {
+		geom.StatusModeRect = layout.Rect{X: area.X + col, Y: area.Y, W: mw, H: 1}
+	}
 	if modeUpdateInPill {
 		updPill := "↑ "
 		uw := runewidth.StringWidth(updPill)
 		lb.drawText(col+mw, uw, updPill, tcell.StyleDefault.Background(modeBg).Foreground(pal.Yellow).Bold(true))
+		geom.StatusUpdateRect = layout.Rect{X: area.X + col + mw, Y: area.Y, W: uw, H: 1}
 		mw += uw
-		geom.StatusUpdateRect = layout.Rect{X: area.X + col, Y: area.Y, W: mw, H: 1}
 	}
 	col += mw + 1
 

@@ -245,8 +245,8 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 
 	// --- Case 1: Vertical-monitor horizontal split band (SPACES Left | HERD Right) ---
 	if geom.SidebarDividerVertical && !geom.SidebarDividerRect.Empty() {
-		wsByY := make(map[int]int, len(geom.WorkspaceRows))
-		for _, h := range geom.WorkspaceRows {
+		wsByY := make(map[int]int, len(geom.SidebarSpaceVisibleRows))
+		for _, h := range geom.SidebarSpaceVisibleRows {
 			wsByY[h.Rect.Y] = h.Index
 		}
 		agByY := make(map[int]int, len(geom.SidebarVisibleRows))
@@ -293,8 +293,8 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 				drawHerdBadges(bg)
 				drawModeAndClose(bg)
 			} else {
-				if idx, ok := wsByY[y]; ok {
-					drawSidebarWorkspaceRow(&lb, wsStart, wsRect.W, idx, st, cfg, pal, now)
+				if sIdx, ok := wsByY[y]; ok {
+					drawSidebarSpaceRow(&lb, wsStart, wsRect.W, sIdx, geom, st, cfg, pal, now)
 				}
 				if rowIdx, ok := agByY[y]; ok {
 					drawSidebarLowerRow(&lb, agStart, agRect.W, rowIdx, geom, st, cfg, pal, now)
@@ -368,9 +368,9 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		drawn[0] = true
 
 		if st.SidebarActiveTab == 0 {
-			for _, hit := range geom.WorkspaceRows {
+			for _, hit := range geom.SidebarSpaceVisibleRows {
 				lb.reset(area.W, " ", baseStyle)
-				drawSidebarWorkspaceRow(&lb, colOff, contentW, hit.Index, st, cfg, pal, now)
+				drawSidebarSpaceRow(&lb, colOff, contentW, hit.Index, geom, st, cfg, pal, now)
 				flushSidebarRow(hit.Rect.Y)
 				if idx := hit.Rect.Y - contentY; idx >= 0 && idx < len(drawn) {
 					drawn[idx] = true
@@ -444,10 +444,10 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		markRow(wsRect.Y)
 	}
 
-	// Workspaces rows
-	for _, hit := range geom.WorkspaceRows {
+	// Workspaces & expanded tab accordion rows
+	for _, hit := range geom.SidebarSpaceVisibleRows {
 		lb.reset(area.W, " ", baseStyle)
-		drawSidebarWorkspaceRow(&lb, colOff, contentW, hit.Index, st, cfg, pal, now)
+		drawSidebarSpaceRow(&lb, colOff, contentW, hit.Index, geom, st, cfg, pal, now)
 		flushSidebarRow(hit.Rect.Y)
 		markRow(hit.Rect.Y)
 	}
@@ -518,20 +518,42 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	}
 }
 
-func drawSidebarWorkspaceRow(
+func drawSidebarSpaceRow(
 	lb *lineBuf,
-	startCol, width, idx int,
+	startCol, width, spaceRowIdx int,
+	geom ViewGeometry,
 	st *state.AppState,
 	cfg config.Config,
 	pal config.Palette,
 	now time.Time,
 ) {
+	if width <= 0 || spaceRowIdx < 0 || spaceRowIdx >= len(geom.SidebarSpaceRows) {
+		return
+	}
+	sr := geom.SidebarSpaceRows[spaceRowIdx]
+	if sr.Kind == state.SidebarSpaceRowTab {
+		drawSidebarTabRow(lb, startCol, width, spaceRowIdx, sr, st, cfg, pal, now)
+		return
+	}
+	drawSidebarWorkspaceRow(lb, startCol, width, spaceRowIdx, sr, st, cfg, pal, now)
+}
+
+func drawSidebarWorkspaceRow(
+	lb *lineBuf,
+	startCol, width, spaceRowIdx int,
+	sr state.SidebarSpaceRow,
+	st *state.AppState,
+	cfg config.Config,
+	pal config.Palette,
+	now time.Time,
+) {
+	idx := sr.WorkspaceIdx
 	if width <= 0 || idx < 0 || idx >= len(st.Workspaces) {
 		return
 	}
 	ws := st.Workspaces[idx]
 	isActive := idx == st.ActiveWorkspace
-	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && idx == st.SelectedWorkspace
+	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && idx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
 
 	rowBg := pal.SidebarBg
 	rowFg := pal.Subtext0
@@ -541,7 +563,7 @@ func drawSidebarWorkspaceRow(
 	} else if isActive {
 		rowBg = pal.ActiveRowBg
 		rowFg = pal.Text
-	} else if cfg.ListRowStep() == 1 && idx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+	} else if cfg.ListRowStep() == 1 && spaceRowIdx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
 		rowBg = pal.AltRowBg
 	}
 	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
@@ -556,10 +578,26 @@ func drawSidebarWorkspaceRow(
 	}
 	col++
 
-	if idx < 9 && col+2 <= endCol {
-		lb.drawText(col, 2, fmt.Sprintf("%d", idx+1), tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+	// Accordion chevron (▸ collapsed / ▾ expanded) aligned with HERD group chevrons.
+	if sr.HasTabs && col < endCol {
+		chev := '▸'
+		if sr.Expanded {
+			chev = '▾'
+		}
+		chevCol := pal.Overlay1
+		if isSelected {
+			chevCol = pal.Focus
+		} else if sr.Expanded || isActive {
+			chevCol = pal.Subtext0
+		}
+		lb.setRune(col, chev, tcell.StyleDefault.Background(rowBg).Foreground(chevCol))
 	}
 	col += 2
+
+	if idx < 9 && width >= 22 && col+2 <= endCol {
+		lb.drawText(col, 2, fmt.Sprintf("%d", idx+1), tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+		col += 2
+	}
 
 	wsStatus, unseen := st.WorkspaceStatus(ws)
 	dot, dotCol := StatusDotForWordAt(wsStatus, unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
@@ -666,6 +704,133 @@ func drawSidebarWorkspaceRow(
 		}
 		lb.drawText(col, avail, ws.Name, nameStyle)
 	}
+}
+
+func drawSidebarTabRow(
+	lb *lineBuf,
+	startCol, width, spaceRowIdx int,
+	sr state.SidebarSpaceRow,
+	st *state.AppState,
+	cfg config.Config,
+	pal config.Palette,
+	now time.Time,
+) {
+	if width <= 0 || sr.WorkspaceIdx < 0 || sr.WorkspaceIdx >= len(st.Workspaces) {
+		return
+	}
+	ws := st.Workspaces[sr.WorkspaceIdx]
+	if sr.TabIdx < 0 || sr.TabIdx >= len(ws.Tabs) {
+		return
+	}
+	tab := ws.Tabs[sr.TabIdx]
+	isActive := sr.WorkspaceIdx == st.ActiveWorkspace && sr.TabIdx == ws.ActiveTab
+	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && sr.WorkspaceIdx == st.SelectedWorkspace && sr.TabIdx == st.SelectedSpaceTab
+
+	rowBg := pal.SidebarBg
+	rowFg := pal.Subtext0
+	if isSelected {
+		rowBg = pal.SelectionBg
+		rowFg = pal.Text
+	} else if isActive {
+		rowBg = pal.ActiveRowBg
+		rowFg = pal.Text
+	} else if cfg.ListRowStep() == 1 && spaceRowIdx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+		rowBg = pal.AltRowBg
+	}
+	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
+	lb.fillRange(startCol, width, " ", rowStyle)
+
+	col := startCol
+	endCol := startCol + width
+	if isSelected && col < endCol {
+		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+	} else if isActive && col < endCol {
+		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+	}
+	col++
+
+	// Nested tree connector (` ├─ ` or ` └─ `).
+	branch := " ├─ "
+	if sr.IsLastTab {
+		branch = " └─ "
+	}
+	bw := runewidth.StringWidth(branch)
+	if col+bw < endCol-2 {
+		lb.drawText(col, bw, branch, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+		col += bw
+	}
+
+	tabStatus, unseen := st.TabStatus(tab)
+	dot, dotCol := StatusDotForWordAt(tabStatus, unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
+	if col < endCol {
+		lb.setRune(col, dot, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+		col += 2
+	}
+
+	iconStyle := programs.IconStyle(cfg.IconStyle)
+	_, _, prog := st.TabLeadPane(tab)
+	if icon := prog.Icon(iconStyle); icon != 0 && col+2 < endCol {
+		ic := prog.Color
+		if ic == tcell.ColorDefault {
+			ic = pal.Overlay1
+		}
+		lb.setRune(col, icon, tcell.StyleDefault.Background(rowBg).Foreground(ic))
+		col += 2
+	}
+
+	rightEdge := endCol - 1
+	tag := ""
+	if tab.Zoomed {
+		tag = "[Z]"
+	} else if tab.Layout != nil && tab.Layout.PaneCount() > 1 {
+		tag = fmt.Sprintf("%dp", tab.Layout.PaneCount())
+	}
+	if tw := runewidth.StringWidth(tag); tw > 0 && rightEdge-tw >= col+3 {
+		lb.drawText(rightEdge-tw, tw, tag, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+		rightEdge -= tw + 1
+	}
+
+	avail := rightEdge - col
+	if avail > 0 {
+		nameStyle := rowStyle
+		if isActive || isSelected || tabStatus == "blocked" || unseen {
+			nameStyle = nameStyle.Bold(true)
+		}
+		lb.drawText(col, avail, st.TabDisplayName(tab), nameStyle)
+	}
+}
+
+// SidebarHerdPinRange returns the relative horizontal offset and width of the clickable icon cluster
+// (`[★ ][● ][✦ ]`) on a HERD entry row so clicking/tapping the icon toggles pin state.
+func SidebarHerdPinRange(entry state.AgentEntry, iconStyle programs.IconStyle, width int) (relStart, pinW int) {
+	if width <= 2 {
+		return 0, 0
+	}
+	col := 1
+	if entry.IsSubAgent && entry.TreePrefix != "" {
+		pw := runewidth.StringWidth(entry.TreePrefix)
+		if col+pw < width-4 {
+			col += pw
+		}
+	}
+	relStart = col
+	if entry.Pinned && col+2 < width {
+		col += 2
+	}
+	if col < width {
+		col += 2
+	}
+	if icon := entry.Program.Icon(iconStyle); icon != 0 && col+2 < width {
+		col += 2
+	}
+	pinW = col - relStart
+	if relStart+pinW > width {
+		pinW = width - relStart
+	}
+	if pinW < 0 {
+		return 0, 0
+	}
+	return relStart, pinW
 }
 
 func drawSidebarLowerRow(

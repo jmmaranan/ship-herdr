@@ -188,6 +188,8 @@ func modalString(k state.ModalKind) string {
 		return "pane_transfer"
 	case state.ModalUpdate:
 		return "update"
+	case state.ModalShipMenu:
+		return "ship_menu"
 	default:
 		return ""
 	}

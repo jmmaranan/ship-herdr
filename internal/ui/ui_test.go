@@ -691,12 +691,15 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 	}
 	st.Drawer.Open = false
 
-	// Mobile Update indicator shows clickable `SHIP 0.1.2 ↑` pill on left.
+	// Mobile Update indicator shows clickable `SHIP 0.1.2 ` menu pill + `↑ ` update badge on left.
 	st.Mode = state.ModeNormal
 	st.Update = &state.UpdateNotice{CurrentVersion: "0.1.2", LatestVersion: "0.1.3", HasUpdate: true}
 	mobUpdGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
-	if mobUpdGeom.StatusUpdateRect.Empty() || mobUpdGeom.StatusUpdateRect.X != 0 {
-		t.Fatalf("expected clickable left SHIP update pill on mobile, got %+v", mobUpdGeom.StatusUpdateRect)
+	if mobUpdGeom.StatusModeRect.Empty() || mobUpdGeom.StatusModeRect.X != 0 {
+		t.Fatalf("expected clickable left SHIP menu pill on mobile, got %+v", mobUpdGeom.StatusModeRect)
+	}
+	if mobUpdGeom.StatusUpdateRect.Empty() || mobUpdGeom.StatusUpdateRect.X != mobUpdGeom.StatusModeRect.W {
+		t.Fatalf("expected clickable left ↑ update badge beside SHIP pill on mobile, got mode=%+v upd=%+v", mobUpdGeom.StatusModeRect, mobUpdGeom.StatusUpdateRect)
 	}
 	if updTxt := screenText(sim); !strings.Contains(updTxt, "SHIP 0.1.2 ↑") {
 		t.Errorf("expected SHIP 0.1.2 ↑ pill on mobile:\n%s", updTxt)
@@ -1556,5 +1559,70 @@ func TestRowDensitySpacingInSidebarAndDrawer(t *testing.T) {
 	}
 	if gap := geomMobDrw.Drawer.ChangesListRect.Y - geomMobDrw.Drawer.DividerRect.Y; gap != 2 {
 		t.Fatalf("expected 1-line gap below CHANGES divider before ChangesListRect, got divY=%d changesY=%d", geomMobDrw.Drawer.DividerRect.Y, geomMobDrw.Drawer.ChangesListRect.Y)
+	}
+}
+
+func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
+	st := state.NewAppState()
+	st.ShipVersion = "0.1.4"
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/a", Foreground: &hc.Foreground{Name: "claude"}}
+	st.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Cwd: "/srv/a", Foreground: &hc.Foreground{Name: "bash"}}
+	st.Terminals["t3"] = &hc.Terminal{Address: "t3", State: "live", Cwd: "/srv/b", Foreground: &hc.Foreground{Name: "gemini"}}
+	ws0, _, _ := st.AddWorkspace("alpha", "/srv/a", "", "t1")
+	st.AddTab(0, "shell", "t2")
+	st.AddWorkspace("beta", "/srv/b", "", "t3")
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 34)
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	// 1. Collapsed by default -> 2 workspace rows, with chevron toggle hitboxes + HERD pin hitboxes.
+	gCollapsed := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(gCollapsed.SidebarSpaceRows) != 2 {
+		t.Fatalf("expected 2 collapsed SidebarSpaceRows, got %d", len(gCollapsed.SidebarSpaceRows))
+	}
+	if len(gCollapsed.WorkspaceToggleRects) == 0 {
+		t.Fatalf("expected non-empty WorkspaceToggleRects")
+	}
+	if len(gCollapsed.SidebarAgentPinRects) == 0 {
+		t.Fatalf("expected non-empty SidebarAgentPinRects for HERD icon pin clicks")
+	}
+
+	// 2. Expanding alpha shows its 2 nested tabs right underneath alpha before beta.
+	st.ToggleWorkspaceExpanded(ws0.ID)
+	gExpanded := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(gExpanded.SidebarSpaceRows) != 4 {
+		t.Fatalf("expected 4 expanded SidebarSpaceRows (alpha + 2 tabs + beta), got %d", len(gExpanded.SidebarSpaceRows))
+	}
+	if gExpanded.SidebarSpaceRows[1].Kind != state.SidebarSpaceRowTab || gExpanded.SidebarSpaceRows[2].Kind != state.SidebarSpaceRowTab {
+		t.Fatalf("expected rows 1..2 to be nested tabs, got %+v", gExpanded.SidebarSpaceRows)
+	}
+	txt := screenText(sim)
+	if !strings.Contains(txt, "├─") || !strings.Contains(txt, "└─") || !strings.Contains(txt, "shell") {
+		t.Fatalf("expected accordion tree connectors and nested tab name in SPACES:\n%s", txt)
+	}
+
+	// 3. Mobile Ship menu renders all 8 requested items and StatusModeRect is clickable.
+	sim.SetSize(46, 32)
+	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship"}
+	gMenu := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gMenu.StatusModeRect.Empty() {
+		t.Fatalf("expected StatusModeRect to be populated on mobile status bar")
+	}
+	if len(gMenu.Modal.Rows) != 9 {
+		t.Fatalf("expected 9 clickable rows in Ship menu, got %d", len(gMenu.Modal.Rows))
+	}
+	menuTxt := screenText(sim)
+	for _, want := range []string{"Back to Tab", "Spaces", "Herd", "Files", "Changes", "New Tab / Launch Agent", "New Space", "Run Command", "Check Updates"} {
+		if !strings.Contains(menuTxt, want) {
+			t.Errorf("Ship menu missing item %q:\n%s", want, menuTxt)
+		}
 	}
 }

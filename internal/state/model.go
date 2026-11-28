@@ -129,6 +129,25 @@ type AgentEntry struct {
 	Mounted       bool
 }
 
+// SidebarSpaceRowKind differentiates top-level workspace rows from expanded nested tab rows
+// inside the SPACES accordion list.
+type SidebarSpaceRowKind int
+
+const (
+	SidebarSpaceRowWorkspace SidebarSpaceRowKind = iota
+	SidebarSpaceRowTab
+)
+
+// SidebarSpaceRow is one renderable row in the SPACES accordion panel.
+type SidebarSpaceRow struct {
+	Kind         SidebarSpaceRowKind
+	WorkspaceIdx int
+	TabIdx       int // -1 for workspace rows; >= 0 for nested tab rows
+	Expanded     bool
+	HasTabs      bool
+	IsLastTab    bool
+}
+
 // SidebarRowKind differentiates collapsible group headers from selectable entries
 // in the scrollable lower sidebar list.
 type SidebarRowKind int
@@ -212,6 +231,7 @@ const (
 	ModalNotifications
 	ModalPaneTransfer
 	ModalUpdate
+	ModalShipMenu
 )
 
 // InputAction identifies what a text input modal applies to on Enter.
@@ -376,10 +396,12 @@ type UpdateNotice struct {
 
 // AppState is the pure, UI-independent state of ship-herdr.
 type AppState struct {
-	Workspaces        []*Workspace
-	ActiveWorkspace   int
-	SelectedWorkspace int
-	LastFocused       *PaneLocation
+	Workspaces         []*Workspace
+	ActiveWorkspace    int
+	SelectedWorkspace  int
+	SelectedSpaceTab   int // -1 = workspace row selected; >= 0 = nested tab index under SelectedWorkspace
+	ExpandedWorkspaces map[string]bool
+	LastFocused        *PaneLocation
 
 	Terminals    map[string]*hc.Terminal
 	WorkspaceGit map[string]workspace.GitSummary
@@ -445,7 +467,9 @@ type AppState struct {
 // NewAppState creates an initialized empty AppState with sensible defaults.
 func NewAppState() *AppState {
 	return &AppState{
-		Terminals:    make(map[string]*hc.Terminal),
+		SelectedSpaceTab:   -1,
+		ExpandedWorkspaces: make(map[string]bool),
+		Terminals:          make(map[string]*hc.Terminal),
 		WorkspaceGit: make(map[string]workspace.GitSummary),
 		LayoutMode:       "auto",
 		PanelOrientation: "auto",

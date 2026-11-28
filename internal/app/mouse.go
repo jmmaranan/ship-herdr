@@ -184,12 +184,29 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// 4. Sidebar workspace rows.
-	for _, hit := range a.geom.WorkspaceRows {
-		if hit.Rect.Contains(x, y) {
-			a.state.SwitchWorkspace(hit.Index)
+	// 4. Sidebar SPACES accordion: chevron / tab-count toggle first, then workspace or nested tab rows.
+	for _, hit := range a.geom.WorkspaceToggleRects {
+		if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.state.Workspaces) {
+			ws := a.state.Workspaces[hit.Index]
 			a.state.SelectedWorkspace = hit.Index
-			a.ensureWorkspaceVisibleInSidebar(hit.Index)
+			a.state.SelectedSpaceTab = -1
+			a.state.ToggleWorkspaceExpanded(ws.ID)
+			focusSidebar(0)
+			a.recomputeAndSync(ctx)
+			return
+		}
+	}
+	for _, hit := range a.geom.SidebarSpaceVisibleRows {
+		if !hit.Rect.Contains(x, y) || hit.Index < 0 || hit.Index >= len(a.geom.SidebarSpaceRows) {
+			continue
+		}
+		sr := a.geom.SidebarSpaceRows[hit.Index]
+		if sr.Kind == state.SidebarSpaceRowTab {
+			a.state.SwitchWorkspace(sr.WorkspaceIdx)
+			a.state.SwitchTab(sr.TabIdx)
+			a.state.SelectedWorkspace = sr.WorkspaceIdx
+			a.state.SelectedSpaceTab = sr.TabIdx
+			a.ensureSelectedSpaceRowVisible()
 			if a.geom.MobileInboxOpen {
 				a.state.Mode = state.ModeNormal
 				a.state.MobileInboxOpen = false
@@ -199,9 +216,33 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 			a.recomputeAndSync(ctx)
 			return
 		}
+		a.state.SwitchWorkspace(sr.WorkspaceIdx)
+		a.state.SelectedWorkspace = sr.WorkspaceIdx
+		a.state.SelectedSpaceTab = -1
+		a.ensureSelectedSpaceRowVisible()
+		if a.geom.MobileInboxOpen {
+			a.state.Mode = state.ModeNormal
+			a.state.MobileInboxOpen = false
+		} else {
+			focusSidebar(0)
+		}
+		a.recomputeAndSync(ctx)
+		return
 	}
 
-	// 5. Lower sidebar rows (collapsible group headers + agent/terminal entries + sub-agents).
+	// 5. Lower sidebar HERD rows: clicking the left icon cluster toggles pin; clicking the row focuses the agent.
+	for _, hit := range a.geom.SidebarAgentPinRects {
+		if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.geom.SidebarLowerRows) {
+			row := a.geom.SidebarLowerRows[hit.Index]
+			if row.Kind == state.SidebarRowEntry && row.Entry.TerminalAddr != "" {
+				a.state.SelectAgentRow(a.geom.SidebarLowerRows, hit.Index)
+				focusSidebar(1)
+				a.togglePinTerminal(row.Entry.TerminalAddr)
+				a.recomputeAndSync(ctx)
+				return
+			}
+		}
+	}
 	for _, hit := range a.geom.SidebarVisibleRows {
 		if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.geom.SidebarLowerRows) {
 			row := a.geom.SidebarLowerRows[hit.Index]
@@ -258,9 +299,14 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		a.openNotificationsModal(ctx)
 		return
 	}
-	// 5d. Status-bar update indicator (`ship 0.1.2 ↑0.1.3`) -> open Update Available modal.
+	// 5d. Status-bar update indicator (`ship 0.1.2 ↑0.1.3` or mobile `↑`) -> open Update Available modal.
 	if !a.geom.StatusUpdateRect.Empty() && a.geom.StatusUpdateRect.Contains(x, y) {
 		a.openUpdateModal()
+		return
+	}
+	// 5e. Lower-left status pill (`SHIP` / mode pill) -> open Ship quick menu (navigation + actions).
+	if !a.geom.StatusModeRect.Empty() && a.geom.StatusModeRect.Contains(x, y) {
+		a.openShipMenuModal()
 		return
 	}
 
@@ -285,6 +331,10 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		if hit.Rect.Contains(x, y) {
 			a.state.Mode = state.ModeNormal
 			a.state.MobileInboxOpen = false
+			if a.geom.IsMobile {
+				a.state.Drawer.Open = false
+				a.state.Drawer.ShowDetail = false
+			}
 			a.state.SwitchTab(hit.TabIdx)
 			a.recomputeAndSync(ctx)
 			return
@@ -293,6 +343,10 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	if a.geom.NewTabRect.Contains(x, y) {
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false
+		if a.geom.IsMobile {
+			a.state.Drawer.Open = false
+			a.state.Drawer.ShowDetail = false
+		}
 		a.openLauncher(ctx)
 		return
 	}
@@ -682,7 +736,11 @@ func (a *App) handleMouseWheel(x, y int, up bool) {
 	if !a.geom.SidebarWSRect.Empty() && a.geom.SidebarWSRect.Contains(x, y) {
 		wsH := a.geom.SidebarWSRect.H - ui.SidebarWSHeaderRows(a.geom.SidebarWSRect.H) - ui.SidebarWSBottomPad(a.geom.SidebarWSRect.H)
 		wsSlots := ui.VisibleRowSlots(wsH, rowStep)
-		maxScroll := len(a.state.Workspaces) - wsSlots
+		totalSpaceRows := len(a.geom.SidebarSpaceRows)
+		if totalSpaceRows == 0 {
+			totalSpaceRows = len(a.state.Workspaces)
+		}
+		maxScroll := totalSpaceRows - wsSlots
 		if maxScroll < 0 {
 			maxScroll = 0
 		}
@@ -809,6 +867,8 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			maxIdx = len(a.state.FilteredNotifications(m.NotifFilter, m.Query)) - 1
 		case state.ModalPaneTransfer:
 			maxIdx = len(a.state.BuildPaneTransferItems(m.Extra, m.Query)) - 1
+		case state.ModalShipMenu:
+			maxIdx = len(ui.BuildShipMenuItems(a.state)) - 1
 		}
 		if maxIdx >= 0 {
 			m.Selected += delta
@@ -960,6 +1020,9 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			} else {
 				m.Selected = hit.Index
 			}
+		case state.ModalShipMenu:
+			m.Selected = hit.Index
+			a.executeShipMenuItem(ctx, hit.Index)
 		}
 		return
 	}
