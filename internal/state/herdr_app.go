@@ -81,26 +81,28 @@ func LocalLabelID(qualified, machine string) string {
 
 // herdrAppMeta caches space/tab names and IDs indexed by terminal address and herdr.tab/herdr.space IDs.
 type herdrAppMeta struct {
-	tabNameByAddr   map[string]string
-	spaceNameByAddr map[string]string
-	tabIDByAddr     map[string]string
-	spaceIDByAddr   map[string]string
-	tabNameByID     map[string]string
-	tabPresentByID  map[string]bool
-	spaceNameByID   map[string]string
-	docs            map[string]HerdrAppDoc // machine -> parsed doc ("" for local)
+	tabNameByAddr    map[string]string
+	spaceNameByAddr  map[string]string
+	tabIDByAddr      map[string]string
+	spaceIDByAddr    map[string]string
+	tabNameByID      map[string]string
+	tabPresentByID   map[string]bool
+	spaceNameByID    map[string]string
+	spacePresentByID map[string]bool
+	docs             map[string]HerdrAppDoc // machine -> parsed doc ("" for local)
 }
 
 func buildHerdrAppMeta(rawByMachine map[string]json.RawMessage) *herdrAppMeta {
 	m := &herdrAppMeta{
-		tabNameByAddr:   make(map[string]string),
-		spaceNameByAddr: make(map[string]string),
-		tabIDByAddr:     make(map[string]string),
-		spaceIDByAddr:   make(map[string]string),
-		tabNameByID:     make(map[string]string),
-		tabPresentByID:  make(map[string]bool),
-		spaceNameByID:   make(map[string]string),
-		docs:            make(map[string]HerdrAppDoc),
+		tabNameByAddr:    make(map[string]string),
+		spaceNameByAddr:  make(map[string]string),
+		tabIDByAddr:      make(map[string]string),
+		spaceIDByAddr:    make(map[string]string),
+		tabNameByID:      make(map[string]string),
+		tabPresentByID:   make(map[string]bool),
+		spaceNameByID:    make(map[string]string),
+		spacePresentByID: make(map[string]bool),
+		docs:             make(map[string]HerdrAppDoc),
 	}
 	for machine, raw := range rawByMachine {
 		doc, ok := ParseHerdrAppDoc(raw)
@@ -110,6 +112,9 @@ func buildHerdrAppMeta(rawByMachine map[string]json.RawMessage) *herdrAppMeta {
 		m.docs[machine] = doc
 		for _, sp := range doc.Spaces {
 			spID := qualifyAddr(sp.ID, machine)
+			if spID != "" {
+				m.spacePresentByID[spID] = true
+			}
 			spName := strings.TrimSpace(sp.Name)
 			if spName != "" {
 				m.spaceNameByID[spID] = spName
@@ -375,6 +380,81 @@ func (s *AppState) SyncHerdrAppNames(machine string, raw json.RawMessage) bool {
 		}
 	}
 	return changed
+}
+
+// PruneHerdrAppClosedTabs closes linked herdr-app tabs (and dead split panes) that were
+// removed from herdr-app's `herdr.layout` doc for machine, returning the disposed PaneIDs.
+// Unlinked ship-created tabs (SourceTabID == "") are never touched, and the last remaining
+// workspace/tab in the session is always preserved.
+func (s *AppState) PruneHerdrAppClosedTabs(machine string, raw json.RawMessage) []layout.PaneID {
+	meta := buildHerdrAppMeta(map[string]json.RawMessage{machine: raw})
+	if len(meta.docs) == 0 {
+		return nil
+	}
+	var disposed []layout.PaneID
+	for wsIdx := len(s.Workspaces) - 1; wsIdx >= 0; wsIdx-- {
+		ws := s.Workspaces[wsIdx]
+		if ws == nil || ws.Machine != machine {
+			continue
+		}
+		for tabIdx := len(ws.Tabs) - 1; tabIdx >= 0; tabIdx-- {
+			tab := ws.Tabs[tabIdx]
+			if tab == nil || tab.SourceTabID == "" {
+				continue
+			}
+			// Ship-created tabs (`ship-tb-...`) that have never been observed in herdr-app's doc yet
+			// must not be pruned just because herdr-app hasn't adopted them yet.
+			if tab.HerdrAppName == nil && strings.HasPrefix(LocalLabelID(tab.SourceTabID, ws.Machine), "ship-tb-") {
+				continue
+			}
+			if !meta.tabPresentByID[tab.SourceTabID] {
+				// If any terminal in this tab was simply moved to another tab in herdr-app, re-link instead of closing.
+				movedTo := ""
+				for _, pid := range tab.Layout.PaneIDs() {
+					if p := tab.Panes[pid]; p != nil {
+						if newTB := meta.tabIDByAddr[p.TerminalAddr]; newTB != "" {
+							movedTo = newTB
+							break
+						}
+					}
+				}
+				if movedTo != "" {
+					tab.SourceTabID = movedTo
+					continue
+				}
+				// Preserve the very last tab of the very last workspace so ship never empties out completely.
+				if len(s.Workspaces) <= 1 && len(ws.Tabs) <= 1 {
+					continue
+				}
+				for _, pid := range tab.Layout.PaneIDs() {
+					disposed = append(disposed, pid)
+				}
+				s.CloseTab(wsIdx, tabIdx)
+				continue
+			}
+			// Tab still exists in herdr-app: prune any dead split panes no longer listed in herdr-app.
+			if tab.Layout != nil && tab.Layout.PaneCount() > 1 {
+				for _, pid := range tab.Layout.PaneIDs() {
+					p := tab.Panes[pid]
+					if p == nil || tab.Layout.PaneCount() <= 1 {
+						continue
+					}
+					if meta.tabIDByAddr[p.TerminalAddr] != "" {
+						continue
+					}
+					if t := s.Terminals[p.TerminalAddr]; t != nil && t.IsLive() {
+						continue
+					}
+					tab.Layout.ClosePane(pid)
+					delete(tab.Panes, pid)
+					tab.Zoomed = false
+					disposed = append(disposed, pid)
+					s.StateDirty = true
+				}
+			}
+		}
+	}
+	return disposed
 }
 
 // isDefaultAutoTabName recognizes legacy placeholder tab names ("main", "tab-2", "1", etc.)

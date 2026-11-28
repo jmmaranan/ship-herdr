@@ -266,3 +266,70 @@ func TestOmarchyThemeAutoHotReload(t *testing.T) {
 		t.Fatalf("expected static theme 'nord' to ignore Omarchy theme changes")
 	}
 }
+
+func TestHerdrAppExternalTabCloseSyncsInShip(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 34)
+
+	a := New(sim, nil, Options{ConfigPath: filepath.Join(t.TempDir(), "config.toml")})
+	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/app"}
+	a.state.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Cwd: "/srv/app"}
+	a.state.Terminals["t3"] = &hc.Terminal{Address: "t3", State: "live", Cwd: "/srv/app"}
+	a.state.Terminals["t4"] = &hc.Terminal{Address: "t4", State: "live", Cwd: "/srv/app"}
+
+	ws, tab1, _ := a.state.AddWorkspace("app", "/srv/app", "", "t1")
+	ws.SourceSpaceID = "sp_1"
+	tab1.SourceTabID = "tb_1"
+	tab2, _ := a.state.AddTab(0, "Tab2", "t2")
+	tab2.SourceTabID = "tb_2"
+	tab3, _ := a.state.AddTab(0, "Tab3", "t3")
+	tab3.SourceTabID = "tb_3"
+	// tab4 is a ship-only tab (unlinked) and must NOT be closed by herdr-app doc pruning.
+	_, _ = a.state.AddTab(0, "ShipOnly", "t4")
+
+	// 1. Closing tb_2 in herdr-app removes it from herdr.layout -> PruneHerdrAppClosedTabs closes Tab2 while keeping Tab1, Tab3, ShipOnly.
+	docWithoutTab2 := []byte(`{
+		"spaces": [{
+			"id": "sp_1",
+			"name": "app",
+			"tabs": [
+				{"id": "tb_1", "name": "Tab1", "root": {"type": "block", "content": {"terminal": "t1"}}},
+				{"id": "tb_3", "name": "Tab3", "root": {"type": "block", "content": {"terminal": "t3"}}}
+			]
+		}]
+	}`)
+	pruned := a.state.PruneHerdrAppClosedTabs("", docWithoutTab2)
+	if len(pruned) != 1 || len(ws.Tabs) != 3 {
+		t.Fatalf("expected Tab2 pruned (1 pane, 3 tabs left), got pruned=%d tabs=%d", len(pruned), len(ws.Tabs))
+	}
+	if _, _, found := a.state.FindPaneByTerminal("t2"); found {
+		t.Fatalf("expected t2 pane to be closed after herdr-app removed tb_2")
+	}
+	if _, _, found := a.state.FindPaneByTerminal("t4"); !found {
+		t.Fatalf("expected unlinked ship-only tab t4 to remain open")
+	}
+
+	// 2. External kill (`finished` with reason="killed") closes Tab3 immediately.
+	ctx := context.Background()
+	a.applySingleEvent(ctx, hc.EventNotification{
+		Type:     "finished",
+		Terminal: "t3",
+		Data:     []byte(`{"reason":"killed","signal":15}`),
+	})
+	if len(ws.Tabs) != 2 {
+		t.Fatalf("expected killed terminal t3 tab to auto-close (2 tabs left), got %d", len(ws.Tabs))
+	}
+
+	// 3. External `removed` event closes t4 immediately even without a clean exit.
+	a.applySingleEvent(ctx, hc.EventNotification{
+		Type:     "removed",
+		Terminal: "t4",
+	})
+	if len(ws.Tabs) != 1 || ws.Tabs[0].SourceTabID != "tb_1" {
+		t.Fatalf("expected removed terminal t4 tab to auto-close leaving only tb_1, got %d tabs", len(ws.Tabs))
+	}
+}

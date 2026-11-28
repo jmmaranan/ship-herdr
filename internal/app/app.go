@@ -1249,13 +1249,11 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			t.Foreground = nil
 		}
 		a.state.SyncTerminalNotificationState(n.Terminal)
-		// Auto-close pane on clean exit (code 0) when other panes/tabs exist.
-		if d.Reason != nil && *d.Reason == "exited" && d.ExitCode != nil && *d.ExitCode == 0 {
-			if loc, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok {
-				if len(a.state.Workspaces) > 1 || len(a.state.Workspaces[loc.WorkspaceIdx].Tabs) > 1 || a.state.Workspaces[loc.WorkspaceIdx].Tabs[loc.TabIdx].Layout.PaneCount() > 1 {
-					a.closePaneByLocation(ctx, loc, pane.ID)
-				}
-			}
+		// Auto-close pane when killed/closed externally (e.g. tab closed in herdr-app) or exited cleanly (code 0).
+		shouldAutoClose := d.Reason != nil && (*d.Reason == "killed" || *d.Reason == "signaled" || *d.Reason == "closed" ||
+			(*d.Reason == "exited" && d.ExitCode != nil && *d.ExitCode == 0))
+		if shouldAutoClose {
+			a.autoCloseTerminalPanes(ctx, n.Terminal, false)
 		}
 
 	case "removed":
@@ -1267,6 +1265,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		delete(a.closingAddrs, n.Terminal)
 		delete(a.lastAlertAt, n.Terminal)
 		a.state.SyncTerminalNotificationState(n.Terminal)
+		a.autoCloseTerminalPanes(ctx, n.Terminal, true)
 
 	case "status":
 		var d struct {
@@ -1468,12 +1467,34 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			return
 		}
 		if d.Name == state.HerdrAppDocName && a.currentClient() != nil {
-			a.fetchHerdrAppDocAsync(n.Machine)
+			a.fetchHerdrAppDocAsync(ctx, n.Machine)
 		}
 	}
 }
 
-func (a *App) fetchHerdrAppDocAsync(machine string) {
+func (a *App) autoCloseTerminalPanes(ctx context.Context, addr string, disposeLast bool) {
+	if addr == "" {
+		return
+	}
+	for {
+		loc, pane, ok := a.state.FindPaneByTerminal(addr)
+		if !ok || pane == nil {
+			return
+		}
+		hasOther := len(a.state.Workspaces) > 1 ||
+			len(a.state.Workspaces[loc.WorkspaceIdx].Tabs) > 1 ||
+			a.state.Workspaces[loc.WorkspaceIdx].Tabs[loc.TabIdx].Layout.PaneCount() > 1
+		if !hasOther {
+			if disposeLast {
+				a.disposePaneRuntime(pane.ID)
+			}
+			return
+		}
+		a.closePaneByLocation(ctx, loc, pane.ID)
+	}
+}
+
+func (a *App) fetchHerdrAppDocAsync(ctx context.Context, machine string) {
 	c := a.currentClient()
 	if c == nil {
 		return
@@ -1487,7 +1508,16 @@ func (a *App) fetchHerdrAppDocAsync(machine string) {
 		}
 		a.post(func() {
 			a.herdrAppDocs[machine] = res.Value
-			if a.state.SyncHerdrAppNames(machine, res.Value) {
+			changed := a.state.SyncHerdrAppNames(machine, res.Value)
+			pruned := a.state.PruneHerdrAppClosedTabs(machine, res.Value)
+			for _, pid := range pruned {
+				a.disposePaneRuntime(pid)
+			}
+			if len(pruned) > 0 {
+				changed = true
+				a.recomputeAndSync(ctx)
+			}
+			if changed {
 				a.state.StateDirty = true
 				a.syncWhereLabels()
 				a.markDirty()
@@ -1500,10 +1530,10 @@ func (a *App) refreshHerdrAppDocs() {
 	if a.currentClient() == nil {
 		return
 	}
-	a.fetchHerdrAppDocAsync("")
+	a.fetchHerdrAppDocAsync(context.Background(), "")
 	for _, mc := range a.state.Machines {
 		if mc.Name != "" {
-			a.fetchHerdrAppDocAsync(mc.Name)
+			a.fetchHerdrAppDocAsync(context.Background(), mc.Name)
 		}
 	}
 }
