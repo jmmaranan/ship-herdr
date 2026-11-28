@@ -333,3 +333,135 @@ func TestHerdrAppExternalTabCloseSyncsInShip(t *testing.T) {
 		t.Fatalf("expected removed terminal t4 tab to auto-close leaving only tb_1, got %d tabs", len(ws.Tabs))
 	}
 }
+
+func TestPeriodicUpdateCheckAndTypingSafeNotification(t *testing.T) {
+	hcPath, tmpDir, session, _, env := startIsolatedHC(t, "sh-upd-per-")
+	ctrlSock := filepath.Join(tmpDir, "ctrl.sock")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	client, err := hc.Connect(ctx, hc.ConnectOptions{
+		Session:  session,
+		HCBinary: hcPath,
+		ExtraEnv: env,
+	})
+	if err != nil {
+		t.Fatalf("hc.Connect: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	sim.SetSize(120, 32)
+
+	a := New(sim, client, Options{
+		Version:       "0.1.3",
+		Session:       session,
+		InitialCwd:    tmpDir,
+		ConfigPath:    filepath.Join(tmpDir, "config.toml"),
+		ControlSocket: ctrlSock,
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+	})
+	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
+	a.updateCachePath = filepath.Join(tmpDir, "update-check.json")
+	a.updateCheckInterval = 120 * time.Millisecond
+
+	var mu sync.Mutex
+	latest := "0.1.3"
+	calls := 0
+	a.updateCheckFn = func(_ context.Context, opts update.CheckOptions) (*update.Result, error) {
+		mu.Lock()
+		calls++
+		lat := latest
+		mu.Unlock()
+		return &update.Result{
+			CurrentVersion: "0.1.3",
+			LatestVersion:  lat,
+			LatestTag:      "v" + lat,
+			ReleaseURL:     "https://github.com/jmmaranan/ship-herdr/releases/tag/v" + lat,
+			HasUpdate:      update.IsNewer("0.1.3", lat),
+			Install: update.InstallInfo{
+				Method:      update.MethodInstallScript,
+				Label:       "Install script (~/.local/bin)",
+				Command:     "echo ok",
+				CanRunInTab: true,
+			},
+		}, nil
+	}
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- a.Run(ctx) }()
+
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		dl := time.Now().Add(6 * time.Second)
+		for time.Now().Before(dl) {
+			if cond() {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+	readState := func(fn func() bool) bool {
+		ch := make(chan bool, 1)
+		a.post(func() { ch <- fn() })
+		return <-ch
+	}
+
+	// 1. Startup check sees 0.1.3 == 0.1.3 (up to date, no popup).
+	waitFor("initial up-to-date check", func() bool {
+		return readState(func() bool {
+			return a.state.Update != nil && !a.state.Update.HasUpdate && a.state.Modal == nil
+		})
+	})
+
+	// 2. While user is actively typing (recent lastInputAt), periodic check discovers v0.1.4:
+	//    it must NOT steal focus with a modal, but MUST update the indicator and toast.
+	a.post(func() { a.lastInputAt = time.Now() })
+	mu.Lock()
+	latest = "0.1.4"
+	mu.Unlock()
+	waitFor("typing-safe periodic update toast + badge for 0.1.4", func() bool {
+		return readState(func() bool {
+			return a.state.Update != nil &&
+				a.state.Update.LatestVersion == "0.1.4" &&
+				a.state.Update.HasUpdate &&
+				a.state.Modal == nil &&
+				a.state.Toast != nil && strings.Contains(a.state.Toast.Message, "0.1.4") &&
+				!a.geom.StatusUpdateRect.Empty()
+		})
+	})
+
+	// 3. When idle (>30s since last input) and a newer release v0.1.5 ships,
+	//    per-version tracking allows the modal popup to auto-open for v0.1.5.
+	a.post(func() { a.lastInputAt = time.Now().Add(-time.Minute) })
+	mu.Lock()
+	latest = "0.1.5"
+	mu.Unlock()
+	waitFor("idle periodic update auto-opens modal for 0.1.5", func() bool {
+		return readState(func() bool {
+			return a.state.Modal != nil &&
+				a.state.Modal.Kind == state.ModalUpdate &&
+				a.state.Update != nil &&
+				a.state.Update.LatestVersion == "0.1.5"
+		})
+	})
+
+	// Detach cleanly.
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("App.Run error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("App.Run did not exit on detach")
+	}
+}

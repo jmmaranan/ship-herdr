@@ -14,15 +14,50 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/update"
 )
 
+const (
+	defaultUpdateCheckInterval = 1 * time.Hour
+	updateIdlePopupDelay       = 30 * time.Second
+)
+
+func (a *App) effectiveUpdateCheckInterval() time.Duration {
+	if a.updateCheckInterval > 0 {
+		return a.updateCheckInterval
+	}
+	return defaultUpdateCheckInterval
+}
+
+func (a *App) canAutoCheckUpdates() bool {
+	if !a.cfg.CheckUpdates || strings.TrimSpace(a.state.ShipVersion) == "" {
+		return false
+	}
+	if strings.TrimSpace(os.Getenv("SHIP_NO_UPDATE_CHECK")) == "1" {
+		return false
+	}
+	return true
+}
+
 // startBackgroundUpdateCheck schedules a non-blocking update check at startup when enabled.
 // It is a no-op when ShipVersion is empty (e.g. unit/integration tests unless explicitly configured),
 // check_updates is disabled in config, or SHIP_NO_UPDATE_CHECK=1 is set.
 func (a *App) startBackgroundUpdateCheck(ctx context.Context) {
-	if !a.cfg.CheckUpdates || strings.TrimSpace(a.state.ShipVersion) == "" {
+	if !a.canAutoCheckUpdates() {
 		return
 	}
-	if strings.TrimSpace(os.Getenv("SHIP_NO_UPDATE_CHECK")) == "1" {
+	a.checkForUpdates(ctx, false, false)
+}
+
+// maybeBackgroundUpdateCheck runs a periodic or focus-regain update check when enabled.
+// When onFocus is true, it only fires after at least one wall-clock check interval has elapsed
+// (handling laptop suspend/wake where monotonic tickers pause).
+func (a *App) maybeBackgroundUpdateCheck(ctx context.Context, onFocus bool) {
+	if !a.canAutoCheckUpdates() || a.state.UpdateChecking {
 		return
+	}
+	if onFocus && !a.lastUpdateCheckAt.IsZero() {
+		elapsed := time.Now().Round(0).Sub(a.lastUpdateCheckAt.Round(0))
+		if elapsed < a.effectiveUpdateCheckInterval() {
+			return
+		}
 	}
 	a.checkForUpdates(ctx, false, false)
 }
@@ -36,8 +71,9 @@ func (a *App) effectiveUpdateCachePath() string {
 
 // checkForUpdates runs an async GitHub Releases check and updates AppState.Update.
 // When manual is true (e.g. triggered from Command Palette), it bypasses cache and opens the modal.
-// When manual is false (startup check), it pops up the Update Available modal once if an unskipped
-// newer release is ready and no other modal is open.
+// When manual is false (startup or periodic check), it pops up the Update Available modal once per
+// newer version when no other modal is open and the user isn't actively typing; otherwise it lights
+// up the status bar indicator and shows a non-intrusive toast.
 func (a *App) checkForUpdates(ctx context.Context, force, manual bool) {
 	if a.state.UpdateChecking {
 		if manual {
@@ -46,6 +82,7 @@ func (a *App) checkForUpdates(ctx context.Context, force, manual bool) {
 		return
 	}
 	a.state.UpdateChecking = true
+	a.lastUpdateCheckAt = time.Now()
 	if manual {
 		a.openUpdateModal()
 	}
@@ -102,10 +139,12 @@ func (a *App) checkForUpdates(ctx context.Context, force, manual bool) {
 				return
 			}
 
-			// Automatic startup check: pop up once when an unskipped update is ready.
-			if notice.HasUpdate && !notice.Skipped && !a.updatePopupShown {
-				a.updatePopupShown = true
-				if a.state.Modal == nil && a.state.Mode == state.ModeNormal {
+			// Automatic check: notify once per release version. Auto-open the popup on startup
+			// or when idle; if the user is actively typing, show a toast without stealing focus.
+			if notice.HasUpdate && !notice.Skipped && a.updatePopupShownVer != notice.LatestVersion {
+				a.updatePopupShownVer = notice.LatestVersion
+				idleForPopup := a.lastInputAt.IsZero() || time.Since(a.lastInputAt) >= updateIdlePopupDelay
+				if a.state.Modal == nil && a.state.Mode == state.ModeNormal && idleForPopup {
 					a.openUpdateModal()
 				} else {
 					a.state.SetToast(fmt.Sprintf("Update available: ship v%s (click ↑%s)", notice.LatestVersion, notice.LatestVersion), false, 4500*time.Millisecond)

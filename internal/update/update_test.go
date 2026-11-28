@@ -206,3 +206,84 @@ func TestCheckRedirectCacheAndSkip(t *testing.T) {
 		t.Fatalf("expected Skipped=true after SaveSkippedVersion, got %+v err=%v", res3, err)
 	}
 }
+
+func TestCheckInvalidatesCacheOnVersionChangeOrNewerCurrent(t *testing.T) {
+	latestTag := "v0.1.2"
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if r.URL.Path == "/releases/latest" {
+			w.Header().Set("Location", "https://github.com/jmmaranan/ship-herdr/releases/tag/"+latestTag)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	cachePath := filepath.Join(t.TempDir(), "update-check.json")
+	env := &DetectEnv{
+		GOOS: "linux", GOARCH: "amd64", HomeDir: "/home/dev",
+		Stat:      func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
+		ReadFile:  func(string) ([]byte, error) { return nil, os.ErrNotExist },
+		EvalLinks: func(p string) (string, error) { return p, nil },
+		RunCmd:    func(string, ...string) (string, error) { return "", errors.New("none") },
+	}
+
+	// 1. Legacy cache file written without last_current_version (e.g. from ship 0.1.2)
+	// says latest is 0.1.2, checked 1 minute ago.
+	legacyJSON := `{"checked_at":"` + time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano) + `","latest_tag":"v0.1.2","latest_version":"0.1.2","release_url":"https://github.com/jmmaranan/ship-herdr/releases/tag/v0.1.2"}`
+	if err := os.WriteFile(cachePath, []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Running 0.1.3 must recognize 0.1.3 > cached 0.1.2 and fetch live v0.1.4 immediately.
+	latestTag = "v0.1.4"
+	res, err := Check(context.Background(), CheckOptions{
+		CurrentVersion: "0.1.3",
+		CachePath:      cachePath,
+		CacheTTL:       time.Hour,
+		ExecPath:       "/home/dev/.local/bin/ship",
+		LatestBaseURL:  srv.URL + "/releases/latest",
+		APIBaseURL:     srv.URL + "/api/latest",
+		Env:            env,
+	})
+	if err != nil {
+		t.Fatalf("Check after upgrade from legacy cache: %v", err)
+	}
+	if hits != 1 || !res.HasUpdate || res.LatestVersion != "0.1.4" {
+		t.Fatalf("expected live refresh to v0.1.4, got res=%+v hits=%d", res, hits)
+	}
+
+	// 2. Repeating check on same version 0.1.3 within TTL hits cache (still 1 hit).
+	res2, err := Check(context.Background(), CheckOptions{
+		CurrentVersion: "0.1.3",
+		CachePath:      cachePath,
+		CacheTTL:       time.Hour,
+		ExecPath:       "/home/dev/.local/bin/ship",
+		LatestBaseURL:  srv.URL + "/releases/latest",
+		APIBaseURL:     srv.URL + "/api/latest",
+		Env:            env,
+	})
+	if err != nil || hits != 1 || res2.LatestVersion != "0.1.4" {
+		t.Fatalf("expected cached check for unchanged 0.1.3, got res=%+v err=%v hits=%d", res2, err, hits)
+	}
+
+	// 3. Upgrading to 0.1.4 changes LastCurrentVersion -> invalidates cache and checks live.
+	latestTag = "v0.1.5"
+	res3, err := Check(context.Background(), CheckOptions{
+		CurrentVersion: "0.1.4",
+		CachePath:      cachePath,
+		CacheTTL:       time.Hour,
+		ExecPath:       "/home/dev/.local/bin/ship",
+		LatestBaseURL:  srv.URL + "/releases/latest",
+		APIBaseURL:     srv.URL + "/api/latest",
+		Env:            env,
+	})
+	if err != nil {
+		t.Fatalf("Check after upgrade to 0.1.4: %v", err)
+	}
+	if hits != 2 || !res3.HasUpdate || res3.LatestVersion != "0.1.5" {
+		t.Fatalf("expected cache invalidation on version change 0.1.3->0.1.4, got res=%+v hits=%d", res3, hits)
+	}
+}

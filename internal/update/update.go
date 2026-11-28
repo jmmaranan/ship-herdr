@@ -17,7 +17,7 @@ import (
 
 const (
 	DefaultRepo     = "jmmaranan/ship-herdr"
-	DefaultCacheTTL = 6 * time.Hour
+	DefaultCacheTTL = 1 * time.Hour
 	checkTimeout    = 5 * time.Second
 )
 
@@ -84,11 +84,12 @@ type DetectEnv struct {
 }
 
 type cacheRecord struct {
-	CheckedAt        time.Time `json:"checked_at"`
-	LatestTag        string    `json:"latest_tag"`
-	LatestVersion    string    `json:"latest_version"`
-	ReleaseURL       string    `json:"release_url"`
-	DismissedVersion string    `json:"dismissed_version,omitempty"`
+	CheckedAt          time.Time `json:"checked_at"`
+	LatestTag          string    `json:"latest_tag"`
+	LatestVersion      string    `json:"latest_version"`
+	ReleaseURL         string    `json:"release_url"`
+	LastCurrentVersion string    `json:"last_current_version,omitempty"`
+	DismissedVersion   string    `json:"dismissed_version,omitempty"`
 }
 
 // DefaultCachePath resolves ${XDG_CACHE_HOME:-~/.cache}/ship-herdr/update-check.json.
@@ -461,6 +462,33 @@ func SaveSkippedVersion(cachePath, version string) error {
 	return writeCache(cachePath, rec)
 }
 
+func cacheIsFresh(cached cacheRecord, curVer string, ttl time.Duration, now time.Time) bool {
+	if cached.LatestTag == "" || cached.CheckedAt.IsZero() {
+		return false
+	}
+	if cached.CheckedAt.After(now.Add(5 * time.Minute)) {
+		return false
+	}
+	if now.Sub(cached.CheckedAt) >= ttl {
+		return false
+	}
+	if curVer != "" {
+		// Invalidate cached check when the user upgraded/switched the running ship binary.
+		if cached.LastCurrentVersion != "" && NormalizeVersion(cached.LastCurrentVersion) != curVer {
+			return false
+		}
+		// Also invalidate legacy cache files whose cached latest release is older than the running binary.
+		cachedLatest := NormalizeVersion(cached.LatestVersion)
+		if cachedLatest == "" {
+			cachedLatest = NormalizeVersion(cached.LatestTag)
+		}
+		if IsNewer(cachedLatest, curVer) {
+			return false
+		}
+	}
+	return true
+}
+
 // Check queries GitHub Releases (with local caching) and resolves the install-method-specific upgrade command.
 func Check(ctx context.Context, opts CheckOptions) (*Result, error) {
 	repo := opts.Repo
@@ -478,7 +506,7 @@ func Check(ctx context.Context, opts CheckOptions) (*Result, error) {
 	curVer := NormalizeVersion(opts.CurrentVersion)
 
 	cached, hasCache := readCache(cachePath)
-	if !opts.Force && hasCache && cached.LatestTag != "" && time.Since(cached.CheckedAt) < ttl {
+	if !opts.Force && hasCache && cacheIsFresh(cached, curVer, ttl, time.Now().UTC()) {
 		return buildResult(curVer, cached, opts.ExecPath, repo, opts.Env), nil
 	}
 
@@ -492,11 +520,12 @@ func Check(ctx context.Context, opts CheckOptions) (*Result, error) {
 	}
 
 	rec := cacheRecord{
-		CheckedAt:        time.Now().UTC(),
-		LatestTag:        latestTag,
-		LatestVersion:    NormalizeVersion(latestTag),
-		ReleaseURL:       releaseURL,
-		DismissedVersion: cached.DismissedVersion,
+		CheckedAt:          time.Now().UTC(),
+		LatestTag:          latestTag,
+		LatestVersion:      NormalizeVersion(latestTag),
+		ReleaseURL:         releaseURL,
+		LastCurrentVersion: curVer,
+		DismissedVersion:   cached.DismissedVersion,
 	}
 	_ = writeCache(cachePath, rec)
 	return buildResult(curVer, rec, opts.ExecPath, repo, opts.Env), nil

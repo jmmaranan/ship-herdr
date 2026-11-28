@@ -27,6 +27,7 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 		a.windowFocused = e.Focused
 		if e.Focused {
 			a.syncSeenLabels()
+			a.maybeBackgroundUpdateCheck(ctx, true)
 		}
 		a.recomputeAndSync(ctx)
 		return true
@@ -45,12 +46,14 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 		}
 		return a.handlePastedText(pasted)
 	case *tcell.EventMouse:
+		a.lastInputAt = time.Now()
 		if a.cfg.Mouse {
 			a.handleMouse(ctx, e)
 			return true
 		}
 		return false
 	case *tcell.EventKey:
+		a.lastInputAt = time.Now()
 		if a.inPaste {
 			if e.Key() == tcell.KeyRune {
 				a.pasteBuf.WriteRune(e.Rune())
@@ -1898,6 +1901,9 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		a.cfg.KeepTerminals = !a.cfg.KeepTerminals
 	case "check_updates":
 		a.cfg.CheckUpdates = !a.cfg.CheckUpdates
+		if a.cfg.CheckUpdates && a.state.Update == nil {
+			a.startBackgroundUpdateCheck(ctx)
+		}
 	case "scrollback_lines":
 		a.cfg.ScrollbackLines += delta * 1000
 		if a.cfg.ScrollbackLines < 1000 {

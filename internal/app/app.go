@@ -128,10 +128,13 @@ type App struct {
 	alertFn          func(mode string, bell bool, screen tcell.Screen, title, body string)
 	openURLFn        func(rawURL string) error
 	gitExecFn        func(machine string) workspace.Executor
-	updateCheckFn    func(context.Context, update.CheckOptions) (*update.Result, error)
-	updateCachePath  string
-	updatePopupShown bool
-	omarchyThemeSig  string
+	updateCheckFn       func(context.Context, update.CheckOptions) (*update.Result, error)
+	updateCachePath     string
+	updatePopupShownVer string
+	updateCheckInterval time.Duration
+	lastUpdateCheckAt   time.Time
+	lastInputAt         time.Time
+	omarchyThemeSig     string
 	gitCtx           *gitContextTracker
 	ctrlServer      *control.Server
 	ctrlSockPath    string
@@ -348,6 +351,8 @@ func (a *App) Run(ctx context.Context) error {
 	defer persistTicker.Stop()
 	gitTicker := time.NewTicker(10 * time.Second)
 	defer gitTicker.Stop()
+	updateTicker := time.NewTicker(a.effectiveUpdateCheckInterval())
+	defer updateTicker.Stop()
 
 	for !a.quit {
 		select {
@@ -415,6 +420,8 @@ func (a *App) Run(ctx context.Context) error {
 			}
 		case <-gitTicker.C:
 			a.refreshGitContextTick()
+		case <-updateTicker.C:
+			a.maybeBackgroundUpdateCheck(ctx, false)
 		}
 	}
 
