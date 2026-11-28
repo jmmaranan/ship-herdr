@@ -36,10 +36,7 @@ func CopyToClipboard(text string) error {
 	// Best-effort OSC 52 for SSH / tmux / modern terminals.
 	encoded := base64.StdEncoding.EncodeToString([]byte(text))
 	if len(encoded) <= 100000 {
-		if tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0); err == nil {
-			_, _ = fmt.Fprintf(tty, "\x1b]52;c;%s\x07", encoded)
-			_ = tty.Close()
-		}
+		_ = writeTTYSequence([]byte("\x1b]52;c;" + encoded + "\x07"))
 	}
 
 	candidates := clipboardCommands()
@@ -102,13 +99,17 @@ func ReadClipboardImage(ctx context.Context) (*ClipboardImage, error) {
 				tmpPath := tmp.Name()
 				_ = tmp.Close()
 				defer os.Remove(tmpPath)
-				script := fmt.Sprintf(`try
-set d to the clipboard as «class PNGf»
-set f to open for access POSIX file %q with write permission
-write d to f
-close access f
-end try`, tmpPath)
-				cmd := exec.CommandContext(tctx, path, "-e", script)
+				cmd := exec.CommandContext(tctx, path,
+					"-e", "on run argv",
+					"-e", "try",
+					"-e", "set d to the clipboard as «class PNGf»",
+					"-e", "set f to open for access POSIX file (item 1 of argv) with write permission",
+					"-e", "write d to f",
+					"-e", "close access f",
+					"-e", "end try",
+					"-e", "end run",
+					"--", tmpPath,
+				)
 				if cmd.Run() == nil {
 					if data, rerr := os.ReadFile(tmpPath); rerr == nil && len(data) <= MaxClipboardImageBytes && MatchesImageMagic("png", data) {
 						return &ClipboardImage{Bytes: data, Ext: "png"}, nil
@@ -186,9 +187,10 @@ func MatchesImageMagic(ext string, b []byte) bool {
 	}
 }
 
-// SaveClipboardImage writes img to a private temp directory (`0600`) and prunes files older than 24h.
+// SaveClipboardImage writes img to a private UID-scoped temp directory (`0700` dir, `0600` file)
+// and prunes files older than 24h.
 func SaveClipboardImage(img *ClipboardImage) (string, error) {
-	return SaveClipboardImageInDir(filepath.Join(os.TempDir(), "ship-herdr-images"), img, time.Now())
+	return SaveClipboardImageInDir(filepath.Join(os.TempDir(), fmt.Sprintf("ship-herdr-images-%d", os.Getuid())), img, time.Now())
 }
 
 // SaveClipboardImageInDir writes img into dir (`0700` dir, `0600` file) and prunes stale files >24h old.
@@ -203,6 +205,7 @@ func SaveClipboardImageInDir(dir string, img *ClipboardImage, now time.Time) (st
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
+	_ = os.Chmod(dir, 0o700)
 	// Best-effort prune of old temp screenshots (>24h).
 	if entries, err := os.ReadDir(dir); err == nil {
 		cutoff := now.Add(-24 * time.Hour)

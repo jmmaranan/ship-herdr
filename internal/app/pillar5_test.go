@@ -64,9 +64,16 @@ func itoa(n int) string {
 
 func drainOneAction(t *testing.T, a *App) {
 	t.Helper()
-	select {
-	case fn := <-a.actions:
+	if fn, ok := a.popAction(); ok {
 		fn()
+		return
+	}
+	select {
+	case <-a.postWake:
+		if fn, ok := a.popAction(); ok {
+			fn()
+			return
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for async UI action")
 	}

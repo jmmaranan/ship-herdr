@@ -43,7 +43,7 @@ func (a *App) syncPaneHierarchyLabels(addr string, ws *state.Workspace, tab *sta
 	}
 	addrCopy := addr
 	go func() {
-		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		lctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 		defer cancel()
 		_ = c.LabelTerminal(lctx, addrCopy, labels)
 	}()

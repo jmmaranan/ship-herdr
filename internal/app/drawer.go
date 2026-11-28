@@ -233,7 +233,11 @@ func (a *App) syncDrawerWorkspace(ctx context.Context) {
 	if rootDir == "" {
 		return
 	}
-	if a.state.Drawer.RootDir != rootDir || a.state.Drawer.Machine != machine {
+	d := &a.state.Drawer
+	// Only auto-refresh when the focused pane's workspace target itself changes
+	// (or the drawer has no root yet) so explicit cross-directory file links opened
+	// via openDrawerFileAtLine are not immediately clobbered by recomputeAndSync.
+	if d.RootDir == "" || d.LastTargetRoot != rootDir || d.LastTargetMachine != machine {
 		a.refreshDrawer(ctx, true)
 	}
 }
@@ -257,6 +261,8 @@ func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
 	gen := d.Generation
 	d.RootDir = rootDir
 	d.Machine = machine
+	d.LastTargetRoot = rootDir
+	d.LastTargetMachine = machine
 	d.Loading = true
 	d.Error = ""
 
@@ -287,7 +293,7 @@ func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
 	includeHidden := d.IncludeHidden
 
 	go func() {
-		rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		rctx, cancel := context.WithTimeout(a.bgCtx(), 10*time.Second)
 		defer cancel()
 
 		repo, repoErr := workspace.InspectRepo(rctx, ex, machine, rootDir)
@@ -517,6 +523,8 @@ func (a *App) loadDrawerPreviewAtLine(ctx context.Context, relPath string, openD
 		return
 	}
 	gen := d.Generation
+	d.PreviewGen++
+	previewGen := d.PreviewGen
 	rootDir := d.RootDir
 	machine := d.Machine
 	if openDetail {
@@ -525,12 +533,12 @@ func (a *App) loadDrawerPreviewAtLine(ctx context.Context, relPath string, openD
 	}
 
 	go func() {
-		rctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		rctx, cancel := context.WithTimeout(a.bgCtx(), 6*time.Second)
 		defer cancel()
 		prev, err := workspace.ReadFilePreview(rctx, ex, machine, rootDir, relPath, workspace.DefaultPreviewMaxBytes, workspace.DefaultPreviewMaxLines)
 		a.post(func() {
 			cur := &a.state.Drawer
-			if cur.Generation != gen {
+			if cur.Generation != gen || cur.PreviewGen != previewGen {
 				return
 			}
 			if err != nil {
@@ -610,6 +618,7 @@ func (a *App) openDrawerFileAtLine(ctx context.Context, rootDir, relPath, machin
 	d.Focus = int(ui.DrawerFocusDetail)
 	d.RootDir = rootDir
 	d.Machine = machine
+	d.LastTargetRoot, d.LastTargetMachine = a.drawerTarget()
 	if rootChanged {
 		d.Generation++
 		d.FileTree = nil
@@ -628,7 +637,7 @@ func (a *App) openDrawerFileAtLine(ctx context.Context, rootDir, relPath, machin
 	if needTree {
 		if ex := a.drawerExecutor(machine); ex != nil {
 			go func() {
-				rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				rctx, cancel := context.WithTimeout(a.bgCtx(), 10*time.Second)
 				defer cancel()
 				repo, repoErr := workspace.InspectRepo(rctx, ex, machine, rootDir)
 				paths, truncated, listErr := workspace.ListFiles(rctx, ex, machine, rootDir, workspace.ListOptions{
@@ -691,15 +700,17 @@ func (a *App) loadDrawerDiff(ctx context.Context, cf workspace.ChangedFile, stag
 		return
 	}
 	gen := d.Generation
+	d.DiffGen++
+	diffGen := d.DiffGen
 	machine := d.Machine
 
 	go func() {
-		rctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		rctx, cancel := context.WithTimeout(a.bgCtx(), 6*time.Second)
 		defer cancel()
 		diff, err := workspace.ReadFileDiff(rctx, ex, machine, repoRoot, cf, staged, workspace.DefaultDiffMaxBytes)
 		a.post(func() {
 			cur := &a.state.Drawer
-			if cur.Generation != gen {
+			if cur.Generation != gen || cur.DiffGen != diffGen {
 				return
 			}
 			if err != nil {
@@ -749,7 +760,7 @@ func (a *App) toggleStageSelectedChange(ctx context.Context, forceUnstage *bool)
 	relPath := cf.Path
 
 	go func() {
-		rctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		rctx, cancel := context.WithTimeout(a.bgCtx(), 6*time.Second)
 		defer cancel()
 		var err error
 		if unstage {
@@ -979,6 +990,89 @@ func (a *App) openDrawerInEditor(ctx context.Context) {
 	a.openPathInEditorTab(ctx, rootDir, relPath, ws.Machine, line)
 }
 
+// splitEditorCommand splits an $EDITOR / $VISUAL command string respecting POSIX
+// single/double quotes and backslash escapes, falling back to ["vi"] when empty.
+func splitEditorCommand(raw string) []string {
+	var args []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
+	hasToken := false
+
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			hasToken = true
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			} else {
+				cur.WriteByte(c)
+			}
+			hasToken = true
+			continue
+		}
+		if inDouble {
+			switch c {
+			case '"':
+				inDouble = false
+			case '\\':
+				if i+1 < len(raw) && (raw[i+1] == '"' || raw[i+1] == '\\' || raw[i+1] == '$' || raw[i+1] == '`') {
+					escaped = true
+				} else {
+					cur.WriteByte(c)
+				}
+			default:
+				cur.WriteByte(c)
+			}
+			hasToken = true
+			continue
+		}
+		switch c {
+		case ' ', '\t', '\n', '\r':
+			if hasToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				hasToken = false
+			}
+		case '\'':
+			inSingle = true
+			hasToken = true
+		case '"':
+			inDouble = true
+			hasToken = true
+		case '\\':
+			escaped = true
+			hasToken = true
+		default:
+			cur.WriteByte(c)
+			hasToken = true
+		}
+	}
+	if escaped {
+		cur.WriteByte('\\')
+	}
+	if hasToken {
+		args = append(args, cur.String())
+	}
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+		return []string{"vi"}
+	}
+	return args
+}
+
+func safeEditorFileArg(relPath string) string {
+	if strings.HasPrefix(relPath, "-") {
+		return "./" + relPath
+	}
+	return relPath
+}
+
 func (a *App) openPathInEditorTab(ctx context.Context, rootDir, relPath, machine string, line int) {
 	ws := a.state.CurrentWorkspace()
 	if ws == nil || relPath == "" {
@@ -991,27 +1085,21 @@ func (a *App) openPathInEditorTab(ctx context.Context, rootDir, relPath, machine
 	if editor == "" {
 		editor = strings.TrimSpace(os.Getenv("EDITOR"))
 	}
-	if editor == "" {
-		editor = "vi"
-	}
-	parts := strings.Fields(editor)
-	if len(parts) == 0 {
-		parts = []string{"vi"}
-	}
+	parts := splitEditorCommand(editor)
 	base := strings.ToLower(filepath.Base(parts[0]))
 	var argv []string
 	argv = append(argv, parts...)
 	if line > 0 {
 		switch base {
 		case "code", "cursor", "codium":
-			argv = append(argv, "--goto", fmt.Sprintf("%s:%d", relPath, line))
+			argv = append(argv, "--goto", fmt.Sprintf("%s:%d", safeEditorFileArg(relPath), line))
 		case "zed", "subl", "hx", "helix":
-			argv = append(argv, fmt.Sprintf("%s:%d", relPath, line))
+			argv = append(argv, "--", fmt.Sprintf("%s:%d", safeEditorFileArg(relPath), line))
 		default:
-			argv = append(argv, fmt.Sprintf("+%d", line), relPath)
+			argv = append(argv, fmt.Sprintf("+%d", line), "--", relPath)
 		}
 	} else {
-		argv = append(argv, relPath)
+		argv = append(argv, "--", relPath)
 	}
 
 	if ws.SourceSpaceID == "" {

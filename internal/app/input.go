@@ -544,7 +544,7 @@ func (a *App) executeCustomCommand(ctx context.Context, cc config.CustomCommandC
 			cwd, machine = ws.Cwd, ws.Machine
 		}
 		go func() {
-			ectx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ectx, cancel := context.WithTimeout(a.bgCtx(), 30*time.Second)
 			defer cancel()
 			res, err := c.Exec(ectx, hc.ExecParams{Line: cc.Command, Cwd: cwd, On: machine})
 			a.post(func() {
@@ -1270,10 +1270,16 @@ func (a *App) handleCopyModeKey(ctx context.Context, ev *tcell.EventKey) {
 		} else {
 			text = pvt.LineText(cm.CursorRow)
 		}
-		if err := ui.CopyToClipboard(text); err != nil {
-			a.state.SetToast(fmt.Sprintf("Copied %d chars (OSC 52)", len(text)), false, 2*time.Second)
-		} else {
-			a.state.SetToast(fmt.Sprintf("Copied %d chars", len(text)), false, 2*time.Second)
+		a.state.SetToast(fmt.Sprintf("Copied %d chars", len(text)), false, 2*time.Second)
+		if text != "" {
+			go func(payload string) {
+				if err := ui.CopyToClipboard(payload); err != nil {
+					a.post(func() {
+						a.state.SetToast(fmt.Sprintf("Copied %d chars (OSC 52)", len(payload)), false, 2*time.Second)
+						a.markDirty()
+					})
+				}
+			}(text)
 		}
 		a.exitCopyMode()
 	}
@@ -2212,7 +2218,7 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 		if val != "" {
 			if c := a.currentClient(); c != nil {
 				go func() {
-					mctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					mctx, cancel := context.WithTimeout(a.bgCtx(), 20*time.Second)
 					defer cancel()
 					err := c.AddMachine(mctx, hc.MachineAddParams{Target: val})
 					ms, _ := c.ListMachines(mctx)
@@ -2345,7 +2351,7 @@ func (a *App) machineReconnectSelected(m *state.ModalState) {
 	}
 	name := a.state.Machines[m.Selected-1].Name
 	go func() {
-		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		cctx, cancel := context.WithTimeout(a.bgCtx(), 15*time.Second)
 		defer cancel()
 		err := c.ConnectMachine(cctx, name)
 		ms, _ := c.ListMachines(cctx)

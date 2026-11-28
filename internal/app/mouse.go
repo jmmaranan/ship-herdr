@@ -714,11 +714,15 @@ func (a *App) finishMouseDrag() {
 			if active, r0, c0, r1, c1 := pvt.SelectionBounds(); active {
 				text := pvt.ExtractSelection(r0, c0, r1, c1, false)
 				if text != "" {
-					if err := ui.CopyToClipboard(text); err != nil {
-						a.state.SetToast(fmt.Sprintf("Copied %d chars (OSC 52)", len(text)), false, 2*time.Second)
-					} else {
-						a.state.SetToast(fmt.Sprintf("Copied %d chars", len(text)), false, 2*time.Second)
-					}
+					a.state.SetToast(fmt.Sprintf("Copied %d chars", len(text)), false, 2*time.Second)
+					go func(payload string) {
+						if err := ui.CopyToClipboard(payload); err != nil {
+							a.post(func() {
+								a.state.SetToast(fmt.Sprintf("Copied %d chars (OSC 52)", len(payload)), false, 2*time.Second)
+								a.markDirty()
+							})
+						}
+					}(text)
 				}
 			}
 		}

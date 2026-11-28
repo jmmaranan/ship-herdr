@@ -107,6 +107,16 @@ func TestLocalExecutorBasics(t *testing.T) {
 	if !resTO.TimedOut {
 		t.Fatalf("expected TimedOut=true, got %+v", resTO)
 	}
+
+	// Timeout must kill subshell grandchildren holding stdout/stderr pipes open (PGID kill).
+	pgTimeout := 0.08
+	resPG, err := ex.Exec(ctx, hc.ExecParams{Line: "sleep 10 & wait", Timeout: &pgTimeout})
+	if err != nil {
+		t.Fatalf("expected nil error on subshell timeout, got %v", err)
+	}
+	if !resPG.TimedOut {
+		t.Fatalf("expected TimedOut=true for subshell grandchild, got %+v", resPG)
+	}
 }
 
 func TestListFilesGitAndNonGit(t *testing.T) {

@@ -250,3 +250,36 @@ func TestPaneVTDrainRepliesCloseNoGoroutineLeak(t *testing.T) {
 	}
 	t.Fatalf("goroutine leak after closing %d PaneVTs: before=%d after=%d", count, before, runtime.NumGoroutine())
 }
+
+func TestSearchMatchIndexCachingAndInvalidation(t *testing.T) {
+	p := NewPaneVT(40, 5, 100)
+	defer p.Close()
+
+	p.Write([]byte("alpha beta\r\ngamma alpha\r\ndelta\r\n"))
+	idx1, tot1 := p.SearchMatchIndex("alpha", 0, 0, 999)
+	if idx1 != 1 || tot1 != 2 {
+		t.Fatalf("first SearchMatchIndex = (%d, %d), want (1, 2)", idx1, tot1)
+	}
+	// Cache hit for second match position on row 1.
+	idx2, tot2 := p.SearchMatchIndex("ALPHA", 1, 6, 999)
+	if idx2 != 2 || tot2 != 2 {
+		t.Fatalf("cached SearchMatchIndex = (%d, %d), want (2, 2)", idx2, tot2)
+	}
+	// New output must invalidate contentGen cache and reflect the 3rd match.
+	p.Write([]byte("alpha again\r\n"))
+	idx3, tot3 := p.SearchMatchIndex("alpha", 3, 0, 999)
+	if idx3 != 3 || tot3 != 3 {
+		t.Fatalf("post-write SearchMatchIndex = (%d, %d), want (3, 3)", idx3, tot3)
+	}
+	// Clear() removes scrollback and must invalidate the search cache.
+	for i := 0; i < 10; i++ {
+		p.Write([]byte("spacer line\r\n"))
+	}
+	if _, totBefore := p.SearchMatchIndex("alpha", 0, 0, 999); totBefore != 3 {
+		t.Fatalf("before Clear SearchMatchIndex total = %d, want 3", totBefore)
+	}
+	p.Clear()
+	if idxAfter, totAfter := p.SearchMatchIndex("alpha", 0, 0, 999); idxAfter != 0 || totAfter != 0 {
+		t.Fatalf("after Clear SearchMatchIndex = (%d, %d), want (0, 0)", idxAfter, totAfter)
+	}
+}

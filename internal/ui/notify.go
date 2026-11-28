@@ -2,15 +2,32 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
 )
+
+var ttyWriteMu sync.Mutex
+
+func writeTTYSequence(seq []byte) bool {
+	if len(seq) == 0 {
+		return false
+	}
+	ttyWriteMu.Lock()
+	defer ttyWriteMu.Unlock()
+	tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0)
+	if err != nil {
+		return false
+	}
+	_, werr := tty.Write(seq)
+	_ = tty.Close()
+	return werr == nil
+}
 
 // NotifyBackend identifies the host terminal notification escape sequence dialect.
 type NotifyBackend int
@@ -136,21 +153,15 @@ func SendHostAlert(mode string, bell bool, screen tcell.Screen, title, body stri
 	}
 
 	writeOSC := func() bool {
+		if _, isSim := screen.(tcell.SimulationScreen); isSim {
+			return false
+		}
 		backend := DetectNotifyBackend()
 		if backend == NotifyBackendNone {
 			return false
 		}
 		seq := BuildTerminalNotification(backend, title, body, os.Getenv("TMUX") != "")
-		if len(seq) == 0 {
-			return false
-		}
-		tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0)
-		if err != nil {
-			return false
-		}
-		_, werr := tty.Write(seq)
-		_ = tty.Close()
-		return werr == nil
+		return writeTTYSequence(seq)
 	}
 
 	writeDesktop := func() {
@@ -160,13 +171,17 @@ func SendHostAlert(mode string, bell bool, screen tcell.Screen, title, body stri
 		defer cancel()
 		if runtime.GOOS == "darwin" {
 			if osa, err := exec.LookPath("osascript"); err == nil {
-				script := fmt.Sprintf("display notification %q with title %q", b, t)
-				_ = exec.CommandContext(ctx, osa, "-e", script).Run()
+				_ = exec.CommandContext(ctx, osa,
+					"-e", "on run argv",
+					"-e", "display notification (item 1 of argv) with title (item 2 of argv)",
+					"-e", "end run",
+					"--", b, t,
+				).Run()
 			}
 			return
 		}
 		if ns, err := exec.LookPath("notify-send"); err == nil {
-			args := []string{"-a", "ship-herdr", t}
+			args := []string{"-a", "ship-herdr", "--", t}
 			if b != "" {
 				args = append(args, b)
 			}

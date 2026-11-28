@@ -344,11 +344,15 @@ type DrawerState struct {
 	SplitRatio float64 // Files vs Changes split ratio in split mode (0.15..0.85)
 	ShowDetail bool    // drill-in file preview / unified diff detail view
 
-	RootDir    string
-	Machine    string
-	Loading    bool
-	Error      string
-	Generation uint64
+	RootDir           string
+	Machine           string
+	LastTargetRoot    string
+	LastTargetMachine string
+	Loading           bool
+	Error             string
+	Generation        uint64
+	PreviewGen        uint64
+	DiffGen           uint64
 
 	// Files tab state
 	Filter         string

@@ -226,7 +226,7 @@ func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown 
 	tr.lastAttempt[wsID] = time.Now()
 
 	go func() {
-		gctx, cancel := context.WithTimeout(context.Background(), workspace.DefaultGitSummaryTimeout)
+		gctx, cancel := context.WithTimeout(a.bgCtx(), workspace.DefaultGitSummaryTimeout)
 		defer cancel()
 		summary, err := workspace.InspectGitSummary(gctx, ex, machine, dir)
 

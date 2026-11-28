@@ -360,6 +360,33 @@ type rpcResponse struct {
 	Error   *RPCError       `json:"error,omitempty"`
 }
 
+type limitedBuffer struct {
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if rem := b.limit - b.buf.Len(); rem > 0 {
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]byte, b.buf.Len())
+	copy(out, b.buf.Bytes())
+	return out
+}
+
 // Connect establishes a framed connection to herdr-core via Unix socket or `hc connect`.
 func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 	if opts.Socket != "" {
@@ -394,20 +421,23 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 		_ = stdin.Close()
 		return nil, fmt.Errorf("hc connect stdout pipe: %w", err)
 	}
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	stderrBuf := &limitedBuffer{limit: 64 * 1024}
+	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s connect: %w", bin, err)
 	}
 
+	var closeOnce sync.Once
 	closer := func() error {
-		_ = stdin.Close()
-		_ = stdout.Close()
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		_ = cmd.Wait()
+		closeOnce.Do(func() {
+			_ = stdin.Close()
+			_ = stdout.Close()
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			_ = cmd.Wait()
+		})
 		return nil
 	}
 

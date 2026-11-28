@@ -1581,7 +1581,7 @@ func (a *App) setTerminalPinned(addr string, pinned bool) error {
 	} else {
 		delete(t.Labels, "herdr.pinned")
 	}
-	lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	lctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 	defer cancel()
 	return c.LabelTerminal(lctx, addr, map[string]string{"herdr.pinned": val})
 }
@@ -1604,7 +1604,7 @@ func (a *App) closePaneByLocationWithKill(ctx context.Context, loc state.PaneLoc
 		a.closingAddrs[addr] = true
 		if c := a.currentClient(); c != nil {
 			go func() {
-				kctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				kctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 				_ = c.KillTerminal(kctx, addr)
 				cancel()
 			}()

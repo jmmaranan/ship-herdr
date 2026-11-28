@@ -78,8 +78,14 @@ func TestAppControlSocketStandbyTakeover(t *testing.T) {
 			select {
 			case <-ctx2.Done():
 				return
-			case fn := <-app2.actions:
-				fn()
+			case <-app2.postWake:
+				for {
+					fn, ok := app2.popAction()
+					if !ok {
+						break
+					}
+					fn()
+				}
 			}
 		}
 	}()

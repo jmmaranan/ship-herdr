@@ -215,16 +215,30 @@ func (a *App) handleUpdateModalAction(ctx context.Context, actionID string) {
 		if u == nil || strings.TrimSpace(u.UpdateCommand) == "" {
 			return
 		}
-		if err := ui.CopyToClipboard(u.UpdateCommand); err != nil {
-			a.state.SetToast("Copy failed: "+err.Error(), true, 3*time.Second)
-		} else {
-			a.state.SetToast("Copied upgrade command", false, 2200*time.Millisecond)
-		}
+		cmdText := u.UpdateCommand
+		a.state.SetToast("Copied upgrade command", false, 2200*time.Millisecond)
+		go func() {
+			if err := ui.CopyToClipboard(cmdText); err != nil {
+				a.post(func() {
+					a.state.SetToast("Copy failed: "+err.Error(), true, 3*time.Second)
+					a.markDirty()
+				})
+			}
+		}()
 	case "update:notes":
 		if u == nil || strings.TrimSpace(u.ReleaseURL) == "" {
 			return
 		}
-		if err := a.openURLFn(u.ReleaseURL); err != nil {
+		cleanURL, err := validateOpenURL(u.ReleaseURL)
+		if err != nil {
+			a.state.SetToast("Open URL failed: "+err.Error(), true, 3*time.Second)
+			return
+		}
+		opener := a.openURLFn
+		if opener == nil {
+			opener = defaultOpenURL
+		}
+		if err := opener(cleanURL); err != nil {
 			a.state.SetToast("Open URL failed: "+err.Error(), true, 3*time.Second)
 		} else {
 			a.state.SetToast("Opened release notes for v"+u.LatestVersion, false, 2200*time.Millisecond)
@@ -252,20 +266,73 @@ func (a *App) runUpdateCommandInTab(ctx context.Context, u *state.UpdateNotice) 
 		a.state.SetToast("No active workspace to run update", true, 2500*time.Millisecond)
 		return
 	}
+	// Self-update upgrades the local `ship` binary, so always execute locally even
+	// if the currently focused workspace is on a remote SSH machine.
+	targetWSIdx := a.state.ActiveWorkspace
+	targetWS := ws
+	localCwd := ws.Cwd
+	createLocalWS := false
+	if ws.Machine != "" {
+		localCwd = a.opts.InitialCwd
+		if localCwd == "" {
+			if home, herr := os.UserHomeDir(); herr == nil {
+				localCwd = home
+			}
+		}
+		foundLocal := false
+		for i, candidate := range a.state.Workspaces {
+			if candidate != nil && candidate.Machine == "" {
+				targetWSIdx = i
+				targetWS = candidate
+				if candidate.Cwd != "" {
+					localCwd = candidate.Cwd
+				}
+				foundLocal = true
+				break
+			}
+		}
+		if !foundLocal {
+			createLocalWS = true
+		}
+	}
+	spaceID := ""
+	if createLocalWS {
+		spaceID = a.state.NewSharedSpaceID("")
+	} else if targetWS != nil {
+		if targetWS.SourceSpaceID == "" {
+			targetWS.SourceSpaceID = a.state.NewSharedSpaceID("")
+		}
+		spaceID = targetWS.SourceSpaceID
+	}
 	w, h := a.screen.Size()
 	cols, rows := a.defaultPaneSize(w, h)
-	tabID := a.state.NewSharedTabID(ws.Machine)
+	tabID := a.state.NewSharedTabID("")
 	// Pass LatestVersion via positional arg $1 rather than interpolating into the shell string.
 	script := fmt.Sprintf("%s && printf '\\nUpdate complete! Detach (ctrl+b q) and run ship to launch v%%s.\\n' \"$1\"; exec \"${SHELL:-/bin/sh}\" -i", u.UpdateCommand)
 	argv := []string{"/bin/sh", "-c", script, "ship-update", u.LatestVersion}
-	t, err := a.spawnTerminalFor(ctx, ws.Cwd, ws.Machine, ws.ID, tabID, argv, "", cols, rows)
+	t, err := a.spawnTerminalFor(ctx, localCwd, "", spaceID, tabID, argv, "", cols, rows)
 	if err != nil {
 		a.state.SetToast("Update tab failed: "+err.Error(), true, 3500*time.Millisecond)
 		return
 	}
-	tab, _ := a.state.AddTab(a.state.ActiveWorkspace, "Update v"+u.LatestVersion, t.Address)
-	if tab != nil {
-		tab.ID = tabID
+	if createLocalWS {
+		newWS, tab, _ := a.state.AddWorkspace("Local", localCwd, "", t.Address)
+		if newWS != nil {
+			newWS.SourceSpaceID = spaceID
+		}
+		if tab != nil {
+			tab.Name = "Update v" + u.LatestVersion
+			tab.CustomName = true
+			tab.SourceTabID = tabID
+		}
+	} else {
+		if targetWSIdx != a.state.ActiveWorkspace {
+			a.state.SwitchWorkspace(targetWSIdx)
+		}
+		tab, _ := a.state.AddTab(targetWSIdx, "Update v"+u.LatestVersion, t.Address)
+		if tab != nil {
+			tab.SourceTabID = tabID
+		}
 	}
 	a.state.Mode = state.ModeNormal
 	a.syncWhereLabels()

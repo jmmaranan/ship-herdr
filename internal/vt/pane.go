@@ -44,6 +44,13 @@ type PaneVT struct {
 	SelStartCol int
 	SelEndRow   int
 	SelEndCol   int
+
+	// Monotonic content generation + cached Copy-Mode search matches (guarded by mu).
+	contentGen       uint64
+	searchCacheGen   uint64
+	searchCacheQuery string
+	searchCacheLimit int
+	searchCacheHits  []SearchMatch
 }
 
 // NewPaneVT creates a virtual terminal with the given dimensions and scrollback capacity.
@@ -141,6 +148,9 @@ func (p *PaneVT) Close() error {
 	emu.ClearScrollback()
 	p.scrollOffset = 0
 	p.scrolled.Store(false)
+	p.contentGen++
+	p.searchCacheHits = nil
+	p.searchCacheQuery = ""
 	p.mu.Unlock()
 	return err
 }
@@ -162,6 +172,7 @@ func (p *PaneVT) Write(data []byte) {
 	kittyReplies = p.scanKeyboardModesLocked(cleaned)
 	prevSB := p.emu.ScrollbackLen()
 	_, _ = p.emu.Write(cleaned)
+	p.contentGen++
 	// Preserve visual viewport when user is scrolled up in scrollback.
 	if p.scrollOffset > 0 {
 		delta := p.emu.ScrollbackLen() - prevSB
@@ -393,6 +404,7 @@ func (p *PaneVT) Resize(cols, rows int) bool {
 		return false
 	}
 	p.emu.Resize(cols, rows)
+	p.contentGen++
 	if maxOff := p.emu.ScrollbackLen(); p.scrollOffset > maxOff {
 		p.scrollOffset = maxOff
 	}
@@ -517,6 +529,9 @@ func (p *PaneVT) Clear() {
 	p.emu.ClearScrollback()
 	p.scrollOffset = 0
 	p.scrolled.Store(false)
+	p.contentGen++
+	p.searchCacheHits = nil
+	p.searchCacheQuery = ""
 }
 
 // ViewportView exposes fast lock-free cell reads inside PaneVT.WithViewportRead.

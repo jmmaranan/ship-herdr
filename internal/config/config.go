@@ -194,8 +194,8 @@ func DefaultConfigPath() string {
 		return filepath.Join(xdg, "ship-herdr", "config.toml")
 	}
 	home, err := os.UserHomeDir()
-	if err != nil {
-		return "ship-herdr.toml"
+	if err != nil || home == "" {
+		return filepath.Join(os.TempDir(), fmt.Sprintf("ship-herdr-%d", os.Getuid()), "config.toml")
 	}
 	return filepath.Join(home, ".config", "ship-herdr", "config.toml")
 }
@@ -351,12 +351,13 @@ func Load(path string) (Config, *Keymap, []string) {
 	return cfg, km, diags
 }
 
-// Save writes cfg atomically to path.
+// Save writes cfg atomically to path using a unique temp file + Sync + Rename.
 func Save(path string, cfg Config) error {
 	if path == "" {
 		path = DefaultConfigPath()
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	var sb strings.Builder
@@ -365,9 +366,34 @@ func Save(path string, cfg Config) error {
 	if err := enc.Encode(cfg); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(sb.String()), 0o600); err != nil {
+	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := tmp.WriteString(sb.String()); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }

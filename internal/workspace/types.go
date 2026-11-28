@@ -65,6 +65,7 @@ func (LocalExecutor) Exec(ctx context.Context, params hc.ExecParams) (hc.ExecRes
 	if len(params.Env) > 0 {
 		cmd.Env = mergeEnv(os.Environ(), params.Env)
 	}
+	configureLocalCmd(cmd)
 
 	stdout := &limitedBuffer{limit: localMaxStdoutBytes}
 	stderr := &limitedBuffer{limit: localMaxStderrBytes}

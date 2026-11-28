@@ -662,28 +662,58 @@ func (p *PaneVT) CountMatches(query string, limit int) int {
 // SearchMatchIndex counts case-insensitive matches of query across scrollback and active screen
 // (stopping early at limit if limit > 0) and returns the 1-based index of the match covering
 // (cursorRow, cursorCol) (or 0 if the cursor is not currently on a match).
+// Results are cached per (contentGen, lowerQuery, limit) so Copy-Mode renders avoid rescanning
+// the entire scrollback buffer on every cursor move.
 func (p *PaneVT) SearchMatchIndex(query string, cursorRow, cursorCol, limit int) (curIdx, total int) {
 	if query == "" {
 		return 0, 0
 	}
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-
 	lowerQuery := strings.ToLower(query)
-	lines := p.totalLinesLocked()
-	count := 0
-	for r := 0; r < lines; r++ {
-		for _, m := range p.findRowMatchesLocked(r, lowerQuery) {
-			count++
-			if curIdx == 0 && r == cursorRow && cursorCol >= m.StartCol && cursorCol <= m.EndCol {
-				curIdx = count
+
+	matchCursor := func(hits []SearchMatch) (int, int) {
+		for i, m := range hits {
+			if m.AbsRow == cursorRow && cursorCol >= m.StartCol && cursorCol <= m.EndCol {
+				return i + 1, len(hits)
 			}
-			if limit > 0 && count >= limit {
-				return curIdx, limit
+			if m.AbsRow > cursorRow {
+				break
 			}
 		}
+		return 0, len(hits)
 	}
-	return curIdx, count
+
+	p.mu.RLock()
+	if p.searchCacheGen == p.contentGen && p.searchCacheQuery == lowerQuery && p.searchCacheLimit == limit {
+		idx, tot := matchCursor(p.searchCacheHits)
+		p.mu.RUnlock()
+		return idx, tot
+	}
+	p.mu.RUnlock()
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.searchCacheGen == p.contentGen && p.searchCacheQuery == lowerQuery && p.searchCacheLimit == limit {
+		return matchCursor(p.searchCacheHits)
+	}
+
+	lines := p.totalLinesLocked()
+	var hits []SearchMatch
+	for r := 0; r < lines; r++ {
+		for _, m := range p.findRowMatchesLocked(r, lowerQuery) {
+			hits = append(hits, m)
+			if limit > 0 && len(hits) >= limit {
+				break
+			}
+		}
+		if limit > 0 && len(hits) >= limit {
+			break
+		}
+	}
+	p.searchCacheGen = p.contentGen
+	p.searchCacheQuery = lowerQuery
+	p.searchCacheLimit = limit
+	p.searchCacheHits = hits
+	return matchCursor(hits)
 }
 
 // SearchFrom finds the next case-insensitive match of query starting from (startRow, startCol)

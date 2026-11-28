@@ -60,7 +60,43 @@ type paneRuntime struct {
 	last2048Cols int // last Mode 2048 in-band resize cols sent via AutomaticInput
 	last2048Rows int // last Mode 2048 in-band resize rows sent via AutomaticInput
 	lastTouchSec atomic.Int64
-	mu           sync.Mutex
+
+	// Serialized FIFO sender for per-pane stream control frames (Focus, Resize, AutomaticInput).
+	ctrlMu      sync.Mutex
+	ctrlQueue   []func()
+	ctrlRunning bool
+}
+
+func (rt *paneRuntime) enqueueStreamOp(fn func()) {
+	if rt == nil || fn == nil {
+		return
+	}
+	rt.ctrlMu.Lock()
+	rt.ctrlQueue = append(rt.ctrlQueue, fn)
+	if rt.ctrlRunning {
+		rt.ctrlMu.Unlock()
+		return
+	}
+	rt.ctrlRunning = true
+	rt.ctrlMu.Unlock()
+	go func() {
+		for {
+			rt.ctrlMu.Lock()
+			if len(rt.ctrlQueue) == 0 {
+				rt.ctrlRunning = false
+				rt.ctrlMu.Unlock()
+				return
+			}
+			op := rt.ctrlQueue[0]
+			rt.ctrlQueue[0] = nil
+			rt.ctrlQueue = rt.ctrlQueue[1:]
+			if len(rt.ctrlQueue) == 0 {
+				rt.ctrlQueue = nil
+			}
+			rt.ctrlMu.Unlock()
+			op()
+		}
+	}()
 }
 
 type mouseDragKind int
@@ -142,11 +178,20 @@ type App struct {
 	ctrlCancel   context.CancelFunc
 	ctrlDone     chan struct{}
 
-	actions        chan func()
-	renderWake     chan struct{}
-	dirty          atomic.Bool
-	reconnecting   atomic.Bool
-	quit           bool
+	runCtxMu  sync.RWMutex
+	runCtx    context.Context
+	runCancel context.CancelFunc
+
+	postMu     sync.Mutex
+	postQueue  []func()
+	postClosed bool
+	postWake   chan struct{}
+
+	renderWake      chan struct{}
+	dirty           atomic.Bool
+	reconnecting    atomic.Bool
+	persistInFlight bool
+	quit            bool
 	prefixPrevMode state.InputMode
 	drag           mouseDragState
 	lastClickAt    time.Time
@@ -231,9 +276,19 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		alertFn:         ui.SendHostAlert,
 		openURLFn:       defaultOpenURL,
 		omarchyThemeSig: config.OmarchyThemeSignature(),
-		actions:         make(chan func(), 512),
+		postWake:        make(chan struct{}, 1),
 		renderWake:      make(chan struct{}, 1),
 	}
+}
+
+func (a *App) bgCtx() context.Context {
+	a.runCtxMu.RLock()
+	ctx := a.runCtx
+	a.runCtxMu.RUnlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
 }
 
 func (a *App) currentClient() *hc.Client {
@@ -274,16 +329,23 @@ func (a *App) State() *state.AppState {
 
 // Run bootstraps state from herdr-core and executes the main event loop until detach/quit.
 func (a *App) Run(ctx context.Context) error {
+	runCtx, runCancel := context.WithCancel(ctx)
+	a.runCtxMu.Lock()
+	a.runCtx = runCtx
+	a.runCancel = runCancel
+	a.runCtxMu.Unlock()
+	defer runCancel()
+
 	if a.cfg.Mouse {
 		a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
 	}
 	a.screen.EnablePaste()
 	a.screen.EnableFocus()
 
-	if err := a.bootstrap(ctx); err != nil {
+	if err := a.bootstrap(runCtx); err != nil {
 		return err
 	}
-	a.startControlServer(ctx)
+	a.startControlServer(runCtx)
 	defer a.shutdown()
 
 	// Forward tcell events into the main loop channel.
@@ -294,14 +356,14 @@ func (a *App) Run(ctx context.Context) error {
 
 	// Start event stream forwarder.
 	if a.evSub != nil {
-		go a.watchCoreEvents(ctx, a.evSub)
+		go a.watchCoreEvents(runCtx, a.evSub)
 	}
 
 	// Render initial frame, attach visible panes, and sync shared labels.
-	a.recomputeAndSync(ctx)
+	a.recomputeAndSync(runCtx)
 	a.syncWhereLabels()
 	a.renderNow()
-	a.startBackgroundUpdateCheck(ctx)
+	a.startBackgroundUpdateCheck(runCtx)
 
 	const minFrameInterval = 4 * time.Millisecond
 	lastRender := time.Now()
@@ -346,10 +408,30 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	}
 
+	// Arm the 100ms spinner ticker only while at least one terminal is actively working
+	// so idle sessions incur zero 10Hz wakeups.
 	spinnerTicker := time.NewTicker(100 * time.Millisecond)
+	spinnerActive := false
+	syncSpinner := func() {
+		want := a.cfg.AnimateSpinner && a.state.HasWorkingTerminal()
+		if want && !spinnerActive {
+			spinnerTicker.Reset(100 * time.Millisecond)
+			spinnerActive = true
+		} else if !want && spinnerActive {
+			spinnerTicker.Stop()
+			spinnerActive = false
+		}
+	}
+	if a.cfg.AnimateSpinner && a.state.HasWorkingTerminal() {
+		spinnerActive = true
+	} else {
+		spinnerTicker.Stop()
+	}
 	defer spinnerTicker.Stop()
+
 	elapsedTicker := time.NewTicker(time.Second)
 	defer elapsedTicker.Stop()
+	elapsedTicks := 0
 	persistTicker := time.NewTicker(600 * time.Millisecond)
 	defer persistTicker.Stop()
 	gitTicker := time.NewTicker(10 * time.Second)
@@ -359,13 +441,13 @@ func (a *App) Run(ctx context.Context) error {
 
 	for !a.quit {
 		select {
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			a.quit = true
 		case ev, ok := <-tcellEvents:
 			if !ok {
 				return nil
 			}
-			if a.handleTcellEvent(ctx, ev) {
+			if a.handleTcellEvent(runCtx, ev) {
 				a.markDirty()
 			}
 			// Drain immediately queued input events (e.g. fast key repeats) before rendering
@@ -376,30 +458,29 @@ func (a *App) Run(ctx context.Context) error {
 					if !ok {
 						return nil
 					}
-					if a.handleTcellEvent(ctx, nextEv) {
+					if a.handleTcellEvent(runCtx, nextEv) {
 						a.markDirty()
 					}
 				default:
 					drain = 64
 				}
 			}
+			syncSpinner()
 			scheduleRender()
-		case fn := <-a.actions:
-			if fn != nil {
-				fn()
-			}
+		case <-a.postWake:
 			for drain := 0; drain < 32 && !a.quit; drain++ {
-				select {
-				case nextFn := <-a.actions:
-					if nextFn != nil {
-						nextFn()
-					}
-				default:
-					drain = 32
+				fn, ok := a.popAction()
+				if !ok {
+					break
+				}
+				if fn != nil {
+					fn()
 				}
 			}
+			syncSpinner()
 			scheduleRender()
 		case <-a.renderWake:
+			syncSpinner()
 			scheduleRender()
 		case <-renderTimer.C:
 			timerActive = false
@@ -407,34 +488,70 @@ func (a *App) Run(ctx context.Context) error {
 		case <-spinnerTicker.C:
 			if a.cfg.AnimateSpinner && a.state.HasWorkingTerminal() {
 				a.markDirty()
+			} else {
+				syncSpinner()
 			}
 		case <-elapsedTicker.C:
-			if a.checkOmarchyThemeReload() {
-				a.markDirty()
+			elapsedTicks++
+			if config.IsDynamicOmarchyTheme(a.cfg.Theme) {
+				omarchyEvery := 15
+				if a.omarchyThemeSig != "" {
+					omarchyEvery = 3
+				}
+				if elapsedTicks%omarchyEvery == 0 && a.checkOmarchyThemeReload() {
+					a.markDirty()
+				}
 			}
 			if a.windowFocused && a.state.SidebarVisible && len(a.state.Terminals) > 0 {
-				a.markDirty()
+				if a.needsFrequentElapsedTick() || elapsedTicks%15 == 0 {
+					a.markDirty()
+				}
 			}
 		case <-persistTicker.C:
-			if a.state.StateDirty && time.Since(a.lastSaveAt) >= 500*time.Millisecond {
-				a.state.StateDirty = false
-				a.lastSaveAt = time.Now()
-				go a.persistDoc(ctx)
+			if a.state.StateDirty && !a.persistInFlight && time.Since(a.lastSaveAt) >= 500*time.Millisecond {
+				if c := a.currentClient(); c != nil {
+					a.state.StateDirty = false
+					a.persistInFlight = true
+					a.lastSaveAt = time.Now()
+					doc := a.state.ExportDoc()
+					ver := a.state.DocVersion
+					go a.persistDoc(runCtx, c, doc, ver)
+				}
 			}
 		case <-gitTicker.C:
 			a.refreshGitContextTick()
 		case <-updateTicker.C:
-			a.maybeBackgroundUpdateCheck(ctx, false)
+			a.maybeBackgroundUpdateCheck(runCtx, false)
 		}
 	}
 
+	// Cancel Run-scoped background goroutines before final synchronous detach save.
+	runCancel()
+
 	// Final best-effort layout save before detaching (synchronous — main loop has exited).
-	if a.state.StateDirty {
+	// Also save if an async persistDoc was in flight when runCancel aborted it.
+	if a.state.StateDirty || a.persistInFlight {
 		saveCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		a.persistDocSync(saveCtx)
 		cancel()
 	}
 	return nil
+}
+
+func (a *App) needsFrequentElapsedTick() bool {
+	if a.state.HasWorkingTerminal() {
+		return true
+	}
+	nowMs := uint64(time.Now().UnixMilli())
+	for _, t := range a.state.Terminals {
+		if t == nil || !t.IsLive() || t.StatusMs == nil {
+			continue
+		}
+		if nowMs >= *t.StatusMs && nowMs-*t.StatusMs < 60_000 {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) bootstrap(ctx context.Context) error {
@@ -548,6 +665,19 @@ func (a *App) defaultPaneSize(w, h int) (cols, rows int) {
 }
 
 func (a *App) shutdown() {
+	a.runCtxMu.Lock()
+	runCancel := a.runCancel
+	a.runCancel = nil
+	a.runCtxMu.Unlock()
+	if runCancel != nil {
+		runCancel()
+	}
+
+	a.postMu.Lock()
+	a.postClosed = true
+	a.postQueue = nil
+	a.postMu.Unlock()
+
 	a.ctrlMu.Lock()
 	ctrlCancel := a.ctrlCancel
 	ctrlDone := a.ctrlDone
@@ -585,11 +715,43 @@ func (a *App) shutdown() {
 }
 
 func (a *App) post(fn func()) {
-	select {
-	case a.actions <- fn:
-	default:
-		go func() { a.actions <- fn }()
+	if fn == nil {
+		return
 	}
+	a.postMu.Lock()
+	if a.postClosed {
+		a.postMu.Unlock()
+		return
+	}
+	a.postQueue = append(a.postQueue, fn)
+	a.postMu.Unlock()
+	select {
+	case a.postWake <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) popAction() (func(), bool) {
+	a.postMu.Lock()
+	if len(a.postQueue) == 0 {
+		a.postMu.Unlock()
+		return nil, false
+	}
+	fn := a.postQueue[0]
+	a.postQueue[0] = nil
+	a.postQueue = a.postQueue[1:]
+	more := len(a.postQueue) > 0
+	if !more {
+		a.postQueue = nil
+	}
+	a.postMu.Unlock()
+	if more {
+		select {
+		case a.postWake <- struct{}{}:
+		default:
+		}
+	}
+	return fn, true
 }
 
 func (a *App) markDirty() {
@@ -647,18 +809,23 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 	}
 
 	// Update focus on non-visible streams so only the active focused pane holds focus.
-	var unfocusStreams []*hc.Stream
+	type unfocusOp struct {
+		rt     *paneRuntime
+		stream *hc.Stream
+	}
+	var unfocusOps []unfocusOp
 	a.runtimesMu.Lock()
 	for pid, rt := range a.runtimes {
 		_, isVis := visible[pid]
 		if !isVis && rt.focused && rt.stream != nil {
 			rt.focused = false
-			unfocusStreams = append(unfocusStreams, rt.stream)
+			unfocusOps = append(unfocusOps, unfocusOp{rt: rt, stream: rt.stream})
 		}
 	}
 	a.runtimesMu.Unlock()
-	for _, s := range unfocusStreams {
-		go func(st *hc.Stream) { _ = st.Focus(false) }(s)
+	for _, op := range unfocusOps {
+		st := op.stream
+		op.rt.enqueueStreamOp(func() { _ = st.Focus(false) })
 	}
 
 	a.syncSeenLabels()
@@ -675,6 +842,7 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 		viewportChanged := rt.cols != cols || rt.rows != rows
 		focusChanged := rt.focused != focused
 		gainedFocus := !rt.focused && focused
+		var queuedOps []func()
 		if viewportChanged {
 			rt.cols = cols
 			rt.rows = rows
@@ -689,7 +857,8 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 				// ship window never stomps another viewer (e.g. herdr-app). PaneVT resizes cleanly
 				// when herdr-core confirms the authoritative PTY dimensions via size/FrameResize.
 				s := rt.stream
-				go func() { _ = s.Resize(uint16(cols), uint16(rows)) }()
+				cCols, cRows := uint16(cols), uint16(rows)
+				queuedOps = append(queuedOps, func() { _ = s.Resize(cCols, cRows) })
 			}
 		}
 		if focusChanged {
@@ -698,17 +867,21 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 				s := rt.stream
 				f := focused
 				needResize := gainedFocus && (rt.ptyCols != cols || rt.ptyRows != rows)
-				go func() {
+				cCols, cRows := uint16(cols), uint16(rows)
+				queuedOps = append(queuedOps, func() {
 					_ = s.Focus(f)
 					if needResize {
-						_ = s.Resize(uint16(cols), uint16(rows))
+						_ = s.Resize(cCols, cRows)
 					}
-				}()
+				})
 			}
 		}
 		// Never launch a second concurrent attach while already attached or attaching.
 		if rt.stream != nil || rt.attaching {
 			a.runtimesMu.Unlock()
+			for _, op := range queuedOps {
+				rt.enqueueStreamOp(op)
+			}
 			return
 		}
 	}
@@ -809,10 +982,12 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 		a.runtimesMu.Unlock()
 
 		if wantFocused {
-			_ = stream.Focus(true)
-			if wantCols != actualCols || wantRows != actualRows {
-				_ = stream.Resize(uint16(wantCols), uint16(wantRows))
-			}
+			rt.enqueueStreamOp(func() {
+				_ = stream.Focus(true)
+				if wantCols != actualCols || wantRows != actualRows {
+					_ = stream.Resize(uint16(wantCols), uint16(wantRows))
+				}
+			})
 		}
 
 		a.readStreamLoop(rt, stream)
@@ -828,6 +1003,7 @@ func (a *App) syncTerminalPTYSize(addr string, cols, rows int) {
 		return
 	}
 	type notifyTarget struct {
+		rt     *paneRuntime
 		stream *hc.Stream
 		cols   int
 		rows   int
@@ -846,7 +1022,7 @@ func (a *App) syncTerminalPTYSize(addr string, cols, rows int) {
 			if rt.stream != nil && rt.vt.InBandResizeEnabled() && (rt.last2048Cols != cols || rt.last2048Rows != rows) {
 				rt.last2048Cols = cols
 				rt.last2048Rows = rows
-				targets = append(targets, notifyTarget{stream: rt.stream, cols: cols, rows: rows})
+				targets = append(targets, notifyTarget{rt: rt, stream: rt.stream, cols: cols, rows: rows})
 			}
 		}
 	}
@@ -855,7 +1031,7 @@ func (a *App) syncTerminalPTYSize(addr string, cols, rows int) {
 	for _, tg := range targets {
 		payload := []byte(fmt.Sprintf("\x1b[48;%d;%d;0;0t", tg.rows, tg.cols))
 		s := tg.stream
-		go func() { _ = s.SendAutomaticInput(payload) }()
+		tg.rt.enqueueStreamOp(func() { _ = s.SendAutomaticInput(payload) })
 	}
 }
 
@@ -1252,7 +1428,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			ExitCode *int32  `json:"exit_code"`
 			Signal   *int32  `json:"signal"`
 		}
-		_ = json.Unmarshal(n.Data, &d)
+		if err := json.Unmarshal(n.Data, &d); err != nil {
+			return
+		}
 		if t := a.state.Terminals[n.Terminal]; t != nil {
 			t.Reason = d.Reason
 			t.ExitCode = d.ExitCode
@@ -1265,7 +1443,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		var d struct {
 			Keep bool `json:"keep"`
 		}
-		_ = json.Unmarshal(n.Data, &d)
+		if err := json.Unmarshal(n.Data, &d); err != nil {
+			return
+		}
 		if t := a.state.Terminals[n.Terminal]; t != nil {
 			t.Keep = d.Keep
 		}
@@ -1277,7 +1457,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			Signal     *int32  `json:"signal"`
 			FinishedMs *uint64 `json:"finished_ms"`
 		}
-		_ = json.Unmarshal(n.Data, &d)
+		if err := json.Unmarshal(n.Data, &d); err != nil {
+			return
+		}
 		if t := a.state.Terminals[n.Terminal]; t != nil {
 			t.State = "finished"
 			t.Reason = d.Reason
@@ -1386,7 +1568,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			Turn  uint64 `json:"turn"`
 			State string `json:"state"`
 		}
-		_ = json.Unmarshal(n.Data, &d)
+		if err := json.Unmarshal(n.Data, &d); err != nil {
+			return
+		}
 		t := a.state.Terminals[n.Terminal]
 		if t == nil {
 			return
@@ -1420,7 +1604,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		var d struct {
 			Title string `json:"title"`
 		}
-		_ = json.Unmarshal(n.Data, &d)
+		if err := json.Unmarshal(n.Data, &d); err != nil {
+			return
+		}
 		if t := a.state.Terminals[n.Terminal]; t != nil {
 			t.Title = d.Title
 			a.state.TouchTerminalActivity(n.Terminal, uint64(time.Now().UnixMilli()))
@@ -1431,7 +1617,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			Labels map[string]string `json:"labels"`
 			Record *hc.Terminal      `json:"record"`
 		}
-		_ = json.Unmarshal(n.Data, &d)
+		if err := json.Unmarshal(n.Data, &d); err != nil {
+			return
+		}
 		if d.Record != nil {
 			rec := *d.Record
 			if rec.Address == "" {
@@ -1471,7 +1659,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			Cols uint16 `json:"cols"`
 			Rows uint16 `json:"rows"`
 		}
-		_ = json.Unmarshal(n.Data, &d)
+		if err := json.Unmarshal(n.Data, &d); err != nil {
+			return
+		}
 		if t := a.state.Terminals[n.Terminal]; t != nil {
 			t.Cols = d.Cols
 			t.Rows = d.Rows
@@ -1482,7 +1672,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 
 	case "foreground":
 		var fg *hc.Foreground
-		_ = json.Unmarshal(n.Data, &fg)
+		if err := json.Unmarshal(n.Data, &fg); err != nil {
+			return
+		}
 		if t := a.state.Terminals[n.Terminal]; t != nil {
 			t.Foreground = fg
 			a.state.TouchTerminalActivity(n.Terminal, uint64(time.Now().UnixMilli()))
@@ -1538,7 +1730,7 @@ func (a *App) fetchHerdrAppDocAsync(ctx context.Context, machine string) {
 		return
 	}
 	go func() {
-		dctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		dctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 		defer cancel()
 		res, err := c.DocGet(dctx, state.HerdrAppDocName, machine)
 		if err != nil || len(res.Value) == 0 || string(res.Value) == "null" {
@@ -1568,10 +1760,11 @@ func (a *App) refreshHerdrAppDocs() {
 	if a.currentClient() == nil {
 		return
 	}
-	a.fetchHerdrAppDocAsync(context.Background(), "")
+	bg := a.bgCtx()
+	a.fetchHerdrAppDocAsync(bg, "")
 	for _, mc := range a.state.Machines {
 		if mc.Name != "" {
-			a.fetchHerdrAppDocAsync(context.Background(), mc.Name)
+			a.fetchHerdrAppDocAsync(bg, mc.Name)
 		}
 	}
 }
@@ -1652,7 +1845,7 @@ func (a *App) syncSeenLabels() {
 
 		addrCopy := addr
 		go func() {
-			lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			lctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 			defer cancel()
 			if err := c.LabelTerminal(lctx, addrCopy, map[string]string{"herdr.seen": turnStr}); err != nil {
 				a.post(func() {
@@ -1725,7 +1918,7 @@ func (a *App) syncWhereLabels() {
 		a.writtenWhere[addr] = place
 		addrCopy, placeCopy := addr, place
 		go func() {
-			lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			lctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 			defer cancel()
 			if err := c.LabelTerminal(lctx, addrCopy, map[string]string{"where": placeCopy}); err != nil {
 				a.post(func() {
@@ -1751,7 +1944,7 @@ func (a *App) tryAdoptTerminal(ctx context.Context, t *hc.Terminal) {
 		if c := a.currentClient(); c != nil {
 			addrCopy := t.Address
 			go func() {
-				kctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				kctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 				defer cancel()
 				_ = c.KeepTerminal(kctx, addrCopy, true)
 			}()
@@ -1814,7 +2007,7 @@ func (a *App) togglePinTerminal(addr string) {
 	}
 	addrCopy := addr
 	go func() {
-		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		lctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 		defer cancel()
 		if err := c.LabelTerminal(lctx, addrCopy, map[string]string{"herdr.pinned": val}); err != nil {
 			a.post(func() {
@@ -1885,7 +2078,7 @@ func (a *App) applyTerminalReadUnread(addr, mode string, syncRPC bool) (finalUnr
 		toastMsg := "Marked " + t.DisplayName() + " read"
 
 		if syncRPC {
-			lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			lctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 			defer cancel()
 			if lerr := c.LabelTerminal(lctx, addr, map[string]string{"herdr.seen": seenStr}); lerr != nil {
 				return false, "", lerr
@@ -1894,7 +2087,7 @@ func (a *App) applyTerminalReadUnread(addr, mode string, syncRPC bool) (finalUnr
 		}
 		addrCopy := addr
 		go func() {
-			lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			lctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 			defer cancel()
 			if lerr := c.LabelTerminal(lctx, addrCopy, map[string]string{"herdr.seen": seenStr}); lerr != nil {
 				a.post(func() {
@@ -1940,7 +2133,7 @@ func (a *App) applyTerminalReadUnread(addr, mode string, syncRPC bool) (finalUnr
 	toastMsg := "Marked " + t.DisplayName() + " unread"
 
 	if syncRPC {
-		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		lctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 		defer cancel()
 		if lerr := c.LabelTerminal(lctx, addr, map[string]string{"herdr.seen": seenStr}); lerr != nil {
 			return false, "", lerr
@@ -1949,7 +2142,7 @@ func (a *App) applyTerminalReadUnread(addr, mode string, syncRPC bool) (finalUnr
 	}
 	addrCopy := addr
 	go func() {
-		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		lctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 		defer cancel()
 		if lerr := c.LabelTerminal(lctx, addrCopy, map[string]string{"herdr.seen": seenStr}); lerr != nil {
 			a.post(func() {
@@ -1995,13 +2188,13 @@ func (a *App) renameAgent(addr, name string, syncRPC bool) error {
 		return nil
 	}
 	if syncRPC {
-		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		lctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 		defer cancel()
 		return c.LabelTerminal(lctx, addr, map[string]string{"ship.name": trimmed})
 	}
 	addrCopy, valCopy := addr, trimmed
 	go func() {
-		lctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		lctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 		defer cancel()
 		if err := c.LabelTerminal(lctx, addrCopy, map[string]string{"ship.name": valCopy}); err != nil {
 			a.post(func() {
@@ -2107,30 +2300,17 @@ func (a *App) disposePaneRuntime(paneID layout.PaneID) {
 	}
 }
 
-func (a *App) persistDoc(ctx context.Context) {
-	c := a.currentClient()
-	if c == nil {
-		return
-	}
-	var doc state.PersistedDoc
-	var version uint64
-	done := make(chan struct{})
+func (a *App) persistDoc(ctx context.Context, c *hc.Client, doc state.PersistedDoc, version uint64) {
+	newVer, err := a.persistDocSnapshot(ctx, c, doc, version)
 	a.post(func() {
-		doc = a.state.ExportDoc()
-		version = a.state.DocVersion
-		close(done)
-	})
-	select {
-	case <-done:
-	case <-ctx.Done():
-		return
-	}
-
-	if newVer, err := a.persistDocSnapshot(ctx, c, doc, version); err == nil {
-		a.post(func() {
+		a.persistInFlight = false
+		if err == nil {
 			a.state.DocVersion = newVer
-		})
-	}
+		} else {
+			// Retain dirty state so the next persist tick retries after transient failures.
+			a.state.StateDirty = true
+		}
+	})
 }
 
 // persistDocSync saves layout state directly from the UI loop goroutine (used during clean detach
@@ -2324,7 +2504,7 @@ func (a *App) openLauncher(ctx context.Context) {
 			script := programs.BuildRemoteDetectScript(agents)
 			mName := machine
 			go func() {
-				ectx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ectx, cancel := context.WithTimeout(a.bgCtx(), 5*time.Second)
 				defer cancel()
 				res, err := c.Exec(ectx, hc.ExecParams{On: mName, Line: script})
 				if err != nil {
@@ -2445,9 +2625,8 @@ func (a *App) pasteClipboardImage(ctx context.Context, explicit bool) {
 			ext = "png"
 		}
 		name := fmt.Sprintf("clip-%s-%s.%s", time.Now().Format("20060102-150405"), hex.EncodeToString(rnd[:]), ext)
-		remotePath := "/tmp/ship-herdr-images/" + name
-		script := fmt.Sprintf("mkdir -p /tmp/ship-herdr-images && chmod 700 /tmp/ship-herdr-images && base64 -d <<'SHIP_IMG_EOF' > %s && chmod 600 %s\n%s\nSHIP_IMG_EOF", remotePath, remotePath, b64)
-		ectx, ecancel := context.WithTimeout(context.Background(), 10*time.Second)
+		script := fmt.Sprintf("dir=\"/tmp/ship-herdr-images-$(id -u)\" && mkdir -p \"$dir\" && chmod 700 \"$dir\" && target=\"$dir/%s\" && base64 -d <<'SHIP_IMG_EOF' > \"$target\" && chmod 600 \"$target\" && printf '%%s' \"$target\"\n%s\nSHIP_IMG_EOF", name, b64)
+		ectx, ecancel := context.WithTimeout(a.bgCtx(), 10*time.Second)
 		res, eerr := c.Exec(ectx, hc.ExecParams{On: machine, Line: script})
 		ecancel()
 		a.post(func() {
@@ -2456,6 +2635,10 @@ func (a *App) pasteClipboardImage(ctx context.Context, explicit bool) {
 			} else if res.Code != nil && *res.Code != 0 {
 				a.state.SetToast(fmt.Sprintf("Remote image paste exited %d", *res.Code), true, 3*time.Second)
 			} else {
+				remotePath := strings.TrimSpace(decodeExecOutput(res.Stdout))
+				if remotePath == "" {
+					remotePath = "/tmp/ship-herdr-images/" + name
+				}
 				a.bracketPasteToPane(paneID, remotePath)
 				a.state.SetToast("Pasted remote image: "+name, false, 2*time.Second)
 			}
@@ -2545,7 +2728,7 @@ func (a *App) closeFocusedPaneNow(ctx context.Context, killTerminal bool) {
 		a.closingAddrs[addr] = true
 		if c := a.currentClient(); c != nil {
 			go func() {
-				kctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				kctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 				_ = c.KillTerminal(kctx, addr)
 				cancel()
 			}()
@@ -2579,7 +2762,7 @@ func (a *App) closeTabNow(ctx context.Context, wsIdx, tabIdx int, killTerminals 
 		if c := a.currentClient(); c != nil {
 			go func() {
 				for _, addr := range addrs {
-					kctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					kctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 					_ = c.KillTerminal(kctx, addr)
 					cancel()
 				}
@@ -2612,7 +2795,7 @@ func (a *App) closeWorkspaceNow(ctx context.Context, wsIdx int, killTerminals bo
 		if c := a.currentClient(); c != nil {
 			go func() {
 				for _, addr := range addrs {
-					kctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					kctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 					_ = c.KillTerminal(kctx, addr)
 					cancel()
 				}
@@ -2639,27 +2822,31 @@ func (a *App) editScrollback() {
 		return
 	}
 	path := tmp.Name()
-	_, _ = tmp.WriteString(text)
-	_ = tmp.Close()
 	defer os.Remove(path)
+	if _, err := tmp.WriteString(text); err != nil {
+		_ = tmp.Close()
+		a.state.SetToast("temp file write error: "+err.Error(), true, 3*time.Second)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		a.state.SetToast("temp file close error: "+err.Error(), true, 3*time.Second)
+		return
+	}
 
-	editor := a.cfg.Editor
+	editor := strings.TrimSpace(a.cfg.Editor)
 	if editor == "" {
-		editor = os.Getenv("VISUAL")
+		editor = strings.TrimSpace(os.Getenv("VISUAL"))
 	}
 	if editor == "" {
-		editor = os.Getenv("EDITOR")
+		editor = strings.TrimSpace(os.Getenv("EDITOR"))
 	}
-	if editor == "" {
-		editor = "vi"
-	}
+	parts := splitEditorCommand(editor)
 
 	if err := a.screen.Suspend(); err != nil {
 		a.state.SetToast("suspend error: "+err.Error(), true, 3*time.Second)
 		return
 	}
-	parts := strings.Fields(editor)
-	cmd := exec.Command(parts[0], append(parts[1:], path)...)
+	cmd := exec.Command(parts[0], append(parts[1:], "--", path)...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
