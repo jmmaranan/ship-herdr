@@ -28,6 +28,7 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 		if e.Focused {
 			a.syncSeenLabels()
 		}
+		a.recomputeAndSync(ctx)
 		return true
 	case *tcell.EventPaste:
 		if e.Start() {

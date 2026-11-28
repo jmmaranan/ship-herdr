@@ -51,8 +51,12 @@ type paneRuntime struct {
 	attaching    bool
 	attachGen    uint64
 	focused      bool
-	cols         int
-	rows         int
+	cols         int // ship's local pane viewport columns
+	rows         int // ship's local pane viewport rows
+	ptyCols      int // authoritative PTY columns reported by herdr-core
+	ptyRows      int // authoritative PTY rows reported by herdr-core
+	last2048Cols int // last Mode 2048 in-band resize cols sent via AutomaticInput
+	last2048Rows int // last Mode 2048 in-band resize rows sent via AutomaticInput
 	lastTouchSec atomic.Int64
 	mu           sync.Mutex
 }
@@ -589,7 +593,7 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 		}
 		cols := maxInt(1, pr.Inner.W)
 		rows := maxInt(1, pr.Inner.H)
-		paneFocused := pr.IsFocused && a.state.Mode != state.ModeNavigate && a.state.Mode != state.ModeDrawer
+		paneFocused := a.windowFocused && pr.IsFocused && a.state.Mode != state.ModeNavigate && a.state.Mode != state.ModeDrawer
 		a.ensureAttached(ctx, pane.ID, pane.TerminalAddr, cols, rows, paneFocused)
 	}
 
@@ -615,21 +619,38 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 	a.runtimesMu.Lock()
 	rt := a.runtimes[paneID]
 	if rt != nil && rt.addr == addr {
-		if rt.vt != nil && (rt.cols != cols || rt.rows != rows) {
+		viewportChanged := rt.cols != cols || rt.rows != rows
+		focusChanged := rt.focused != focused
+		gainedFocus := !rt.focused && focused
+		if viewportChanged {
 			rt.cols = cols
 			rt.rows = rows
-			rt.vt.Resize(cols, rows)
-			if rt.stream != nil {
+			if rt.stream == nil || a.evSub == nil {
+				if rt.vt != nil {
+					rt.vt.Resize(cols, rows)
+				}
+				rt.ptyCols = cols
+				rt.ptyRows = rows
+			} else if focused {
+				// Only push our viewport size to herdr-core while focused so resizing an unfocused
+				// ship window never stomps another viewer (e.g. herdr-app). PaneVT resizes cleanly
+				// when herdr-core confirms the authoritative PTY dimensions via size/FrameResize.
 				s := rt.stream
 				go func() { _ = s.Resize(uint16(cols), uint16(rows)) }()
 			}
 		}
-		if rt.focused != focused {
+		if focusChanged {
 			rt.focused = focused
 			if rt.stream != nil {
 				s := rt.stream
 				f := focused
-				go func() { _ = s.Focus(f) }()
+				needResize := gainedFocus && (rt.ptyCols != cols || rt.ptyRows != rows)
+				go func() {
+					_ = s.Focus(f)
+					if needResize {
+						_ = s.Resize(uint16(cols), uint16(rows))
+					}
+				}()
 			}
 		}
 		// Never launch a second concurrent attach while already attached or attaching.
@@ -651,13 +672,24 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 				_ = rt.vt.Close()
 			}
 		}
+		initCols, initRows := cols, rows
+		if t != nil && t.Cols > 0 && t.Rows > 0 {
+			initCols, initRows = int(t.Cols), int(t.Rows)
+		}
+		pvt := vt.NewPaneVT(initCols, initRows, a.cfg.ScrollbackLines)
+		// Drain charmbracelet/x/vt's internal reply pipe continuously so emu.Write never blocks,
+		// without forwarding duplicate DA1/DA2/CPR/OSC/Mode-2048 replies into herdr-core
+		// (herdr-core answers terminal queries authoritatively for all attached viewers).
+		pvt.DrainReplies(func([]byte) {})
 		rt = &paneRuntime{
 			paneID:  paneID,
 			addr:    addr,
-			vt:      vt.NewPaneVT(cols, rows, a.cfg.ScrollbackLines),
+			vt:      pvt,
 			focused: focused,
 			cols:    cols,
 			rows:    rows,
+			ptyCols: initCols,
+			ptyRows: initRows,
 		}
 		a.runtimes[paneID] = rt
 	}
@@ -676,10 +708,12 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 		attachCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		stream, err := c.Attach(attachCtx, hc.AttachParams{
-			Terminal: addr,
-			History:  2000,
-			Cols:     uint16(cols),
-			Rows:     uint16(rows),
+			Terminal:            addr,
+			History:             2000,
+			Cols:                uint16(cols),
+			Rows:                uint16(rows),
+			ResizeNotifications: true,
+			Resumed:             !focused,
 		})
 		if err != nil {
 			a.runtimesMu.Lock()
@@ -688,6 +722,14 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 			}
 			a.runtimesMu.Unlock()
 			return
+		}
+
+		actualCols, actualRows := int(stream.Terminal.Cols), int(stream.Terminal.Rows)
+		if actualCols <= 0 {
+			actualCols = cols
+		}
+		if actualRows <= 0 {
+			actualRows = rows
 		}
 
 		a.runtimesMu.Lock()
@@ -702,24 +744,66 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 		}
 		rt.attaching = false
 		rt.stream = stream
+		rt.ptyCols = actualCols
+		rt.ptyRows = actualRows
+		rt.last2048Cols = 0
+		rt.last2048Rows = 0
+		if rt.vt != nil {
+			rt.vt.Resize(actualCols, actualRows)
+		}
 		wantFocused := rt.focused
 		wantCols, wantRows := rt.cols, rt.rows
 		a.runtimesMu.Unlock()
 
 		if wantFocused {
 			_ = stream.Focus(true)
+			if wantCols != actualCols || wantRows != actualRows {
+				_ = stream.Resize(uint16(wantCols), uint16(wantRows))
+			}
 		}
-		if wantCols != cols || wantRows != rows {
-			_ = stream.Resize(uint16(wantCols), uint16(wantRows))
-		}
-
-		// Forward any VT-generated query responses as AUTOMATIC_INPUT.
-		rt.vt.DrainReplies(func(reply []byte) {
-			_ = stream.SendAutomaticInput(reply)
-		})
 
 		a.readStreamLoop(rt, stream)
 	}()
+}
+
+// syncTerminalPTYSize updates every PaneVT attached to addr to herdr-core's authoritative PTY
+// dimensions and, when the app uses Mode 2048 in-band resize (e.g. Neovim 0.10+), delivers a
+// single deduplicated CSI 48;rows;cols;0;0t via AUTOMATIC_INPUT so both ship and herdr-app render
+// cleanly in lockstep.
+func (a *App) syncTerminalPTYSize(addr string, cols, rows int) {
+	if addr == "" || cols <= 0 || rows <= 0 {
+		return
+	}
+	type notifyTarget struct {
+		stream *hc.Stream
+		cols   int
+		rows   int
+	}
+	var targets []notifyTarget
+
+	a.runtimesMu.Lock()
+	for _, rt := range a.runtimes {
+		if rt == nil || rt.addr != addr {
+			continue
+		}
+		rt.ptyCols = cols
+		rt.ptyRows = rows
+		if rt.vt != nil {
+			rt.vt.Resize(cols, rows)
+			if rt.stream != nil && rt.vt.InBandResizeEnabled() && (rt.last2048Cols != cols || rt.last2048Rows != rows) {
+				rt.last2048Cols = cols
+				rt.last2048Rows = rows
+				targets = append(targets, notifyTarget{stream: rt.stream, cols: cols, rows: rows})
+			}
+		}
+	}
+	a.runtimesMu.Unlock()
+
+	for _, tg := range targets {
+		payload := []byte(fmt.Sprintf("\x1b[48;%d;%d;0;0t", tg.rows, tg.cols))
+		s := tg.stream
+		go func() { _ = s.SendAutomaticInput(payload) }()
+	}
 }
 
 func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
@@ -780,8 +864,25 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 					}
 				}
 			flushBatch:
+				was2048 := rt.vt.InBandResizeEnabled()
 				rt.vt.Write(data)
 				_ = stream.SendCredit(uint32(len(data)))
+				// When an app enables Mode 2048 (including during initial attach paint replay),
+				// report herdr-core's authoritative PTY size via AUTOMATIC_INPUT so full-screen
+				// TUIs like Neovim immediately match the active PTY grid.
+				if !was2048 && rt.vt.InBandResizeEnabled() {
+					a.runtimesMu.Lock()
+					pCols, pRows := rt.ptyCols, rt.ptyRows
+					sendNow := pCols > 0 && pRows > 0 && (rt.last2048Cols != pCols || rt.last2048Rows != pRows)
+					if sendNow {
+						rt.last2048Cols = pCols
+						rt.last2048Rows = pRows
+					}
+					a.runtimesMu.Unlock()
+					if sendNow {
+						_ = stream.SendAutomaticInput([]byte(fmt.Sprintf("\x1b[48;%d;%d;0;0t", pRows, pCols)))
+					}
+				}
 				nowMs := uint64(time.Now().UnixMilli())
 				if nowSec := int64(nowMs / 1000); rt.lastTouchSec.Swap(nowSec) != nowSec {
 					addr := rt.addr
@@ -791,7 +892,7 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 				if pending != nil {
 					switch pending.Kind {
 					case hc.FrameResize:
-						rt.vt.Resize(int(pending.Cols), int(pending.Rows))
+						a.syncTerminalPTYSize(rt.addr, int(pending.Cols), int(pending.Rows))
 						a.markDirty()
 					case hc.FrameClose:
 						detach()
@@ -799,7 +900,7 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 					}
 				}
 			case hc.FrameResize:
-				rt.vt.Resize(int(ev.Cols), int(ev.Rows))
+				a.syncTerminalPTYSize(rt.addr, int(ev.Cols), int(ev.Rows))
 				a.markDirty()
 			case hc.FrameClose:
 				detach()
@@ -1317,6 +1418,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		if t := a.state.Terminals[n.Terminal]; t != nil {
 			t.Cols = d.Cols
 			t.Rows = d.Rows
+		}
+		if d.Cols > 0 && d.Rows > 0 {
+			a.syncTerminalPTYSize(n.Terminal, int(d.Cols), int(d.Rows))
 		}
 
 	case "foreground":

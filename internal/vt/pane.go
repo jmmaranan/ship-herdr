@@ -28,11 +28,12 @@ type PaneVT struct {
 	replyMu      sync.RWMutex
 	onReply      func([]byte)
 
-	// Kitty keyboard protocol stacks (main & alt screen) and xterm modifyOtherKeys level.
+	// Kitty keyboard protocol stacks (main & alt screen), xterm modifyOtherKeys, and Mode 2048 in-band resize.
 	kittyMain       []uint8
 	kittyAlt        []uint8
 	kittyInAlt      bool
 	modifyOtherKeys uint8
+	inBandResize    bool
 	csiCarry        []byte
 
 	// Active mouse drag selection in absolute line coordinates (0..TotalLines-1).
@@ -173,6 +174,14 @@ func (p *PaneVT) KeyboardState() (kittyFlags uint8, modifyOtherKeys uint8) {
 	return p.activeKittyFlagsLocked(), p.modifyOtherKeys
 }
 
+// InBandResizeEnabled reports whether the terminal application has enabled DEC private mode 2048
+// (in-band window resize notifications, e.g. Neovim 0.10+).
+func (p *PaneVT) InBandResizeEnabled() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.inBandResize
+}
+
 func (p *PaneVT) activeKittyStackPtr() *[]uint8 {
 	if p.kittyInAlt {
 		return &p.kittyAlt
@@ -254,10 +263,22 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 		case 'h', 'l':
 			if strings.HasPrefix(params, "?") {
 				for _, tok := range strings.Split(params[1:], ";") {
-					if tok == "1049" || tok == "1047" || tok == "47" {
+					switch tok {
+					case "1049", "1047", "47":
 						p.kittyInAlt = final == 'h'
+					case "2048":
+						p.inBandResize = final == 'h'
 					}
 				}
+			}
+		case 'p':
+			// DECSTR (CSI ! p) soft terminal reset emitted by herdr-core before replacement paints.
+			if params == "!" {
+				p.inBandResize = false
+				p.kittyInAlt = false
+				p.kittyMain = nil
+				p.kittyAlt = nil
+				p.modifyOtherKeys = 0
 			}
 		}
 	}

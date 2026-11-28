@@ -118,6 +118,29 @@ func TestKittyKeyboardStackModifyOtherKeysAndQueryReply(t *testing.T) {
 	if kf, _ := p.KeyboardState(); kf != 3 {
 		t.Fatalf("alt screen push 3: got %d, want 3", kf)
 	}
+
+	// Mode 2048 in-band resize tracking and DECSTR soft reset.
+	if p.InBandResizeEnabled() {
+		t.Fatalf("expected Mode 2048 initially disabled")
+	}
+	p.Write([]byte("\x1b[?2026h\x1b[?2048h"))
+	if !p.InBandResizeEnabled() {
+		t.Fatalf("expected Mode 2048 enabled after CSI ? 2048 h")
+	}
+	p.Write([]byte("\x1b[?2048l"))
+	if p.InBandResizeEnabled() {
+		t.Fatalf("expected Mode 2048 disabled after CSI ? 2048 l")
+	}
+	p.Write([]byte("\x1b[?2048h"))
+	p.Write([]byte("\x1b[!p"))
+	if p.InBandResizeEnabled() {
+		t.Fatalf("expected DECSTR (CSI ! p) to reset Mode 2048")
+	}
+	if kf, mok := p.KeyboardState(); kf != 0 || mok != 0 {
+		t.Fatalf("expected DECSTR to reset keyboard modes, got (%d, %d)", kf, mok)
+	}
+	// Restore alt+kitty state for the remainder of the test.
+	p.Write([]byte("\x1b[>1u\x1b[>9u\x1b[?1049h\x1b[>3u"))
 	p.Write([]byte("\x1b[?1049l"))
 	if kf, _ := p.KeyboardState(); kf != 9 {
 		t.Fatalf("leaving alt screen should restore main stack 9, got %d", kf)
