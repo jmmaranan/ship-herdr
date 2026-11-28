@@ -259,6 +259,7 @@ const (
 	ConfirmCloseTab
 	ConfirmClosePane
 	ConfirmRemoveMachine
+	ConfirmInterruptAgent
 )
 
 // NavigatorItem is a searchable entry in the fuzzy session navigator (`prefix+g`).

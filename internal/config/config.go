@@ -178,7 +178,7 @@ func Default() Config {
 		ShowTabBar:           true,
 		ShowStatusBar:     true,
 		ScrollbackLines:   10000,
-		ConfirmClose:      false,
+		ConfirmClose:      true,
 		Mouse:             true,
 		KeepTerminals:     true,
 		CheckUpdates:      true,

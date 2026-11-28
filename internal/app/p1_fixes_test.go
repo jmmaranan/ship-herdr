@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
 
+	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/state"
 	"github.com/jmmaranan/ship-herdr/internal/vt"
@@ -349,5 +351,119 @@ func TestRunUpdateCommandInTabRemoteOnlyWorkspaceCreatesLocalWorkspace(t *testin
 	activeTab := a.state.CurrentTab()
 	if activeTab == nil || activeTab.SourceTabID == "" || activeTab.Name != "Update v0.1.6" {
 		t.Fatalf("expected Update v0.1.6 tab with SourceTabID, got %+v", activeTab)
+	}
+}
+
+func TestAccidentPreventionGuards(t *testing.T) {
+	ctx := context.Background()
+	a := newOfflineApp(t, t.TempDir())
+
+	// 1. Default ConfirmClose is true out of the box.
+	if !config.Default().ConfirmClose || !a.cfg.ConfirmClose {
+		t.Fatalf("expected default ConfirmClose=true")
+	}
+
+	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/ws1", Foreground: &hc.Foreground{Name: "claude"}}
+	a.state.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Cwd: "/srv/ws1", Foreground: &hc.Foreground{Name: "codex"}}
+	a.state.Terminals["t3"] = &hc.Terminal{Address: "t3", State: "live", Cwd: "/srv/ws2", Foreground: &hc.Foreground{Name: "gemini"}}
+	a.state.AddWorkspace("ws-one", "/srv/ws1", "", "t1")
+	a.state.AddTab(0, "", "t2")
+	a.state.AddWorkspace("ws-two", "/srv/ws2", "", "t3")
+	a.state.SwitchWorkspace(0)
+	a.state.SwitchTab(0)
+	a.renderNow()
+
+	// 2. Right-click (Button2) AND middle-click (Button3) on a tab ALWAYS open ModalConfirm,
+	// even if the user disabled ConfirmClose in config.
+	a.cfg.ConfirmClose = false
+	if len(a.geom.TabHits) < 2 {
+		t.Fatalf("expected at least 2 tab hits, got %d", len(a.geom.TabHits))
+	}
+	tabHit := a.geom.TabHits[1].Rect
+
+	for _, btn := range []tcell.ButtonMask{tcell.Button2, tcell.Button3} {
+		a.handleMouse(ctx, tcell.NewEventMouse(tabHit.X+1, tabHit.Y, btn, tcell.ModNone))
+		a.handleMouse(ctx, tcell.NewEventMouse(tabHit.X+1, tabHit.Y, tcell.ButtonNone, tcell.ModNone))
+		if a.state.Modal == nil || a.state.Modal.Kind != state.ModalConfirm || a.state.Modal.ConfirmAction != state.ConfirmCloseTab {
+			t.Fatalf("button %v on tab did not open ConfirmCloseTab modal: %+v", btn, a.state.Modal)
+		}
+		// Display name & pane count should be populated even for an unnamed tab.
+		if strings.Contains(a.state.Modal.ConfirmMessage, `""`) || !strings.Contains(a.state.Modal.ConfirmMessage, "1 pane") {
+			t.Fatalf("unexpected tab confirm message: %q", a.state.Modal.ConfirmMessage)
+		}
+		a.renderNow()
+
+		// Right-clicking inside the modal box on Confirm must NOT confirm.
+		for _, b := range a.geom.Modal.Buttons {
+			if b.ID == "confirm" {
+				a.handleMouse(ctx, tcell.NewEventMouse(b.Rect.X, b.Rect.Y, tcell.Button2, tcell.ModNone))
+				a.handleMouse(ctx, tcell.NewEventMouse(b.Rect.X, b.Rect.Y, tcell.ButtonNone, tcell.ModNone))
+			}
+		}
+		if a.state.Modal == nil || len(a.state.Workspaces[0].Tabs) != 2 {
+			t.Fatalf("right-clicking inside confirm modal should not confirm")
+		}
+
+		// Clicking outside modal box (with either left or right button) cancels safely.
+		a.handleMouse(ctx, tcell.NewEventMouse(0, 0, btn, tcell.ModNone))
+		a.handleMouse(ctx, tcell.NewEventMouse(0, 0, tcell.ButtonNone, tcell.ModNone))
+		if a.state.Modal != nil || len(a.state.Workspaces[0].Tabs) != 2 {
+			t.Fatalf("clicking outside modal with button %v should cancel and preserve tabs", btn)
+		}
+	}
+
+	// 3. Pressing Enter in ModalConfirm defaults to Cancel (Selected == 0);
+	// Tab -> Enter (Selected == 1) confirms.
+	a.state.Modal = a.confirmCloseTabModal(0, 1)
+	a.handleConfirmModalKey(ctx, a.state.Modal, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if a.state.Modal != nil || len(a.state.Workspaces[0].Tabs) != 2 {
+		t.Fatalf("accidental Enter on confirm modal should cancel, got modal=%+v tabs=%d", a.state.Modal, len(a.state.Workspaces[0].Tabs))
+	}
+
+	a.state.Modal = a.confirmCloseTabModal(0, 1)
+	a.handleConfirmModalKey(ctx, a.state.Modal, tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone))
+	if a.state.Modal.Selected != 1 {
+		t.Fatalf("expected Tab to select Confirm (1), got %d", a.state.Modal.Selected)
+	}
+	a.handleConfirmModalKey(ctx, a.state.Modal, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if a.state.Modal != nil || len(a.state.Workspaces[0].Tabs) != 1 {
+		t.Fatalf("Tab + Enter should confirm closing tab, got modal=%+v tabs=%d", a.state.Modal, len(a.state.Workspaces[0].Tabs))
+	}
+
+	// 4. Sidebar 'd' in HERD must NOT close a workspace; 'd' in SPACES targets SelectedWorkspace
+	// (not blindly ActiveWorkspace) and always confirms even when ConfirmClose == false.
+	a.state.Mode = state.ModeNavigate
+	a.state.NavigateSection = 1 // HERD
+	a.renderNow()
+	a.handleNavigateModeKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'd', tcell.ModNone))
+	if a.state.Modal != nil || len(a.state.Workspaces) != 2 {
+		t.Fatalf("pressing 'd' in HERD should be a no-op, got modal=%+v workspaces=%d", a.state.Modal, len(a.state.Workspaces))
+	}
+
+	// Pressing 'c' in HERD opens ConfirmInterruptAgent instead of firing Ctrl+C immediately.
+	a.state.SyncSelectedAgentRow(a.geom.SidebarLowerRows)
+	for i, row := range a.geom.SidebarLowerRows {
+		if row.Kind == state.SidebarRowEntry {
+			a.state.SelectAgentRow(a.geom.SidebarLowerRows, i)
+			break
+		}
+	}
+	a.handleNavigateModeKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'c', tcell.ModNone))
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalConfirm || a.state.Modal.ConfirmAction != state.ConfirmInterruptAgent {
+		t.Fatalf("pressing 'c' in HERD should open ConfirmInterruptAgent modal, got %+v", a.state.Modal)
+	}
+	a.state.Modal = nil
+
+	// Pressing 'd' in SPACES while ActiveWorkspace=0 and SelectedWorkspace=1 targets ws 1 and opens modal.
+	a.state.NavigateSection = 0
+	a.state.ActiveWorkspace = 0
+	a.state.SelectedWorkspace = 1
+	a.state.SelectedSpaceTab = -1
+	a.handleNavigateModeKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'd', tcell.ModNone))
+	if a.state.Modal == nil || a.state.Modal.ConfirmAction != state.ConfirmCloseWorkspace || a.state.Modal.TargetWS != 1 {
+		t.Fatalf("pressing 'd' in SPACES should confirm closing SelectedWorkspace 1, got %+v", a.state.Modal)
+	}
+	if !strings.Contains(a.state.Modal.ConfirmMessage, "ws-two") || !strings.Contains(a.state.Modal.ConfirmMessage, "1 tab") {
+		t.Fatalf("unexpected workspace confirm message: %q", a.state.Modal.ConfirmMessage)
 	}
 }

@@ -241,18 +241,12 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 			}
 		}
 	case config.ActionCloseWorkspace:
-		if ws := a.state.CurrentWorkspace(); ws != nil {
-			if a.cfg.ConfirmClose {
-				a.state.Modal = &state.ModalState{
-					Kind:           state.ModalConfirm,
-					Title:          "Close Workspace",
-					ConfirmAction:  state.ConfirmCloseWorkspace,
-					ConfirmMessage: fmt.Sprintf("Close workspace %q and kill its terminals?", ws.Name),
-					TargetWS:       a.state.ActiveWorkspace,
-				}
-			} else {
-				a.closeWorkspaceNow(ctx, a.state.ActiveWorkspace, true)
+		if a.cfg.ConfirmClose {
+			if m := a.confirmCloseWorkspaceModal(a.state.ActiveWorkspace); m != nil {
+				a.state.Modal = m
 			}
+		} else if a.state.CurrentWorkspace() != nil {
+			a.closeWorkspaceNow(ctx, a.state.ActiveWorkspace, true)
 		}
 	case config.ActionPreviousWorkspace:
 		if a.state.PrevWorkspace() {
@@ -324,16 +318,10 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		}
 	case config.ActionCloseTab:
 		ws := a.state.CurrentWorkspace()
-		tab := a.state.CurrentTab()
-		if ws != nil && tab != nil {
+		if ws != nil && a.state.CurrentTab() != nil {
 			if a.cfg.ConfirmClose {
-				a.state.Modal = &state.ModalState{
-					Kind:           state.ModalConfirm,
-					Title:          "Close Tab",
-					ConfirmAction:  state.ConfirmCloseTab,
-					ConfirmMessage: fmt.Sprintf("Close tab %q and kill its panes?", tab.Name),
-					TargetWS:       a.state.ActiveWorkspace,
-					TargetTab:      ws.ActiveTab,
+				if m := a.confirmCloseTabModal(a.state.ActiveWorkspace, ws.ActiveTab); m != nil {
+					a.state.Modal = m
 				}
 			} else {
 				a.closeTabNow(ctx, a.state.ActiveWorkspace, ws.ActiveTab, true)
@@ -365,12 +353,8 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		_, _, pane := a.state.FocusedPane()
 		if pane != nil {
 			if a.cfg.ConfirmClose {
-				a.state.Modal = &state.ModalState{
-					Kind:           state.ModalConfirm,
-					Title:          "Close Pane",
-					ConfirmAction:  state.ConfirmClosePane,
-					ConfirmMessage: fmt.Sprintf("Close pane %s and kill its terminal?", pane.TerminalAddr),
-					TargetPane:     pane.ID,
+				if m := a.confirmClosePaneModal(pane); m != nil {
+					a.state.Modal = m
 				}
 			} else {
 				a.closeFocusedPaneNow(ctx, true)
@@ -1038,7 +1022,7 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 		case 'c':
 			if a.state.NavigateSection == 1 {
 				if e, ok := a.selectedHerdAgent(); ok {
-					a.quickInterruptAgent(ctx, e.TerminalAddr, e.PaneName)
+					a.state.Modal = a.confirmInterruptAgentModal(e.TerminalAddr, e.PaneName)
 				}
 			}
 		case ' ':
@@ -1089,9 +1073,24 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 			a.state.MobileInboxOpen = false
 			a.executeBinding(ctx, config.Binding{Action: config.ActionRenameWorkspace})
 		case 'd':
-			a.state.Mode = state.ModeNormal
-			a.state.MobileInboxOpen = false
-			a.executeBinding(ctx, config.Binding{Action: config.ActionCloseWorkspace})
+			// Only close from SPACES (never accidentally kill a workspace while focused in HERD),
+			// targeting the highlighted workspace or nested tab and always requiring confirmation.
+			if a.state.NavigateSection != 0 {
+				return
+			}
+			wsIdx := a.state.SelectedWorkspace
+			if wsIdx < 0 || wsIdx >= len(a.state.Workspaces) {
+				return
+			}
+			if a.state.SelectedSpaceTab >= 0 {
+				if m := a.confirmCloseTabModal(wsIdx, a.state.SelectedSpaceTab); m != nil {
+					a.state.Modal = m
+				}
+				return
+			}
+			if m := a.confirmCloseWorkspaceModal(wsIdx); m != nil {
+				a.state.Modal = m
+			}
 		case '1', '2', '3', '4', '5', '6', '7', '8', '9':
 			idx := int(ev.Rune() - '1')
 			if a.state.SwitchWorkspace(idx) {
@@ -2272,9 +2271,109 @@ func (a *App) handleInputModalKey(ctx context.Context, m *state.ModalState, ev *
 	}
 }
 
+func pluralCount(n int, singular, plural string) string {
+	if n == 1 {
+		return fmt.Sprintf("1 %s", singular)
+	}
+	return fmt.Sprintf("%d %s", n, plural)
+}
+
+func (a *App) confirmCloseWorkspaceModal(wsIdx int) *state.ModalState {
+	if wsIdx < 0 || wsIdx >= len(a.state.Workspaces) {
+		return nil
+	}
+	ws := a.state.Workspaces[wsIdx]
+	paneCount := 0
+	for _, tab := range ws.Tabs {
+		if tab != nil && tab.Layout != nil {
+			paneCount += tab.Layout.PaneCount()
+		} else if tab != nil {
+			paneCount += len(tab.Panes)
+		}
+	}
+	msg := fmt.Sprintf("Close workspace %q and kill %s (%s)?",
+		ws.Name,
+		pluralCount(len(ws.Tabs), "tab", "tabs"),
+		pluralCount(paneCount, "pane", "panes"),
+	)
+	return &state.ModalState{
+		Kind:           state.ModalConfirm,
+		Title:          "Close Workspace",
+		ConfirmAction:  state.ConfirmCloseWorkspace,
+		ConfirmMessage: msg,
+		TargetWS:       wsIdx,
+	}
+}
+
+func (a *App) confirmCloseTabModal(wsIdx, tabIdx int) *state.ModalState {
+	if wsIdx < 0 || wsIdx >= len(a.state.Workspaces) {
+		return nil
+	}
+	ws := a.state.Workspaces[wsIdx]
+	if tabIdx < 0 || tabIdx >= len(ws.Tabs) {
+		return nil
+	}
+	tab := ws.Tabs[tabIdx]
+	paneCount := len(tab.Panes)
+	if tab.Layout != nil {
+		paneCount = tab.Layout.PaneCount()
+	}
+	name := a.state.TabDisplayName(tab)
+	msg := fmt.Sprintf("Close tab %q and kill %s?", name, pluralCount(paneCount, "pane", "panes"))
+	return &state.ModalState{
+		Kind:           state.ModalConfirm,
+		Title:          "Close Tab",
+		ConfirmAction:  state.ConfirmCloseTab,
+		ConfirmMessage: msg,
+		TargetWS:       wsIdx,
+		TargetTab:      tabIdx,
+	}
+}
+
+func (a *App) confirmClosePaneModal(pane *state.Pane) *state.ModalState {
+	if pane == nil {
+		return nil
+	}
+	t := a.state.Terminals[pane.TerminalAddr]
+	label := state.TerminalCustomName(t, pane)
+	msg := fmt.Sprintf("Close pane %s and kill its terminal?", pane.TerminalAddr)
+	if label != "" && label != pane.TerminalAddr {
+		msg = fmt.Sprintf("Close pane %q (%s) and kill its terminal?", label, pane.TerminalAddr)
+	}
+	return &state.ModalState{
+		Kind:           state.ModalConfirm,
+		Title:          "Close Pane",
+		ConfirmAction:  state.ConfirmClosePane,
+		ConfirmMessage: msg,
+		TargetPane:     pane.ID,
+	}
+}
+
+func (a *App) confirmInterruptAgentModal(addr, displayName string) *state.ModalState {
+	if addr == "" {
+		return nil
+	}
+	label := displayName
+	if label == "" {
+		label = addr
+	}
+	msg := fmt.Sprintf("Send Ctrl+C (SIGINT) to %q (%s)?", label, addr)
+	if label == addr {
+		msg = fmt.Sprintf("Send Ctrl+C (SIGINT) to %s?", addr)
+	}
+	return &state.ModalState{
+		Kind:           state.ModalConfirm,
+		Title:          "Interrupt Agent",
+		ConfirmAction:  state.ConfirmInterruptAgent,
+		ConfirmMessage: msg,
+		TargetAddr:     addr,
+		Extra:          displayName,
+	}
+}
+
 func (a *App) confirmModalAction(ctx context.Context, m *state.ModalState, confirm bool) {
 	action := m.ConfirmAction
-	targetWS, targetTab, targetAddr := m.TargetWS, m.TargetTab, m.TargetAddr
+	targetWS, targetTab, targetAddr, extra := m.TargetWS, m.TargetTab, m.TargetAddr, m.Extra
 	a.state.Modal = nil
 	if !confirm {
 		return
@@ -2297,6 +2396,8 @@ func (a *App) confirmModalAction(ctx context.Context, m *state.ModalState, confi
 				}
 			}
 		}
+	case state.ConfirmInterruptAgent:
+		a.quickInterruptAgent(ctx, targetAddr, extra)
 	}
 }
 
@@ -2306,13 +2407,38 @@ func (a *App) handleConfirmModalKey(ctx context.Context, m *state.ModalState, ev
 	switch ev.Key() {
 	case tcell.KeyEscape:
 		cancel = true
+	case tcell.KeyTab, tcell.KeyBacktab:
+		if m.Selected == 1 {
+			m.Selected = 0
+		} else {
+			m.Selected = 1
+		}
+		return
+	case tcell.KeyLeft:
+		m.Selected = 0
+		return
+	case tcell.KeyRight:
+		m.Selected = 1
+		return
 	case tcell.KeyEnter:
-		confirm = true
-	case tcell.KeyRune:
-		if ev.Rune() == 'y' || ev.Rune() == 'Y' {
+		// Safe default: Selected == 0 is Cancel, so accidental Enter cancels instead of killing.
+		if m.Selected == 1 {
 			confirm = true
-		} else if ev.Rune() == 'n' || ev.Rune() == 'N' || ev.Rune() == 'q' {
+		} else {
 			cancel = true
+		}
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case 'y', 'Y':
+			confirm = true
+		case 'n', 'N', 'q':
+			cancel = true
+		case 'h':
+			m.Selected = 0
+			return
+		case 'l':
+			m.Selected = 1
+			return
 		}
 	}
 	if !confirm && !cancel {

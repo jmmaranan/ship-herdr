@@ -843,8 +843,8 @@ func renderInputModal(
 }
 
 func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalState, pal config.Palette) ModalGeometry {
-	box := centeredRect(full, 58, 8)
-	inner, mg := drawBox(screen, box, m.Title, modalFooter(box.W, "y / enter confirm  n / esc cancel", "y/enter · n/esc"), pal)
+	box := centeredRect(full, 62, 8)
+	inner, mg := drawBox(screen, box, m.Title, modalFooter(box.W, "y confirm  n/esc cancel  tab/←→ select", "y · n/esc"), pal)
 	if inner.Empty() {
 		return mg
 	}
@@ -871,15 +871,22 @@ func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalSta
 	}
 	if inner.H >= 3 {
 		btnY := inner.Y + inner.H - 1
-		confirmChip := HotkeyChip{Label: "Confirm", HotkeyIdx: 0, Tone: ChipDangerFill}
-		cancelChip := HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle}
+		// Safe default: Selected == 0 focuses Cancel; Selected == 1 focuses Confirm.
+		cancelTone := ChipActive
+		confirmTone := ChipDanger
+		if m.Selected == 1 {
+			cancelTone = ChipIdle
+			confirmTone = ChipDangerFill
+		}
+		cancelChip := HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: cancelTone}
+		confirmChip := HotkeyChip{Label: "Confirm", HotkeyIdx: 0, Tone: confirmTone}
 		bx := inner.X + inner.W - cancelChip.Width() - confirmChip.Width() - 2
 		if bx < inner.X+1 {
 			bx = inner.X + 1
 		}
-		bx += drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, confirmChip, pal, "confirm", &mg)
+		bx += drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, cancelChip, pal, "cancel", &mg)
 		bx++
-		drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, cancelChip, pal, "cancel", &mg)
+		drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, confirmChip, pal, "confirm", &mg)
 	}
 	return mg
 }

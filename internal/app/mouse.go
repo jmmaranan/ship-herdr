@@ -41,25 +41,14 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// Middle-click on a tab pill closes that tab (honoring confirm_close).
-	if btn&tcell.Button2 != 0 {
+	// Right-click (Button2) or middle-click (Button3) on a tab pill always prompts
+	// before closing so an accidental click never kills running panes.
+	if btn&(tcell.Button2|tcell.Button3) != 0 {
 		for _, hit := range a.geom.TabHits {
 			if hit.Rect.Contains(x, y) {
-				ws := a.state.CurrentWorkspace()
-				if ws != nil && hit.TabIdx >= 0 && hit.TabIdx < len(ws.Tabs) {
-					tab := ws.Tabs[hit.TabIdx]
-					if a.cfg.ConfirmClose {
-						a.state.Modal = &state.ModalState{
-							Kind:           state.ModalConfirm,
-							Title:          "Close Tab",
-							ConfirmAction:  state.ConfirmCloseTab,
-							ConfirmMessage: fmt.Sprintf("Close tab %q and kill its panes?", a.state.TabDisplayName(tab)),
-							TargetWS:       a.state.ActiveWorkspace,
-							TargetTab:      hit.TabIdx,
-						}
-					} else {
-						a.closeTabNow(ctx, a.state.ActiveWorkspace, hit.TabIdx, true)
-					}
+				if m := a.confirmCloseTabModal(a.state.ActiveWorkspace, hit.TabIdx); m != nil {
+					a.state.Modal = m
+					a.modalMouseDown = true
 				}
 				return
 			}
@@ -890,7 +879,8 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	if btn&tcell.Button1 == 0 {
+	anyBtn := btn & (tcell.Button1 | tcell.Button2 | tcell.Button3)
+	if anyBtn == 0 {
 		a.modalMouseDown = false
 		return
 	}
@@ -900,7 +890,7 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 	a.modalMouseDown = true
 
 	mg := a.geom.Modal
-	// Backdrop tap/click outside modal box cancels key capture or dismisses modal.
+	// Backdrop click outside modal box (any mouse button) cancels key capture or dismisses modal.
 	if !mg.Box.Empty() && !mg.Box.Contains(x, y) {
 		if m.Kind == state.ModalHelp && m.CaptureKey {
 			m.CaptureKey = false
@@ -909,6 +899,11 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			return
 		}
 		a.state.Modal = nil
+		return
+	}
+
+	// Only primary button activates controls inside the modal box.
+	if btn&tcell.Button1 == 0 {
 		return
 	}
 

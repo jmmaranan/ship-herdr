@@ -1585,7 +1585,8 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNormal })
 	})
 
-	// 5. Middle-click on second tab pill closes that tab (ConfirmClose default is false -> closes immediately).
+	// 5. Right-click on second tab pill opens confirmation modal; clicking outside cancels,
+	// Enter defaults to Cancel, and 'y' confirms closing the tab (8 -> 7).
 	var tabX, tabY int
 	waitFor("second tab hit ready", func() bool {
 		ch := make(chan bool, 1)
@@ -1602,10 +1603,33 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 	})
 	sim.InjectMouse(tabX, tabY, tcell.Button2, tcell.ModNone)
 	sim.InjectMouse(tabX, tabY, tcell.ButtonNone, tcell.ModNone)
-	waitFor("middle-click closed tab (8 -> 7)", func() bool {
+	waitFor("right-click opened Close Tab confirm modal", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Modal != nil && st.Modal.Kind == state.ModalConfirm && st.Modal.ConfirmAction == state.ConfirmCloseTab
+		})
+	})
+	// Click outside modal box (top-left corner 0,0) -> skips closing.
+	sim.InjectMouse(0, 0, tcell.Button1, tcell.ModNone)
+	sim.InjectMouse(0, 0, tcell.ButtonNone, tcell.ModNone)
+	waitFor("outside click dismissed confirm modal keeping 8 tabs", func() bool {
 		return readState(func(st *state.AppState) bool {
 			ws := st.CurrentWorkspace()
-			return ws != nil && len(ws.Tabs) == 7
+			return st.Modal == nil && ws != nil && len(ws.Tabs) == 8
+		})
+	})
+	// Right-click again -> confirm with 'y' closes tab (8 -> 7).
+	sim.InjectMouse(tabX, tabY, tcell.Button2, tcell.ModNone)
+	sim.InjectMouse(tabX, tabY, tcell.ButtonNone, tcell.ModNone)
+	waitFor("right-click reopened confirm modal", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Modal != nil && st.Modal.Kind == state.ModalConfirm
+		})
+	})
+	sim.InjectKey(tcell.KeyRune, 'y', tcell.ModNone)
+	waitFor("confirming right-click closed tab (8 -> 7)", func() bool {
+		return readState(func(st *state.AppState) bool {
+			ws := st.CurrentWorkspace()
+			return st.Modal == nil && ws != nil && len(ws.Tabs) == 7
 		})
 	})
 
