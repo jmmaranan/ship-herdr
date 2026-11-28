@@ -20,8 +20,11 @@ import (
 func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 	switch e := ev.(type) {
 	case *tcell.EventResize:
-		a.screen.Sync()
-		a.recomputeAndSync(ctx)
+		// tcell already resizes its cell buffer before posting EventResize; avoid calling
+		// screen.Sync() here (which sets clear=true and flashes stale cells before renderNow).
+		// Recompute layout geometry immediately and coalesce PTY Resize RPCs until resizing settles.
+		a.recomputeLayoutGeometry()
+		a.scheduleDebouncedResize()
 		return true
 	case *tcell.EventFocus:
 		a.windowFocused = e.Focused

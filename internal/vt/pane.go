@@ -227,7 +227,17 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 	}
 }
 
-var decPrivPrefix = []byte("\x1b[?")
+var (
+	decPrivPrefix = []byte("\x1b[?")
+	csiClear2J    = []byte("\x1b[2J")
+	csiClear3J    = []byte("\x1b[3J")
+)
+
+// ContainsScreenClear reports whether data contains an ED 2 (`CSI 2 J`) or ED 3 (`CSI 3 J`)
+// full-screen erase sequence commonly emitted at the start of a TUI full-screen redraw.
+func ContainsScreenClear(data []byte) bool {
+	return bytes.Contains(data, csiClear2J) || bytes.Contains(data, csiClear3J)
+}
 
 // Write feeds raw PTY/attach output bytes into the emulator, stripping ConPTY win32-input-mode toggles,
 // tracking Kitty keyboard protocol / modifyOtherKeys state transitions, and buffering DEC Mode 2026

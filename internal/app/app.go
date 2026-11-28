@@ -189,6 +189,7 @@ type App struct {
 	postWake   chan struct{}
 
 	renderWake      chan struct{}
+	resizeWake      chan struct{}
 	dirty           atomic.Bool
 	reconnecting    atomic.Bool
 	persistInFlight bool
@@ -280,6 +281,7 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		omarchyThemeSig: config.OmarchyThemeSignature(),
 		postWake:        make(chan struct{}, 1),
 		renderWake:      make(chan struct{}, 1),
+		resizeWake:      make(chan struct{}, 1),
 	}
 }
 
@@ -378,6 +380,27 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	defer renderTimer.Stop()
 	timerActive := false
+
+	const resizeDebounceInterval = 50 * time.Millisecond
+	resizeTimer := time.NewTimer(time.Hour)
+	if !resizeTimer.Stop() {
+		select {
+		case <-resizeTimer.C:
+		default:
+		}
+	}
+	defer resizeTimer.Stop()
+	var resizeTimerC <-chan time.Time
+	armResizeTimer := func() {
+		if !resizeTimer.Stop() {
+			select {
+			case <-resizeTimer.C:
+			default:
+			}
+		}
+		resizeTimer.Reset(resizeDebounceInterval)
+		resizeTimerC = resizeTimer.C
+	}
 
 	flushRender := func() {
 		if !a.dirty.Swap(false) {
@@ -487,6 +510,13 @@ func (a *App) Run(ctx context.Context) error {
 		case <-renderTimer.C:
 			timerActive = false
 			flushRender()
+		case <-a.resizeWake:
+			armResizeTimer()
+		case <-resizeTimerC:
+			resizeTimerC = nil
+			a.recomputeAndSync(runCtx)
+			a.markDirty()
+			scheduleRender()
 		case <-spinnerTicker.C:
 			if a.cfg.AnimateSpinner && a.state.HasWorkingTerminal() {
 				a.markDirty()
@@ -764,6 +794,13 @@ func (a *App) markDirty() {
 	}
 }
 
+func (a *App) scheduleDebouncedResize() {
+	select {
+	case a.resizeWake <- struct{}{}:
+	default:
+	}
+}
+
 func (a *App) renderNow() {
 	a.geom = ui.Render(a.screen, a.state, a, a.cfg, a.palette, a.keymap, time.Now())
 }
@@ -813,7 +850,10 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 		cols := maxInt(1, pr.Inner.W)
 		rows := maxInt(1, pr.Inner.H)
 		paneFocused := a.windowFocused && pr.IsFocused && a.state.Mode != state.ModeNavigate && a.state.Mode != state.ModeDrawer
-		a.ensureAttached(ctx, pane.ID, pane.TerminalAddr, cols, rows, paneFocused)
+		// Allow pushing viewport resizes for all visible panes whenever our OS window is focused
+		// (including right when Spaces/Code drawer toggles open and takes keyboard focus, and for
+		// unfocused split panes), while still protecting other viewers when ship's window is unfocused.
+		a.ensureAttached(ctx, pane.ID, pane.TerminalAddr, cols, rows, paneFocused, a.windowFocused)
 	}
 
 	// Update focus on non-visible streams so only the active focused pane holds focus.
@@ -839,7 +879,7 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 	a.syncSeenLabels()
 }
 
-func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr string, cols, rows int, focused bool) {
+func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr string, cols, rows int, focused, canResize bool) {
 	c := a.currentClient()
 	t := a.state.Terminals[addr]
 	canAttach := c != nil && a.state.CoreConnected && (t == nil || (t.IsLive() && !t.IsLost()))
@@ -860,21 +900,26 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 				}
 				rt.ptyCols = cols
 				rt.ptyRows = rows
-			} else if focused {
-				// Only push our viewport size to herdr-core while focused so resizing an unfocused
-				// ship window never stomps another viewer (e.g. herdr-app). PaneVT resizes cleanly
-				// when herdr-core confirms the authoritative PTY dimensions via size/FrameResize.
+			} else if canResize {
+				// Push our viewport size to herdr-core whenever ship's OS window is focused so
+				// toggling Spaces/Code or resizing splits reflows every visible pane immediately,
+				// without stomping another viewer (e.g. herdr-app) while ship is unfocused.
 				s := rt.stream
 				cCols, cRows := uint16(cols), uint16(rows)
 				queuedOps = append(queuedOps, func() { _ = s.Resize(cCols, cRows) })
 			}
+		} else if canResize && rt.stream != nil && a.evSub != nil && (rt.ptyCols != cols || rt.ptyRows != rows) && !focusChanged {
+			// Window regained focus while panel/drawer had focus: sync any deferred resize.
+			s := rt.stream
+			cCols, cRows := uint16(cols), uint16(rows)
+			queuedOps = append(queuedOps, func() { _ = s.Resize(cCols, cRows) })
 		}
 		if focusChanged {
 			rt.focused = focused
 			if rt.stream != nil {
 				s := rt.stream
 				f := focused
-				needResize := gainedFocus && (rt.ptyCols != cols || rt.ptyRows != rows)
+				needResize := (gainedFocus || canResize) && (rt.ptyCols != cols || rt.ptyRows != rows)
 				cCols, cRows := uint16(cols), uint16(rows)
 				queuedOps = append(queuedOps, func() {
 					_ = s.Focus(f)
@@ -1044,7 +1089,12 @@ func (a *App) syncTerminalPTYSize(addr string, cols, rows int) {
 }
 
 func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
-	const syncFlushTimeout = 200 * time.Millisecond
+	const (
+		syncIdleTimeout = 200 * time.Millisecond
+		syncMaxHold     = 1000 * time.Millisecond
+		burstQuietDelay = 24 * time.Millisecond
+		burstMaxHold    = 100 * time.Millisecond
+	)
 	isActive := func() bool {
 		a.runtimesMu.RLock()
 		ok := a.runtimes[rt.paneID] == rt && rt.stream == stream
@@ -1053,6 +1103,7 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 	}
 	var syncTimer *time.Timer
 	var syncTimerC <-chan time.Time
+	var syncStarted time.Time
 	stopSyncTimer := func() {
 		if syncTimer != nil {
 			if !syncTimer.Stop() {
@@ -1063,22 +1114,89 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 			}
 			syncTimerC = nil
 		}
+		syncStarted = time.Time{}
 	}
 	armSyncTimer := func() {
-		if syncTimerC != nil {
+		now := time.Now()
+		if syncStarted.IsZero() {
+			syncStarted = now
+		}
+		delay := syncIdleTimeout
+		if rem := syncMaxHold - now.Sub(syncStarted); rem < delay {
+			delay = rem
+		}
+		if delay <= 0 {
+			stopSyncTimer()
+			if rt.vt != nil && rt.vt.FlushSync() {
+				a.markDirty()
+			}
 			return
 		}
 		if syncTimer == nil {
-			syncTimer = time.NewTimer(syncFlushTimeout)
+			syncTimer = time.NewTimer(delay)
 		} else {
-			syncTimer.Reset(syncFlushTimeout)
+			if !syncTimer.Stop() {
+				select {
+				case <-syncTimer.C:
+				default:
+				}
+			}
+			syncTimer.Reset(delay)
 		}
 		syncTimerC = syncTimer.C
 	}
 	defer stopSyncTimer()
 
+	// Coalesce rapid non-Mode-2026 full-screen clear/redraw bursts (e.g. post-SIGWINCH or CSI 2J/3J)
+	// across a short quiet window so partial top-to-bottom redraws paint as one clean frame.
+	var burstTimer *time.Timer
+	var burstTimerC <-chan time.Time
+	var burstStarted time.Time
+	var recentResizeUntil time.Time
+	stopBurstTimer := func() {
+		if burstTimer != nil {
+			if !burstTimer.Stop() {
+				select {
+				case <-burstTimer.C:
+				default:
+				}
+			}
+			burstTimerC = nil
+		}
+		burstStarted = time.Time{}
+	}
+	armBurstTimer := func() {
+		now := time.Now()
+		if burstStarted.IsZero() {
+			burstStarted = now
+		}
+		delay := burstQuietDelay
+		if rem := burstMaxHold - now.Sub(burstStarted); rem < delay {
+			delay = rem
+		}
+		if delay <= 0 {
+			stopBurstTimer()
+			a.markDirty()
+			return
+		}
+		if burstTimer == nil {
+			burstTimer = time.NewTimer(delay)
+		} else {
+			if !burstTimer.Stop() {
+				select {
+				case <-burstTimer.C:
+				default:
+				}
+			}
+			burstTimer.Reset(delay)
+		}
+		burstTimerC = burstTimer.C
+	}
+	defer stopBurstTimer()
+
 	detach := func() {
 		stopSyncTimer()
+		stopBurstTimer()
 		if rt.vt != nil && rt.vt.FlushSync() {
 			a.markDirty()
 		}
@@ -1096,9 +1214,14 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 			return
 		case <-syncTimerC:
 			syncTimerC = nil
+			syncStarted = time.Time{}
 			if rt.vt != nil && rt.vt.FlushSync() {
 				a.markDirty()
 			}
+		case <-burstTimerC:
+			burstTimerC = nil
+			burstStarted = time.Time{}
+			a.markDirty()
 		case ev, ok := <-stream.Events():
 			if !ok {
 				detach()
@@ -1139,6 +1262,7 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 				}
 			flushBatch:
 				was2048 := rt.vt.InBandResizeEnabled()
+				hasClear := vt.ContainsScreenClear(data)
 				rt.vt.Write(data)
 				_ = stream.SendCredit(uint32(len(data)))
 				// When an app enables Mode 2048 (including during initial attach paint replay),
@@ -1157,25 +1281,33 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 						_ = stream.SendAutomaticInput([]byte(fmt.Sprintf("\x1b[48;%d;%d;0;0t", pRows, pCols)))
 					}
 				}
-				nowMs := uint64(time.Now().UnixMilli())
+				now := time.Now()
+				nowMs := uint64(now.UnixMilli())
 				if nowSec := int64(nowMs / 1000); rt.lastTouchSec.Swap(nowSec) != nowSec {
 					addr := rt.addr
 					a.post(func() { a.state.TouchTerminalActivity(addr, nowMs) })
 				}
 				// Hold dirty notification while DEC Mode 2026 synchronized output is open
-				// (with a 200ms safety timer) so full-screen redraws paint atomically.
+				// (sliding 200ms idle timer, 1s hard ceiling), or coalesce rapid clear/post-resize bursts.
 				if rt.vt.SyncActive() {
+					stopBurstTimer()
 					armSyncTimer()
 				} else {
 					stopSyncTimer()
-					a.markDirty()
+					if hasClear || !burstStarted.IsZero() || (!recentResizeUntil.IsZero() && now.Before(recentResizeUntil)) {
+						armBurstTimer()
+					} else {
+						a.markDirty()
+					}
 				}
 				if pending != nil {
 					switch pending.Kind {
 					case hc.FrameResize:
 						stopSyncTimer()
+						stopBurstTimer()
+						recentResizeUntil = time.Now().Add(150 * time.Millisecond)
 						a.syncTerminalPTYSize(rt.addr, int(pending.Cols), int(pending.Rows))
-						a.markDirty()
+						armBurstTimer()
 					case hc.FrameClose:
 						detach()
 						return
@@ -1183,8 +1315,10 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 				}
 			case hc.FrameResize:
 				stopSyncTimer()
+				stopBurstTimer()
+				recentResizeUntil = time.Now().Add(150 * time.Millisecond)
 				a.syncTerminalPTYSize(rt.addr, int(ev.Cols), int(ev.Rows))
-				a.markDirty()
+				armBurstTimer()
 			case hc.FrameClose:
 				detach()
 				return

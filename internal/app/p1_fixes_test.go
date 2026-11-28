@@ -623,3 +623,128 @@ func TestDrawerShiftOOpensFileInSystemApp(t *testing.T) {
 		t.Fatalf("expected remote file to be rejected from local system open, got %v", opened)
 	}
 }
+
+func TestVisiblePaneResizesImmediatelyWhenDrawerOpens(t *testing.T) {
+	if !vt.ContainsScreenClear([]byte("abc\x1b[2Jdef")) || !vt.ContainsScreenClear([]byte("\x1b[3J")) || vt.ContainsScreenClear([]byte("hello")) {
+		t.Fatalf("ContainsScreenClear mismatch")
+	}
+
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+
+	resizeCh := make(chan [2]uint16, 8)
+	go func() {
+		defer serverConn.Close()
+		br := bufio.NewReader(serverConn)
+		if _, err := br.ReadBytes('\n'); err != nil {
+			return
+		}
+		_, _ = serverConn.Write([]byte(`{"jsonrpc":"2.0","id":0,"result":{"generation":1,"framed":true,"version":"test","features":["resize_notifications","automatic_input"]}}` + "\n"))
+		for {
+			f, err := hc.ReadFrame(serverConn)
+			if err != nil {
+				return
+			}
+			if f.Channel == 1 && f.Kind == hc.FrameResize {
+				if c, r, derr := hc.DecodeResizePayload(f.Payload); derr == nil {
+					select {
+					case resizeCh <- [2]uint16{c, r}:
+					default:
+					}
+				}
+				continue
+			}
+			if f.Channel != 0 || f.Kind != hc.FrameData {
+				continue
+			}
+			var req struct {
+				ID     uint64 `json:"id"`
+				Method string `json:"method"`
+			}
+			if err := json.Unmarshal(f.Payload, &req); err != nil {
+				continue
+			}
+			if req.Method == "terminal.attach" {
+				reply, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"channel":              1,
+						"terminal":             map[string]any{"address": "t1", "cols": 90, "rows": 32, "state": "live"},
+						"resize_notifications": true,
+					},
+				})
+				_, _ = serverConn.Write(hc.EncodeFrame(0, hc.FrameData, reply))
+			} else if req.Method == "events.subscribe" {
+				reply, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{"channel": 2},
+				})
+				_, _ = serverConn.Write(hc.EncodeFrame(0, hc.FrameData, reply))
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	client, err := hc.NewClient(ctx, clientConn, clientConn, clientConn.Close)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	evSub, err := client.Subscribe(ctx, hc.SubscribeParams{})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer evSub.Close()
+
+	a := newOfflineApp(t, t.TempDir())
+	a.client = client
+	a.evSub = evSub
+	a.state.CoreConnected = true
+	a.windowFocused = true
+	_, _, pane := a.state.AddWorkspace("ws", t.TempDir(), "", "t1")
+	pvt := vt.NewPaneVT(90, 32, 100)
+	pvt.DrainReplies(func([]byte) {})
+	defer pvt.Close()
+
+	stream, err := client.Attach(ctx, hc.AttachParams{Terminal: "t1", Cols: 90, Rows: 32})
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	defer stream.Close()
+
+	a.runtimesMu.Lock()
+	a.runtimes[pane.ID] = &paneRuntime{
+		paneID:  pane.ID,
+		addr:    "t1",
+		vt:      pvt,
+		stream:  stream,
+		focused: true,
+		cols:    90,
+		rows:    32,
+		ptyCols: 90,
+		ptyRows: 32,
+	}
+	a.runtimesMu.Unlock()
+
+	// Opening Code drawer focuses ModeDrawer (paneFocused=false), yet because windowFocused=true,
+	// the visible pane MUST immediately send a FrameResize for its narrower viewport!
+	a.state.Drawer.Open = true
+	a.state.Mode = state.ModeDrawer
+	a.recomputeAndSync(ctx)
+
+	select {
+	case got := <-resizeCh:
+		if got[0] >= 90 {
+			t.Fatalf("expected narrower FrameResize when drawer opened, got %dx%d", got[0], got[1])
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("timed out waiting for FrameResize when Code drawer opened")
+	}
+}
