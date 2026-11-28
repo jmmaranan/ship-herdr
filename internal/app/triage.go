@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	peekMaxLines      = 6
+	peekMaxLines      = 32
 	peekMinRefreshGap = 400 * time.Millisecond
 )
 
@@ -34,38 +34,206 @@ func (a *App) selectedHerdAgent() (state.AgentEntry, bool) {
 	return row.Entry, true
 }
 
-// currentPeekTargetAddr returns the terminal address currently displayed in either
-// the focused HERD Peek card or the open Alert Inbox modal, if any.
+// currentPeekTargetAddr returns the terminal address currently displayed in the
+// Agent Peek pop-up modal or the open Alert Inbox modal, if any.
 func (a *App) currentPeekTargetAddr() string {
-	if m := a.state.Modal; m != nil && m.Kind == state.ModalNotifications {
-		items := a.state.FilteredNotifications(m.NotifFilter, m.Query)
-		if len(items) > 0 {
-			idx := m.Selected
-			if idx < 0 {
-				idx = 0
-			}
-			if idx >= len(items) {
-				idx = len(items) - 1
-			}
-			return items[idx].Target.TerminalAddr
+	if m := a.state.Modal; m != nil {
+		if m.Kind == state.ModalAgentPeek {
+			return m.TargetAddr
 		}
-		return ""
-	}
-	if a.state.Mode == state.ModeNavigate && a.state.NavigateSection == 1 && a.state.SidebarPeekEnabled {
-		if e, ok := a.selectedHerdAgent(); ok {
-			return e.TerminalAddr
+		if m.Kind == state.ModalNotifications {
+			items := a.state.FilteredNotifications(m.NotifFilter, m.Query)
+			if len(items) > 0 {
+				idx := m.Selected
+				if idx < 0 {
+					idx = 0
+				}
+				if idx >= len(items) {
+					idx = len(items) - 1
+				}
+				return items[idx].Target.TerminalAddr
+			}
+			return ""
 		}
 	}
 	return ""
 }
 
-// refreshSelectedHerdPeek populates or refreshes the Agent Peek preview for the highlighted HERD agent.
+// refreshSelectedHerdPeek preloads or refreshes the Agent Peek cache for the highlighted HERD agent.
 func (a *App) refreshSelectedHerdPeek(ctx context.Context, forceRPC bool) {
-	if !a.state.SidebarPeekEnabled {
-		return
-	}
 	if e, ok := a.selectedHerdAgent(); ok && e.TerminalAddr != "" {
 		a.refreshPeekForAddr(ctx, e.TerminalAddr, forceRPC)
+	}
+}
+
+// openAgentPeekModal opens the spacious Agent Peek pop-up modal for the highlighted HERD agent
+// (or the focused pane if invoked outside HERD).
+func (a *App) openAgentPeekModal(ctx context.Context) {
+	addr := ""
+	if e, ok := a.selectedHerdAgent(); ok && e.TerminalAddr != "" {
+		addr = e.TerminalAddr
+	} else if _, _, p := a.state.FocusedPane(); p != nil {
+		addr = p.TerminalAddr
+	}
+	if addr == "" {
+		a.state.SetToast("Select an agent in HERD to peek", false, 1800*time.Millisecond)
+		return
+	}
+	a.state.Modal = &state.ModalState{
+		Kind:       state.ModalAgentPeek,
+		Title:      "Agent Peek",
+		TargetAddr: addr,
+		Scroll:     -1, // -1 sticks to the newest (bottom) output lines
+	}
+	a.refreshPeekForAddr(ctx, addr, true)
+}
+
+func (a *App) peekModalAgentEntry(m *state.ModalState) (state.AgentEntry, bool) {
+	if m == nil || m.TargetAddr == "" {
+		return state.AgentEntry{}, false
+	}
+	for _, e := range a.state.AgentEntries() {
+		if e.TerminalAddr == m.TargetAddr {
+			return e, true
+		}
+	}
+	if t := a.state.Terminals[m.TargetAddr]; t != nil {
+		w, k, msg, _, unseen := state.EffectiveTerminalStatus(t, nil)
+		name := state.TerminalCustomName(t, nil)
+		if name == "" {
+			name = t.DisplayName()
+		}
+		return state.AgentEntry{
+			TerminalAddr: m.TargetAddr,
+			PaneName:     name,
+			Status:       w,
+			StatusKind:   k,
+			Message:      msg,
+			Unseen:       unseen,
+		}, true
+	}
+	return state.AgentEntry{}, false
+}
+
+func (a *App) stepAgentPeekModal(ctx context.Context, m *state.ModalState, delta int) {
+	if m == nil {
+		return
+	}
+	entries := a.state.AgentEntries()
+	if len(entries) <= 1 {
+		return
+	}
+	cur := 0
+	for i, e := range entries {
+		if e.TerminalAddr == m.TargetAddr {
+			cur = i
+			break
+		}
+	}
+	next := (cur + delta + len(entries)) % len(entries)
+	nextAddr := entries[next].TerminalAddr
+	m.TargetAddr = nextAddr
+	m.Scroll = -1
+	rows := a.geom.SidebarLowerRows
+	if len(rows) == 0 {
+		rows, _ = a.state.SidebarLowerRows()
+	}
+	for i, r := range rows {
+		if r.Kind == state.SidebarRowEntry && r.Entry.TerminalAddr == nextAddr {
+			a.state.SelectAgentRow(rows, i)
+			a.ensureAgentRowVisibleInSidebar(i)
+			break
+		}
+	}
+	a.refreshPeekForAddr(ctx, nextAddr, true)
+}
+
+func (a *App) scrollAgentPeekModal(m *state.ModalState, delta int) {
+	if m == nil {
+		return
+	}
+	snap := a.state.PeekCache[m.TargetAddr]
+	if snap == nil || len(snap.Lines) == 0 {
+		m.Scroll = -1
+		return
+	}
+	vis := 16
+	if a.geom.Modal.Box.H > 8 {
+		vis = a.geom.Modal.Box.H - 7
+	}
+	if vis < 4 {
+		vis = 4
+	}
+	maxScroll := len(snap.Lines) - vis
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	cur := m.Scroll
+	if cur < 0 || cur > maxScroll {
+		cur = maxScroll
+	}
+	next := cur + delta
+	if next < 0 {
+		next = 0
+	}
+	if next >= maxScroll {
+		m.Scroll = -1 // snap back to live tail at bottom
+		return
+	}
+	m.Scroll = next
+}
+
+func (a *App) handleAgentPeekModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = nil
+	case tcell.KeyEnter:
+		a.handleHerdPeekButton(ctx, "peek:open")
+	case tcell.KeyTab:
+		a.stepAgentPeekModal(ctx, m, +1)
+	case tcell.KeyBacktab:
+		a.stepAgentPeekModal(ctx, m, -1)
+	case tcell.KeyUp:
+		a.scrollAgentPeekModal(m, -1)
+	case tcell.KeyDown:
+		a.scrollAgentPeekModal(m, +1)
+	case tcell.KeyPgUp, tcell.KeyCtrlU:
+		a.scrollAgentPeekModal(m, -8)
+	case tcell.KeyPgDn, tcell.KeyCtrlD:
+		a.scrollAgentPeekModal(m, +8)
+	case tcell.KeyHome:
+		m.Scroll = 0
+	case tcell.KeyEnd:
+		m.Scroll = -1
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case 'q', 'p':
+			a.state.Modal = nil
+		case 'k':
+			a.scrollAgentPeekModal(m, -1)
+		case 'j':
+			a.scrollAgentPeekModal(m, +1)
+		case 'g':
+			m.Scroll = 0
+		case 'G':
+			m.Scroll = -1
+		case '[':
+			a.stepAgentPeekModal(ctx, m, -1)
+		case ']':
+			a.stepAgentPeekModal(ctx, m, +1)
+		case 'y':
+			a.handleHerdPeekButton(ctx, "peek:yes")
+		case 'n':
+			a.handleHerdPeekButton(ctx, "peek:no")
+		case 'r':
+			a.handleHerdPeekButton(ctx, "peek:reply")
+		case 'c':
+			a.handleHerdPeekButton(ctx, "peek:interrupt")
+		case 'u':
+			a.handleHerdPeekButton(ctx, "peek:unread")
+		case 'R':
+			a.handleHerdPeekButton(ctx, "peek:rename")
+		}
 	}
 }
 
@@ -140,7 +308,7 @@ func (a *App) refreshPeekForAddr(ctx context.Context, addr string, forceRPC bool
 	go func() {
 		rctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 		defer cancel()
-		res, err := c.ReadTerminal(rctx, addr, 8)
+		res, err := c.ReadTerminal(rctx, addr, 40)
 		a.post(func() {
 			delete(a.peekInFlight, addr)
 			if a.state.PeekCache == nil {
@@ -324,9 +492,28 @@ func (a *App) quickInterruptAgent(ctx context.Context, addr, displayName string)
 	}()
 }
 
-// handleHerdPeekButton dispatches clicks on the Option D action chips inside the HERD Agent Peek card.
+// handleHerdPeekButton dispatches clicks/actions on the Option D triage chips inside the Agent Peek pop-up.
 func (a *App) handleHerdPeekButton(ctx context.Context, btnID string) {
-	e, ok := a.selectedHerdAgent()
+	m := a.state.Modal
+	if m != nil && m.Kind == state.ModalAgentPeek {
+		switch btnID {
+		case "peek:prev":
+			a.stepAgentPeekModal(ctx, m, -1)
+			return
+		case "peek:next":
+			a.stepAgentPeekModal(ctx, m, +1)
+			return
+		}
+	}
+	var (
+		e  state.AgentEntry
+		ok bool
+	)
+	if m != nil && m.Kind == state.ModalAgentPeek {
+		e, ok = a.peekModalAgentEntry(m)
+	} else {
+		e, ok = a.selectedHerdAgent()
+	}
 	if !ok {
 		return
 	}
@@ -339,7 +526,26 @@ func (a *App) handleHerdPeekButton(ctx context.Context, btnID string) {
 		a.openQuickReplyModal(e.TerminalAddr, e.PaneName, e.Message)
 	case "peek:interrupt":
 		a.quickInterruptAgent(ctx, e.TerminalAddr, e.PaneName)
+	case "peek:unread":
+		_, msg, err := a.applyTerminalReadUnread(e.TerminalAddr, "toggle", false)
+		if err != nil {
+			a.state.SetToast(err.Error(), !strings.Contains(err.Error(), "turn 0"), 2*time.Second)
+		} else if msg != "" {
+			a.state.SetToast(msg, false, 2*time.Second)
+		}
+	case "peek:rename":
+		t := a.state.Terminals[e.TerminalAddr]
+		_, pane, _ := a.state.FindPaneByTerminal(e.TerminalAddr)
+		a.state.Modal = &state.ModalState{
+			Kind:        state.ModalInput,
+			Title:       "Rename Agent (" + e.TerminalAddr + ")",
+			Prompt:      "Agent name (saved via ship.name label; empty resets to auto):",
+			Query:       state.TerminalCustomName(t, pane),
+			InputAction: state.InputRenameAgent,
+			TargetAddr:  e.TerminalAddr,
+		}
 	case "peek:open":
+		a.state.Modal = nil
 		if !e.Mounted {
 			if _, ok := a.state.MountSubAgent(e.Parent, e.TerminalAddr); ok {
 				a.syncWhereLabels()

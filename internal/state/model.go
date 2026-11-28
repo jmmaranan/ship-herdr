@@ -219,6 +219,7 @@ const (
 	ModalPalette
 	ModalNotifications
 	ModalPaneTransfer
+	ModalAgentPeek
 )
 
 // InputAction identifies what a text input modal applies to on Enter.

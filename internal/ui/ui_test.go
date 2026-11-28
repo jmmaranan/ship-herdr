@@ -1099,7 +1099,7 @@ func TestRenderSidebarPeekCardBroadcastAndNotificationsModal(t *testing.T) {
 		Lines: []string{"Running tool check...", "Allow bash: git status? [y/n]"},
 	}
 
-	// 1. Focused in HERD on blocked agent t1 -> SidebarPeekRect + Yes/No/Reply/Open chips + Broadcast SYNC (2) & [SYNC]!
+	// 1. Focused in HERD on blocked agent t1 -> Broadcast SYNC (2) & [SYNC], and pressing 'p' opens spacious ModalAgentPeek pop-up!
 	st.Mode = state.ModeNavigate
 	st.NavigateSection = 1
 	rows, _ := st.SidebarLowerRows()
@@ -1109,26 +1109,32 @@ func TestRenderSidebarPeekCardBroadcastAndNotificationsModal(t *testing.T) {
 			break
 		}
 	}
-	g := Render(sim, st, nil, cfg, pal, km, time.Now())
-	if g.SidebarPeekRect.Empty() {
-		t.Fatalf("expected non-empty SidebarPeekRect when focused in HERD on an agent")
-	}
-	btnIDs := make(map[string]bool)
-	for _, b := range g.SidebarPeekButtons {
-		btnIDs[b.ID] = true
-	}
-	for _, want := range []string{"peek:yes", "peek:no", "peek:reply"} {
-		if !btnIDs[want] {
-			t.Fatalf("expected peek button %q in SidebarPeekButtons=%+v", want, g.SidebarPeekButtons)
-		}
-	}
+	_ = Render(sim, st, nil, cfg, pal, km, time.Now())
 	txt := screenText(sim)
 	if !strings.Contains(txt, "SYNC (2)") || !strings.Contains(txt, "[SYNC]") || !strings.Contains(txt, "⇄") {
 		t.Fatalf("expected broadcast SYNC (2), [SYNC], and ⇄ indicators in screen:\n%s", txt)
 	}
-	if !strings.Contains(txt, "Allow bash") {
-		t.Fatalf("expected live Agent Peek content in rendered HERD card:\n%s", txt)
+
+	// Open Agent Peek pop-up modal for blocked agent t1.
+	st.Modal = &state.ModalState{Kind: state.ModalAgentPeek, Title: "Agent Peek", TargetAddr: "t1", Scroll: -1}
+	g := Render(sim, st, nil, cfg, pal, km, time.Now())
+	if g.Modal.Box.W < 60 || g.Modal.Box.H < 14 {
+		t.Fatalf("expected spacious Agent Peek pop-up box, got %+v", g.Modal.Box)
 	}
+	btnIDs := make(map[string]bool)
+	for _, b := range g.Modal.Buttons {
+		btnIDs[b.ID] = true
+	}
+	for _, want := range []string{"peek:yes", "peek:no", "peek:reply", "peek:unread", "peek:rename", "peek:open", "peek:prev", "peek:next"} {
+		if !btnIDs[want] {
+			t.Fatalf("expected peek pop-up button %q in Modal.Buttons=%+v", want, g.Modal.Buttons)
+		}
+	}
+	peekTxt := screenText(sim)
+	if !strings.Contains(peekTxt, "Agent Peek · Claude Code") || !strings.Contains(peekTxt, "Allow bash") {
+		t.Fatalf("expected live Agent Peek pop-up title and terminal output:\n%s", peekTxt)
+	}
+	st.Modal = nil
 
 	// 2. Alert Inbox modal (ModalNotifications) renders filter chips, rows, peek strip, and triage action chips.
 	st.Mode = state.ModeNormal

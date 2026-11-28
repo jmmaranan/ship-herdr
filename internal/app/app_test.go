@@ -1546,8 +1546,9 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNormal })
 	})
 
-	// 4. Unified `ctrl+b w` focus-first toggle: focuses Spaces when unfocused, Tab switches to HERD, `S` flips sort dir,
-	// second `ctrl+b w` while focused collapses Spaces, third `ctrl+b w` reopens & focuses Spaces, Esc exits to terminal.
+	// 4. Exact-section focus-first `ctrl+b w` toggle: focuses Spaces when unfocused, Tab switches to HERD, `S` flips sort dir,
+	// `ctrl+b w` from HERD focuses Spaces (does NOT collapse sidebar), next `ctrl+b w` while Spaces is focused collapses sidebar,
+	// next `ctrl+b w` reopens & focuses Spaces, Esc exits to terminal.
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
 	waitFor("ctrl+b w focused open Spaces panel instead of collapsing it", func() bool {
@@ -1562,13 +1563,22 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
-	waitFor("ctrl+b w while focused collapsed Spaces panel", func() bool {
+	waitFor("ctrl+b w from HERD focused Spaces without collapsing sidebar", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0
+		})
+	})
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
+	waitFor("ctrl+b w while Spaces focused collapsed sidebar", func() bool {
 		return readState(func(st *state.AppState) bool { return !st.SidebarVisible && st.Mode == state.ModeNormal })
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
 	waitFor("ctrl+b w while closed reopened and focused Spaces panel", func() bool {
-		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate })
+		return readState(func(st *state.AppState) bool {
+			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0
+		})
 	})
 	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
 	waitFor("navigate mode exited leaving desktop sidebar open", func() bool {
@@ -3060,7 +3070,7 @@ func TestAgentTriagePeekQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T
 		return err == nil && strings.Contains(res.Text, "QUICK_REPLY_OK")
 	})
 
-	// 3. Focus HERD directly via ctrl+b A -> verifies focus-first HERD toggle + Peek card + quick-approve 'y'!
+	// 3. Focus HERD directly via ctrl+b A -> press 'p' to open spacious Agent Peek pop-up -> quick-approve 'y'!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'A', tcell.ModShift)
 	waitFor("ctrl+b A focused HERD panel directly", func() bool {
@@ -3074,18 +3084,18 @@ func TestAgentTriagePeekQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T
 				break
 			}
 		}
-		a.refreshSelectedHerdPeek(ctx, false)
 		a.recomputeAndSync(ctx)
 		a.markDirty()
 	})
-	waitFor("HERD Peek card geometry ready with peek:yes chip", func() bool {
+	sim.InjectKey(tcell.KeyRune, 'p', tcell.ModNone)
+	waitFor("Agent Peek pop-up modal open with peek:yes chip and live preview", func() bool {
 		ch := make(chan bool, 1)
 		a.post(func() {
-			if a.geom.SidebarPeekRect.Empty() {
+			if a.state.Modal == nil || a.state.Modal.Kind != state.ModalAgentPeek || a.state.Modal.TargetAddr != bgAddr {
 				ch <- false
 				return
 			}
-			for _, b := range a.geom.SidebarPeekButtons {
+			for _, b := range a.geom.Modal.Buttons {
 				if b.ID == "peek:yes" {
 					ch <- true
 					return
@@ -3095,7 +3105,7 @@ func TestAgentTriagePeekQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T
 		})
 		return <-ch
 	})
-	// Prime a read command in bgAddr to capture quick-approve 'y' + Enter cleanly.
+	// Prime a read command in bgAddr to capture quick-approve 'y' + Enter cleanly right inside the Agent Peek pop-up.
 	if err := client.SendTerminal(ctx, bgAddr, "read ans && echo GOT_ANS=$ans", true); err != nil {
 		t.Fatalf("SendTerminal read: %v", err)
 	}
@@ -3108,10 +3118,64 @@ func TestAgentTriagePeekQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T
 		res, err := client.ReadTerminal(ctx, bgAddr, 12)
 		return err == nil && strings.Contains(res.Text, "GOT_ANS=y")
 	})
-	// Exit Navigate mode to terminal.
-	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	// Close Agent Peek pop-up via 'p' back to HERD, then Esc to terminal.
+	sim.InjectKey(tcell.KeyRune, 'p', tcell.ModNone)
+	waitFor("closed Agent Peek pop-up back to HERD", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal == nil && st.Mode == state.ModeNavigate && st.NavigateSection == 1 })
+	})
+	// Verify strict exact-section focus-first panel toggles across all 4 panels (SPACES, HERD, FILES, CHANGES):
+	// On HERD -> ctrl+b w focuses SPACES without collapsing sidebar!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
+	waitFor("ctrl+b w from HERD focused SPACES without collapsing sidebar", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0 })
+	})
+	// On SPACES -> ctrl+b A focuses HERD without collapsing sidebar!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'A', tcell.ModShift)
+	waitFor("ctrl+b A from SPACES focused HERD without collapsing sidebar", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 1 })
+	})
+	// On HERD -> ctrl+b A AGAIN toggles sidebar closed!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'A', tcell.ModShift)
+	waitFor("ctrl+b A while HERD already focused toggled sidebar closed", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.SidebarVisible && st.Mode == state.ModeNormal })
+	})
+	// Open SPACES -> ctrl+b w AGAIN toggles sidebar closed!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
+	waitFor("ctrl+b w opened and focused SPACES", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0 })
+	})
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
+	waitFor("ctrl+b w while SPACES already focused toggled sidebar closed", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.SidebarVisible && st.Mode == state.ModeNormal })
+	})
+	// Open FILES -> ctrl+b d switches focus to CHANGES without closing -> ctrl+b d AGAIN closes Code drawer!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'f', tcell.ModNone)
+	waitFor("ctrl+b f opened and focused FILES", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == 0 })
+	})
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'd', tcell.ModNone)
+	waitFor("ctrl+b d from FILES focused CHANGES without closing drawer", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == 1 })
+	})
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'd', tcell.ModNone)
+	waitFor("ctrl+b d while CHANGES already focused closed drawer", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.Drawer.Open && st.Mode == state.ModeNormal })
+	})
+	// Restore SidebarVisible for remaining assertions.
+	a.post(func() {
+		a.state.SidebarVisible = true
+		a.recomputeAndSync(ctx)
+	})
 	waitFor("returned to normal mode", func() bool {
-		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNormal })
+		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNormal })
 	})
 
 	// 4. Broadcast / Sync Panes (ctrl+b b): split workspace 0 tab -> enable broadcast -> type command -> BOTH panes receive it!

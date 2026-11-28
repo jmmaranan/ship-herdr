@@ -97,8 +97,6 @@ type ViewGeometry struct {
 	SidebarGroupRect     layout.Rect
 	SidebarSortRect      layout.Rect
 	SidebarFilterRect    layout.Rect
-	SidebarPeekRect      layout.Rect
-	SidebarPeekButtons   []ModalButtonHit
 	StatusNotifRect      layout.Rect
 	InboxButtonRect      layout.Rect
 	TabHits              []TabHit
@@ -544,45 +542,6 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 		return rx
 	}
 
-	reservePeekCard := func(agRect layout.Rect) layout.Rect {
-		if st.Mode != state.ModeNavigate || st.NavigateSection != 1 || !st.SidebarPeekEnabled {
-			return agRect
-		}
-		if agRect.H < 8 || agRect.W < 18 {
-			return agRect
-		}
-		if st.SelectedAgentRow < 0 || st.SelectedAgentRow >= len(rows) {
-			return agRect
-		}
-		row := rows[st.SelectedAgentRow]
-		if row.Kind != state.SidebarRowEntry {
-			return agRect
-		}
-		peekH := 6
-		if agRect.H == 8 {
-			peekH = 5
-		}
-		if peekH > agRect.H-3 {
-			peekH = agRect.H - 3
-		}
-		if peekH < 4 {
-			return agRect
-		}
-		g.SidebarPeekRect = layout.Rect{
-			X: agRect.X,
-			Y: agRect.Y + agRect.H - peekH,
-			W: agRect.W,
-			H: peekH,
-		}
-		g.SidebarPeekButtons = layoutSidebarPeekButtons(g.SidebarPeekRect, row.Entry)
-		return layout.Rect{
-			X: agRect.X,
-			Y: agRect.Y,
-			W: agRect.W,
-			H: agRect.H - peekH,
-		}
-	}
-
 	if isTabbed {
 		// Tabbed mode: row 0 has [SPACES] [HERD] on left and fixed-anchor controls + ◫ [✕] on right.
 		hdrY := content.Y
@@ -616,7 +575,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 			populateWSRows(g.SidebarWSRect)
 		} else {
 			g.SidebarAgentHeaderRect = layout.Rect{X: content.X, Y: content.Y, W: content.W, H: 1}
-			g.SidebarAgentRect = reservePeekCard(layout.Rect{X: content.X, Y: content.Y + 1, W: content.W, H: content.H - 1})
+			g.SidebarAgentRect = layout.Rect{X: content.X, Y: content.Y + 1, W: content.W, H: content.H - 1}
 			populateAgentRows(g.SidebarAgentRect)
 		}
 		return
@@ -639,7 +598,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 		agX := content.X + wsW + 1
 		agW := content.W - wsW - 1
 		g.SidebarAgentHeaderRect = layout.Rect{X: agX, Y: content.Y, W: agW, H: 1}
-		g.SidebarAgentRect = reservePeekCard(layout.Rect{X: agX, Y: content.Y + 1, W: agW, H: content.H - 1})
+		g.SidebarAgentRect = layout.Rect{X: agX, Y: content.Y + 1, W: agW, H: content.H - 1}
 
 		rightX := placeRightPanelControls(agX, content.Y, agW)
 		pad := (agX + agW) - rightX
@@ -671,9 +630,9 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 	}
 	if content.H >= 6 {
 		g.SidebarDividerRect = layout.Rect{X: content.X, Y: baseY + wsH, W: content.W, H: 1}
-		g.SidebarAgentRect = reservePeekCard(layout.Rect{X: content.X, Y: baseY + wsH + 1, W: content.W, H: content.H - wsH - 1})
+		g.SidebarAgentRect = layout.Rect{X: content.X, Y: baseY + wsH + 1, W: content.W, H: content.H - wsH - 1}
 	} else {
-		g.SidebarAgentRect = reservePeekCard(layout.Rect{X: content.X, Y: baseY + wsH, W: content.W, H: content.H - wsH})
+		g.SidebarAgentRect = layout.Rect{X: content.X, Y: baseY + wsH, W: content.W, H: content.H - wsH}
 	}
 
 	populateWSRows(g.SidebarWSRect)

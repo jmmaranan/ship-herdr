@@ -260,9 +260,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 				if idx, ok := wsByY[y]; ok {
 					drawSidebarWorkspaceRow(&lb, wsStart, wsRect.W, idx, st, cfg, pal, now)
 				}
-				if !geom.SidebarPeekRect.Empty() && y >= geom.SidebarPeekRect.Y && y < geom.SidebarPeekRect.Y+geom.SidebarPeekRect.H {
-					drawSidebarPeekRowInto(&lb, agStart, geom.SidebarPeekRect.W, y-geom.SidebarPeekRect.Y, geom.SidebarPeekRect.H, geom, st, pal)
-				} else if rowIdx, ok := agByY[y]; ok {
+				if rowIdx, ok := agByY[y]; ok {
 					drawSidebarLowerRow(&lb, agStart, agRect.W, rowIdx, geom, st, cfg, pal, now)
 				} else if row == 1 && len(geom.SidebarLowerRows) == 0 && agRect.W > 2 {
 					emptyMsg := "no live terminals"
@@ -360,17 +358,6 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 				lb.drawText(colOff+2, maxInt(1, contentW-2), emptyMsg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
 				flushSidebarRow(contentY + 1)
 				drawn[1] = true
-			}
-			if !geom.SidebarPeekRect.Empty() {
-				for pr := 0; pr < geom.SidebarPeekRect.H; pr++ {
-					y := geom.SidebarPeekRect.Y + pr
-					lb.reset(area.W, " ", baseStyle)
-					drawSidebarPeekRowInto(&lb, colOff, geom.SidebarPeekRect.W, pr, geom.SidebarPeekRect.H, geom, st, pal)
-					flushSidebarRow(y)
-					if idx := y - contentY; idx >= 0 && idx < len(drawn) {
-						drawn[idx] = true
-					}
-				}
 			}
 		}
 
@@ -474,16 +461,6 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		lb.drawText(colOff+2, maxInt(1, agRect.W-2), emptyMsg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
 		flushSidebarRow(agRect.Y)
 		markRow(agRect.Y)
-	}
-
-	if !geom.SidebarPeekRect.Empty() {
-		for pr := 0; pr < geom.SidebarPeekRect.H; pr++ {
-			y := geom.SidebarPeekRect.Y + pr
-			lb.reset(area.W, " ", baseStyle)
-			drawSidebarPeekRowInto(&lb, colOff, geom.SidebarPeekRect.W, pr, geom.SidebarPeekRect.H, geom, st, pal)
-			flushSidebarRow(y)
-			markRow(y)
-		}
 	}
 
 	for i, drawn := range drawnRows {
@@ -777,163 +754,6 @@ func drawSidebarLowerRow(
 	}
 	if tw > 0 && endCol-tw-1 >= col {
 		lb.drawText(endCol-tw-1, tw, statusTag, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
-	}
-}
-
-type peekChipSpec struct {
-	ID   string
-	Chip HotkeyChip
-}
-
-func sidebarPeekChips(entry state.AgentEntry, compact bool) []peekChipSpec {
-	if entry.Status == "blocked" {
-		return []peekChipSpec{
-			{ID: "peek:yes", Chip: HotkeyChip{Label: "Yes", HotkeyIdx: 0, Tone: ChipSuccessFill, Compact: compact}},
-			{ID: "peek:no", Chip: HotkeyChip{Label: "No", HotkeyIdx: 0, Tone: ChipDanger, Compact: compact}},
-			{ID: "peek:reply", Chip: HotkeyChip{Label: "Reply", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
-			{ID: "peek:open", Chip: HotkeyChip{Label: "Open", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
-		}
-	}
-	out := []peekChipSpec{
-		{ID: "peek:reply", Chip: HotkeyChip{Label: "Reply", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
-	}
-	if entry.Status == "working" || entry.Status == "idle" || entry.Status == "done" || entry.Status == "" {
-		out = append(out, peekChipSpec{ID: "peek:interrupt", Chip: HotkeyChip{Label: "^C", HotkeyIdx: -1, Tone: ChipDanger, Compact: compact}})
-	}
-	out = append(out, peekChipSpec{ID: "peek:open", Chip: HotkeyChip{Label: "Open", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}})
-	return out
-}
-
-func layoutSidebarPeekButtons(peekRect layout.Rect, entry state.AgentEntry) []ModalButtonHit {
-	if peekRect.Empty() || peekRect.H < 2 {
-		return nil
-	}
-	compact := peekRect.W < 28
-	specs := sidebarPeekChips(entry, compact)
-	btnY := peekRect.Y + peekRect.H - 1
-	x := peekRect.X + 1
-	maxX := peekRect.X + peekRect.W - 1
-	var hits []ModalButtonHit
-	for _, sp := range specs {
-		w := sp.Chip.Width()
-		if w <= 0 || x+w > maxX {
-			break
-		}
-		hits = append(hits, ModalButtonHit{
-			ID:   sp.ID,
-			Rect: layout.Rect{X: x, Y: btnY, W: w, H: 1},
-		})
-		x += w + 1
-	}
-	return hits
-}
-
-func drawSidebarPeekRowInto(
-	lb *lineBuf,
-	startCol, width, rowIdx, totalRows int,
-	geom ViewGeometry,
-	st *state.AppState,
-	pal config.Palette,
-) {
-	if width <= 0 || st.SelectedAgentRow < 0 || st.SelectedAgentRow >= len(geom.SidebarLowerRows) {
-		return
-	}
-	row := geom.SidebarLowerRows[st.SelectedAgentRow]
-	if row.Kind != state.SidebarRowEntry {
-		return
-	}
-	entry := row.Entry
-	bg := pal.PanelBg
-	lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Text))
-
-	// Row 0: crisp hairline header showing agent name + live status.
-	if rowIdx == 0 {
-		divStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
-		lb.fillRange(startCol, width, "─", divStyle)
-		title := " " + entry.PaneName
-		if entry.Status != "" {
-			title += " · " + entry.Status
-			if entry.StatusKind != "" {
-				title += " (" + entry.StatusKind + ")"
-			}
-		}
-		title += " "
-		hdrCol := pal.Accent
-		switch entry.Status {
-		case "blocked", "error":
-			hdrCol = pal.Red
-		case "working":
-			hdrCol = pal.Blue
-		case "done":
-			hdrCol = pal.Green
-		}
-		if width > 2 {
-			lb.drawText(startCol+1, width-2, truncateRunewidth(title, width-2), tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
-		}
-		return
-	}
-
-	// Bottom row: clickable Option D triage chips.
-	if rowIdx == totalRows-1 {
-		compact := width < 28
-		specs := sidebarPeekChips(entry, compact)
-		col := startCol + 1
-		endCol := startCol + width - 1
-		for _, sp := range specs {
-			w := sp.Chip.Width()
-			if w <= 0 || col+w > endCol {
-				break
-			}
-			drawHotkeyChipInto(lb, col, sp.Chip, pal)
-			col += w + 1
-		}
-		return
-	}
-
-	// Body rows (1 .. totalRows-2): optional OSC 7501 status message + recent terminal output lines.
-	bodyIdx := rowIdx - 1
-	bodyCap := totalRows - 2
-	if bodyCap <= 0 || width <= 2 {
-		return
-	}
-	var lines []string
-	var styles []tcell.Style
-	if entry.Message != "" {
-		msgCol := pal.Yellow
-		if entry.Status == "blocked" || entry.Status == "error" {
-			msgCol = pal.Red
-		} else if entry.Status == "done" {
-			msgCol = pal.Green
-		}
-		lines = append(lines, "▸ "+entry.Message)
-		styles = append(styles, tcell.StyleDefault.Background(bg).Foreground(msgCol).Bold(true))
-	}
-	snap := st.PeekCache[entry.TerminalAddr]
-	rem := bodyCap - len(lines)
-	if rem > 0 {
-		switch {
-		case snap != nil && len(snap.Lines) > 0:
-			src := snap.Lines
-			if len(src) > rem {
-				src = src[len(src)-rem:]
-			}
-			for _, l := range src {
-				lines = append(lines, l)
-				styles = append(styles, tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
-			}
-		case snap != nil && snap.Loading:
-			lines = append(lines, "loading preview…")
-			styles = append(styles, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
-		case snap != nil && snap.Error != "":
-			lines = append(lines, snap.Error)
-			styles = append(styles, tcell.StyleDefault.Background(bg).Foreground(pal.Red))
-		default:
-			lines = append(lines, "no output yet")
-			styles = append(styles, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
-		}
-	}
-	if bodyIdx >= 0 && bodyIdx < len(lines) {
-		lb.drawText(startCol+1, width-2, truncateRunewidth(lines[bodyIdx], width-2), styles[bodyIdx])
 	}
 }
 

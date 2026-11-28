@@ -236,19 +236,11 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		}
 	}
 
-	// 5a. Clickable Option D triage chips inside the HERD Agent Peek card.
-	for _, b := range a.geom.SidebarPeekButtons {
-		if b.Rect.Contains(x, y) {
-			a.handleHerdPeekButton(ctx, b.ID)
-			return
-		}
-	}
-
 	// 5b. Catch-all click anywhere else inside Spaces (SPACES/HERD headers or empty body): focus that section!
 	if !a.geom.SidebarRect.Empty() && a.geom.SidebarRect.Contains(x, y) {
 		wasNav := a.state.Mode == state.ModeNavigate
 		switch {
-		case a.geom.SidebarAgentRect.Contains(x, y) || a.geom.SidebarAgentHeaderRect.Contains(x, y) || a.geom.SidebarPeekRect.Contains(x, y):
+		case a.geom.SidebarAgentRect.Contains(x, y) || a.geom.SidebarAgentHeaderRect.Contains(x, y):
 			focusSidebar(1)
 			a.refreshSelectedHerdPeek(ctx, false)
 		case a.state.SidebarPanelMode == "tabbed":
@@ -793,6 +785,10 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		if btn&tcell.WheelUp != 0 {
 			delta = -3
 		}
+		if m.Kind == state.ModalAgentPeek {
+			a.scrollAgentPeekModal(m, delta)
+			return
+		}
 		maxIdx := -1
 		switch m.Kind {
 		case state.ModalNavigator:
@@ -914,6 +910,8 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			a.handleNotificationsModalAction(ctx, m, b.ID)
 		case "pane:split_dir":
 			a.togglePaneTransferSplitDir(m)
+		case "peek:yes", "peek:no", "peek:reply", "peek:interrupt", "peek:unread", "peek:rename", "peek:open", "peek:prev", "peek:next":
+			a.handleHerdPeekButton(ctx, b.ID)
 		}
 		return
 	}

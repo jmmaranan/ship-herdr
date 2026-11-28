@@ -651,33 +651,32 @@ func (a *App) toggleZenMode(ctx context.Context) {
 
 // --- Navigate Mode (`prefix+w`) ---
 
-// toggleSpacesPanel implements focus-first toggle for the Spaces/HERD panel (symmetric with Code):
-//   - Closed -> open & focus Spaces/HERD.
-//   - Open & unfocused -> focus Spaces/HERD (without collapsing it).
-//   - Open & already focused -> collapse Spaces/HERD and return focus to the terminal.
+// toggleSpacesPanel implements strict section-exact focus-first toggle for the SPACES panel (`prefix+w`):
+//   - Closed -> open & focus SPACES.
+//   - Open & unfocused (or focused in HERD / Files / Changes) -> focus SPACES without collapsing.
+//   - Open & SPACES itself is already focused -> collapse sidebar and return focus to the terminal.
 func (a *App) toggleSpacesPanel(ctx context.Context, wasFocused bool) {
 	if a.geom.IsMobile {
-		if !a.state.MobileInboxOpen {
-			a.state.ZenMode = false
-			a.state.ZenZoomedTabID = ""
-			a.state.MobileInboxOpen = true
-			a.state.Drawer.Open = false
-			a.state.Drawer.ShowDetail = false
-			a.state.NavigateSection = 0
-			a.state.SelectedWorkspace = a.state.ActiveWorkspace
-			a.state.Mode = state.ModeNavigate
-			a.recomputeAndSync(ctx)
-			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
-		} else {
+		if a.state.MobileInboxOpen && wasFocused && a.state.NavigateSection == 0 {
 			a.state.MobileInboxOpen = false
-			if a.state.Mode == state.ModeNavigate {
-				a.state.Mode = state.ModeNormal
-			}
+			a.state.Mode = state.ModeNormal
 			a.recomputeAndSync(ctx)
+			return
 		}
+		a.state.ZenMode = false
+		a.state.ZenZoomedTabID = ""
+		a.state.MobileInboxOpen = true
+		a.state.Drawer.Open = false
+		a.state.Drawer.ShowDetail = false
+		a.state.NavigateSection = 0
+		a.state.SidebarActiveTab = 0
+		a.state.SelectedWorkspace = a.state.ActiveWorkspace
+		a.state.Mode = state.ModeNavigate
+		a.recomputeAndSync(ctx)
+		a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
 		return
 	}
-	if a.state.SidebarVisible && wasFocused {
+	if a.state.SidebarVisible && wasFocused && a.state.NavigateSection == 0 {
 		a.state.SidebarVisible = false
 		a.cfg.SidebarVisible = false
 		a.state.StateDirty = true
@@ -692,23 +691,12 @@ func (a *App) toggleSpacesPanel(ctx context.Context, wasFocused bool) {
 		a.cfg.SidebarVisible = true
 		a.state.StateDirty = true
 	}
-	if a.state.NavigateSection != 0 && a.state.NavigateSection != 1 {
-		a.state.NavigateSection = 0
-	}
-	if a.state.SidebarPanelMode == "tabbed" {
-		a.state.SidebarActiveTab = a.state.NavigateSection
-	}
+	a.state.NavigateSection = 0
+	a.state.SidebarActiveTab = 0
 	a.state.SelectedWorkspace = a.state.ActiveWorkspace
 	a.state.Mode = state.ModeNavigate
 	a.recomputeAndSync(ctx)
-	if a.state.NavigateSection == 0 {
-		a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
-	} else {
-		rows := a.geom.SidebarLowerRows
-		a.state.SyncSelectedAgentRow(rows)
-		a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
-		a.refreshSelectedHerdPeek(ctx, false)
-	}
+	a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
 }
 
 // toggleHerdPanel focuses the HERD (agents) section directly (`prefix+shift+a`), or closes the
@@ -952,17 +940,9 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 					a.quickInterruptAgent(ctx, e.TerminalAddr, e.PaneName)
 				}
 			}
-		case 'p':
+		case 'p', ' ':
 			if a.state.NavigateSection == 1 {
-				a.state.SidebarPeekEnabled = !a.state.SidebarPeekEnabled
-				a.cfg.SidebarPeek = a.state.SidebarPeekEnabled
-				a.recomputeAndSync(ctx)
-				if a.state.SidebarPeekEnabled {
-					a.refreshSelectedHerdPeek(ctx, false)
-					a.state.SetToast("Agent peek: on", false, 1500*time.Millisecond)
-				} else {
-					a.state.SetToast("Agent peek: off", false, 1500*time.Millisecond)
-				}
+				a.openAgentPeekModal(ctx)
 			}
 		case 'u':
 			if a.state.NavigateSection == 1 {
@@ -1433,6 +1413,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleNotificationsModalKey(ctx, m, ev)
 	case state.ModalPaneTransfer:
 		a.handlePaneTransferModalKey(ctx, m, ev)
+	case state.ModalAgentPeek:
+		a.handleAgentPeekModalKey(ctx, m, ev)
 	}
 }
 
