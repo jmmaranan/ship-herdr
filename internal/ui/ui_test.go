@@ -1407,3 +1407,154 @@ func TestRenderGitContextBadgesDesktopNarrowMobileAndSidebar(t *testing.T) {
 		t.Errorf("mobile code toggle should still show compact dirty count ±3:\n%s", mobTabLine)
 	}
 }
+
+func TestRowDensitySpacingInSidebarAndDrawer(t *testing.T) {
+	st := state.NewAppState()
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/a", Foreground: &hc.Foreground{Name: "claude"}}
+	st.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Cwd: "/srv/b", Foreground: &hc.Foreground{Name: "bash"}}
+	st.Terminals["t3"] = &hc.Terminal{Address: "t3", State: "live", Cwd: "/srv/c", Foreground: &hc.Foreground{Name: "bash"}}
+	st.AddWorkspace("alpha", "/srv/a", "", "t1")
+	st.AddWorkspace("beta", "/srv/b", "", "t2")
+	st.AddWorkspace("gamma", "/srv/c", "", "t3")
+	st.Drawer.Open = true
+	st.Drawer.PanelMode = "split"
+	st.Drawer.TreeEntries = []workspace.TreeEntry{
+		{RelPath: "a.go", Name: "a.go"},
+		{RelPath: "b.go", Name: "b.go"},
+		{RelPath: "c.go", Name: "c.go"},
+	}
+	st.Drawer.Repo = workspace.GitRepoInfo{
+		IsRepo: true,
+		Branch: "main",
+		Files: []workspace.ChangedFile{
+			{Path: "a.go", Unstaged: true},
+			{Path: "b.go", Unstaged: true},
+		},
+	}
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(130, 34)
+
+	cfg := config.Default()
+	if cfg.RowDensity != "compact" || cfg.ListRowStep() != 1 {
+		t.Fatalf("expected default RowDensity=compact (step=1), got %q (step=%d)", cfg.RowDensity, cfg.ListRowStep())
+	}
+	pal := config.PaletteForConfig(cfg)
+	if pal.AltRowBg == tcell.ColorDefault {
+		t.Fatalf("expected derived AltRowBg for subtle alternating row shading")
+	}
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	// 1. Default compact density: 1-line rows, subtle alternating AltRowBg on odd rows,
+	//    and a 1-line blank gap before subsequent HERD group headers (AGENTS -> gap -> TERMINALS).
+	geomComp := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(geomComp.WorkspaceRows) < 3 {
+		t.Fatalf("expected >=3 compact WorkspaceRows, got %d", len(geomComp.WorkspaceRows))
+	}
+	if dy := geomComp.WorkspaceRows[1].Rect.Y - geomComp.WorkspaceRows[0].Rect.Y; dy != 1 {
+		t.Fatalf("expected compact SPACES row delta Y=1, got %d", dy)
+	}
+	if gap := geomComp.WorkspaceRows[0].Rect.Y - geomComp.SidebarWSRect.Y; gap != 2 {
+		t.Fatalf("expected 1-line gap below SPACES header (first row at Y+2), got Y+%d", gap)
+	}
+	if gap := geomComp.SidebarVisibleRows[0].Rect.Y - geomComp.SidebarAgentRect.Y; gap != 1 {
+		t.Fatalf("expected 1-line gap below HERD divider (first row at Y+1), got Y+%d", gap)
+	}
+	// Check subtle alternating shading on odd inactive workspace row (index 1, since index 0 is active).
+	_, _, stOddWS, _ := sim.GetContent(geomComp.WorkspaceRows[1].Rect.X+2, geomComp.WorkspaceRows[1].Rect.Y)
+	_, oddWSBg, _ := stOddWS.Decompose()
+	if oddWSBg != pal.AltRowBg {
+		t.Fatalf("expected odd compact SPACES row to use AltRowBg (%v), got %v", pal.AltRowBg, oddWSBg)
+	}
+	// Verify HERD has a blank line before the second group header (TERMINALS).
+	foundGroupGap := false
+	for i := 1; i < len(geomComp.SidebarVisibleRows); i++ {
+		idx := geomComp.SidebarVisibleRows[i].Index
+		if idx < len(geomComp.SidebarLowerRows) && geomComp.SidebarLowerRows[idx].Kind == state.SidebarRowGroupHeader {
+			dy := geomComp.SidebarVisibleRows[i].Rect.Y - geomComp.SidebarVisibleRows[i-1].Rect.Y
+			if dy != 2 {
+				t.Fatalf("expected blank line (delta Y=2) before subsequent group header %q, got dy=%d", geomComp.SidebarLowerRows[idx].GroupTitle, dy)
+			}
+			foundGroupGap = true
+		}
+	}
+	if !foundGroupGap {
+		t.Fatalf("expected at least two HERD groups to verify inter-group blank line")
+	}
+	if dy := geomComp.Drawer.FilesRows[1].Rect.Y - geomComp.Drawer.FilesRows[0].Rect.Y; dy != 1 {
+		t.Fatalf("expected compact FILES row delta Y=1, got %d", dy)
+	}
+	if dy := geomComp.Drawer.ChangesRows[1].Rect.Y - geomComp.Drawer.ChangesRows[0].Rect.Y; dy != 1 {
+		t.Fatalf("expected compact CHANGES row delta Y=1, got %d", dy)
+	}
+
+	// 2. Opt-in comfortable density: 1 blank line between consecutive rows (delta Y == 2).
+	cfg.RowDensity = "comfortable"
+	geomComf := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(geomComf.WorkspaceRows) < 3 {
+		t.Fatalf("expected >=3 comfortable WorkspaceRows, got %d", len(geomComf.WorkspaceRows))
+	}
+	if dy := geomComf.WorkspaceRows[1].Rect.Y - geomComf.WorkspaceRows[0].Rect.Y; dy != 2 {
+		t.Fatalf("expected comfortable SPACES row delta Y=2, got %d", dy)
+	}
+	if dy := geomComf.SidebarVisibleRows[1].Rect.Y - geomComf.SidebarVisibleRows[0].Rect.Y; dy != 2 {
+		t.Fatalf("expected comfortable HERD row delta Y=2, got %d", dy)
+	}
+	if dy := geomComf.Drawer.FilesRows[1].Rect.Y - geomComf.Drawer.FilesRows[0].Rect.Y; dy != 2 {
+		t.Fatalf("expected comfortable FILES row delta Y=2, got %d", dy)
+	}
+	if dy := geomComf.Drawer.ChangesRows[1].Rect.Y - geomComf.Drawer.ChangesRows[0].Rect.Y; dy != 2 {
+		t.Fatalf("expected comfortable CHANGES row delta Y=2, got %d", dy)
+	}
+
+	// 3. Consistent 1-line gap below TabBarRect across chat/pane, mobile SPACES/HERD, and mobile FILES/CHANGES,
+	//    plus symmetric 1-line padding above/below split dividers.
+	cfg.RowDensity = "compact"
+	st.MobileInboxOpen = false
+	st.Drawer.Open = false
+	sim.SetSize(46, 34)
+	geomChat := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gap := geomChat.TerminalArea.Y - geomChat.TabBarRect.Y; gap != 2 {
+		t.Fatalf("expected 1-line gap between tab bar (Y=%d) and chat pane area (Y=%d)", geomChat.TabBarRect.Y, geomChat.TerminalArea.Y)
+	}
+
+	st.MobileInboxOpen = true
+	st.SidebarPanelMode = "split"
+	geomMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if !geomMob.MobileInboxOpen {
+		t.Fatalf("expected MobileInboxOpen on 46x34 viewport")
+	}
+	if geomMob.SidebarRect != geomMob.TerminalArea {
+		t.Fatalf("expected mobile SidebarRect to cover TerminalArea, got sidebar=%+v term=%+v", geomMob.SidebarRect, geomMob.TerminalArea)
+	}
+	if gap := geomMob.SidebarWSRect.Y - geomMob.TabBarRect.Y; gap != 2 {
+		t.Fatalf("expected 1-line gap between mobile tab bar (Y=%d) and SPACES header (Y=%d)", geomMob.TabBarRect.Y, geomMob.SidebarWSRect.Y)
+	}
+	if len(geomMob.WorkspaceRows) == 0 || geomMob.WorkspaceRows[0].Rect.Y-geomMob.SidebarWSRect.Y != 2 {
+		t.Fatalf("expected 1-line gap below mobile SPACES header before first row, got rows=%+v headerY=%d", geomMob.WorkspaceRows, geomMob.SidebarWSRect.Y)
+	}
+	if len(geomMob.SidebarVisibleRows) == 0 || geomMob.SidebarVisibleRows[0].Rect.Y-geomMob.SidebarDividerRect.Y != 2 {
+		t.Fatalf("expected 1-line gap below HERD divider before first row, got rows=%+v divY=%d", geomMob.SidebarVisibleRows, geomMob.SidebarDividerRect.Y)
+	}
+
+	st.MobileInboxOpen = false
+	st.Drawer.Open = true
+	st.Drawer.PanelMode = "split"
+	geomMobDrw := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if !geomMobDrw.DrawerOpen || geomMobDrw.DrawerRect != geomMobDrw.TerminalArea {
+		t.Fatalf("expected mobile DrawerRect to cover TerminalArea, got drawer=%+v term=%+v", geomMobDrw.DrawerRect, geomMobDrw.TerminalArea)
+	}
+	if gap := geomMobDrw.Drawer.FilesListRect.Y - (geomMobDrw.DrawerRect.Y + 1); gap != 2 {
+		t.Fatalf("expected 1-line gap below FILES filter bar before FilesListRect, got filterY=%d filesY=%d", geomMobDrw.DrawerRect.Y+1, geomMobDrw.Drawer.FilesListRect.Y)
+	}
+	if gap := geomMobDrw.Drawer.DividerRect.Y - (geomMobDrw.Drawer.FilesListRect.Y + geomMobDrw.Drawer.FilesListRect.H); gap != 1 {
+		t.Fatalf("expected 1-line gap above CHANGES divider, got filesEnd=%d divY=%d", geomMobDrw.Drawer.FilesListRect.Y+geomMobDrw.Drawer.FilesListRect.H, geomMobDrw.Drawer.DividerRect.Y)
+	}
+	if gap := geomMobDrw.Drawer.ChangesListRect.Y - geomMobDrw.Drawer.DividerRect.Y; gap != 2 {
+		t.Fatalf("expected 1-line gap below CHANGES divider before ChangesListRect, got divY=%d changesY=%d", geomMobDrw.Drawer.DividerRect.Y, geomMobDrw.Drawer.ChangesListRect.Y)
+	}
+}

@@ -12,6 +12,17 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 )
 
+func insetListTopPad(r layout.Rect) layout.Rect {
+	if r.H >= 4 {
+		r.Y++
+		r.H--
+	}
+	if r.H >= 4 {
+		r.H--
+	}
+	return r
+}
+
 func renderMirroredDrawer(
 	screen tcell.Screen,
 	rect layout.Rect,
@@ -161,7 +172,7 @@ func renderMirroredDrawer(
 		geom.DetailRect = detailBounds
 
 		if vm.PanelMode == "tabbed" {
-			geom.ListRect = layout.Rect{X: listBounds.X, Y: listBounds.Y + 2, W: listBounds.W, H: maxInt(0, listBounds.H-2)}
+			geom.ListRect = insetListTopPad(layout.Rect{X: listBounds.X, Y: listBounds.Y + 2, W: listBounds.W, H: maxInt(0, listBounds.H-2)})
 			if vm.Tab == DrawerTabFiles {
 				geom.FilesListRect = geom.ListRect
 			} else {
@@ -243,7 +254,7 @@ func renderMirroredDrawer(
 	// --- Case 3: Tabbed List Only (!ShowDetail && PanelMode == "tabbed") ---
 	if vm.PanelMode == "tabbed" {
 		bodyBounds := layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: bodyH}
-		listRect := layout.Rect{X: inner.X, Y: inner.Y + 2, W: inner.W, H: maxInt(0, bodyH-2)}
+		listRect := insetListTopPad(layout.Rect{X: inner.X, Y: inner.Y + 2, W: inner.W, H: maxInt(0, bodyH-2)})
 		geom.ListRect = listRect
 		if vm.Tab == DrawerTabFiles {
 			geom.FilesListRect = listRect
@@ -296,8 +307,8 @@ func renderMirroredDrawer(
 		changesW := inner.W - filesW - 1
 		geom.DividerVertical = true
 		geom.DividerRect = layout.Rect{X: inner.X + filesW, Y: inner.Y, W: 1, H: bodyH}
-		geom.FilesListRect = layout.Rect{X: inner.X, Y: inner.Y + 2, W: filesW, H: maxInt(0, bodyH-2)}
-		geom.ChangesListRect = layout.Rect{X: inner.X + filesW + 1, Y: inner.Y + 1, W: changesW, H: maxInt(0, bodyH-1)}
+		geom.FilesListRect = insetListTopPad(layout.Rect{X: inner.X, Y: inner.Y + 2, W: filesW, H: maxInt(0, bodyH-2)})
+		geom.ChangesListRect = insetListTopPad(layout.Rect{X: inner.X + filesW + 1, Y: inner.Y + 1, W: changesW, H: maxInt(0, bodyH-1)})
 		if vm.Tab == DrawerTabFiles {
 			geom.ListRect = geom.FilesListRect
 		} else {
@@ -403,9 +414,9 @@ func computeSplitColumnRects(bounds layout.Rect, vm DrawerViewModel, geom *Drawe
 	if filesTotalH > bounds.H-3 {
 		filesTotalH = bounds.H - 3
 	}
-	geom.FilesListRect = layout.Rect{X: bounds.X, Y: bounds.Y + 2, W: bounds.W, H: maxInt(0, filesTotalH-2)}
+	geom.FilesListRect = insetListTopPad(layout.Rect{X: bounds.X, Y: bounds.Y + 2, W: bounds.W, H: maxInt(0, filesTotalH-2)})
 	geom.DividerRect = layout.Rect{X: bounds.X, Y: bounds.Y + filesTotalH, W: bounds.W, H: 1}
-	geom.ChangesListRect = layout.Rect{X: bounds.X, Y: bounds.Y + filesTotalH + 1, W: bounds.W, H: maxInt(0, bounds.H-filesTotalH-1)}
+	geom.ChangesListRect = insetListTopPad(layout.Rect{X: bounds.X, Y: bounds.Y + filesTotalH + 1, W: bounds.W, H: maxInt(0, bounds.H-filesTotalH-1)})
 	if vm.Tab == DrawerTabChanges {
 		geom.ListRect = geom.ChangesListRect
 	} else {
@@ -414,30 +425,36 @@ func computeSplitColumnRects(bounds layout.Rect, vm DrawerViewModel, geom *Drawe
 }
 
 func prepareFilesListState(vm DrawerViewModel, h int) drawerListState {
+	step := vm.effectiveRowStep()
 	count := len(vm.TreeEntries)
-	if h <= 0 || count <= 0 {
-		return drawerListState{count: count}
+	slots := VisibleRowSlots(h, step)
+	if slots <= 0 || count <= 0 {
+		return drawerListState{count: count, step: step}
 	}
-	scroll := clampScroll(vm.FileScroll, count, h)
+	scroll := clampScroll(vm.FileScroll, count, slots)
 	return drawerListState{
 		count:    count,
 		scroll:   scroll,
+		step:     step,
 		hasAbove: scroll > 0,
-		hasBelow: scroll+h < count,
+		hasBelow: scroll+slots < count,
 	}
 }
 
 func prepareChangesListState(vm DrawerViewModel, h int) drawerListState {
+	step := vm.effectiveRowStep()
 	count := len(vm.Repo.Files)
-	if h <= 0 || count <= 0 {
-		return drawerListState{count: count}
+	slots := VisibleRowSlots(h, step)
+	if slots <= 0 || count <= 0 {
+		return drawerListState{count: count, step: step}
 	}
-	scroll := clampScroll(vm.ChangeScroll, count, h)
+	scroll := clampScroll(vm.ChangeScroll, count, slots)
 	return drawerListState{
 		count:    count,
 		scroll:   scroll,
+		step:     step,
 		hasAbove: scroll > 0,
-		hasBelow: scroll+h < count,
+		hasBelow: scroll+slots < count,
 	}
 }
 
@@ -459,7 +476,7 @@ func drawSplitColumnRowAtY(
 		drawSplitChangesDividerInto(lb, colStart, width, rectX, y, bounds, pal, vm, geom)
 		return 0, 0, false
 	}
-	if y == bounds.Y+1 && !geom.FilesListRect.Empty() && geom.FilesListRect.Y == bounds.Y+2 {
+	if y == bounds.Y+1 && !geom.FilesListRect.Empty() && geom.FilesListRect.Y >= bounds.Y+2 {
 		return drawFilesFilterBarInto(lb, colStart, width, rectX, y, bounds, pal, vm, geom, false)
 	}
 	if !geom.FilesListRect.Empty() && y >= geom.FilesListRect.Y && y < geom.FilesListRect.Y+geom.FilesListRect.H {
@@ -974,7 +991,14 @@ func drawFilesRowAtY(
 		}
 		return
 	}
-	idx := ls.scroll + rowIdx
+	if ls.step > 1 && rowIdx%ls.step != 0 {
+		return
+	}
+	slot := rowIdx
+	if ls.step > 1 {
+		slot = rowIdx / ls.step
+	}
+	idx := ls.scroll + slot
 	if idx < 0 || idx >= ls.count {
 		return
 	}
@@ -1029,7 +1053,14 @@ func drawChangesRowAtY(
 		}
 		return
 	}
-	idx := ls.scroll + rowIdx
+	if ls.step > 1 && rowIdx%ls.step != 0 {
+		return
+	}
+	slot := rowIdx
+	if ls.step > 1 {
+		slot = rowIdx / ls.step
+	}
+	idx := ls.scroll + slot
 	if idx < 0 || idx >= ls.count {
 		return
 	}

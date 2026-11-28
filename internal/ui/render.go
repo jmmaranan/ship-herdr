@@ -235,7 +235,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 			if !g.PanelSwapped {
 				// Top = SPACES/HERD, Middle = Terminal, Bottom = FILES/CHANGES
 				if wantSidebar && sh > 0 {
-					g.computeSidebarLayout(st, layout.Rect{X: 0, Y: 0, W: w, H: sh}, DockTop)
+					g.computeSidebarLayout(st, cfg, layout.Rect{X: 0, Y: 0, W: w, H: sh}, DockTop)
 					mainY = sh
 					mainH -= sh
 				}
@@ -255,7 +255,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 					mainH -= dh
 				}
 				if wantSidebar && sh > 0 {
-					g.computeSidebarLayout(st, layout.Rect{X: 0, Y: bodyH - sh, W: w, H: sh}, DockBottom)
+					g.computeSidebarLayout(st, cfg, layout.Rect{X: 0, Y: bodyH - sh, W: w, H: sh}, DockBottom)
 					mainH -= sh
 				}
 			}
@@ -292,7 +292,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 			if !g.PanelSwapped {
 				// Left = SPACES/HERD, Center = TabBar + Terminal, Right = FILES/CHANGES
 				if wantSidebar && sw > 0 {
-					g.computeSidebarLayout(st, layout.Rect{X: 0, Y: 0, W: sw, H: bodyH}, DockLeft)
+					g.computeSidebarLayout(st, cfg, layout.Rect{X: 0, Y: 0, W: sw, H: bodyH}, DockLeft)
 					mainX = sw
 					mainW -= sw
 				}
@@ -312,7 +312,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 					mainW -= dw
 				}
 				if wantSidebar && sw > 0 {
-					g.computeSidebarLayout(st, layout.Rect{X: w - sw, Y: 0, W: sw, H: bodyH}, DockRight)
+					g.computeSidebarLayout(st, cfg, layout.Rect{X: w - sw, Y: 0, W: sw, H: bodyH}, DockRight)
 					mainW -= sw
 				}
 			}
@@ -326,13 +326,17 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 		g.TabBarRect = layout.Rect{X: mainX, Y: mainY, W: mainW, H: 1}
 		termY = mainY + 1
 		termH = mainH - 1
+		if mainH >= 6 {
+			termY++
+			termH--
+		}
 		g.computeTabBarHits(st, cfg)
 	}
 	g.TerminalArea = layout.Rect{X: mainX, Y: termY, W: mainW, H: termH}
 
 	if g.IsMobile && st.MobileInboxOpen && !g.TerminalArea.Empty() {
 		g.MobileInboxOpen = true
-		g.computeSidebarLayout(st, g.TerminalArea, DockNone)
+		g.computeSidebarLayout(st, cfg, g.TerminalArea, DockNone)
 	}
 
 	// Mobile full-screen overlay or tight-desktop overlay fallback for FILES/CHANGES panel.
@@ -396,10 +400,141 @@ func paneCycleBadgeText(idx, total, width int) string {
 	return fmt.Sprintf(" %d/%d ", idx, total)
 }
 
-func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect, dock PanelDockEdge) {
+// SidebarWSHeaderRows returns the number of header rows reserved at the top of SidebarWSRect
+// before the first workspace item (header + 1-line breathing gap when height allows).
+func SidebarWSHeaderRows(wsRectH int) int {
+	if wsRectH >= 4 {
+		return 2
+	}
+	return 1
+}
+
+// SidebarWSBottomPad returns the number of blank bottom-padding rows inside SidebarWSRect
+// above the HERD divider or bottom status bar when height allows.
+func SidebarWSBottomPad(wsRectH int) int {
+	if wsRectH >= 5 {
+		return 1
+	}
+	return 0
+}
+
+// SidebarAgentTopPad returns the number of blank top-padding rows inside SidebarAgentRect
+// below the HERD header/divider before the first HERD item.
+func SidebarAgentTopPad(agRectH int) int {
+	if agRectH >= 4 {
+		return 1
+	}
+	return 0
+}
+
+// SidebarAgentBottomPad returns the number of blank bottom-padding rows inside SidebarAgentRect
+// above the bottom status bar when height allows.
+func SidebarAgentBottomPad(agRectH int) int {
+	if agRectH >= 5 {
+		return 1
+	}
+	return 0
+}
+
+// VisibleRowSlots returns how many logical list items fit inside height terminal rows
+// when each item occupies step vertical lines (1 in compact mode, 2 in comfortable mode).
+func VisibleRowSlots(height, step int) int {
+	if height <= 0 {
+		return 0
+	}
+	if step <= 1 {
+		return height
+	}
+	return (height + step - 1) / step
+}
+
+// sidebarLowerRowAdvance returns the vertical row delta from row (rowIdx-1) to rowIdx
+// when both are visible in the HERD list. In compact mode (step==1), a 1-line visual gap
+// is inserted before each subsequent group header so groups breathe cleanly.
+func sidebarLowerRowAdvance(rows []state.SidebarRow, rowIdx, step int) int {
+	if step > 1 {
+		return step
+	}
+	if rowIdx > 0 && rowIdx < len(rows) && rows[rowIdx].Kind == state.SidebarRowGroupHeader {
+		return 2
+	}
+	return 1
+}
+
+// SidebarLowerVisibleEnd returns the exclusive end index into rows that fits within height
+// terminal lines starting at scroll.
+func SidebarLowerVisibleEnd(rows []state.SidebarRow, scroll, height, step int) int {
+	if height <= 0 || len(rows) == 0 {
+		return scroll
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	if scroll >= len(rows) {
+		return len(rows)
+	}
+	y := 0
+	end := scroll
+	for rowIdx := scroll; rowIdx < len(rows); rowIdx++ {
+		if rowIdx > scroll {
+			y += sidebarLowerRowAdvance(rows, rowIdx, step)
+		}
+		if y >= height {
+			break
+		}
+		end = rowIdx + 1
+	}
+	return end
+}
+
+// SidebarLowerMaxScroll returns the maximum valid scroll offset for rows within height.
+func SidebarLowerMaxScroll(rows []state.SidebarRow, height, step int) int {
+	if height <= 0 || len(rows) == 0 {
+		return 0
+	}
+	used := 1
+	start := len(rows) - 1
+	for start > 0 {
+		adv := sidebarLowerRowAdvance(rows, start, step)
+		if used+adv > height {
+			break
+		}
+		used += adv
+		start--
+	}
+	return start
+}
+
+// EnsureSidebarLowerScroll adjusts scroll so targetIdx is visible within height.
+func EnsureSidebarLowerScroll(rows []state.SidebarRow, scroll, targetIdx, height, step int) int {
+	if height <= 0 || targetIdx < 0 || len(rows) == 0 {
+		return 0
+	}
+	if targetIdx >= len(rows) {
+		targetIdx = len(rows) - 1
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	if targetIdx < scroll {
+		scroll = targetIdx
+	} else {
+		for targetIdx >= SidebarLowerVisibleEnd(rows, scroll, height, step) && scroll < targetIdx {
+			scroll++
+		}
+	}
+	maxScroll := SidebarLowerMaxScroll(rows, height, step)
+	if scroll > maxScroll {
+		scroll = maxScroll
+	}
+	return scroll
+}
+
+func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Config, area layout.Rect, dock PanelDockEdge) {
 	if area.Empty() {
 		return
 	}
+	rowStep := cfg.ListRowStep()
 	g.SidebarRect = area
 	g.SidebarDock = dock
 	g.SidebarResizeX = -1
@@ -443,11 +578,14 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 	isHorizontalBand := dock == DockTop || dock == DockBottom
 
 	populateWSRows := func(wsRect layout.Rect) {
-		wsListH := wsRect.H - 1
+		hdrRows := SidebarWSHeaderRows(wsRect.H)
+		botPad := SidebarWSBottomPad(wsRect.H)
+		wsListH := wsRect.H - hdrRows - botPad
 		if wsListH < 0 {
 			wsListH = 0
 		}
-		maxWSScroll := len(st.Workspaces) - wsListH
+		wsSlots := VisibleRowSlots(wsListH, rowStep)
+		maxWSScroll := len(st.Workspaces) - wsSlots
 		if maxWSScroll < 0 {
 			maxWSScroll = 0
 		}
@@ -458,10 +596,10 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 			st.SidebarWSScroll = 0
 		}
 		g.SidebarWSHasAbove = st.SidebarWSScroll > 0
-		g.SidebarWSHasBelow = st.SidebarWSScroll+wsListH < len(st.Workspaces)
-		for row := 0; row < wsListH && st.SidebarWSScroll+row < len(st.Workspaces); row++ {
-			idx := st.SidebarWSScroll + row
-			y := wsRect.Y + 1 + row
+		g.SidebarWSHasBelow = st.SidebarWSScroll+wsSlots < len(st.Workspaces)
+		for slot := 0; slot < wsSlots && st.SidebarWSScroll+slot < len(st.Workspaces); slot++ {
+			idx := st.SidebarWSScroll + slot
+			y := wsRect.Y + hdrRows + slot*rowStep
 			g.WorkspaceRows = append(g.WorkspaceRows, HitRow{
 				Index: idx,
 				Rect:  layout.Rect{X: wsRect.X, Y: y, W: wsRect.W, H: 1},
@@ -470,25 +608,31 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, area layout.Rect
 	}
 
 	populateAgentRows := func(agRect layout.Rect) {
-		agH := agRect.H
+		topPad := SidebarAgentTopPad(agRect.H)
+		botPad := SidebarAgentBottomPad(agRect.H)
+		agH := agRect.H - topPad - botPad
 		if agH < 0 {
 			agH = 0
 		}
-		maxAgScroll := len(rows) - agH
-		if maxAgScroll < 0 {
-			maxAgScroll = 0
-		}
+		maxAgScroll := SidebarLowerMaxScroll(rows, agH, rowStep)
 		if st.SidebarAgentScroll > maxAgScroll {
 			st.SidebarAgentScroll = maxAgScroll
 		}
 		if st.SidebarAgentScroll < 0 {
 			st.SidebarAgentScroll = 0
 		}
+		visEnd := SidebarLowerVisibleEnd(rows, st.SidebarAgentScroll, agH, rowStep)
 		g.SidebarAgentHasAbove = st.SidebarAgentScroll > 0
-		g.SidebarAgentHasBelow = st.SidebarAgentScroll+agH < len(rows)
-		for row := 0; row < agH && st.SidebarAgentScroll+row < len(rows); row++ {
-			rowIdx := st.SidebarAgentScroll + row
-			y := agRect.Y + row
+		g.SidebarAgentHasBelow = visEnd < len(rows)
+		y := agRect.Y + topPad
+		maxY := agRect.Y + topPad + agH
+		for rowIdx := st.SidebarAgentScroll; rowIdx < visEnd; rowIdx++ {
+			if rowIdx > st.SidebarAgentScroll {
+				y += sidebarLowerRowAdvance(rows, rowIdx, rowStep)
+			}
+			if y >= maxY {
+				break
+			}
 			r := layout.Rect{X: agRect.X, Y: y, W: agRect.W, H: 1}
 			g.SidebarVisibleRows = append(g.SidebarVisibleRows, HitRow{
 				Index: rowIdx,
@@ -952,20 +1096,35 @@ func Render(
 	w, h := screen.Size()
 	geom := ComputeGeometryWithConfig(w, h, st, cfg)
 
+	clearTabBarGap := func() {
+		if geom.TabBarRect.Empty() || geom.TerminalArea.Y <= geom.TabBarRect.Y+1 || geom.MainRect.W <= 0 {
+			return
+		}
+		gapStyle := tcell.StyleDefault.Background(pal.SidebarBg).Foreground(pal.Text)
+		var lb lineBuf
+		lb.reset(geom.MainRect.W, " ", gapStyle)
+		for y := geom.TabBarRect.Y + 1; y < geom.TerminalArea.Y; y++ {
+			lb.flush(screen, geom.MainRect.X, y)
+		}
+	}
+
 	var drawerCurX, drawerCurY int
 	var drawerCurVis bool
+	overlayDrawer := geom.DrawerOpen && geom.DrawerDock == DockNone
 	if geom.MobileInboxOpen {
 		renderTabBar(screen, st, geom, cfg, pal, now)
+		clearTabBarGap()
 		RenderSidebarAt(screen, st, geom, cfg, pal, now)
 		renderStatusBar(screen, st, &geom, pal, km)
 	} else {
 		RenderSidebarAt(screen, st, geom, cfg, pal, now)
 		renderTabBar(screen, st, geom, cfg, pal, now)
-		if !(geom.DrawerOpen && geom.DrawerRect == geom.TerminalArea) {
+		clearTabBarGap()
+		if !overlayDrawer {
 			RenderPanesAt(screen, st, vts, geom, cfg, pal, now)
 		}
 		if geom.DrawerOpen && !geom.DrawerRect.Empty() {
-			vm := buildDrawerViewModel(st, geom.IsMobile, geom.DrawerDock)
+			vm := buildDrawerViewModel(st, cfg, geom.IsMobile, geom.DrawerDock)
 			drawerCurX, drawerCurY, drawerCurVis, geom.Drawer = RenderDrawer(screen, geom.DrawerRect, pal, vm)
 		}
 		renderStatusBar(screen, st, &geom, pal, km)
@@ -976,7 +1135,7 @@ func Render(
 	}
 	if toast := st.ActiveToast(now); toast != nil {
 		toastArea := geom.TerminalArea
-		if geom.DrawerOpen && geom.DrawerRect == geom.TerminalArea {
+		if overlayDrawer {
 			toastArea = geom.DrawerRect
 		}
 		RenderToast(screen, toastArea, toast, pal)
@@ -1308,9 +1467,9 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 	lb.flush(screen, area.X, area.Y)
 }
 
-func buildDrawerViewModel(st *state.AppState, mobile bool, dock PanelDockEdge) DrawerViewModel {
+func buildDrawerViewModel(st *state.AppState, cfg config.Config, mobile bool, dock PanelDockEdge) DrawerViewModel {
 	if st == nil {
-		return DrawerViewModel{Mobile: mobile, Dock: dock}
+		return DrawerViewModel{Mobile: mobile, Dock: dock, RowStep: cfg.ListRowStep()}
 	}
 	wsName := ""
 	if ws := st.CurrentWorkspace(); ws != nil {
@@ -1330,6 +1489,7 @@ func buildDrawerViewModel(st *state.AppState, mobile bool, dock PanelDockEdge) D
 		PanelFocused:   st.Mode == state.ModeDrawer,
 		SplitRatio:     splitRatio,
 		Dock:           dock,
+		RowStep:        cfg.ListRowStep(),
 		Tab:            DrawerTab(d.Tab),
 		Focus:          DrawerFocus(d.Focus),
 		Mobile:         mobile,

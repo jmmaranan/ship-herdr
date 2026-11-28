@@ -672,20 +672,24 @@ func (a *App) finishMouseDrag() {
 }
 
 func (a *App) handleMouseWheel(x, y int, up bool) {
+	rowStep := a.cfg.ListRowStep()
+	wheelStep := 3
+	if rowStep > 1 {
+		wheelStep = 2
+	}
+
 	// 1. Sidebar Workspaces section scroll.
 	if !a.geom.SidebarWSRect.Empty() && a.geom.SidebarWSRect.Contains(x, y) {
-		wsListH := a.geom.SidebarWSRect.H - 1
-		if wsListH < 0 {
-			wsListH = 0
-		}
-		maxScroll := len(a.state.Workspaces) - wsListH
+		wsH := a.geom.SidebarWSRect.H - ui.SidebarWSHeaderRows(a.geom.SidebarWSRect.H) - ui.SidebarWSBottomPad(a.geom.SidebarWSRect.H)
+		wsSlots := ui.VisibleRowSlots(wsH, rowStep)
+		maxScroll := len(a.state.Workspaces) - wsSlots
 		if maxScroll < 0 {
 			maxScroll = 0
 		}
 		if up {
-			a.state.SidebarWSScroll -= 3
+			a.state.SidebarWSScroll -= wheelStep
 		} else {
-			a.state.SidebarWSScroll += 3
+			a.state.SidebarWSScroll += wheelStep
 		}
 		if a.state.SidebarWSScroll < 0 {
 			a.state.SidebarWSScroll = 0
@@ -698,14 +702,12 @@ func (a *App) handleMouseWheel(x, y int, up bool) {
 
 	// 2. Sidebar Agents / Terminals section scroll.
 	if !a.geom.SidebarAgentRect.Empty() && a.geom.SidebarAgentRect.Contains(x, y) {
-		maxScroll := len(a.geom.SidebarLowerRows) - a.geom.SidebarAgentRect.H
-		if maxScroll < 0 {
-			maxScroll = 0
-		}
+		agH := a.geom.SidebarAgentRect.H - ui.SidebarAgentTopPad(a.geom.SidebarAgentRect.H) - ui.SidebarAgentBottomPad(a.geom.SidebarAgentRect.H)
+		maxScroll := ui.SidebarLowerMaxScroll(a.geom.SidebarLowerRows, agH, rowStep)
 		if up {
-			a.state.SidebarAgentScroll -= 3
+			a.state.SidebarAgentScroll -= wheelStep
 		} else {
-			a.state.SidebarAgentScroll += 3
+			a.state.SidebarAgentScroll += wheelStep
 		}
 		if a.state.SidebarAgentScroll < 0 {
 			a.state.SidebarAgentScroll = 0

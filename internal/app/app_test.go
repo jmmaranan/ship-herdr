@@ -2017,8 +2017,10 @@ func TestTouchModalsKeybindEditorAndCommandPalette(t *testing.T) {
 	waitFor("settings reopened", func() bool {
 		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalSettings })
 	})
-	// Scroll down in case Settings has more rows than fit in a single page.
-	sim.InjectKey(tcell.KeyPgDn, 0, tcell.ModNone)
+	// Scroll down to the bottom of Settings so the Keybindings row is always visible.
+	for i := 0; i < 4; i++ {
+		sim.InjectKey(tcell.KeyPgDn, 0, tcell.ModNone)
+	}
 	clickModalRow(kbIdx)
 	waitFor("keybindings modal opened from settings", func() bool {
 		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalHelp })

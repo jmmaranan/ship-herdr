@@ -171,10 +171,10 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 
 	wsRect := geom.SidebarWSRect
 	agRect := geom.SidebarAgentRect
-	wsFirstRowY := wsRect.Y + 1
-	wsLastRowY := wsRect.Y + wsRect.H - 1
-	agFirstRowY := agRect.Y
-	agLastRowY := agRect.Y + agRect.H - 1
+	wsFirstRowY := wsRect.Y + SidebarWSHeaderRows(wsRect.H)
+	wsLastRowY := wsRect.Y + wsRect.H - 1 - SidebarWSBottomPad(wsRect.H)
+	agFirstRowY := agRect.Y + SidebarAgentTopPad(agRect.H)
+	agLastRowY := agRect.Y + agRect.H - 1 - SidebarAgentBottomPad(agRect.H)
 
 	flushSidebarRow := func(y int) {
 		switch dock {
@@ -298,7 +298,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 				}
 				if rowIdx, ok := agByY[y]; ok {
 					drawSidebarLowerRow(&lb, agStart, agRect.W, rowIdx, geom, st, cfg, pal, now)
-				} else if row == 1 && len(geom.SidebarLowerRows) == 0 && agRect.W > 2 {
+				} else if y == agFirstRowY && len(geom.SidebarLowerRows) == 0 && agRect.W > 2 {
 					emptyMsg := "no live terminals"
 					if st.SidebarAttentionOnly {
 						emptyMsg = "no agents need attention"
@@ -385,15 +385,21 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 					drawn[idx] = true
 				}
 			}
-			if len(geom.SidebarLowerRows) == 0 && contentH >= 2 {
-				lb.reset(area.W, " ", baseStyle)
-				emptyMsg := "no live terminals"
-				if st.SidebarAttentionOnly {
-					emptyMsg = "no agents need attention"
+			if len(geom.SidebarLowerRows) == 0 && !agRect.Empty() && agRect.H > 0 {
+				emptyY := agFirstRowY
+				if emptyY >= contentY+contentH {
+					emptyY = contentY + 1
 				}
-				lb.drawText(colOff+2, maxInt(1, contentW-2), emptyMsg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
-				flushSidebarRow(contentY + 1)
-				drawn[1] = true
+				if emptyY < contentY+contentH {
+					lb.reset(area.W, " ", baseStyle)
+					emptyMsg := "no live terminals"
+					if st.SidebarAttentionOnly {
+						emptyMsg = "no agents need attention"
+					}
+					lb.drawText(colOff+2, maxInt(1, contentW-2), emptyMsg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+					flushSidebarRow(emptyY)
+					drawn[emptyY-contentY] = true
+				}
 			}
 		}
 
@@ -489,14 +495,18 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	}
 
 	if len(geom.SidebarLowerRows) == 0 && !agRect.Empty() && agRect.H > 0 {
+		emptyY := agFirstRowY
+		if emptyY >= agRect.Y+agRect.H {
+			emptyY = agRect.Y
+		}
 		lb.reset(area.W, " ", baseStyle)
 		emptyMsg := "no live terminals"
 		if st.SidebarAttentionOnly {
 			emptyMsg = "no agents need attention"
 		}
 		lb.drawText(colOff+2, maxInt(1, agRect.W-2), emptyMsg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
-		flushSidebarRow(agRect.Y)
-		markRow(agRect.Y)
+		flushSidebarRow(emptyY)
+		markRow(emptyY)
 	}
 
 	for i, drawn := range drawnRows {
@@ -531,6 +541,8 @@ func drawSidebarWorkspaceRow(
 	} else if isActive {
 		rowBg = pal.ActiveRowBg
 		rowFg = pal.Text
+	} else if cfg.ListRowStep() == 1 && idx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+		rowBg = pal.AltRowBg
 	}
 	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
 	lb.fillRange(startCol, width, " ", rowStyle)
@@ -727,6 +739,8 @@ func drawSidebarLowerRow(
 	} else if entry.Active {
 		rowBg = pal.ActiveRowBg
 		rowFg = pal.Text
+	} else if cfg.ListRowStep() == 1 && rowIdx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+		rowBg = pal.AltRowBg
 	}
 	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
 	lb.fillRange(startCol, width, " ", rowStyle)

@@ -419,6 +419,7 @@ func (a *App) clampDrawerSelections() {
 
 func (a *App) ensureDrawerListVisible() {
 	d := &a.state.Drawer
+	rowStep := a.cfg.ListRowStep()
 	if d.Tab == int(ui.DrawerTabFiles) {
 		listH := a.geom.Drawer.FilesListRect.H
 		if listH <= 0 {
@@ -427,13 +428,17 @@ func (a *App) ensureDrawerListVisible() {
 		if listH <= 0 {
 			listH = 10
 		}
+		slots := ui.VisibleRowSlots(listH, rowStep)
+		if slots < 1 {
+			slots = 1
+		}
 		if d.FileSelected < d.FileScroll {
 			d.FileScroll = d.FileSelected
 		}
-		if d.FileSelected >= d.FileScroll+listH {
-			d.FileScroll = d.FileSelected - listH + 1
+		if d.FileSelected >= d.FileScroll+slots {
+			d.FileScroll = d.FileSelected - slots + 1
 		}
-		maxScroll := len(d.TreeEntries) - listH
+		maxScroll := len(d.TreeEntries) - slots
 		if maxScroll < 0 {
 			maxScroll = 0
 		}
@@ -451,13 +456,17 @@ func (a *App) ensureDrawerListVisible() {
 		if listH <= 0 {
 			listH = 10
 		}
+		slots := ui.VisibleRowSlots(listH, rowStep)
+		if slots < 1 {
+			slots = 1
+		}
 		if d.ChangeSelected < d.ChangeScroll {
 			d.ChangeScroll = d.ChangeSelected
 		}
-		if d.ChangeSelected >= d.ChangeScroll+listH {
-			d.ChangeScroll = d.ChangeSelected - listH + 1
+		if d.ChangeSelected >= d.ChangeScroll+slots {
+			d.ChangeScroll = d.ChangeSelected - slots + 1
 		}
-		maxScroll := len(d.Repo.Files) - listH
+		maxScroll := len(d.Repo.Files) - slots
 		if maxScroll < 0 {
 			maxScroll = 0
 		}
@@ -1535,9 +1544,17 @@ func (a *App) handleDrawerWheel(x, y int, up bool) bool {
 	if up {
 		step = -3
 	}
+	rowStep := a.cfg.ListRowStep()
+	listStep := 3
+	if rowStep > 1 {
+		listStep = 2
+	}
+	if up {
+		listStep = -listStep
+	}
 	if !dg.FilesListRect.Empty() && dg.FilesListRect.Contains(x, y) {
-		d.FileScroll += step
-		maxScroll := len(d.TreeEntries) - dg.FilesListRect.H
+		d.FileScroll += listStep
+		maxScroll := len(d.TreeEntries) - ui.VisibleRowSlots(dg.FilesListRect.H, rowStep)
 		if maxScroll < 0 {
 			maxScroll = 0
 		}
@@ -1550,8 +1567,8 @@ func (a *App) handleDrawerWheel(x, y int, up bool) bool {
 		return true
 	}
 	if !dg.ChangesListRect.Empty() && dg.ChangesListRect.Contains(x, y) {
-		d.ChangeScroll += step
-		maxScroll := len(d.Repo.Files) - dg.ChangesListRect.H
+		d.ChangeScroll += listStep
+		maxScroll := len(d.Repo.Files) - ui.VisibleRowSlots(dg.ChangesListRect.H, rowStep)
 		if maxScroll < 0 {
 			maxScroll = 0
 		}

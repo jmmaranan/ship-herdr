@@ -14,6 +14,7 @@ type Config struct {
 	Theme             string            `toml:"theme"`
 	FocusColor        string            `toml:"focus_color"`           // "theme", "peach", "coral", "amber", "ember", "rose", "lavender", "sage", "sky", "accent", or "#rrggbb"
 	ThemeFocus        map[string]string `toml:"theme_focus,omitempty"` // optional per-theme focus overrides when focus_color = "theme"
+	RowDensity        string            `toml:"row_density"`           // "comfortable" (1 blank line between rows) or "compact"
 	IconStyle         string            `toml:"icon_style"`            // "unicode", "nerd", "off"
 	StatusIndicators  string     `toml:"status_indicators"` // "dots", "symbols"
 	AnimateSpinner    bool       `toml:"animate_spinner"`
@@ -137,11 +138,21 @@ type KeysConfig struct {
 	Commands               []CustomCommandConfig `toml:"command"`
 }
 
+// ListRowStep returns the vertical row pitch for sidebar and drawer lists
+// (1 line per item in "compact" mode, 2 lines per item in "comfortable" mode).
+func (c Config) ListRowStep() int {
+	if strings.EqualFold(strings.TrimSpace(c.RowDensity), "comfortable") {
+		return 2
+	}
+	return 1
+}
+
 // Default returns a Config populated with sensible herdr-compatible defaults.
 func Default() Config {
 	return Config{
 		Theme:             "auto",
 		FocusColor:        "theme",
+		RowDensity:        "compact",
 		IconStyle:         "unicode",
 		StatusIndicators:  "dots",
 		AnimateSpinner:    true,
@@ -213,6 +224,12 @@ func Load(path string) (Config, *Keymap, []string) {
 	}
 
 	cfg.FocusColor = NormalizeFocusColor(cfg.FocusColor)
+	switch strings.ToLower(strings.TrimSpace(cfg.RowDensity)) {
+	case "comfortable", "compact":
+		cfg.RowDensity = strings.ToLower(strings.TrimSpace(cfg.RowDensity))
+	default:
+		cfg.RowDensity = "compact"
+	}
 	if len(cfg.ThemeFocus) > 0 {
 		clean := make(map[string]string, len(cfg.ThemeFocus))
 		for k, v := range cfg.ThemeFocus {

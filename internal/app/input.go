@@ -799,27 +799,28 @@ func sidebarFilterToast(attentionOnly bool) string {
 }
 
 func (a *App) ensureWorkspaceVisibleInSidebar(idx int) {
-	wsListH := a.geom.SidebarWSRect.H - 1
-	if wsListH <= 0 || idx < 0 {
+	wsH := a.geom.SidebarWSRect.H - ui.SidebarWSHeaderRows(a.geom.SidebarWSRect.H) - ui.SidebarWSBottomPad(a.geom.SidebarWSRect.H)
+	wsSlots := ui.VisibleRowSlots(wsH, a.cfg.ListRowStep())
+	if wsSlots <= 0 || idx < 0 {
 		return
 	}
 	if idx < a.state.SidebarWSScroll {
 		a.state.SidebarWSScroll = idx
-	} else if idx >= a.state.SidebarWSScroll+wsListH {
-		a.state.SidebarWSScroll = idx - wsListH + 1
+	} else if idx >= a.state.SidebarWSScroll+wsSlots {
+		a.state.SidebarWSScroll = idx - wsSlots + 1
 	}
 }
 
 func (a *App) ensureAgentRowVisibleInSidebar(rowIdx int) {
-	agH := a.geom.SidebarAgentRect.H
+	agH := a.geom.SidebarAgentRect.H - ui.SidebarAgentTopPad(a.geom.SidebarAgentRect.H) - ui.SidebarAgentBottomPad(a.geom.SidebarAgentRect.H)
 	if agH <= 0 || rowIdx < 0 {
 		return
 	}
-	if rowIdx < a.state.SidebarAgentScroll {
-		a.state.SidebarAgentScroll = rowIdx
-	} else if rowIdx >= a.state.SidebarAgentScroll+agH {
-		a.state.SidebarAgentScroll = rowIdx - agH + 1
+	rows := a.geom.SidebarLowerRows
+	if len(rows) == 0 {
+		rows, _ = a.state.SidebarLowerRows()
 	}
+	a.state.SidebarAgentScroll = ui.EnsureSidebarLowerScroll(rows, a.state.SidebarAgentScroll, rowIdx, agH, a.cfg.ListRowStep())
 }
 
 func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
@@ -1745,6 +1746,16 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		next := (cur + delta + len(config.BuiltinFocusColors)) % len(config.BuiltinFocusColors)
 		a.cfg.FocusColor = config.BuiltinFocusColors[next]
 		a.palette = config.PaletteForConfig(a.cfg)
+	case "row_density":
+		if a.cfg.RowDensity == "compact" {
+			a.cfg.RowDensity = "comfortable"
+		} else {
+			a.cfg.RowDensity = "compact"
+		}
+		a.recomputeAndSync(ctx)
+		a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+		a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
+		a.ensureDrawerListVisible()
 	case "icon_style":
 		styles := []string{"unicode", "nerd", "off"}
 		cur := 0
@@ -2448,6 +2459,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		{ID: "pane_layout:tiled", Category: "Pane", Label: "Pane layout: tiled (2D grid)", Value: layout.PresetTiled},
 		{ID: "pane_layout:rotate-splits", Category: "Pane", Label: "Pane layout: rotate-splits (flip axes)", Value: layout.PresetRotateSplits},
 		{ID: "cmd:flip_sort_dir", Category: "Sidebar", Label: "Flip sidebar sort direction (asc/desc)"},
+		{ID: "cmd:toggle_row_density", Category: "Sidebar", Label: "Toggle row spacing (comfortable / compact)"},
 		{ID: "cmd:drawer_refresh", Category: "Drawer", Label: "Refresh Files & Changes drawer"},
 		{ID: "cmd:save_recipe", Category: "Recipe", Label: "Save current workspace as recipe"},
 		{ID: "cmd:check_updates", Category: "Action", Label: "Check for updates"},
@@ -2629,6 +2641,17 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		}
 	case it.ID == "cmd:check_updates":
 		a.checkForUpdates(ctx, true, true)
+	case it.ID == "cmd:toggle_row_density":
+		if a.cfg.RowDensity == "compact" {
+			a.cfg.RowDensity = "comfortable"
+		} else {
+			a.cfg.RowDensity = "compact"
+		}
+		a.recomputeAndSync(ctx)
+		a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+		a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
+		a.ensureDrawerListVisible()
+		a.state.SetToast("Row spacing: "+a.cfg.RowDensity, false, 2*time.Second)
 	case it.ID == "cmd:save_config":
 		if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
 			a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)

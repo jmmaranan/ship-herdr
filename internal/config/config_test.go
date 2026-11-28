@@ -158,6 +158,7 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	cfg.ThemeFocus = map[string]string{"nord": "#e07456"}
 	cfg.LayoutMode = "mobile"
 	cfg.SidebarWidth = 34
+	cfg.RowDensity = "comfortable"
 	cfg.SidebarGroupBy = "agent"
 	cfg.SidebarSortBy = "updated"
 	cfg.SidebarSortDir = "asc"
@@ -176,6 +177,7 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 		t.Fatalf("Load diagnostics: %v", loadDiags)
 	}
 	if loaded.Theme != "tokyo_night" || loaded.FocusColor != "#ff5533" || loaded.ThemeFocus["nord"] != "#e07456" ||
+		loaded.RowDensity != "comfortable" || loaded.ListRowStep() != 2 ||
 		loaded.LayoutMode != "mobile" || loaded.SidebarWidth != 34 ||
 		loaded.SidebarGroupBy != "agent" || loaded.SidebarSortBy != "updated" ||
 		loaded.SidebarSortDir != "asc" || !loaded.SidebarAttentionOnly || loaded.SidebarPeek || loaded.DrawerWidth != 60 ||

@@ -19,6 +19,7 @@ type Palette struct {
 	FocusFg     tcell.Color
 	PanelBg     tcell.Color
 	SidebarBg   tcell.Color
+	AltRowBg    tcell.Color
 	ActiveRowBg tcell.Color
 	SelectionBg tcell.Color
 	Surface0    tcell.Color
@@ -124,11 +125,81 @@ func isLightTheme(name string) bool {
 	}
 }
 
+func clampRGBByte(v int32) int32 {
+	if v < 0 {
+		return 0
+	}
+	if v > 255 {
+		return 255
+	}
+	return v
+}
+
+func absInt32(v int32) int32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// deriveAltRowBg computes a whisper-subtle alternating row tint derived from the theme's
+// background and surface tokens so compact 1-line rows separate cleanly without harsh striping.
+func deriveAltRowBg(pal Palette) tcell.Color {
+	if pal.Name == "terminal" {
+		return pal.SidebarBg
+	}
+	light := pal.IsLight || isLightTheme(pal.Name)
+	base := pal.PanelBg
+	if !light && pal.SurfaceDim != tcell.ColorDefault {
+		base = pal.SurfaceDim
+	}
+	if base == tcell.ColorDefault {
+		return pal.SidebarBg
+	}
+	br, bg, bb := base.RGB()
+	target := pal.Surface0
+	if target == tcell.ColorDefault || target == base {
+		target = pal.ActiveRowBg
+	}
+	if target != tcell.ColorDefault && target != base {
+		tr, tg, tb := target.RGB()
+		nudge := func(a, b int32) int32 {
+			d := int32(float64(b-a) * 0.35)
+			if d > 9 {
+				d = 9
+			} else if d < -9 {
+				d = -9
+			}
+			if d == 0 && b != a {
+				if b > a {
+					d = 1
+				} else {
+					d = -1
+				}
+			}
+			return clampRGBByte(a + d)
+		}
+		out := rgb(nudge(br, tr), nudge(bg, tg), nudge(bb, tb))
+		or, og, ob := out.RGB()
+		if absInt32(or-br)+absInt32(og-bg)+absInt32(ob-bb) >= 12 {
+			return out
+		}
+	}
+	delta := int32(7)
+	if light {
+		delta = -8
+	}
+	return rgb(clampRGBByte(br+delta), clampRGBByte(bg+delta), clampRGBByte(bb+delta))
+}
+
 // ApplyFocusColor sets pal.Focus and pal.FocusFg based on focusColor:
 //   - "theme": preserves the theme's own Focus token
 //   - "peach", "coral", "amber", "ember", "rose", "lavender", "sage", "sky", "accent": applies the named pastel preset
 //   - "#rrggbb" / "#rgb": applies a custom RGB color with auto-contrast FocusFg
 func ApplyFocusColor(pal Palette, focusColor string) Palette {
+	if pal.AltRowBg == tcell.ColorDefault && pal.Name != "terminal" {
+		pal.AltRowBg = deriveAltRowBg(pal)
+	}
 	if pal.FocusFg == tcell.ColorDefault {
 		pal.FocusFg = pal.AccentFg
 	}

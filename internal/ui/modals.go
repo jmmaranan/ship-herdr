@@ -692,6 +692,7 @@ func BuildSettingsRows(cfg config.Config) []SettingsRow {
 	return []SettingsRow{
 		{"theme", "Theme", themeDisplay},
 		{"focus_color", "Focus color", cfg.FocusColor},
+		{"row_density", "Row spacing", cfg.RowDensity},
 		{"icon_style", "Agent icons", cfg.IconStyle},
 		{"status_indicators", "Status indicators", cfg.StatusIndicators},
 		{"animate_spinner", "Working spinner", boolStr(cfg.AnimateSpinner)},

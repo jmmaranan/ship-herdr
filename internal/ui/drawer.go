@@ -39,6 +39,7 @@ type DrawerViewModel struct {
 	PanelFocused   bool          // true when the Code panel holds keyboard focus (ModeDrawer)
 	SplitRatio     float64       // FILES vs CHANGES split ratio in split mode (0.15..0.85)
 	Dock           PanelDockEdge // DockRight (default), DockLeft, DockTop, DockBottom, or DockNone
+	RowStep        int           // vertical row pitch (1=compact, 2=comfortable; <=1 treated as 1)
 	Tab            DrawerTab
 	Focus          DrawerFocus
 	Mobile         bool
@@ -739,24 +740,34 @@ func renderDrawerDetailSection(
 
 // --- List state & row drawing ---
 
+func (vm DrawerViewModel) effectiveRowStep() int {
+	if vm.RowStep > 1 {
+		return vm.RowStep
+	}
+	return 1
+}
+
 type drawerListState struct {
 	count    int
 	scroll   int
+	step     int
 	hasAbove bool
 	hasBelow bool
 }
 
 func prepareListState(vm DrawerViewModel, h int) drawerListState {
+	step := vm.effectiveRowStep()
 	count := len(vm.TreeEntries)
 	scroll := vm.FileScroll
 	if vm.Tab == DrawerTabChanges {
 		count = len(vm.Repo.Files)
 		scroll = vm.ChangeScroll
 	}
-	if h <= 0 || count <= 0 {
-		return drawerListState{count: count}
+	slots := VisibleRowSlots(h, step)
+	if slots <= 0 || count <= 0 {
+		return drawerListState{count: count, step: step}
 	}
-	maxScroll := count - h
+	maxScroll := count - slots
 	if maxScroll < 0 {
 		maxScroll = 0
 	}
@@ -769,8 +780,9 @@ func prepareListState(vm DrawerViewModel, h int) drawerListState {
 	return drawerListState{
 		count:    count,
 		scroll:   scroll,
+		step:     step,
 		hasAbove: scroll > 0,
-		hasBelow: scroll+h < count,
+		hasBelow: scroll+slots < count,
 	}
 }
 
@@ -806,7 +818,14 @@ func drawListRowInto(
 		return
 	}
 
-	idx := ls.scroll + rowIdx
+	if ls.step > 1 && rowIdx%ls.step != 0 {
+		return
+	}
+	slot := rowIdx
+	if ls.step > 1 {
+		slot = rowIdx / ls.step
+	}
+	idx := ls.scroll + slot
 	if idx < 0 || idx >= ls.count {
 		return
 	}
@@ -858,8 +877,13 @@ func drawFileTreeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palet
 			rowBg = pal.ActiveRowBg
 		}
 		rowFg = pal.Text
-	} else if entry.IsDir {
-		rowFg = pal.Text
+	} else {
+		if vm.effectiveRowStep() == 1 && idx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+			rowBg = pal.AltRowBg
+		}
+		if entry.IsDir {
+			rowFg = pal.Text
+		}
 	}
 	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
 	lb.fillRange(colStart, width, " ", rowStyle)
@@ -948,6 +972,8 @@ func drawChangeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palette
 			rowBg = pal.ActiveRowBg
 		}
 		rowFg = pal.Text
+	} else if vm.effectiveRowStep() == 1 && idx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+		rowBg = pal.AltRowBg
 	}
 	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
 	lb.fillRange(colStart, width, " ", rowStyle)
