@@ -4,6 +4,15 @@ An **unofficial** terminal workspace manager & TUI written in Go for [`herdr-cor
 
 > **Note:** `ship-herdr` is an independent, unofficial community TUI client for `herdr-core` and is not affiliated with or endorsed by the official `herdr` project.
 
+![ship-herdr workspace preview](assets/preview.png)
+
+<details>
+<summary><strong>Preview: Agent Peek &amp; Triage Pop-up (<code>p</code> in HERD)</strong></summary>
+
+![ship-herdr Agent Peek pop-up preview](assets/preview-peek.png)
+
+</details>
+
 All terminals live inside `herdr-core`'s persistent holders—detaching or restarting `ship` leaves every shell and coding agent running untouched, and workspaces/tabs/splits persist across sessions via `herdr-core`'s `doc.get`/`doc.set` API.
 
 ## Features
