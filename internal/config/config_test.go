@@ -114,6 +114,18 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	if PaletteFor("catppuccin", "coral").Focus == PaletteFor("catppuccin_latte", "coral").Focus {
 		t.Fatalf("expected dark and light themes to use distinct coral focus shades")
 	}
+	// Pastel focus presets on dark themes have soft high luminance (>= 150) with dark FocusFg,
+	// while light-theme muted shades automatically pair with crisp light FocusFg.
+	for _, fc := range []string{"coral", "amber", "ember", "rose", "lavender", "sage", "sky"} {
+		darkPal := PaletteFor("catppuccin", fc)
+		lightPal := PaletteFor("catppuccin_latte", fc)
+		if darkPal.Focus == lightPal.Focus {
+			t.Errorf("preset %q should differ between dark and light themes", fc)
+		}
+		if darkPal.FocusFg == lightPal.FocusFg {
+			t.Errorf("preset %q expected dark ink on dark pastel and crisp white on light muted shade", fc)
+		}
+	}
 	// Custom hex parsing (#RRGGBB and #RGB) + auto-contrast FocusFg + per-theme [theme_focus] map.
 	hexPal := PaletteFor("catppuccin", "#F53")
 	if hexPal.Focus != rgb(0xff, 0x55, 0x33) {

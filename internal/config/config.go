@@ -12,7 +12,7 @@ import (
 // Config is the user configuration stored at ~/.config/ship-herdr/config.toml.
 type Config struct {
 	Theme             string            `toml:"theme"`
-	FocusColor        string            `toml:"focus_color"`           // "theme", "coral", "peach", "amber", "ember", "accent", or "#rrggbb"
+	FocusColor        string            `toml:"focus_color"`           // "theme", "peach", "coral", "amber", "ember", "rose", "lavender", "sage", "sky", "accent", or "#rrggbb"
 	ThemeFocus        map[string]string `toml:"theme_focus,omitempty"` // optional per-theme focus overrides when focus_color = "theme"
 	IconStyle         string            `toml:"icon_style"`            // "unicode", "nerd", "off"
 	StatusIndicators  string     `toml:"status_indicators"` // "dots", "symbols"

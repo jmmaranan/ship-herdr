@@ -52,10 +52,14 @@ var BuiltinThemes = []string{
 
 var BuiltinFocusColors = []string{
 	"theme",
-	"coral",
 	"peach",
+	"coral",
 	"amber",
 	"ember",
+	"rose",
+	"lavender",
+	"sage",
+	"sky",
 	"accent",
 }
 
@@ -92,12 +96,13 @@ func contrastFgForRGB(c tcell.Color) tcell.Color {
 	return rgb(250, 250, 250)
 }
 
-// NormalizeFocusColor returns a canonical focus color: "theme" (default), a built-in preset
-// ("coral", "peach", "amber", "ember", "accent"), or a normalized "#rrggbb" custom hex string.
+// NormalizeFocusColor returns a canonical focus color: "theme" (default), a built-in pastel preset
+// ("peach", "coral", "amber", "ember", "rose", "lavender", "sage", "sky", "accent"),
+// or a normalized "#rrggbb" custom hex string.
 func NormalizeFocusColor(name string) string {
 	s := strings.ToLower(strings.TrimSpace(name))
 	switch s {
-	case "theme", "coral", "peach", "amber", "ember", "accent":
+	case "theme", "peach", "coral", "amber", "ember", "rose", "lavender", "sage", "sky", "accent":
 		return s
 	}
 	if _, norm, ok := ParseHexColor(s); ok {
@@ -117,7 +122,7 @@ func isLightTheme(name string) bool {
 
 // ApplyFocusColor sets pal.Focus and pal.FocusFg based on focusColor:
 //   - "theme": preserves the theme's own Focus token
-//   - "coral", "peach", "amber", "ember", "accent": applies the named preset
+//   - "peach", "coral", "amber", "ember", "rose", "lavender", "sage", "sky", "accent": applies the named pastel preset
 //   - "#rrggbb" / "#rgb": applies a custom RGB color with auto-contrast FocusFg
 func ApplyFocusColor(pal Palette, focusColor string) Palette {
 	if pal.FocusFg == tcell.ColorDefault {
@@ -144,6 +149,12 @@ func ApplyFocusColor(pal Palette, focusColor string) Palette {
 			pal.Focus = pal.Peach
 		case "amber":
 			pal.Focus = tcell.ColorYellow
+		case "rose", "lavender":
+			pal.Focus = tcell.ColorPurple
+		case "sage":
+			pal.Focus = tcell.ColorGreen
+		case "sky":
+			pal.Focus = tcell.ColorTeal
 		default: // coral, ember
 			pal.Focus = tcell.ColorRed
 		}
@@ -153,27 +164,54 @@ func ApplyFocusColor(pal Palette, focusColor string) Palette {
 	switch fc {
 	case "accent":
 		pal.Focus = pal.Accent
+		return pal
 	case "peach":
 		pal.Focus = pal.Peach
+		return pal
 	case "amber":
 		if light {
-			pal.Focus = rgb(217, 91, 0) // #d95b00
+			pal.Focus = rgb(178, 114, 42) // #b2722a muted warm amber
 		} else {
-			pal.Focus = rgb(249, 115, 22) // #f97316
+			pal.Focus = rgb(242, 198, 132) // #f2c684 pastel honey amber
 		}
 	case "ember":
 		if light {
-			pal.Focus = rgb(201, 67, 36) // #c94324
+			pal.Focus = rgb(180, 96, 76) // #b4604c muted terracotta
 		} else {
-			pal.Focus = rgb(232, 93, 63) // #e85d3f
+			pal.Focus = rgb(226, 146, 126) // #e2927e pastel ember terracotta
+		}
+	case "rose":
+		if light {
+			pal.Focus = rgb(194, 98, 116) // #c26274 muted rose
+		} else {
+			pal.Focus = rgb(235, 160, 172) // #eba0ac pastel rose
+		}
+	case "lavender":
+		if light {
+			pal.Focus = rgb(124, 110, 206) // #7c6ece muted lavender
+		} else {
+			pal.Focus = rgb(184, 174, 244) // #b8aef4 pastel lavender
+		}
+	case "sage":
+		if light {
+			pal.Focus = rgb(84, 144, 104) // #549068 muted sage
+		} else {
+			pal.Focus = rgb(166, 216, 181) // #a6d8b5 pastel sage
+		}
+	case "sky":
+		if light {
+			pal.Focus = rgb(72, 138, 168) // #488aa8 muted sky
+		} else {
+			pal.Focus = rgb(148, 210, 229) // #94d2e5 pastel sky
 		}
 	default: // coral
 		if light {
-			pal.Focus = rgb(224, 79, 38) // #e04f26
+			pal.Focus = rgb(206, 108, 92) // #ce6c5c muted coral
 		} else {
-			pal.Focus = rgb(255, 107, 74) // #ff6b4a
+			pal.Focus = rgb(240, 154, 138) // #f09a8a pastel coral
 		}
 	}
+	pal.FocusFg = contrastFgForRGB(pal.Focus)
 	return pal
 }
 
@@ -213,8 +251,8 @@ func basePaletteByName(name string) Palette {
 			Name:        "catppuccin_latte",
 			Accent:      rgb(30, 102, 245),
 			AccentFg:    rgb(239, 241, 245),
-			Focus:       rgb(224, 79, 38),
-			FocusFg:     rgb(239, 241, 245),
+			Focus:       rgb(206, 108, 92),
+			FocusFg:     rgb(250, 250, 250),
 			PanelBg:     rgb(239, 241, 245),
 			SidebarBg:   tcell.ColorDefault,
 			ActiveRowBg: rgb(230, 233, 239),
@@ -239,7 +277,7 @@ func basePaletteByName(name string) Palette {
 			Name:        "tokyo_night",
 			Accent:      rgb(122, 162, 247),
 			AccentFg:    rgb(26, 27, 38),
-			Focus:       rgb(255, 118, 87),
+			Focus:       rgb(238, 160, 136),
 			FocusFg:     rgb(26, 27, 38),
 			PanelBg:     rgb(26, 27, 38),
 			SidebarBg:   tcell.ColorDefault,
@@ -265,8 +303,8 @@ func basePaletteByName(name string) Palette {
 			Name:        "tokyo_night_day",
 			Accent:      rgb(46, 125, 233),
 			AccentFg:    rgb(225, 226, 231),
-			Focus:       rgb(214, 76, 36),
-			FocusFg:     rgb(225, 226, 231),
+			Focus:       rgb(198, 104, 78),
+			FocusFg:     rgb(250, 250, 250),
 			PanelBg:     rgb(225, 226, 231),
 			SidebarBg:   tcell.ColorDefault,
 			ActiveRowBg: rgb(210, 211, 218),
@@ -291,7 +329,7 @@ func basePaletteByName(name string) Palette {
 			Name:        "dracula",
 			Accent:      rgb(189, 147, 249),
 			AccentFg:    rgb(40, 42, 54),
-			Focus:       rgb(255, 117, 79),
+			Focus:       rgb(242, 162, 138),
 			FocusFg:     rgb(40, 42, 54),
 			PanelBg:     rgb(40, 42, 54),
 			SidebarBg:   tcell.ColorDefault,
@@ -317,7 +355,7 @@ func basePaletteByName(name string) Palette {
 			Name:        "nord",
 			Accent:      rgb(136, 192, 208),
 			AccentFg:    rgb(46, 52, 64),
-			Focus:       rgb(224, 116, 86),
+			Focus:       rgb(212, 144, 122),
 			FocusFg:     rgb(46, 52, 64),
 			PanelBg:     rgb(46, 52, 64),
 			SidebarBg:   tcell.ColorDefault,
@@ -343,7 +381,7 @@ func basePaletteByName(name string) Palette {
 			Name:        "gruvbox",
 			Accent:      rgb(215, 153, 33),
 			AccentFg:    rgb(40, 40, 40),
-			Focus:       rgb(254, 112, 42),
+			Focus:       rgb(232, 154, 108),
 			FocusFg:     rgb(40, 40, 40),
 			PanelBg:     rgb(40, 40, 40),
 			SidebarBg:   tcell.ColorDefault,
@@ -369,7 +407,7 @@ func basePaletteByName(name string) Palette {
 			Name:        "gruvbox_light",
 			Accent:      rgb(7, 102, 120),
 			AccentFg:    rgb(251, 241, 199),
-			Focus:       rgb(214, 72, 16),
+			Focus:       rgb(194, 104, 62),
 			FocusFg:     rgb(251, 241, 199),
 			PanelBg:     rgb(251, 241, 199),
 			SidebarBg:   tcell.ColorDefault,
@@ -395,7 +433,7 @@ func basePaletteByName(name string) Palette {
 			Name:        "one_dark",
 			Accent:      rgb(97, 175, 239),
 			AccentFg:    rgb(40, 44, 52),
-			Focus:       rgb(235, 111, 74),
+			Focus:       rgb(224, 146, 122),
 			FocusFg:     rgb(40, 44, 52),
 			PanelBg:     rgb(40, 44, 52),
 			SidebarBg:   tcell.ColorDefault,
@@ -421,7 +459,7 @@ func basePaletteByName(name string) Palette {
 			Name:        "one_light",
 			Accent:      rgb(64, 120, 242),
 			AccentFg:    rgb(250, 250, 250),
-			Focus:       rgb(219, 76, 40),
+			Focus:       rgb(198, 104, 82),
 			FocusFg:     rgb(250, 250, 250),
 			PanelBg:     rgb(250, 250, 250),
 			SidebarBg:   tcell.ColorDefault,
@@ -447,7 +485,7 @@ func basePaletteByName(name string) Palette {
 			Name:        "solarized",
 			Accent:      rgb(38, 139, 210),
 			AccentFg:    rgb(0, 43, 54),
-			Focus:       rgb(224, 92, 42),
+			Focus:       rgb(214, 134, 104),
 			FocusFg:     rgb(0, 43, 54),
 			PanelBg:     rgb(0, 43, 54),
 			SidebarBg:   tcell.ColorDefault,
@@ -500,7 +538,7 @@ func basePaletteByName(name string) Palette {
 			Name:        "catppuccin",
 			Accent:      rgb(137, 180, 250),
 			AccentFg:    rgb(24, 24, 37),
-			Focus:       rgb(255, 107, 74),
+			Focus:       rgb(240, 154, 138),
 			FocusFg:     rgb(24, 24, 37),
 			PanelBg:     rgb(24, 24, 37),
 			SidebarBg:   tcell.ColorDefault,
