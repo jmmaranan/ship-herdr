@@ -18,22 +18,72 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/ui"
 )
 
+var controlStandbyPollInterval = 500 * time.Millisecond
+
 // ControlSocketPath returns the Unix control socket path served by this App (empty if not serving).
 func (a *App) ControlSocketPath() string {
-	return a.ctrlSockPath
+	a.ctrlMu.Lock()
+	p := a.ctrlSockPath
+	a.ctrlMu.Unlock()
+	return p
 }
 
 func (a *App) startControlServer(appCtx context.Context) {
 	path := control.SocketPath(a.opts.Session, a.opts.Socket, a.opts.ControlSocket)
-	srv, err := control.Listen(path, func(reqCtx context.Context, req control.Request) control.Response {
+	handler := func(reqCtx context.Context, req control.Request) control.Response {
 		return a.handleControlRequest(appCtx, reqCtx, req)
-	})
-	if err != nil {
-		// Another live ship instance owns this session socket, or socket bind failed; TUI stays usable.
+	}
+	srv, err := control.Listen(path, handler)
+	if err == nil {
+		a.ctrlMu.Lock()
+		a.ctrlServer = srv
+		a.ctrlSockPath = srv.Path()
+		a.ctrlMu.Unlock()
 		return
 	}
-	a.ctrlServer = srv
-	a.ctrlSockPath = srv.Path()
+	if !errors.Is(err, control.ErrAlreadyServing) {
+		return
+	}
+
+	// Another live ship instance currently owns this session's control socket.
+	// Stay in lightweight standby so this instance automatically takes over if
+	// the primary exits or is killed.
+	ctrlCtx, ctrlCancel := context.WithCancel(appCtx)
+	ctrlDone := make(chan struct{})
+	a.ctrlMu.Lock()
+	a.ctrlCancel = ctrlCancel
+	a.ctrlDone = ctrlDone
+	a.ctrlMu.Unlock()
+
+	go func() {
+		defer close(ctrlDone)
+		ticker := time.NewTicker(controlStandbyPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctrlCtx.Done():
+				return
+			case <-ticker.C:
+				srv, err := control.Listen(path, handler)
+				if err != nil {
+					if errors.Is(err, control.ErrAlreadyServing) {
+						continue
+					}
+					return
+				}
+				a.ctrlMu.Lock()
+				if ctrlCtx.Err() != nil {
+					a.ctrlMu.Unlock()
+					_ = srv.Close()
+					return
+				}
+				a.ctrlServer = srv
+				a.ctrlSockPath = srv.Path()
+				a.ctrlMu.Unlock()
+				return
+			}
+		}
+	}()
 }
 
 func (a *App) handleControlRequest(appCtx, reqCtx context.Context, req control.Request) control.Response {
@@ -88,7 +138,7 @@ func (a *App) handleControlPing(req control.Request) control.Response {
 func (a *App) buildStatusSnapshot() control.StatusSnapshot {
 	snap := control.StatusSnapshot{
 		PID:            os.Getpid(),
-		ControlSocket:  a.ctrlSockPath,
+		ControlSocket:  a.ControlSocketPath(),
 		CoreVersion:    a.state.CoreVersion,
 		CoreConnected:  a.state.CoreConnected,
 		Reconnecting:   a.state.Reconnecting,

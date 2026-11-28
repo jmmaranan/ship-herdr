@@ -3,6 +3,7 @@ package control
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -484,7 +485,10 @@ func SocketPath(session, hcSocket, override string) string {
 	full := filepath.Join(dir, "control-"+safe+".sock")
 	// Unix domain socket paths are capped around 104-108 bytes across macOS/Linux.
 	if len(full) > 96 {
-		full = filepath.Join(os.TempDir(), fmt.Sprintf("sh-%d-%s.sock", os.Getuid(), shortHash(full)))
+		full = filepath.Join(os.TempDir(), fmt.Sprintf("sh-%d", os.Getuid()), fmt.Sprintf("s-%s.sock", shortHash(full)))
+	}
+	if len(full) > 96 {
+		full = filepath.Join("/tmp", fmt.Sprintf("sh-%d", os.Getuid()), fmt.Sprintf("s-%s.sock", shortHash(full)))
 	}
 	return full
 }
@@ -581,9 +585,14 @@ type Handler func(ctx context.Context, req Request) Response
 type Server struct {
 	path      string
 	ln        net.Listener
+	sockInfo  os.FileInfo
+	lockFile  *os.File
 	handler   Handler
 	ctx       context.Context
 	cancel    context.CancelFunc
+	connsMu   sync.Mutex
+	conns     map[net.Conn]struct{}
+	closing   bool
 	closeOnce sync.Once
 	wg        sync.WaitGroup
 }
@@ -596,8 +605,11 @@ func (s *Server) Path() string {
 	return s.path
 }
 
-// Listen binds a private Unix socket at path. If a live instance is already serving path,
-// Listen returns ErrAlreadyServing without disturbing it. Stale sockets are replaced cleanly.
+// Listen binds a private Unix socket at path. Ownership is serialized via an
+// exclusive flock on a sibling .lock file, and the listener is bound on a
+// 0600 temporary path before atomic rename into place. If a live instance is
+// already serving path, Listen returns ErrAlreadyServing without disturbing it.
+// Stale sockets are replaced cleanly.
 func Listen(path string, handler Handler) (*Server, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("empty control socket path")
@@ -605,27 +617,67 @@ func Listen(path string, handler Handler) (*Server, error) {
 	if handler == nil {
 		return nil, errors.New("nil control handler")
 	}
-	if conn, err := net.DialTimeout("unix", path, 200*time.Millisecond); err == nil {
-		_ = conn.Close()
-		return nil, ErrAlreadyServing
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := ensurePrivateDir(dir); err != nil {
 		return nil, fmt.Errorf("create control socket dir: %w", err)
 	}
-	_ = os.Remove(path)
-	ln, err := net.Listen("unix", path)
+
+	lockPath := path + ".lock"
+	lockFile, acquired, err := tryFlockExclusive(lockPath)
 	if err != nil {
+		return nil, fmt.Errorf("lock control socket %s: %w", lockPath, err)
+	}
+	if !acquired {
+		return nil, ErrAlreadyServing
+	}
+
+	// Preserve compatibility with any already-running instance that did not hold the lock file.
+	if conn, err := net.DialTimeout("unix", path, 150*time.Millisecond); err == nil {
+		_ = conn.Close()
+		unlockFile(lockFile)
+		return nil, ErrAlreadyServing
+	}
+
+	var rnd [4]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		unlockFile(lockFile)
+		return nil, fmt.Errorf("generate temp socket name: %w", err)
+	}
+	tmpPath := filepath.Join(dir, fmt.Sprintf(".s%x", rnd[:]))
+	_ = os.Remove(tmpPath)
+
+	ln, err := net.Listen("unix", tmpPath)
+	if err != nil {
+		unlockFile(lockFile)
 		return nil, fmt.Errorf("listen %s: %w", path, err)
 	}
-	_ = os.Chmod(path, 0o600)
+	if ul, ok := ln.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		_ = ln.Close()
+		_ = os.Remove(tmpPath)
+		unlockFile(lockFile)
+		return nil, fmt.Errorf("chmod %s: %w", tmpPath, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = ln.Close()
+		_ = os.Remove(tmpPath)
+		unlockFile(lockFile)
+		return nil, fmt.Errorf("publish control socket %s: %w", path, err)
+	}
+	sockInfo, _ := os.Lstat(path)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	srv := &Server{
-		path:    path,
-		ln:      ln,
-		handler: handler,
-		ctx:     ctx,
-		cancel:  cancel,
+		path:     path,
+		ln:       ln,
+		sockInfo: sockInfo,
+		lockFile: lockFile,
+		handler:  handler,
+		ctx:      ctx,
+		cancel:   cancel,
+		conns:    make(map[net.Conn]struct{}),
 	}
 	srv.wg.Add(1)
 	go srv.acceptLoop()
@@ -639,9 +691,22 @@ func (s *Server) acceptLoop() {
 		if err != nil {
 			return
 		}
+		s.connsMu.Lock()
+		if s.closing {
+			s.connsMu.Unlock()
+			_ = conn.Close()
+			return
+		}
+		s.conns[conn] = struct{}{}
 		s.wg.Add(1)
+		s.connsMu.Unlock()
 		go func(c net.Conn) {
-			defer s.wg.Done()
+			defer func() {
+				s.connsMu.Lock()
+				delete(s.conns, c)
+				s.connsMu.Unlock()
+				s.wg.Done()
+			}()
 			s.serveConn(c)
 		}(conn)
 	}
@@ -678,7 +743,9 @@ func (s *Server) serveConn(conn net.Conn) {
 	_, _ = conn.Write(payload)
 }
 
-// Close stops accepting connections and unlinks the Unix socket owned by this server.
+// Close stops accepting connections, closes active client connections, unlinks
+// the Unix socket only if it still refers to this server's inode, and releases
+// the exclusive ownership lock.
 func (s *Server) Close() error {
 	if s == nil {
 		return nil
@@ -686,9 +753,21 @@ func (s *Server) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
 		s.cancel()
+		s.connsMu.Lock()
+		s.closing = true
+		for c := range s.conns {
+			_ = c.Close()
+		}
+		s.connsMu.Unlock()
 		err = s.ln.Close()
 		s.wg.Wait()
-		_ = os.Remove(s.path)
+		if s.sockInfo != nil {
+			if cur, lerr := os.Lstat(s.path); lerr == nil && os.SameFile(cur, s.sockInfo) {
+				_ = os.Remove(s.path)
+			}
+		}
+		unlockFile(s.lockFile)
+		s.lockFile = nil
 	})
 	return err
 }

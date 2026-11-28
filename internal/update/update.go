@@ -3,7 +3,6 @@ package update
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -110,6 +109,57 @@ func NormalizeVersion(v string) string {
 	v = strings.TrimPrefix(v, "v")
 	v = strings.TrimPrefix(v, "V")
 	return v
+}
+
+// IsValidReleaseTag enforces a strict SemVer tag allowlist (no shell metacharacters,
+// path separators, or whitespace) so tags from remote HTTP responses are safe to embed in commands.
+func IsValidReleaseTag(tag string) bool {
+	if len(tag) == 0 || len(tag) > 64 || tag != strings.TrimSpace(tag) {
+		return false
+	}
+	s := strings.TrimPrefix(tag, "v")
+	if len(s) == 0 || strings.Contains(s, "..") {
+		return false
+	}
+	if _, ok := parseSemver(s); !ok {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= '0' && c <= '9') ||
+			(c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			c == '.' || c == '-' || c == '+'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidRepo(repo string) bool {
+	parts := strings.Split(repo, "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return false
+	}
+	for _, p := range parts {
+		for i := 0; i < len(p); i++ {
+			c := p[i]
+			ok := (c >= '0' && c <= '9') ||
+				(c >= 'a' && c <= 'z') ||
+				(c >= 'A' && c <= 'Z') ||
+				c == '.' || c == '-' || c == '_'
+			if !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// shellSingleQuote returns a POSIX single-quoted literal immune to $, backticks, and globbing.
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 type semver struct {
@@ -260,7 +310,7 @@ func findSourceRepoRoot(execPath string, env DetectEnv) string {
 // how ship was installed along with the exact command to upgrade to latestTag.
 func DetectInstallMethod(execPath, latestTag, repo string, envPtr *DetectEnv) InstallInfo {
 	env := normalizeEnv(envPtr)
-	if repo == "" {
+	if repo == "" || !isValidRepo(repo) {
 		repo = DefaultRepo
 	}
 	if execPath == "" {
@@ -272,7 +322,7 @@ func DetectInstallMethod(execPath, latestTag, repo string, envPtr *DetectEnv) In
 			resolved = r
 		}
 	}
-	if latestTag == "" {
+	if latestTag == "" || (latestTag != "latest" && !IsValidReleaseTag(latestTag)) {
 		latestTag = "latest"
 	}
 	ver := NormalizeVersion(latestTag)
@@ -395,7 +445,7 @@ func DetectInstallMethod(execPath, latestTag, repo string, envPtr *DetectEnv) In
 	}
 	cmd := fmt.Sprintf("curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | sh", repo)
 	if dir != "" && dir != "." && defaultLocal != "" && filepath.Clean(dir) != defaultLocal && filepath.Clean(dir) != "/usr/local/bin" {
-		cmd = fmt.Sprintf("SHIP_INSTALL_DIR=%q curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | sh", dir, repo)
+		cmd = fmt.Sprintf("curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | SHIP_INSTALL_DIR=%s sh", repo, shellSingleQuote(dir))
 	}
 	return InstallInfo{
 		Method:      MethodInstallScript,
@@ -463,7 +513,7 @@ func SaveSkippedVersion(cachePath, version string) error {
 }
 
 func cacheIsFresh(cached cacheRecord, curVer string, ttl time.Duration, now time.Time) bool {
-	if cached.LatestTag == "" || cached.CheckedAt.IsZero() {
+	if cached.LatestTag == "" || !IsValidReleaseTag(cached.LatestTag) || cached.CheckedAt.IsZero() {
 		return false
 	}
 	if cached.CheckedAt.After(now.Add(5 * time.Minute)) {
@@ -492,7 +542,7 @@ func cacheIsFresh(cached cacheRecord, curVer string, ttl time.Duration, now time
 // Check queries GitHub Releases (with local caching) and resolves the install-method-specific upgrade command.
 func Check(ctx context.Context, opts CheckOptions) (*Result, error) {
 	repo := opts.Repo
-	if repo == "" {
+	if repo == "" || !isValidRepo(repo) {
 		repo = DefaultRepo
 	}
 	cachePath := opts.CachePath
@@ -512,8 +562,8 @@ func Check(ctx context.Context, opts CheckOptions) (*Result, error) {
 
 	latestTag, releaseURL, err := fetchLatestRelease(ctx, repo, opts.HTTPClient, opts.LatestBaseURL, opts.APIBaseURL)
 	if err != nil {
-		// Fall back to stale cache silently if we already have a prior tag, otherwise return error.
-		if hasCache && cached.LatestTag != "" {
+		// Fall back to stale cache silently only if the cached tag is valid; otherwise return error.
+		if hasCache && IsValidReleaseTag(cached.LatestTag) {
 			return buildResult(curVer, cached, opts.ExecPath, repo, opts.Env), nil
 		}
 		return nil, err
@@ -532,14 +582,17 @@ func Check(ctx context.Context, opts CheckOptions) (*Result, error) {
 }
 
 func buildResult(curVer string, rec cacheRecord, execPath, repo string, env *DetectEnv) *Result {
+	if repo == "" || !isValidRepo(repo) {
+		repo = DefaultRepo
+	}
 	latestVer := NormalizeVersion(rec.LatestVersion)
 	if latestVer == "" {
 		latestVer = NormalizeVersion(rec.LatestTag)
 	}
 	hasUpdate := IsNewer(curVer, latestVer)
 	skipped := hasUpdate && rec.DismissedVersion != "" && NormalizeVersion(rec.DismissedVersion) == latestVer
-	relURL := rec.ReleaseURL
-	if relURL == "" && rec.LatestTag != "" {
+	relURL := ""
+	if IsValidReleaseTag(rec.LatestTag) {
 		relURL = fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, rec.LatestTag)
 	}
 	return &Result{
@@ -588,7 +641,7 @@ func fetchLatestRelease(ctx context.Context, repo string, client *http.Client, l
 					if cut := strings.IndexAny(t, "?#"); cut >= 0 {
 						t = t[:cut]
 					}
-					if t != "" {
+					if IsValidReleaseTag(t) {
 						return t, fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, t), nil
 					}
 				}
@@ -623,12 +676,9 @@ func fetchLatestRelease(ctx context.Context, repo string, client *http.Client, l
 		return "", "", err
 	}
 	t := strings.TrimSpace(payload.TagName)
-	if t == "" {
-		return "", "", errors.New("release check response missing tag_name")
+	if !IsValidReleaseTag(t) {
+		return "", "", fmt.Errorf("release check returned invalid tag_name %q", t)
 	}
-	u := strings.TrimSpace(payload.HTMLURL)
-	if u == "" {
-		u = fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, t)
-	}
+	u := fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, t)
 	return t, u, nil
 }

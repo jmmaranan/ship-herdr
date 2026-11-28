@@ -367,6 +367,36 @@ func TestReadFilePreviewAndPathValidation(t *testing.T) {
 	}
 }
 
+func TestReadFilePreviewRejectsSymlinkEscape(t *testing.T) {
+	ctx := context.Background()
+	ex := LocalExecutor{}
+	outside := t.TempDir()
+	writeTestFile(t, outside, "secret.txt", []byte("top-secret\n"))
+
+	repo := t.TempDir()
+	writeTestFile(t, repo, "safe.txt", []byte("hello safe\n"))
+	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(repo, "leak.txt")); err != nil {
+		t.Fatalf("symlink file: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(repo, "linkdir")); err != nil {
+		t.Fatalf("symlink dir: %v", err)
+	}
+	if err := os.Symlink("safe.txt", filepath.Join(repo, "safe-link.txt")); err != nil {
+		t.Fatalf("symlink internal: %v", err)
+	}
+
+	if _, err := ReadFilePreview(ctx, ex, "", repo, "leak.txt", 0, 0); err == nil {
+		t.Fatalf("expected ReadFilePreview to reject file symlink escaping workspace root")
+	}
+	if _, err := ReadFilePreview(ctx, ex, "", repo, "linkdir/secret.txt", 0, 0); err == nil {
+		t.Fatalf("expected ReadFilePreview to reject directory symlink escaping workspace root")
+	}
+	prev, err := ReadFilePreview(ctx, ex, "", repo, "safe-link.txt", 0, 0)
+	if err != nil || len(prev.Lines) != 1 || prev.Lines[0] != "hello safe" {
+		t.Fatalf("expected in-root relative symlink to succeed, got prev=%+v err=%v", prev, err)
+	}
+}
+
 func TestFormatAgentRef(t *testing.T) {
 	tests := []struct {
 		path       string

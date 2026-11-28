@@ -544,25 +544,26 @@ func ReadFilePreview(ctx context.Context, exec Executor, machine, rootDir, relPa
 
 func readLocalBounded(rootDir, cleanRel string, maxBytes int) ([]byte, int64, bool, error) {
 	cleanRoot := filepath.Clean(rootDir)
-	fullPath := filepath.Join(cleanRoot, filepath.FromSlash(cleanRel))
-	relCheck, err := filepath.Rel(cleanRoot, fullPath)
-	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
-		return nil, 0, false, fmt.Errorf("path %q escapes workspace root", cleanRel)
+	root, err := os.OpenRoot(cleanRoot)
+	if err != nil {
+		return nil, 0, false, err
 	}
+	defer root.Close()
 
-	fi, err := os.Stat(fullPath)
+	relOS := filepath.FromSlash(cleanRel)
+	f, err := root.Open(relOS)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
 	if err != nil {
 		return nil, 0, false, err
 	}
 	if fi.IsDir() {
 		return nil, 0, false, fmt.Errorf("path %q is a directory", cleanRel)
 	}
-
-	f, err := os.Open(fullPath)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	defer f.Close()
 
 	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
 	if err != nil {

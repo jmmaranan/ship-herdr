@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -114,5 +117,133 @@ func TestServerRoundTripStaleRecoveryAndLiveGuard(t *testing.T) {
 	}
 	if _, err := os.Stat(sock); !os.IsNotExist(err) {
 		t.Fatalf("expected socket file to be removed on Close")
+	}
+}
+
+func TestServerOwnershipLockPermissionsIdleConnAndInodeGuard(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "sh-ctrl-lock-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sockDir := filepath.Join(dir, "sub")
+	sock := filepath.Join(sockDir, "c.sock")
+
+	// 1. Concurrent Listen race: exactly one winner, all others get ErrAlreadyServing.
+	const racers = 8
+	var wg sync.WaitGroup
+	winners := make(chan *Server, racers)
+	errs := make(chan error, racers)
+	start := make(chan struct{})
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			srv, err := Listen(sock, func(_ context.Context, _ Request) Response {
+				return Response{OK: true}
+			})
+			if err != nil {
+				errs <- err
+				return
+			}
+			winners <- srv
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(winners)
+	close(errs)
+
+	var srv *Server
+	winCount := 0
+	for w := range winners {
+		winCount++
+		srv = w
+	}
+	if winCount != 1 || srv == nil {
+		t.Fatalf("expected exactly 1 Listen winner, got %d", winCount)
+	}
+	for e := range errs {
+		if !errors.Is(e, ErrAlreadyServing) {
+			t.Fatalf("expected ErrAlreadyServing for losing racers, got %v", e)
+		}
+	}
+
+	// 2. Verify private directory (0700) and socket (0600) permissions.
+	if fi, err := os.Lstat(sockDir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("socket dir perm = %v (err=%v), want 0700", fi.Mode().Perm(), err)
+	}
+	if fi, err := os.Lstat(sock); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("socket perm = %v (err=%v), want 0600", fi.Mode().Perm(), err)
+	}
+
+	// 3. Idle connected client must not stall Server.Close() for the 5s read deadline.
+	idleConn, err := net.DialTimeout("unix", sock, time.Second)
+	if err != nil {
+		t.Fatalf("dial idle conn: %v", err)
+	}
+	defer idleConn.Close()
+	time.Sleep(30 * time.Millisecond)
+
+	closeStart := time.Now()
+	if err := srv.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if elapsed := time.Since(closeStart); elapsed > 750*time.Millisecond {
+		t.Fatalf("Server.Close with idle client took %v, want < 750ms", elapsed)
+	}
+
+	// 4. Inode guard: Close must not remove a replacement file with a different inode.
+	srv2, err := Listen(sock, func(_ context.Context, _ Request) Response { return Response{OK: true} })
+	if err != nil {
+		t.Fatalf("re-Listen after Close failed: %v", err)
+	}
+	if err := os.Remove(sock); err != nil {
+		t.Fatalf("remove sock: %v", err)
+	}
+	if err := os.WriteFile(sock, []byte("replacement"), 0o600); err != nil {
+		t.Fatalf("write replacement: %v", err)
+	}
+	if err := srv2.Close(); err != nil {
+		t.Fatalf("srv2.Close: %v", err)
+	}
+	got, err := os.ReadFile(sock)
+	if err != nil || string(got) != "replacement" {
+		t.Fatalf("expected inode guard to preserve replacement file, got %q err=%v", string(got), err)
+	}
+
+	// 5. Long XDG_RUNTIME_DIR fallback uses UID-scoped private directory.
+	t.Setenv("SHIP_CONTROL_SOCKET", "")
+	t.Setenv("HC_SESSION", "")
+	t.Setenv("XDG_RUNTIME_DIR", "/tmp/"+strings.Repeat("x", 120))
+	fallback := SocketPath("demo", "", "")
+	if len(fallback) > 96 {
+		t.Fatalf("fallback socket path too long (%d): %q", len(fallback), fallback)
+	}
+	wantDirSuffix := fmt.Sprintf("sh-%d", os.Getuid())
+	if filepath.Base(filepath.Dir(fallback)) != wantDirSuffix {
+		t.Fatalf("fallback socket %q should sit inside private %q dir", fallback, wantDirSuffix)
+	}
+
+	// 6. Sticky shared directory (e.g. --control-socket /tmp/custom.sock) must NOT be chmodded to 0700.
+	stickyDir := filepath.Join(dir, "sticky")
+	if err := os.Mkdir(stickyDir, 0o777); err != nil {
+		t.Fatalf("mkdir sticky: %v", err)
+	}
+	if err := os.Chmod(stickyDir, os.ModeSticky|0o777); err != nil {
+		t.Fatalf("chmod sticky: %v", err)
+	}
+	stickySock := filepath.Join(stickyDir, "custom.sock")
+	srvSticky, err := Listen(stickySock, func(_ context.Context, _ Request) Response { return Response{OK: true} })
+	if err != nil {
+		t.Fatalf("Listen in sticky dir failed: %v", err)
+	}
+	defer srvSticky.Close()
+	if fi, err := os.Lstat(stickyDir); err != nil || fi.Mode()&os.ModeSticky == 0 {
+		t.Fatalf("sticky bit stripped on shared dir: mode=%v err=%v", fi.Mode(), err)
+	}
+	if fi, err := os.Lstat(stickySock); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("socket inside sticky dir perm = %v (err=%v), want 0600", fi.Mode().Perm(), err)
 	}
 }

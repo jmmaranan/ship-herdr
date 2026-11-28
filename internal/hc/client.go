@@ -48,6 +48,11 @@ type Stream struct {
 	done      chan struct{}
 	closeOnce sync.Once
 	closed    atomic.Bool
+
+	qMu     sync.Mutex
+	q       []StreamEvent
+	qClosed bool
+	qWake   chan struct{}
 }
 
 // Events returns the channel receiving output, resize, and close frames.
@@ -64,6 +69,73 @@ func (s *Stream) markDone() {
 	s.closeOnce.Do(func() {
 		close(s.done)
 	})
+}
+
+func (s *Stream) enqueue(ev StreamEvent) {
+	s.qMu.Lock()
+	if s.qClosed {
+		s.qMu.Unlock()
+		return
+	}
+	s.q = append(s.q, ev)
+	s.qMu.Unlock()
+	select {
+	case s.qWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Stream) finishQueue() {
+	s.qMu.Lock()
+	if s.qClosed {
+		s.qMu.Unlock()
+		return
+	}
+	s.qClosed = true
+	s.qMu.Unlock()
+	select {
+	case s.qWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Stream) pumpLoop() {
+	defer func() {
+		s.markDone()
+		close(s.events)
+	}()
+	for {
+		s.qMu.Lock()
+		if len(s.q) == 0 {
+			closed := s.qClosed
+			s.qMu.Unlock()
+			if closed {
+				return
+			}
+			select {
+			case <-s.qWake:
+				continue
+			case <-s.done:
+				return
+			case <-s.client.done:
+				return
+			}
+		}
+		ev := s.q[0]
+		s.q[0] = StreamEvent{}
+		s.q = s.q[1:]
+		if len(s.q) == 0 {
+			s.q = nil
+		}
+		s.qMu.Unlock()
+		select {
+		case s.events <- ev:
+		case <-s.done:
+			return
+		case <-s.client.done:
+			return
+		}
+	}
 }
 
 // SendInput writes human typing/key bytes to the terminal.
@@ -129,10 +201,11 @@ func (s *Stream) SendFacts(d Display) error {
 
 // Close detaches this stream cleanly.
 func (s *Stream) Close() error {
+	s.markDone()
+	s.finishQueue()
 	if s.closed.Swap(true) {
 		return nil
 	}
-	s.markDone()
 	s.client.removeStream(s.Channel)
 	return s.client.writeFrame(s.Channel, FrameClose, nil)
 }
@@ -148,6 +221,11 @@ type EventStream struct {
 	closed    atomic.Bool
 	lineBuf   bytes.Buffer
 	lineMu    sync.Mutex
+
+	qMu     sync.Mutex
+	q       []EventNotification
+	qClosed bool
+	qWake   chan struct{}
 }
 
 func (e *EventStream) Events() <-chan EventNotification {
@@ -165,11 +243,79 @@ func (e *EventStream) markDone() {
 	})
 }
 
+func (e *EventStream) enqueue(n EventNotification) {
+	e.qMu.Lock()
+	if e.qClosed {
+		e.qMu.Unlock()
+		return
+	}
+	e.q = append(e.q, n)
+	e.qMu.Unlock()
+	select {
+	case e.qWake <- struct{}{}:
+	default:
+	}
+}
+
+func (e *EventStream) finishQueue() {
+	e.qMu.Lock()
+	if e.qClosed {
+		e.qMu.Unlock()
+		return
+	}
+	e.qClosed = true
+	e.qMu.Unlock()
+	select {
+	case e.qWake <- struct{}{}:
+	default:
+	}
+}
+
+func (e *EventStream) pumpLoop() {
+	defer func() {
+		e.markDone()
+		close(e.events)
+	}()
+	for {
+		e.qMu.Lock()
+		if len(e.q) == 0 {
+			closed := e.qClosed
+			e.qMu.Unlock()
+			if closed {
+				return
+			}
+			select {
+			case <-e.qWake:
+				continue
+			case <-e.done:
+				return
+			case <-e.client.done:
+				return
+			}
+		}
+		n := e.q[0]
+		e.q[0] = EventNotification{}
+		e.q = e.q[1:]
+		if len(e.q) == 0 {
+			e.q = nil
+		}
+		e.qMu.Unlock()
+		select {
+		case e.events <- n:
+		case <-e.done:
+			return
+		case <-e.client.done:
+			return
+		}
+	}
+}
+
 func (e *EventStream) Close() error {
+	e.markDone()
+	e.finishQueue()
 	if e.closed.Swap(true) {
 		return nil
 	}
-	e.markDone()
 	e.client.removeEventStream(e.Channel)
 	return e.client.writeFrame(e.Channel, FrameClose, nil)
 }
@@ -192,6 +338,7 @@ type Client struct {
 	streams      map[uint32]*Stream
 	earlyFrames  map[uint32][]Frame
 	eventStreams map[uint32]*EventStream
+	closedCh     map[uint32]struct{}
 
 	done   chan struct{}
 	errMu  sync.Mutex
@@ -346,6 +493,7 @@ func NewClient(ctx context.Context, r io.Reader, w io.Writer, closer func() erro
 		streams:      make(map[uint32]*Stream),
 		earlyFrames:  make(map[uint32][]Frame),
 		eventStreams: make(map[uint32]*EventStream),
+		closedCh:     make(map[uint32]struct{}),
 		done:         make(chan struct{}),
 	}
 	go c.readLoop()
@@ -434,7 +582,10 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 		return ctx.Err()
 	case <-c.done:
 		return c.closedErr()
-	case resp := <-respCh:
+	case resp, ok := <-respCh:
+		if !ok {
+			return c.closedErr()
+		}
 		if resp.Error != nil {
 			return resp.Error
 		}
@@ -468,15 +619,17 @@ func (c *Client) readLoop() {
 		for ch, s := range c.streams {
 			s.closed.Store(true)
 			s.markDone()
-			close(s.events)
+			s.finishQueue()
 			delete(c.streams, ch)
 		}
 		for ch, e := range c.eventStreams {
 			e.closed.Store(true)
 			e.markDone()
-			close(e.events)
+			e.finishQueue()
 			delete(c.eventStreams, ch)
 		}
+		clear(c.earlyFrames)
+		clear(c.closedCh)
 		c.streamsMu.Unlock()
 	}()
 
@@ -514,6 +667,8 @@ func (c *Client) handleControl(payload []byte) {
 	}
 }
 
+const maxEarlyFramesPerChannel = 4096
+
 func (c *Client) dispatchChannelFrame(frame Frame) {
 	c.streamsMu.Lock()
 	if s, ok := c.streams[frame.Channel]; ok {
@@ -523,11 +678,22 @@ func (c *Client) dispatchChannelFrame(frame Frame) {
 	}
 	if es, ok := c.eventStreams[frame.Channel]; ok {
 		c.streamsMu.Unlock()
-		c.deliverEventFrame(es, frame)
+		if credit := c.deliverEventFrame(es, frame); credit > 0 && !es.closed.Load() {
+			_ = c.writeFrame(es.Channel, FrameCredit, EncodeCreditPayload(credit))
+		}
+		return
+	}
+	if _, wasClosed := c.closedCh[frame.Channel]; wasClosed {
+		if frame.Kind == FrameClose {
+			delete(c.closedCh, frame.Channel)
+		}
+		c.streamsMu.Unlock()
 		return
 	}
 	// Frame may have arrived before the RPC reply registered the channel.
-	c.earlyFrames[frame.Channel] = append(c.earlyFrames[frame.Channel], frame)
+	if len(c.earlyFrames[frame.Channel]) < maxEarlyFramesPerChannel {
+		c.earlyFrames[frame.Channel] = append(c.earlyFrames[frame.Channel], frame)
+	}
 	c.streamsMu.Unlock()
 }
 
@@ -541,20 +707,11 @@ func (c *Client) deliverStreamFrameWithLock(s *Stream, frame Frame, holdsStreams
 	}
 	switch frame.Kind {
 	case FrameData:
-		ev := StreamEvent{Kind: FrameData, Data: frame.Payload}
-		select {
-		case s.events <- ev:
-		case <-s.done:
-		case <-c.done:
-		}
+		s.enqueue(StreamEvent{Kind: FrameData, Data: frame.Payload})
 	case FrameResize:
 		cols, rows, err := DecodeResizePayload(frame.Payload)
 		if err == nil {
-			select {
-			case s.events <- StreamEvent{Kind: FrameResize, Cols: cols, Rows: rows}:
-			case <-s.done:
-			case <-c.done:
-			}
+			s.enqueue(StreamEvent{Kind: FrameResize, Cols: cols, Rows: rows})
 		}
 	case FrameClose:
 		var reason CloseReason
@@ -564,32 +721,26 @@ func (c *Client) deliverStreamFrameWithLock(s *Stream, frame Frame, holdsStreams
 		if !s.closed.Swap(true) {
 			if holdsStreamsMu {
 				delete(c.streams, s.Channel)
+				c.markChannelClosedLocked(s.Channel)
 			} else {
 				c.removeStream(s.Channel)
 			}
-			select {
-			case s.events <- StreamEvent{Kind: FrameClose, CloseReason: &reason}:
-			case <-s.done:
-			case <-c.done:
-			}
-			s.markDone()
-			close(s.events)
+			s.enqueue(StreamEvent{Kind: FrameClose, CloseReason: &reason})
+			s.finishQueue()
 		}
 	}
 }
 
-func (c *Client) deliverEventFrame(es *EventStream, frame Frame) {
-	c.deliverEventFrameWithLock(es, frame, false)
+func (c *Client) deliverEventFrame(es *EventStream, frame Frame) uint32 {
+	return c.deliverEventFrameWithLock(es, frame, false)
 }
 
-func (c *Client) deliverEventFrameWithLock(es *EventStream, frame Frame, holdsStreamsMu bool) {
+func (c *Client) deliverEventFrameWithLock(es *EventStream, frame Frame, holdsStreamsMu bool) uint32 {
 	if es.closed.Load() {
-		return
+		return 0
 	}
 	switch frame.Kind {
 	case FrameData:
-		// Acknowledge credit immediately so the event stream never stalls.
-		_ = c.writeFrame(es.Channel, FrameCredit, EncodeCreditPayload(uint32(len(frame.Payload))))
 		es.lineMu.Lock()
 		es.lineBuf.Write(frame.Payload)
 		for {
@@ -605,25 +756,23 @@ func (c *Client) deliverEventFrameWithLock(es *EventStream, frame Frame, holdsSt
 				continue
 			}
 			if notif, ok := parseEventNotification(line); ok {
-				select {
-				case es.events <- notif:
-				case <-es.done:
-				case <-c.done:
-				}
+				es.enqueue(notif)
 			}
 		}
 		es.lineMu.Unlock()
+		return uint32(len(frame.Payload))
 	case FrameClose:
 		if !es.closed.Swap(true) {
 			if holdsStreamsMu {
 				delete(c.eventStreams, es.Channel)
+				c.markChannelClosedLocked(es.Channel)
 			} else {
 				c.removeEventStream(es.Channel)
 			}
-			es.markDone()
-			close(es.events)
+			es.finishQueue()
 		}
 	}
+	return 0
 }
 
 func parseEventNotification(line []byte) (EventNotification, bool) {
@@ -676,15 +825,26 @@ func parseEventNotification(line []byte) (EventNotification, bool) {
 	return notif, true
 }
 
+func (c *Client) markChannelClosedLocked(ch uint32) {
+	if len(c.closedCh) >= 4096 {
+		clear(c.closedCh)
+	}
+	c.closedCh[ch] = struct{}{}
+}
+
 func (c *Client) removeStream(ch uint32) {
 	c.streamsMu.Lock()
 	delete(c.streams, ch)
+	delete(c.earlyFrames, ch)
+	c.markChannelClosedLocked(ch)
 	c.streamsMu.Unlock()
 }
 
 func (c *Client) removeEventStream(ch uint32) {
 	c.streamsMu.Lock()
 	delete(c.eventStreams, ch)
+	delete(c.earlyFrames, ch)
+	c.markChannelClosedLocked(ch)
 	c.streamsMu.Unlock()
 }
 
@@ -815,11 +975,19 @@ func (c *Client) Attach(ctx context.Context, params AttachParams) (*Stream, erro
 		client:              c,
 		events:              make(chan StreamEvent, 256),
 		done:                make(chan struct{}),
+		qWake:               make(chan struct{}, 1),
 	}
 	c.streamsMu.Lock()
+	select {
+	case <-c.done:
+		c.streamsMu.Unlock()
+		return nil, c.closedErr()
+	default:
+	}
 	early := c.earlyFrames[res.Channel]
 	delete(c.earlyFrames, res.Channel)
-	// Deliver buffered early frames strictly before any live frames from readLoop.
+	delete(c.closedCh, res.Channel)
+	// Enqueue buffered early frames strictly before any live frames from readLoop.
 	for _, f := range early {
 		c.deliverStreamFrameWithLock(s, f, true)
 	}
@@ -827,6 +995,7 @@ func (c *Client) Attach(ctx context.Context, params AttachParams) (*Stream, erro
 		c.streams[res.Channel] = s
 	}
 	c.streamsMu.Unlock()
+	go s.pumpLoop()
 	return s, nil
 }
 
@@ -846,17 +1015,30 @@ func (c *Client) Subscribe(ctx context.Context, params SubscribeParams) (*EventS
 		client:  c,
 		events:  make(chan EventNotification, 256),
 		done:    make(chan struct{}),
+		qWake:   make(chan struct{}, 1),
 	}
 	c.streamsMu.Lock()
+	select {
+	case <-c.done:
+		c.streamsMu.Unlock()
+		return nil, c.closedErr()
+	default:
+	}
 	early := c.earlyFrames[ch]
 	delete(c.earlyFrames, ch)
-	// Deliver buffered early frames strictly before any live frames from readLoop.
+	delete(c.closedCh, ch)
+	// Enqueue buffered early frames strictly before any live frames from readLoop.
+	var earlyCredit uint32
 	for _, f := range early {
-		c.deliverEventFrameWithLock(es, f, true)
+		earlyCredit += c.deliverEventFrameWithLock(es, f, true)
 	}
 	if !es.closed.Load() {
 		c.eventStreams[ch] = es
 	}
 	c.streamsMu.Unlock()
+	if earlyCredit > 0 && !es.closed.Load() {
+		_ = c.writeFrame(es.Channel, FrameCredit, EncodeCreditPayload(earlyCredit))
+	}
+	go es.pumpLoop()
 	return es, nil
 }

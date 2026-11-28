@@ -2,8 +2,10 @@ package vt
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 )
@@ -211,4 +213,40 @@ func TestPaneVTTailLines(t *testing.T) {
 			t.Fatalf("TailLines(3)[%d] = %q, want %q (all=%q)", i, got[i], want[i], got)
 		}
 	}
+}
+
+func TestPaneVTDrainRepliesCloseNoGoroutineLeak(t *testing.T) {
+	runtime.GC()
+	time.Sleep(20 * time.Millisecond)
+	before := runtime.NumGoroutine()
+
+	const count = 20
+	for i := 0; i < count; i++ {
+		p := NewPaneVT(80, 24, 500)
+		p.DrainReplies(func([]byte) {})
+		for line := 0; line < 60; line++ {
+			p.Write([]byte(fmt.Sprintf("pane-%d line-%d\r\n", i, line)))
+		}
+		// Trigger a terminal reply read path on the emulator pipe.
+		p.Write([]byte("\x1b[c"))
+		if p.ScrollbackLen() == 0 {
+			t.Fatalf("iter %d: expected non-empty scrollback before Close", i)
+		}
+		p.Close()
+		// Close must be idempotent and clear scrollback.
+		p.Close()
+		if got := p.ScrollbackLen(); got != 0 {
+			t.Fatalf("iter %d: ScrollbackLen after Close = %d, want 0", i, got)
+		}
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		runtime.GC()
+		if runtime.NumGoroutine() <= before+2 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("goroutine leak after closing %d PaneVTs: before=%d after=%d", count, before, runtime.NumGoroutine())
 }

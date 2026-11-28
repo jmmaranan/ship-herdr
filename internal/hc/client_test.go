@@ -1,10 +1,12 @@
 package hc
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +30,258 @@ func TestFrameEncodeDecode(t *testing.T) {
 	c, r, err := DecodeResizePayload(rp)
 	if err != nil || c != 132 || r != 43 {
 		t.Fatalf("resize round-trip failed: %d x %d err=%v", c, r, err)
+	}
+}
+
+func newPipeClient(t *testing.T, serverFn func(conn net.Conn)) *Client {
+	t.Helper()
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+
+	go func() {
+		defer serverConn.Close()
+		br := bufio.NewReader(serverConn)
+		if _, err := br.ReadBytes('\n'); err != nil {
+			return
+		}
+		helloReply := `{"jsonrpc":"2.0","id":0,"result":{"generation":1,"framed":true,"version":"test","features":["resize_notifications","automatic_input"]}}` + "\n"
+		if _, err := serverConn.Write([]byte(helloReply)); err != nil {
+			return
+		}
+		serverFn(serverConn)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	c, err := NewClient(ctx, clientConn, clientConn, clientConn.Close)
+	if err != nil {
+		t.Fatalf("NewClient handshake: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func TestClientCallReturnsErrorOnMidRPCDrop(t *testing.T) {
+	for iter := 0; iter < 20; iter++ {
+		c := newPipeClient(t, func(conn net.Conn) {
+			// Read the RPC request frame, then drop the connection immediately.
+			_, _ = ReadFrame(conn)
+			_ = conn.Close()
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		var res ServerStatusResult
+		err := c.Call(ctx, "server.status", nil, &res)
+		cancel()
+		if err == nil {
+			t.Fatalf("iter %d: expected non-nil error when peer drops connection mid-RPC", iter)
+		}
+	}
+}
+
+func TestClientAttachManyEarlyFramesNoDeadlock(t *testing.T) {
+	const totalFrames = 350
+	c := newPipeClient(t, func(conn net.Conn) {
+		reqFrame, err := ReadFrame(conn)
+		if err != nil {
+			return
+		}
+		var req struct {
+			ID uint64 `json:"id"`
+		}
+		if err := json.Unmarshal(reqFrame.Payload, &req); err != nil {
+			return
+		}
+		// Flood >256 frames on channel 7 BEFORE replying to terminal.attach on channel 0.
+		for i := 0; i < totalFrames; i++ {
+			payload := []byte(fmt.Sprintf("frame-%03d", i))
+			if _, err := conn.Write(EncodeFrame(7, FrameData, payload)); err != nil {
+				return
+			}
+		}
+		replyPayload, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result": map[string]any{
+				"channel": 7,
+				"terminal": map[string]any{
+					"address": "t7",
+					"running": true,
+				},
+			},
+		})
+		if _, err := conn.Write(EncodeFrame(0, FrameData, replyPayload)); err != nil {
+			return
+		}
+		_, _ = conn.Write(EncodeFrame(7, FrameClose, []byte(`{"reason":"exited"}`)))
+		// Keep pipe open until client closes so EOF doesn't race FrameClose delivery.
+		_, _ = ReadFrame(conn)
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	stream, err := c.Attach(ctx, AttachParams{Terminal: "t7", Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	defer stream.Close()
+
+	gotData := 0
+	gotClose := false
+	for ev := range stream.Events() {
+		switch ev.Kind {
+		case FrameData:
+			want := fmt.Sprintf("frame-%03d", gotData)
+			if string(ev.Data) != want {
+				t.Fatalf("frame %d = %q, want %q", gotData, string(ev.Data), want)
+			}
+			gotData++
+		case FrameClose:
+			gotClose = true
+		}
+	}
+	if gotData != totalFrames || !gotClose {
+		t.Fatalf("got %d data frames (want %d), gotClose=%v", gotData, totalFrames, gotClose)
+	}
+	select {
+	case <-stream.Done():
+	case <-time.After(time.Second):
+		t.Fatalf("expected stream.Done() to close after FrameClose")
+	}
+}
+
+func TestClientSlowStreamConsumerDoesNotBlockRPC(t *testing.T) {
+	const floodFrames = 400
+	floodDone := make(chan struct{})
+	c := newPipeClient(t, func(conn net.Conn) {
+		// 1. Handle terminal.attach
+		reqFrame, err := ReadFrame(conn)
+		if err != nil {
+			return
+		}
+		var attachReq struct {
+			ID uint64 `json:"id"`
+		}
+		_ = json.Unmarshal(reqFrame.Payload, &attachReq)
+		replyPayload, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      attachReq.ID,
+			"result":  map[string]any{"channel": 9, "terminal": map[string]any{"address": "t9", "running": true}},
+		})
+		_, _ = conn.Write(EncodeFrame(0, FrameData, replyPayload))
+
+		// 2. Flood >256 frames on channel 9 while client never drains stream.Events().
+		for i := 0; i < floodFrames; i++ {
+			if _, err := conn.Write(EncodeFrame(9, FrameData, []byte("x"))); err != nil {
+				return
+			}
+		}
+		close(floodDone)
+
+		// 3. Handle subsequent channel 0 RPC (server.status) while stream 9 is still unread.
+		for {
+			f, err := ReadFrame(conn)
+			if err != nil {
+				return
+			}
+			if f.Channel != 0 {
+				continue
+			}
+			var statusReq struct {
+				ID uint64 `json:"id"`
+			}
+			_ = json.Unmarshal(f.Payload, &statusReq)
+			statusReply, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      statusReq.ID,
+				"result":  map[string]any{"version": "0.9.9"},
+			})
+			_, _ = conn.Write(EncodeFrame(0, FrameData, statusReply))
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	stream, err := c.Attach(ctx, AttachParams{Terminal: "t9", Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	<-floodDone
+
+	// Do NOT read stream.Events(); channel 0 RPC must still succeed immediately.
+	st, err := c.ServerStatus(ctx)
+	if err != nil || st.Version != "0.9.9" {
+		t.Fatalf("ServerStatus blocked or failed while stream unread: st=%+v err=%v", st, err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatalf("stream.Close: %v", err)
+	}
+}
+
+func TestClientStreamCloseAfterRemoteFrameCloseOnUnreadBuffer(t *testing.T) {
+	const floodFrames = 350
+	remoteClosed := make(chan struct{})
+	c := newPipeClient(t, func(conn net.Conn) {
+		reqFrame, err := ReadFrame(conn)
+		if err != nil {
+			return
+		}
+		var attachReq struct {
+			ID uint64 `json:"id"`
+		}
+		_ = json.Unmarshal(reqFrame.Payload, &attachReq)
+		replyPayload, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      attachReq.ID,
+			"result":  map[string]any{"channel": 11, "terminal": map[string]any{"address": "t11", "running": true}},
+		})
+		_, _ = conn.Write(EncodeFrame(0, FrameData, replyPayload))
+
+		// Flood >256 frames followed by remote FrameClose while consumer never reads Events().
+		for i := 0; i < floodFrames; i++ {
+			if _, err := conn.Write(EncodeFrame(11, FrameData, []byte("payload"))); err != nil {
+				return
+			}
+		}
+		_, _ = conn.Write(EncodeFrame(11, FrameClose, []byte(`{"reason":"exited"}`)))
+		close(remoteClosed)
+
+		// Keep client connection open so pumpLoop is NOT unblocked by client disconnect.
+		_, _ = ReadFrame(conn)
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	stream, err := c.Attach(ctx, AttachParams{Terminal: "t11", Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	<-remoteClosed
+	// Give readLoop time to process remote FrameClose and set s.closed=true.
+	time.Sleep(30 * time.Millisecond)
+
+	// Consumer never reads stream.Events(); calling Close() must still unblock pumpLoop immediately.
+	if err := stream.Close(); err != nil {
+		t.Fatalf("stream.Close: %v", err)
+	}
+	select {
+	case <-stream.Done():
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("stream.Done() did not close after local Close() on remote-closed unread stream")
+	}
+
+	closedCh := make(chan struct{})
+	go func() {
+		for range stream.Events() {
+		}
+		close(closedCh)
+	}()
+	select {
+	case <-closedCh:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("stream.Events() did not close (pumpLoop leaked)")
 	}
 }
 

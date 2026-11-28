@@ -135,9 +135,12 @@ type App struct {
 	lastUpdateCheckAt   time.Time
 	lastInputAt         time.Time
 	omarchyThemeSig     string
-	gitCtx           *gitContextTracker
-	ctrlServer      *control.Server
-	ctrlSockPath    string
+	gitCtx       *gitContextTracker
+	ctrlMu       sync.Mutex
+	ctrlServer   *control.Server
+	ctrlSockPath string
+	ctrlCancel   context.CancelFunc
+	ctrlDone     chan struct{}
 
 	actions        chan func()
 	renderWake     chan struct{}
@@ -256,12 +259,12 @@ func (a *App) CloseClient() {
 // PaneVT implements ui.VTProvider.
 func (a *App) PaneVT(id layout.PaneID) *vt.PaneVT {
 	a.runtimesMu.RLock()
-	rt := a.runtimes[id]
-	a.runtimesMu.RUnlock()
-	if rt == nil {
-		return nil
+	var pvt *vt.PaneVT
+	if rt := a.runtimes[id]; rt != nil {
+		pvt = rt.vt
 	}
-	return rt.vt
+	a.runtimesMu.RUnlock()
+	return pvt
 }
 
 // State returns the underlying AppState (useful for tests).
@@ -545,9 +548,25 @@ func (a *App) defaultPaneSize(w, h int) (cols, rows int) {
 }
 
 func (a *App) shutdown() {
-	if a.ctrlServer != nil {
-		_ = a.ctrlServer.Close()
-		a.ctrlServer = nil
+	a.ctrlMu.Lock()
+	ctrlCancel := a.ctrlCancel
+	ctrlDone := a.ctrlDone
+	a.ctrlCancel = nil
+	a.ctrlDone = nil
+	a.ctrlMu.Unlock()
+	if ctrlCancel != nil {
+		ctrlCancel()
+	}
+	if ctrlDone != nil {
+		<-ctrlDone
+	}
+	a.ctrlMu.Lock()
+	srv := a.ctrlServer
+	a.ctrlServer = nil
+	a.ctrlSockPath = ""
+	a.ctrlMu.Unlock()
+	if srv != nil {
+		_ = srv.Close()
 	}
 	a.runtimesMu.Lock()
 	for id, rt := range a.runtimes {
@@ -628,15 +647,19 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 	}
 
 	// Update focus on non-visible streams so only the active focused pane holds focus.
-	a.runtimesMu.RLock()
+	var unfocusStreams []*hc.Stream
+	a.runtimesMu.Lock()
 	for pid, rt := range a.runtimes {
 		_, isVis := visible[pid]
 		if !isVis && rt.focused && rt.stream != nil {
 			rt.focused = false
-			go func(s *hc.Stream) { _ = s.Focus(false) }(rt.stream)
+			unfocusStreams = append(unfocusStreams, rt.stream)
 		}
 	}
-	a.runtimesMu.RUnlock()
+	a.runtimesMu.Unlock()
+	for _, s := range unfocusStreams {
+		go func(st *hc.Stream) { _ = st.Focus(false) }(s)
+	}
 
 	a.syncSeenLabels()
 }
@@ -2451,17 +2474,22 @@ func (a *App) bracketPasteToPane(paneID layout.PaneID, text string) {
 		a.sendToVisibleTabPanes(payload)
 		return
 	}
+	var stream *hc.Stream
+	var pvt *vt.PaneVT
 	a.runtimesMu.RLock()
-	rt := a.runtimes[paneID]
+	if rt := a.runtimes[paneID]; rt != nil {
+		stream = rt.stream
+		pvt = rt.vt
+	}
 	a.runtimesMu.RUnlock()
-	if rt == nil || rt.stream == nil {
+	if stream == nil {
 		return
 	}
-	if rt.vt != nil {
-		rt.vt.ScrollToBottom()
-		rt.vt.ClearSelection()
+	if pvt != nil {
+		pvt.ScrollToBottom()
+		pvt.ClearSelection()
 	}
-	_ = rt.stream.SendInput(payload)
+	_ = stream.SendInput(payload)
 }
 
 func (a *App) splitFocused(ctx context.Context, dir layout.SplitDir, argv []string, line string) {
@@ -2706,30 +2734,42 @@ func (a *App) sendToVisibleTabPanes(data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
-	uiChanged := false
+	type sendTarget struct {
+		paneID layout.PaneID
+		stream *hc.Stream
+		pvt    *vt.PaneVT
+	}
 	tab := a.state.CurrentTab()
+	targets := make([]sendTarget, 0, len(a.geom.Panes))
 	a.runtimesMu.RLock()
 	for _, pr := range a.geom.Panes {
-		rt := a.runtimes[pr.ID]
-		if rt == nil || rt.stream == nil {
-			continue
+		if rt := a.runtimes[pr.ID]; rt != nil && rt.stream != nil {
+			targets = append(targets, sendTarget{
+				paneID: pr.ID,
+				stream: rt.stream,
+				pvt:    rt.vt,
+			})
 		}
-		if rt.vt != nil {
-			if rt.vt.ScrollToBottom() {
+	}
+	a.runtimesMu.RUnlock()
+
+	uiChanged := false
+	for _, tgt := range targets {
+		if tgt.pvt != nil {
+			if tgt.pvt.ScrollToBottom() {
 				uiChanged = true
 			}
-			if rt.vt.ClearSelection() {
+			if tgt.pvt.ClearSelection() {
 				uiChanged = true
 			}
 		}
-		_ = rt.stream.SendInput(data)
+		_ = tgt.stream.SendInput(data)
 		if tab != nil {
-			if p := tab.Panes[pr.ID]; p != nil && p.TerminalAddr != "" {
+			if p := tab.Panes[tgt.paneID]; p != nil && p.TerminalAddr != "" {
 				a.state.MarkTerminalNotificationsRead(p.TerminalAddr)
 			}
 		}
 	}
-	a.runtimesMu.RUnlock()
 	a.state.MarkFocusedSeen()
 	return uiChanged
 }
@@ -2745,24 +2785,29 @@ func (a *App) sendToFocused(data []byte) bool {
 	if tab != nil && tab.Broadcast && !tab.Zoomed && len(a.geom.Panes) > 1 {
 		return a.sendToVisibleTabPanes(data)
 	}
+	var stream *hc.Stream
+	var pvt *vt.PaneVT
 	a.runtimesMu.RLock()
-	rt := a.runtimes[pane.ID]
+	if rt := a.runtimes[pane.ID]; rt != nil {
+		stream = rt.stream
+		pvt = rt.vt
+	}
 	a.runtimesMu.RUnlock()
-	if rt == nil || rt.stream == nil {
+	if stream == nil {
 		return false
 	}
 	uiChanged := false
-	if rt.vt != nil {
-		if rt.vt.ScrollToBottom() {
+	if pvt != nil {
+		if pvt.ScrollToBottom() {
 			uiChanged = true
 		}
-		if rt.vt.ClearSelection() {
+		if pvt.ClearSelection() {
 			uiChanged = true
 		}
 	}
 	a.state.MarkFocusedSeen()
 	a.state.MarkTerminalNotificationsRead(pane.TerminalAddr)
-	_ = rt.stream.SendInput(data)
+	_ = stream.SendInput(data)
 	return uiChanged
 }
 

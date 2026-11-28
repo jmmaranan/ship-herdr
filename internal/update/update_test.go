@@ -287,3 +287,72 @@ func TestCheckInvalidatesCacheOnVersionChangeOrNewerCurrent(t *testing.T) {
 		t.Fatalf("expected cache invalidation on version change 0.1.3->0.1.4, got res=%+v hits=%d", res3, hits)
 	}
 }
+
+func TestReleaseTagValidationAndShellQuoting(t *testing.T) {
+	valid := []string{"v0.1.5", "0.1.5", "v1.2.3-rc.1", "2.0.0-beta1"}
+	for _, tag := range valid {
+		if !IsValidReleaseTag(tag) {
+			t.Errorf("IsValidReleaseTag(%q) = false, want true", tag)
+		}
+	}
+	invalid := []string{
+		"",
+		"v0.1.5';id;#",
+		"v0.1.5$(whoami)",
+		"v0.1.5`id`",
+		"v0.1.5\necho pwn",
+		"v0.1.5\n",
+		"../v0.1.5",
+		"v0.1.5..evil",
+	}
+	for _, tag := range invalid {
+		if IsValidReleaseTag(tag) {
+			t.Errorf("IsValidReleaseTag(%q) = true, want false", tag)
+		}
+	}
+
+	// Custom install dir must pass SHIP_INSTALL_DIR to `sh`, safely single-quoted.
+	noStat := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+	noRead := func(string) ([]byte, error) { return nil, os.ErrNotExist }
+	idLink := func(p string) (string, error) { return p, nil }
+	failCmd := func(string, ...string) (string, error) { return "", errors.New("nope") }
+	env := &DetectEnv{
+		GOOS: "linux", GOARCH: "amd64", HomeDir: "/home/dev",
+		Stat: noStat, ReadFile: noRead, EvalLinks: idLink, RunCmd: failCmd,
+	}
+	custom := DetectInstallMethod("/tmp/my dir/it's/ship", "v0.1.5", DefaultRepo, env)
+	wantSub := `| SHIP_INSTALL_DIR='/tmp/my dir/it'\''s' sh`
+	if custom.Method != MethodInstallScript || !strings.Contains(custom.Command, wantSub) {
+		t.Fatalf("custom install dir command = %q, want substring %q", custom.Command, wantSub)
+	}
+
+	// Malicious tag passed to DetectInstallMethod must be sanitized to @latest (never interpolated raw).
+	bad := DetectInstallMethod("/home/dev/go/bin/ship", "v0.1.5';id;#", DefaultRepo, env)
+	if bad.Command != "go install github.com/jmmaranan/ship-herdr/cmd/ship@latest" {
+		t.Fatalf("expected invalid tag to sanitize to @latest, got %+v", bad)
+	}
+
+	// Malicious server redirect / API tag must fail Check with an error.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/releases/latest" {
+			w.Header().Set("Location", "https://github.com/jmmaranan/ship-herdr/releases/tag/v0.1.5';id;#")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tag_name":"v0.1.5$(whoami)","html_url":"https://example.com"}`))
+	}))
+	defer srv.Close()
+
+	_, err := Check(context.Background(), CheckOptions{
+		CurrentVersion: "0.1.4",
+		CachePath:      filepath.Join(t.TempDir(), "cache.json"),
+		ExecPath:       "/home/dev/.local/bin/ship",
+		LatestBaseURL:  srv.URL + "/releases/latest",
+		APIBaseURL:     srv.URL + "/api/latest",
+		Env:            env,
+	})
+	if err == nil {
+		t.Fatalf("expected Check to reject malicious release tags from server")
+	}
+}

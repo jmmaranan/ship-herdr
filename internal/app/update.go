@@ -255,9 +255,9 @@ func (a *App) runUpdateCommandInTab(ctx context.Context, u *state.UpdateNotice) 
 	w, h := a.screen.Size()
 	cols, rows := a.defaultPaneSize(w, h)
 	tabID := a.state.NewSharedTabID(ws.Machine)
-	// Wrap the upgrade command in a shell that prints a clear restart reminder and keeps the shell open.
-	script := fmt.Sprintf("%s && printf '\\nUpdate complete! Detach (ctrl+b q) and run ship to launch v%s.\\n'; exec \"${SHELL:-/bin/sh}\" -i", u.UpdateCommand, u.LatestVersion)
-	argv := []string{"/bin/sh", "-c", script}
+	// Pass LatestVersion via positional arg $1 rather than interpolating into the shell string.
+	script := fmt.Sprintf("%s && printf '\\nUpdate complete! Detach (ctrl+b q) and run ship to launch v%%s.\\n' \"$1\"; exec \"${SHELL:-/bin/sh}\" -i", u.UpdateCommand)
+	argv := []string{"/bin/sh", "-c", script, "ship-update", u.LatestVersion}
 	t, err := a.spawnTerminalFor(ctx, ws.Cwd, ws.Machine, ws.ID, tabID, argv, "", cols, rows)
 	if err != nil {
 		a.state.SetToast("Update tab failed: "+err.Error(), true, 3500*time.Millisecond)

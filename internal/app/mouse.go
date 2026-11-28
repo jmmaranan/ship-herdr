@@ -9,6 +9,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/state"
 	"github.com/jmmaranan/ship-herdr/internal/ui"
@@ -810,16 +811,19 @@ func (a *App) handleMouseWheel(x, y int, up bool) {
 		}
 		if pvt.IsAltScreen() {
 			// Forward SGR wheel event to full-screen app (vim, less, coding agents).
+			var stream *hc.Stream
 			a.runtimesMu.RLock()
-			rt := a.runtimes[pr.ID]
+			if rt := a.runtimes[pr.ID]; rt != nil {
+				stream = rt.stream
+			}
 			a.runtimesMu.RUnlock()
-			if rt != nil && rt.stream != nil {
+			if stream != nil {
 				btnCode := 65
 				if up {
 					btnCode = 64
 				}
 				seq := fmt.Sprintf("\x1b[<%d;%d;%dM", btnCode, (x-pr.Inner.X)+1, (y-pr.Inner.Y)+1)
-				_ = rt.stream.SendInput([]byte(seq))
+				_ = stream.SendInput([]byte(seq))
 			}
 			return
 		}

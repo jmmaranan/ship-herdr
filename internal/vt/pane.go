@@ -3,6 +3,7 @@ package vt
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ type PaneVT struct {
 	selActive    atomic.Bool
 	closed       bool
 	draining     bool
+	drainDone    chan struct{}
 	replyMu      sync.RWMutex
 	onReply      func([]byte)
 
@@ -75,10 +77,13 @@ func (p *PaneVT) DrainReplies(onReply func([]byte)) {
 		return
 	}
 	p.draining = true
+	done := make(chan struct{})
+	p.drainDone = done
 	emu := p.emu
 	p.mu.Unlock()
 
 	go func() {
+		defer close(done)
 		buf := make([]byte, 4096)
 		for {
 			n, err := emu.Read(buf)
@@ -99,7 +104,8 @@ func (p *PaneVT) DrainReplies(onReply func([]byte)) {
 	}()
 }
 
-// Close stops accepting writes and detaches the reply callback cleanly.
+// Close stops accepting writes, unblocks any active DrainReplies goroutine without racing
+// against charmbracelet/x/vt's non-atomic closed flag, closes the emulator, and frees scrollback.
 func (p *PaneVT) Close() error {
 	p.replyMu.Lock()
 	p.onReply = nil
@@ -112,16 +118,31 @@ func (p *PaneVT) Close() error {
 	}
 	p.closed = true
 	draining := p.draining
+	drainDone := p.drainDone
 	emu := p.emu
 	p.mu.Unlock()
 
-	// charmbracelet/x/vt v0.1.0's Emulator.Close mutates a non-atomic closed flag
-	// read by Emulator.Read, so only close the underlying emulator when no reader
-	// goroutine is active on it.
-	if !draining {
-		return emu.Close()
+	// Unblock emu.Read() by closing the underlying *io.PipeWriter directly via InputPipe()
+	// without mutating Emulator.closed while the reader goroutine is active, then wait for
+	// the drain goroutine to exit before calling emu.Close().
+	if draining {
+		if pw, ok := emu.InputPipe().(interface{ CloseWithError(error) error }); ok {
+			_ = pw.CloseWithError(io.EOF)
+		} else if c, ok := emu.InputPipe().(io.Closer); ok {
+			_ = c.Close()
+		}
+		if drainDone != nil {
+			<-drainDone
+		}
 	}
-	return nil
+
+	p.mu.Lock()
+	err := emu.Close()
+	emu.ClearScrollback()
+	p.scrollOffset = 0
+	p.scrolled.Store(false)
+	p.mu.Unlock()
+	return err
 }
 
 // Write feeds raw PTY/attach output bytes into the emulator, stripping ConPTY win32-input-mode toggles
