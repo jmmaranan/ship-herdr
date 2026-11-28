@@ -1722,6 +1722,7 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		next := (cur + delta + len(config.BuiltinThemes)) % len(config.BuiltinThemes)
 		a.cfg.Theme = config.BuiltinThemes[next]
 		a.palette = config.PaletteForConfig(a.cfg)
+		a.omarchyThemeSig = config.OmarchyThemeSignature()
 	case "focus_color":
 		cur := -1
 		for i, name := range config.BuiltinFocusColors {
@@ -2561,7 +2562,12 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 	case strings.HasPrefix(it.ID, "theme:"):
 		a.cfg.Theme = it.Value
 		a.palette = config.PaletteForConfig(a.cfg)
-		a.state.SetToast("Theme: "+it.Value, false, 1500*time.Millisecond)
+		a.omarchyThemeSig = config.OmarchyThemeSignature()
+		lbl := it.Value
+		if a.palette.SourceName != "" {
+			lbl += " (" + a.palette.SourceName + ")"
+		}
+		a.state.SetToast("Theme: "+lbl, false, 1500*time.Millisecond)
 	case strings.HasPrefix(it.ID, "focus:"):
 		a.cfg.FocusColor = config.NormalizeFocusColor(it.Value)
 		a.palette = config.PaletteForConfig(a.cfg)

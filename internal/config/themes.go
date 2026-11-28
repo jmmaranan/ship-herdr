@@ -11,6 +11,8 @@ import (
 // matching herdr's built-in theme system.
 type Palette struct {
 	Name        string
+	SourceName  string // active Omarchy theme name when dynamically loaded (e.g. "tokyo-night")
+	IsLight     bool
 	Accent      tcell.Color
 	AccentFg    tcell.Color
 	Focus       tcell.Color
@@ -36,6 +38,8 @@ type Palette struct {
 }
 
 var BuiltinThemes = []string{
+	"auto",
+	"omarchy",
 	"catppuccin",
 	"catppuccin_latte",
 	"tokyo_night",
@@ -160,7 +164,7 @@ func ApplyFocusColor(pal Palette, focusColor string) Palette {
 		}
 		return pal
 	}
-	light := isLightTheme(pal.Name)
+	light := pal.IsLight || isLightTheme(pal.Name)
 	switch fc {
 	case "accent":
 		pal.Focus = pal.Accent
@@ -227,7 +231,9 @@ func PaletteForConfig(cfg Config) Palette {
 	fc := NormalizeFocusColor(cfg.FocusColor)
 	if fc == "theme" && len(cfg.ThemeFocus) > 0 {
 		for k, v := range cfg.ThemeFocus {
-			if strings.EqualFold(strings.ReplaceAll(strings.TrimSpace(k), "-", "_"), pal.Name) && strings.TrimSpace(v) != "" {
+			nk := strings.ReplaceAll(strings.TrimSpace(k), "-", "_")
+			ns := strings.ReplaceAll(strings.TrimSpace(pal.SourceName), "-", "_")
+			if strings.TrimSpace(v) != "" && (strings.EqualFold(nk, pal.Name) || (ns != "" && strings.EqualFold(nk, ns))) {
 				return ApplyFocusColor(pal, v)
 			}
 		}
@@ -246,6 +252,15 @@ func PaletteByName(name string) Palette {
 
 func basePaletteByName(name string) Palette {
 	switch strings.ToLower(strings.TrimSpace(strings.ReplaceAll(name, "-", "_"))) {
+	case "auto", "omarchy":
+		reqName := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(name, "-", "_")))
+		if pal, _, ok := LoadOmarchyPalette(); ok {
+			pal.Name = reqName
+			return pal
+		}
+		pal := basePaletteByName("catppuccin")
+		pal.Name = reqName
+		return pal
 	case "catppuccin_latte", "latte":
 		return Palette{
 			Name:        "catppuccin_latte",

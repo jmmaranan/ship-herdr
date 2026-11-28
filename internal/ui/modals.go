@@ -677,8 +677,20 @@ func BuildSettingsRows(cfg config.Config) []SettingsRow {
 		}
 		return "off"
 	}
+	themeDisplay := cfg.Theme
+	if config.IsDynamicOmarchyTheme(cfg.Theme) {
+		if omName := config.OmarchyThemeName(); omName != "" {
+			if cfg.Theme == "auto" {
+				themeDisplay = "auto (omarchy: " + omName + ")"
+			} else {
+				themeDisplay = "omarchy (" + omName + ")"
+			}
+		} else if cfg.Theme == "auto" {
+			themeDisplay = "auto (catppuccin)"
+		}
+	}
 	return []SettingsRow{
-		{"theme", "Theme", cfg.Theme},
+		{"theme", "Theme", themeDisplay},
 		{"focus_color", "Focus color", cfg.FocusColor},
 		{"icon_style", "Agent icons", cfg.IconStyle},
 		{"status_indicators", "Status indicators", cfg.StatusIndicators},

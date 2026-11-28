@@ -140,7 +140,7 @@ type KeysConfig struct {
 // Default returns a Config populated with sensible herdr-compatible defaults.
 func Default() Config {
 	return Config{
-		Theme:             "catppuccin",
+		Theme:             "auto",
 		FocusColor:        "theme",
 		IconStyle:         "unicode",
 		StatusIndicators:  "dots",

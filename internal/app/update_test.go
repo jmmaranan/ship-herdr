@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
+	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/state"
 	"github.com/jmmaranan/ship-herdr/internal/update"
@@ -195,5 +197,72 @@ func TestUpdatePopupStatusClickSkipAndRunInTab(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatalf("App.Run did not exit on detach")
+	}
+}
+
+func TestOmarchyThemeAutoHotReload(t *testing.T) {
+	tmp := t.TempDir()
+	xdgState := filepath.Join(tmp, "state")
+	curDir := filepath.Join(xdgState, "omarchy", "current")
+	themeDir := filepath.Join(curDir, "theme")
+	if err := os.MkdirAll(themeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", xdgState)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+
+	writeTheme := func(name, gen, accent, orange string) {
+		t.Helper()
+		body := "mode = \"dark\"\naccent = \"" + accent + "\"\norange = \"" + orange + "\"\nbackground = \"#1a1b26\"\nforeground = \"#c0caf5\"\n"
+		if err := os.WriteFile(filepath.Join(themeDir, "colors.toml"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(curDir, "theme.name"), []byte(name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(curDir, "theme.generation"), []byte(gen+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeTheme("tokyo-night", "1", "#7aa2f7", "#eb927b")
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+
+	a := New(sim, nil, Options{ConfigPath: filepath.Join(tmp, "config.toml")})
+	if a.cfg.Theme != "auto" || a.palette.SourceName != "tokyo-night" {
+		t.Fatalf("expected initial auto theme to load tokyo-night, got cfg=%q src=%q", a.cfg.Theme, a.palette.SourceName)
+	}
+	want1, _, _ := config.ParseHexColor("#7aa2f7")
+	if a.palette.Accent != want1 {
+		t.Fatalf("expected initial accent #7aa2f7, got %v", a.palette.Accent)
+	}
+	if a.checkOmarchyThemeReload() {
+		t.Fatalf("expected no reload when Omarchy theme has not changed")
+	}
+
+	// Simulate `omarchy theme set everforest`.
+	writeTheme("everforest", "2", "#7fbbb3", "#e09d7f")
+	if !a.checkOmarchyThemeReload() {
+		t.Fatalf("expected checkOmarchyThemeReload to detect live theme switch")
+	}
+	want2, _, _ := config.ParseHexColor("#7fbbb3")
+	if a.palette.SourceName != "everforest" || a.palette.Accent != want2 {
+		t.Fatalf("expected hot-reloaded everforest accent #7fbbb3, got src=%q accent=%v", a.palette.SourceName, a.palette.Accent)
+	}
+	if a.state.Toast == nil || !strings.Contains(a.state.Toast.Message, "everforest") {
+		t.Fatalf("expected Omarchy theme toast, got %+v", a.state.Toast)
+	}
+
+	// Explicit static theme (e.g. nord) should NOT be overridden by Omarchy changes.
+	a.cfg.Theme = "nord"
+	a.palette = config.PaletteForConfig(a.cfg)
+	writeTheme("gruvbox", "3", "#d79921", "#e89a6c")
+	if a.checkOmarchyThemeReload() {
+		t.Fatalf("expected static theme 'nord' to ignore Omarchy theme changes")
 	}
 }

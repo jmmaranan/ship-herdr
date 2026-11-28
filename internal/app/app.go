@@ -131,6 +131,7 @@ type App struct {
 	updateCheckFn    func(context.Context, update.CheckOptions) (*update.Result, error)
 	updateCachePath  string
 	updatePopupShown bool
+	omarchyThemeSig  string
 	gitCtx           *gitContextTracker
 	ctrlServer      *control.Server
 	ctrlSockPath    string
@@ -223,6 +224,7 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		lastAlertAt:     make(map[string]time.Time),
 		alertFn:         ui.SendHostAlert,
 		openURLFn:       defaultOpenURL,
+		omarchyThemeSig: config.OmarchyThemeSignature(),
 		actions:         make(chan func(), 512),
 		renderWake:      make(chan struct{}, 1),
 	}
@@ -399,6 +401,9 @@ func (a *App) Run(ctx context.Context) error {
 				a.markDirty()
 			}
 		case <-elapsedTicker.C:
+			if a.checkOmarchyThemeReload() {
+				a.markDirty()
+			}
 			if a.windowFocused && a.state.SidebarVisible && len(a.state.Terminals) > 0 {
 				a.markDirty()
 			}
@@ -2600,6 +2605,22 @@ func (a *App) rebuildKeymap() {
 	}
 }
 
+func (a *App) checkOmarchyThemeReload() bool {
+	if !config.IsDynamicOmarchyTheme(a.cfg.Theme) {
+		return false
+	}
+	sig := config.OmarchyThemeSignature()
+	if sig == a.omarchyThemeSig {
+		return false
+	}
+	a.omarchyThemeSig = sig
+	a.palette = config.PaletteForConfig(a.cfg)
+	if a.palette.SourceName != "" {
+		a.state.SetToast("Omarchy theme: "+a.palette.SourceName, false, 2200*time.Millisecond)
+	}
+	return true
+}
+
 func (a *App) reloadConfig() {
 	cfg, km, diags := config.Load(a.opts.ConfigPath)
 	if a.opts.ThemeOverride != "" {
@@ -2611,6 +2632,7 @@ func (a *App) reloadConfig() {
 	a.cfg = cfg
 	a.keymap = km
 	a.palette = config.PaletteForConfig(cfg)
+	a.omarchyThemeSig = config.OmarchyThemeSignature()
 	a.state.LayoutMode = cfg.LayoutMode
 	a.state.SidebarVisible = cfg.SidebarVisible
 	a.state.SidebarWidth = cfg.SidebarWidth
