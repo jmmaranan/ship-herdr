@@ -8,10 +8,10 @@ after `ship` detaches.
   messages, wait on agents, or run headless commands.
 - Use **`ship`** to inspect or change what the human currently sees in the TUI.
 
-Your current terminal address is `$HC_TERMINAL_ID` (it is a terminal address
-like `t7`, not a pane ID like `p3`). `ship` reads `$HC_TERMINAL_ID` and
-`$HC_SESSION` automatically so commands target your pane/workspace unless you
-override them.
+Your current terminal address is `$HC_TERMINAL_ID` (it is a base-36 terminal
+address like `t7` or `t3n`, not a pane ID like `p3`). `ship` reads
+`$HC_TERMINAL_ID` and `$HC_SESSION` automatically so commands target your
+pane/workspace unless you override them.
 
 Piped output is JSON automatically; pass `--json` to force JSON on a TTY or
 `--text` to force human-readable text when piped. Every subcommand supports
@@ -78,6 +78,23 @@ ship unread t7               # mark agent unread (--off / --read to mark read, -
 ship close pane --keep       # close pane/tab/ws (--keep leaves terminal alive in hc)
 ship completion zsh          # generate bash | zsh | fish shell completions
 ```
+
+## Multi-agent delegation & review loops (`ship` + `hc`)
+
+To delegate a task or code review to a peer agent that stays visible in the TUI:
+
+```sh
+# 1. Spawn a peer agent tab without stealing the human's focus (JSON returns its terminal address):
+ship tab --no-focus --name review --json agy "Review git diff for races and edge cases"
+
+# 2. Check progress, read output, and iterate across rounds via hc:
+hc ls
+hc read t3n --lines 200
+hc send t3n "Round 2 ready — fixed both blockers, please re-verify."
+```
+
+Combine with `git worktree add` + `ship ws new <worktree-dir> --name <branch> --no-focus`
+when running parallel agents on the same repository.
 
 ## Generic `herdr-app`-style action runner (`ship do`)
 

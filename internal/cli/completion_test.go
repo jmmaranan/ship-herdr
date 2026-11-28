@@ -28,6 +28,7 @@ func TestCompletionGenerationAllShellsAndErrors(t *testing.T) {
 				"pane",
 				"completion",
 				"ui.recipe",
+				"t[0-9a-z]+",
 			},
 		},
 		{
@@ -42,6 +43,8 @@ func TestCompletionGenerationAllShellsAndErrors(t *testing.T) {
 				"'pane:",
 				"'completion:",
 				"'ui.recipe:",
+				"t[0-9a-z]+",
+				"'rename:Rename a workspace, tab, pane, or agent'",
 			},
 		},
 		{
@@ -55,6 +58,11 @@ func TestCompletionGenerationAllShellsAndErrors(t *testing.T) {
 				"-a pane",
 				"-a completion",
 				"'ui.recipe'",
+				"t[0-9a-z]+",
+				"Rename workspace, tab, pane, or agent",
+				"-l folder",
+				"-l task",
+				"-l raw",
 			},
 		},
 	}

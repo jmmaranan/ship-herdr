@@ -85,12 +85,12 @@ _ship_dynamic_recipes() {
 
 _ship_dynamic_targets() {
   ship ls --text 2>/dev/null | awk '
-    /^[[:space:]]*[› ]*p[0-9]+[[:space:]]+t[0-9]+/ {
+    /^[[:space:]]*[› ]*p[0-9]+[[:space:]]+t[0-9a-z]+/ {
       for (i = 1; i <= NF; i++) {
-        if ($i ~ /^(p[0-9]+|t[0-9]+)$/) print $i
+        if ($i ~ /^(p[0-9]+|t[0-9a-z]+)$/) print $i
       }
     }
-    /^[[:space:]]*└[[:space:]]+t[0-9]+/ { print $2 }
+    /^[[:space:]]*└[[:space:]]+t[0-9a-z]+/ { print $2 }
   '
 }
 
@@ -415,12 +415,12 @@ _ship_recipes() {
 _ship_targets() {
   local -a targets
   targets=(${(f)"$(ship ls --text 2>/dev/null | awk '
-    /^[[:space:]]*[› ]*p[0-9]+[[:space:]]+t[0-9]+/ {
+    /^[[:space:]]*[› ]*p[0-9]+[[:space:]]+t[0-9a-z]+/ {
       for (i = 1; i <= NF; i++) {
-        if ($i ~ /^(p[0-9]+|t[0-9]+)$/) print $i
+        if ($i ~ /^(p[0-9]+|t[0-9a-z]+)$/) print $i
       }
     }
-    /^[[:space:]]*└[[:space:]]+t[0-9]+/ { print $2 }
+    /^[[:space:]]*└[[:space:]]+t[0-9a-z]+/ { print $2 }
   ')"})
   if (( ${#targets[@]} > 0 )); then
     _describe -t targets 'pane or terminal' targets
@@ -457,7 +457,7 @@ _ship() {
     'ws:Manage workspaces (new, select, rename, close)'
     'workspace:Alias for ws'
     'focus:Focus a pane, terminal, workspace, tab, or alert'
-    'rename:Rename a workspace, tab, or pane'
+    'rename:Rename a workspace, tab, pane, or agent'
     'close:Close a pane, tab, or workspace'
     'zoom:Zoom or unzoom the active pane'
     'broadcast:Toggle or set per-tab sync input across visible splits'
@@ -737,12 +737,12 @@ end
 
 function __ship_targets
   ship ls --text 2>/dev/null | awk '
-    /^[[:space:]]*[› ]*p[0-9]+[[:space:]]+t[0-9]+/ {
+    /^[[:space:]]*[› ]*p[0-9]+[[:space:]]+t[0-9a-z]+/ {
       for (i = 1; i <= NF; i++) {
-        if ($i ~ /^(p[0-9]+|t[0-9]+)$/) print $i
+        if ($i ~ /^(p[0-9]+|t[0-9a-z]+)$/) print $i
       }
     }
-    /^[[:space:]]*└[[:space:]]+t[0-9]+/ { print $2 }
+    /^[[:space:]]*└[[:space:]]+t[0-9a-z]+/ { print $2 }
   '
 end
 
@@ -774,7 +774,7 @@ complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a split -
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a ws -d 'Manage workspaces'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a workspace -d 'Manage workspaces (alias for ws)'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a focus -d 'Focus pane, terminal, workspace, tab, or alert'
-complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a rename -d 'Rename workspace, tab, or pane'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a rename -d 'Rename workspace, tab, pane, or agent'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a close -d 'Close pane, tab, or workspace'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a zoom -d 'Zoom or unzoom active pane'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a broadcast -d 'Toggle or set sync input across visible splits'
@@ -819,7 +819,11 @@ complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_s
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l machine -r -d 'Remote machine'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l tab -r -d 'First tab name'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l cwd -r -a '(__fish_complete_directories)' -d 'Working directory'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l folder -r -a '(__fish_complete_directories)' -d 'Working directory'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l task -r -d 'Initial prompt for launched agent'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l raw -d 'Run literal command without agent wrapper'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l no-focus -d 'Keep current focus'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l focus -d 'Focus new workspace'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from close' -l keep -d 'Leave terminals alive in hc'
 
 # focus / rename / close / zoom / broadcast

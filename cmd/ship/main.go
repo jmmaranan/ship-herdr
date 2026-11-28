@@ -58,6 +58,7 @@ func main() {
 		themeFlag       = fs.String("theme", "", "override UI theme (catppuccin, tokyo_night, dracula, nord, gruvbox, one_dark, solarized, terminal, ...)")
 		layoutFlag      = fs.String("layout", "", "override responsive layout mode (auto, desktop, mobile)")
 		jsonFlag        = fs.Bool("json", false, "force JSON output for CLI subcommands")
+		textFlag        = fs.Bool("text", false, "force human-readable text output for CLI subcommands")
 		nestedFlag      = fs.Bool("nested", false, "allow launching TUI inside an existing ship pane")
 		showSkill       = fs.Bool("skill", false, "print the agent skill guide and exit")
 		showVersion     = fs.Bool("version", false, "print version and exit")
@@ -90,6 +91,7 @@ func main() {
 		ControlSocket: *controlSockFlag,
 		HCBinary:      *hcBinFlag,
 		JSON:          *jsonFlag,
+		ForceText:     *textFlag,
 		StdoutIsTTY:   isTerminal(os.Stdout),
 	}
 
