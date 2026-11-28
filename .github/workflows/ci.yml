@@ -19,12 +19,17 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "^1.24.2"
           cache: true
+
+      - name: Verify Go modules
+        run: go mod verify
 
       - name: Vet
         run: go vet ./...
@@ -36,12 +41,20 @@ jobs:
     name: Cross-Compile & Packaging Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "^1.24.2"
           cache: true
+
+      - name: Verify Go modules
+        run: go mod verify
+
+      - name: Vulnerability check (govulncheck)
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
       - name: Cross-compile release targets
         run: |
@@ -50,7 +63,7 @@ jobs:
             os="${target%/*}"
             arch="${target#*/}"
             echo "Building ${os}/${arch}..."
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -o "dist-ci/ship-${os}-${arch}" ./cmd/ship
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -buildvcs=false -o "dist-ci/ship-${os}-${arch}" ./cmd/ship
           done
 
       - name: Validate install.sh and PKGBUILD syntax
@@ -59,7 +72,7 @@ jobs:
           bash -n packaging/arch/PKGBUILD
 
       - name: Validate GoReleaser config
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: "~> v2"
