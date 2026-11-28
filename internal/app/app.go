@@ -340,7 +340,7 @@ func (a *App) Run(ctx context.Context) error {
 	for !a.quit {
 		select {
 		case <-ctx.Done():
-			return nil
+			a.quit = true
 		case ev, ok := <-tcellEvents:
 			if !ok {
 				return nil

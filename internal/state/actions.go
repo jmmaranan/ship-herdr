@@ -109,7 +109,25 @@ func (s *AppState) AddTabWithFocus(wsIdx int, name, termAddr string, focus bool)
 	return tab, pane
 }
 
-// RenameTab explicitly sets (or clears when empty) a tab's custom name.
+// RenameWorkspace explicitly sets a workspace's name and marks it as locally renamed so stale
+// herdr-app doc syncs do not overwrite it.
+func (s *AppState) RenameWorkspace(wsIdx int, name string) bool {
+	if wsIdx < 0 || wsIdx >= len(s.Workspaces) {
+		return false
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return false
+	}
+	ws := s.Workspaces[wsIdx]
+	ws.Name = trimmed
+	ws.LocalNameOverride = true
+	s.StateDirty = true
+	return true
+}
+
+// RenameTab explicitly sets (or clears when empty) a tab's custom name and marks it as locally
+// renamed so stale herdr-app doc syncs do not revert it.
 func (s *AppState) RenameTab(wsIdx, tabIdx int, name string) bool {
 	if wsIdx < 0 || wsIdx >= len(s.Workspaces) {
 		return false
@@ -121,6 +139,7 @@ func (s *AppState) RenameTab(wsIdx, tabIdx int, name string) bool {
 	trimmed := strings.TrimSpace(name)
 	ws.Tabs[tabIdx].Name = trimmed
 	ws.Tabs[tabIdx].CustomName = trimmed != ""
+	ws.Tabs[tabIdx].LocalNameOverride = true
 	s.StateDirty = true
 	return true
 }

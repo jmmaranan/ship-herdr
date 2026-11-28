@@ -797,3 +797,140 @@ func TestHerdAttentionSortStabilityAndAnchoredSelection(t *testing.T) {
 		t.Fatalf("expected anchored selection to follow t1 after reorder, got %q (idx=%d)", got, st.SelectedAgentRow)
 	}
 }
+
+func TestRenameTabAndWorkspaceSurviveHerdrAppSyncAndRestore(t *testing.T) {
+	live := []hc.Terminal{
+		{Address: "t1", State: "live", Cwd: "/srv/gemini", Status: &hc.Status{State: "idle", App: "claude"}, Title: "Claude Code"},
+		{Address: "t2", State: "live", Cwd: "/srv/gemini", Argv: []string{"/bin/bash"}},
+	}
+	herdrAppDoc := json.RawMessage(`{
+		"spaces": [
+			{
+				"id": "sp1",
+				"name": "gemini",
+				"folder": "/srv/gemini",
+				"tabs": [
+					{"id": "tb1", "name": "herdr-go", "root": {"id": "b1", "type": "block", "content": {"terminal": "t1"}}}
+				]
+			}
+		]
+	}`)
+
+	// 1. Initial restore inherits space "gemini" and tab "herdr-go" from herdr-app.
+	st := NewAppState()
+	st.RestoreAndReconcileWithHerdrApp(nil, map[string]json.RawMessage{"": herdrAppDoc}, live)
+	if st.Workspaces[0].Name != "gemini" || st.TabDisplayName(st.Workspaces[0].Tabs[0]) != "herdr-go" {
+		t.Fatalf("unexpected initial import: ws=%q tab=%q", st.Workspaces[0].Name, st.TabDisplayName(st.Workspaces[0].Tabs[0]))
+	}
+
+	// 2. Rename tab to "ship-herdr" and workspace to "ship-ws" inside ship-herdr.
+	if !st.RenameTab(0, 0, "ship-herdr") {
+		t.Fatalf("RenameTab failed")
+	}
+	if !st.RenameWorkspace(0, "ship-ws") {
+		t.Fatalf("RenameWorkspace failed")
+	}
+
+	// 3. Stale herdr-app doc sync (tb1 still named "herdr-go", sp1 still "gemini") MUST NOT clobber!
+	if st.SyncHerdrAppNames("", herdrAppDoc) {
+		t.Fatalf("expected SyncHerdrAppNames with identical herdr-app doc to report no changes")
+	}
+	// Even when another tab in herdr-app updates, tb1 ("ship-herdr") and sp1 ("ship-ws") MUST stay intact!
+	unrelatedUpdate := json.RawMessage(`{
+		"spaces": [
+			{
+				"id": "sp1",
+				"name": "gemini",
+				"folder": "/srv/gemini",
+				"tabs": [
+					{"id": "tb1", "name": "herdr-go", "root": {"id": "b1", "type": "block", "content": {"terminal": "t1"}}},
+					{"id": "tb2", "name": "other", "root": {"id": "b2", "type": "block", "content": {"terminal": "t2"}}}
+				]
+			}
+		]
+	}`)
+	_ = st.SyncHerdrAppNames("", unrelatedUpdate)
+	if st.Workspaces[0].Name != "ship-ws" || st.TabDisplayName(st.Workspaces[0].Tabs[0]) != "ship-herdr" {
+		t.Fatalf("local rename was clobbered: ws=%q tab=%q", st.Workspaces[0].Name, st.TabDisplayName(st.Workspaces[0].Tabs[0]))
+	}
+
+	// 4. Persist & restore ship-herdr doc alongside the same stale herdr-app doc -> local renames stick!
+	shipRaw, err := json.Marshal(st.ExportDoc())
+	if err != nil {
+		t.Fatalf("marshal ExportDoc: %v", err)
+	}
+	restored := NewAppState()
+	restored.RestoreAndReconcileWithHerdrApp(shipRaw, map[string]json.RawMessage{"": unrelatedUpdate}, live)
+	if restored.Workspaces[0].Name != "ship-ws" || restored.TabDisplayName(restored.Workspaces[0].Tabs[0]) != "ship-herdr" {
+		t.Fatalf("restored names reverted: ws=%q tab=%q", restored.Workspaces[0].Name, restored.TabDisplayName(restored.Workspaces[0].Tabs[0]))
+	}
+	if restored.SyncHerdrAppNames("", unrelatedUpdate) {
+		t.Fatalf("post-restore stale herdr-app sync should not clobber local renames")
+	}
+	if restored.TabDisplayName(restored.Workspaces[0].Tabs[0]) != "ship-herdr" {
+		t.Fatalf("tab name clobbered after restore + sync: got %q", restored.TabDisplayName(restored.Workspaces[0].Tabs[0]))
+	}
+
+	// 5. Legacy ship-herdr doc (without local_name_override/herdr_app_name) that saved "ship-herdr"
+	//    while herdr-app still says "herdr-go" auto-upgrades and stays "ship-herdr"!
+	legacyShip := json.RawMessage(`{
+		"schema_version": 1,
+		"active_workspace": 0,
+		"sidebar_visible": true,
+		"sidebar_width": 28,
+		"sidebar_split_ratio": 0.45,
+		"workspaces": [{
+			"id": "ws-1", "name": "ship-ws", "cwd": "/srv/gemini", "source_space_id": "sp1", "active_tab": 0,
+			"tabs": [{
+				"id": "tab-1", "name": "ship-herdr", "custom_name": true, "source_tab_id": "tb1",
+				"layout": {"root": {"pane": 1}, "focus": 1},
+				"panes": [{"id": 1, "terminal_addr": "t1", "last_known_cwd": "/srv/gemini"}]
+			}]
+		}]
+	}`)
+	upgraded := NewAppState()
+	upgraded.RestoreAndReconcileWithHerdrApp(legacyShip, map[string]json.RawMessage{"": herdrAppDoc}, live)
+	if upgraded.SyncHerdrAppNames("", herdrAppDoc) {
+		t.Fatalf("legacy saved rename should not be clobbered by stale herdr-app doc")
+	}
+	if upgraded.Workspaces[0].Name != "ship-ws" || upgraded.TabDisplayName(upgraded.Workspaces[0].Tabs[0]) != "ship-herdr" {
+		t.Fatalf("legacy upgraded rename reverted: ws=%q tab=%q", upgraded.Workspaces[0].Name, upgraded.TabDisplayName(upgraded.Workspaces[0].Tabs[0]))
+	}
+
+	// 6. Clearing a tab name in ship-herdr stays cleared across stale herdr-app syncs & restart.
+	restored.RenameTab(0, 0, "")
+	if restored.SyncHerdrAppNames("", unrelatedUpdate) {
+		t.Fatalf("stale herdr-app sync should not restore cleared tab name")
+	}
+	if restored.Workspaces[0].Tabs[0].CustomName {
+		t.Fatalf("expected cleared tab to remain CustomName=false")
+	}
+
+	// 7. A genuine NEW rename made later inside herdr-app ("herdr-go" -> "Renamed In App") still syncs!
+	freshAppRename := json.RawMessage(`{
+		"spaces": [{
+			"id": "sp1", "name": "Renamed Space", "folder": "/srv/gemini",
+			"tabs": [{"id": "tb1", "name": "Renamed In App", "root": {"id": "b1", "type": "block", "content": {"terminal": "t1"}}}]
+		}]
+	}`)
+	if !restored.SyncHerdrAppNames("", freshAppRename) {
+		t.Fatalf("expected genuine new herdr-app rename to sync")
+	}
+	if restored.Workspaces[0].Name != "Renamed Space" || restored.TabDisplayName(restored.Workspaces[0].Tabs[0]) != "Renamed In App" {
+		t.Fatalf("expected fresh herdr-app rename to apply, got ws=%q tab=%q",
+			restored.Workspaces[0].Name, restored.TabDisplayName(restored.Workspaces[0].Tabs[0]))
+	}
+
+	// 8. A ship-created tab (with ship-tb-... SourceTabID) custom-named in ship is NOT clobbered
+	//    when herdr-app later mounts the same terminal under another tab name.
+	shipCreated := NewAppState()
+	shipCreated.Terminals["t2"] = &live[1]
+	shipCreated.AddWorkspace("local", "/srv/gemini", "", "t2")
+	shipCreated.RenameTab(0, 0, "my-ship-tab")
+	if shipCreated.SyncHerdrAppNames("", unrelatedUpdate) {
+		t.Fatalf("ship-created custom tab name should not be clobbered when linked to herdr-app")
+	}
+	if shipCreated.TabDisplayName(shipCreated.Workspaces[0].Tabs[0]) != "my-ship-tab" {
+		t.Fatalf("expected my-ship-tab, got %q", shipCreated.TabDisplayName(shipCreated.Workspaces[0].Tabs[0]))
+	}
+}

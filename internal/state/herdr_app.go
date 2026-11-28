@@ -262,8 +262,22 @@ func convertHerdrAppTree(
 	return cur, weight
 }
 
+func strPtr(s string) *string {
+	cp := s
+	return &cp
+}
+
+func cloneStringPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
 // SyncHerdrAppNames updates workspace and tab names from a fresh herdr-app document
-// (e.g. after receiving a live `doc` event for "herdr-app") without disrupting focus.
+// (e.g. after receiving a live `doc` event for "herdr-app") without disrupting focus or
+// clobbering explicit local renames performed inside ship-herdr.
 func (s *AppState) SyncHerdrAppNames(machine string, raw json.RawMessage) bool {
 	meta := buildHerdrAppMeta(map[string]json.RawMessage{machine: raw})
 	if len(meta.docs) == 0 {
@@ -275,9 +289,22 @@ func (s *AppState) SyncHerdrAppNames(machine string, raw json.RawMessage) bool {
 			continue
 		}
 		for _, tab := range ws.Tabs {
-			// If this tab is linked to a herdr-app tab ID, follow both renames and name clears.
+			// If this tab is linked to a herdr-app tab ID, follow genuine renames/clears from
+			// herdr-app without letting stale herdr-app names clobber a local ship-herdr rename.
 			if tab.SourceTabID != "" && meta.tabPresentByID[tab.SourceTabID] {
 				name := meta.tabNameByID[tab.SourceTabID]
+				if tab.LocalNameOverride {
+					if tab.HerdrAppName == nil {
+						tab.HerdrAppName = strPtr(name)
+						continue
+					}
+					if *tab.HerdrAppName == name {
+						continue
+					}
+					// herdr-app genuinely renamed or cleared this tab after our local rename.
+					tab.LocalNameOverride = false
+				}
+				tab.HerdrAppName = strPtr(name)
 				wantCustom := name != ""
 				if tab.Name != name || tab.CustomName != wantCustom {
 					tab.Name = name
@@ -286,10 +313,8 @@ func (s *AppState) SyncHerdrAppNames(machine string, raw json.RawMessage) bool {
 				}
 				continue
 			}
-			// Otherwise, don't clobber a name explicitly set inside ship-herdr.
-			if tab.CustomName && tab.SourceTabID == "" {
-				continue
-			}
+			// Link unlinked / ship-created tabs whose terminals appear in herdr-app, without
+			// clobbering any name already explicitly set inside ship-herdr.
 			for _, pid := range tab.Layout.PaneIDs() {
 				pane := tab.Panes[pid]
 				if pane == nil {
@@ -298,6 +323,11 @@ func (s *AppState) SyncHerdrAppNames(machine string, raw json.RawMessage) bool {
 				if tbID := meta.tabIDByAddr[pane.TerminalAddr]; tbID != "" {
 					tab.SourceTabID = tbID
 					name := meta.tabNameByID[tbID]
+					tab.HerdrAppName = strPtr(name)
+					if tab.LocalNameOverride || tab.CustomName {
+						tab.LocalNameOverride = true
+						break
+					}
 					wantCustom := name != ""
 					if tab.Name != name || tab.CustomName != wantCustom {
 						tab.Name = name
@@ -308,7 +338,7 @@ func (s *AppState) SyncHerdrAppNames(machine string, raw json.RawMessage) bool {
 				}
 			}
 		}
-		// Link workspace space ID if missing and sync space name if inherited from herdr-app.
+		// Link workspace space ID if missing and sync space name if not locally overridden.
 		if ws.SourceSpaceID == "" {
 			for _, tab := range ws.Tabs {
 				for _, pid := range tab.Layout.PaneIDs() {
@@ -325,9 +355,22 @@ func (s *AppState) SyncHerdrAppNames(machine string, raw json.RawMessage) bool {
 			}
 		}
 		if ws.SourceSpaceID != "" {
-			if name, ok := meta.spaceNameByID[ws.SourceSpaceID]; ok && name != "" && ws.Name != name {
-				ws.Name = name
-				changed = true
+			if name, ok := meta.spaceNameByID[ws.SourceSpaceID]; ok && name != "" {
+				if ws.LocalNameOverride {
+					if ws.HerdrAppName == nil {
+						ws.HerdrAppName = strPtr(name)
+						continue
+					}
+					if *ws.HerdrAppName == name {
+						continue
+					}
+					ws.LocalNameOverride = false
+				}
+				ws.HerdrAppName = strPtr(name)
+				if ws.Name != name {
+					ws.Name = name
+					changed = true
+				}
 			}
 		}
 	}

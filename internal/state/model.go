@@ -52,28 +52,32 @@ type Pane struct {
 
 // Tab contains a BSP layout and its pane records.
 type Tab struct {
-	ID               string
-	Name             string
-	CustomName       bool   // true when explicitly renamed by the user or inherited from herdr-app
-	SourceTabID      string // optional herdr-app tab ID for live name sync
-	Layout           *layout.TileLayout
-	Panes            map[layout.PaneID]*Pane
-	Zoomed           bool
-	Broadcast        bool   // sync keyboard/paste input to all visible split panes in this tab
-	LastLayoutPreset string // last applied BSP preset for cycling via ctrl+b E
+	ID                string
+	Name              string
+	CustomName        bool    // true when explicitly renamed by the user or inherited from herdr-app
+	LocalNameOverride bool    // true when renamed/cleared locally in ship-herdr (protects against stale herdr-app doc clobbers)
+	HerdrAppName      *string // last tab name observed from herdr-app for SourceTabID
+	SourceTabID       string  // optional herdr-app tab ID for live name sync
+	Layout            *layout.TileLayout
+	Panes             map[layout.PaneID]*Pane
+	Zoomed            bool
+	Broadcast         bool   // sync keyboard/paste input to all visible split panes in this tab
+	LastLayoutPreset  string // last applied BSP preset for cycling via ctrl+b E
 }
 
 // Workspace groups tabs under a project directory (or remote machine).
 type Workspace struct {
-	ID            string
-	Name          string
-	Cwd           string
-	Machine       string // empty for local core; remote machine name otherwise
-	SourceSpaceID string // optional herdr-app space ID for live name sync
-	Tabs          []*Tab
-	ActiveTab       int
-	TabScroll       int  // first visible tab index in the tab bar when overflowing
-	TabScrollManual bool // true when user manually scrolled tab bar via ◀/▶ or mouse wheel
+	ID                string
+	Name              string
+	LocalNameOverride bool    // true when renamed locally in ship-herdr (protects against stale herdr-app doc clobbers)
+	HerdrAppName      *string // last space name observed from herdr-app for SourceSpaceID
+	Cwd               string
+	Machine           string // empty for local core; remote machine name otherwise
+	SourceSpaceID     string // optional herdr-app space ID for live name sync
+	Tabs              []*Tab
+	ActiveTab         int
+	TabScroll         int  // first visible tab index in the tab bar when overflowing
+	TabScrollManual   bool // true when user manually scrolled tab bar via ◀/▶ or mouse wheel
 }
 
 func (w *Workspace) CurrentTab() *Tab {

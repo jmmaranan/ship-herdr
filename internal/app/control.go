@@ -282,8 +282,7 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		if err != nil {
 			return control.Response{OK: false, Error: err.Error()}
 		}
-		a.state.Workspaces[wsIdx].Name = name
-		a.state.StateDirty = true
+		a.state.RenameWorkspace(wsIdx, name)
 		a.syncWhereLabels()
 		return control.Response{OK: true, Data: map[string]any{"workspace": a.state.Workspaces[wsIdx].ID, "name": name}}
 

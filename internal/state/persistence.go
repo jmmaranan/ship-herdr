@@ -32,23 +32,27 @@ type PersistedDoc struct {
 }
 
 type PersistedWorkspace struct {
-	ID            string         `json:"id"`
-	Name          string         `json:"name"`
-	Cwd           string         `json:"cwd"`
-	Machine       string         `json:"machine,omitempty"`
-	SourceSpaceID string         `json:"source_space_id,omitempty"`
-	ActiveTab     int            `json:"active_tab"`
-	Tabs          []PersistedTab `json:"tabs"`
+	ID                string         `json:"id"`
+	Name              string         `json:"name"`
+	LocalNameOverride bool           `json:"local_name_override,omitempty"`
+	HerdrAppName      *string        `json:"herdr_app_name,omitempty"`
+	Cwd               string         `json:"cwd"`
+	Machine           string         `json:"machine,omitempty"`
+	SourceSpaceID     string         `json:"source_space_id,omitempty"`
+	ActiveTab         int            `json:"active_tab"`
+	Tabs              []PersistedTab `json:"tabs"`
 }
 
 type PersistedTab struct {
-	ID          string             `json:"id"`
-	Name        string             `json:"name"`
-	CustomName  bool               `json:"custom_name,omitempty"`
-	SourceTabID string             `json:"source_tab_id,omitempty"`
-	Zoomed      bool               `json:"zoomed,omitempty"`
-	Layout      *layout.TileLayout `json:"layout"`
-	Panes       []PersistedPane    `json:"panes"`
+	ID                string             `json:"id"`
+	Name              string             `json:"name"`
+	CustomName        bool               `json:"custom_name,omitempty"`
+	LocalNameOverride bool               `json:"local_name_override,omitempty"`
+	HerdrAppName      *string            `json:"herdr_app_name,omitempty"`
+	SourceTabID       string             `json:"source_tab_id,omitempty"`
+	Zoomed            bool               `json:"zoomed,omitempty"`
+	Layout            *layout.TileLayout `json:"layout"`
+	Panes             []PersistedPane    `json:"panes"`
 }
 
 type PersistedPane struct {
@@ -81,21 +85,25 @@ func (s *AppState) ExportDoc() PersistedDoc {
 	}
 	for _, ws := range s.Workspaces {
 		pw := PersistedWorkspace{
-			ID:            ws.ID,
-			Name:          ws.Name,
-			Cwd:           ws.Cwd,
-			Machine:       ws.Machine,
-			SourceSpaceID: ws.SourceSpaceID,
-			ActiveTab:     ws.ActiveTab,
-			Tabs:          make([]PersistedTab, 0, len(ws.Tabs)),
+			ID:                ws.ID,
+			Name:              ws.Name,
+			LocalNameOverride: ws.LocalNameOverride,
+			HerdrAppName:      cloneStringPtr(ws.HerdrAppName),
+			Cwd:               ws.Cwd,
+			Machine:           ws.Machine,
+			SourceSpaceID:     ws.SourceSpaceID,
+			ActiveTab:         ws.ActiveTab,
+			Tabs:              make([]PersistedTab, 0, len(ws.Tabs)),
 		}
 		for _, tab := range ws.Tabs {
 			pt := PersistedTab{
-				ID:          tab.ID,
-				Name:        tab.Name,
-				CustomName:  tab.CustomName,
-				SourceTabID: tab.SourceTabID,
-				Zoomed:      tab.Zoomed,
+				ID:                tab.ID,
+				Name:              tab.Name,
+				CustomName:        tab.CustomName,
+				LocalNameOverride: tab.LocalNameOverride,
+				HerdrAppName:      cloneStringPtr(tab.HerdrAppName),
+				SourceTabID:       tab.SourceTabID,
+				Zoomed:            tab.Zoomed,
 				Layout: &layout.TileLayout{
 					Root:      tab.Layout.Root.Clone(),
 					Focus:     tab.Layout.Focus,
@@ -195,12 +203,14 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 
 			for _, pw := range doc.Workspaces {
 				ws := &Workspace{
-					ID:            pw.ID,
-					Name:          pw.Name,
-					Cwd:           pw.Cwd,
-					Machine:       pw.Machine,
-					SourceSpaceID: pw.SourceSpaceID,
-					ActiveTab:     pw.ActiveTab,
+					ID:                pw.ID,
+					Name:              pw.Name,
+					LocalNameOverride: pw.LocalNameOverride,
+					HerdrAppName:      cloneStringPtr(pw.HerdrAppName),
+					Cwd:               pw.Cwd,
+					Machine:           pw.Machine,
+					SourceSpaceID:     pw.SourceSpaceID,
+					ActiveTab:         pw.ActiveTab,
 				}
 				if ws.ID == "" {
 					ws.ID = s.nextID("ws")
@@ -292,17 +302,20 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 
 					tabName := strings.TrimSpace(pt.Name)
 					customName := pt.CustomName
+					localOverride := pt.LocalNameOverride
+					herdrAppName := cloneStringPtr(pt.HerdrAppName)
 					// Upgrade legacy ship-herdr docs that saved "main"/"tab-N" without custom_name.
-					if !customName && tabName != "" && !isDefaultAutoTabName(tabName) {
+					if !customName && !localOverride && tabName != "" && !isDefaultAutoTabName(tabName) {
 						customName = true
 					}
-					if !customName {
+					if !customName && !localOverride {
 						tabName = ""
 						// Inherit tab name from herdr-app doc or `where` label if any terminal in this tab has one.
 						if sourceTabID != "" {
 							if haName := meta.tabNameByID[sourceTabID]; haName != "" {
 								tabName = haName
 								customName = true
+								herdrAppName = strPtr(haName)
 							}
 						}
 						if tabName == "" {
@@ -314,6 +327,7 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 								if haName := meta.tabNameByAddr[p.TerminalAddr]; haName != "" {
 									tabName = haName
 									customName = true
+									herdrAppName = strPtr(haName)
 									break
 								}
 								if term := liveSet[p.TerminalAddr]; term != nil && term.Labels != nil {
@@ -326,17 +340,40 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 							}
 						}
 					}
+					// If linked to a herdr-app tab, record the observed herdr-app baseline and mark
+					// divergent saved names as local overrides (upgrading older docs seamlessly).
+					if sourceTabID != "" && meta.tabPresentByID[sourceTabID] {
+						haName := meta.tabNameByID[sourceTabID]
+						if herdrAppName == nil {
+							herdrAppName = strPtr(haName)
+						}
+						if customName && tabName != haName {
+							localOverride = true
+						}
+					}
 					ws.Tabs = append(ws.Tabs, &Tab{
-						ID:          tabID,
-						Name:        tabName,
-						CustomName:  customName,
-						SourceTabID: sourceTabID,
-						Zoomed:      pt.Zoomed,
-						Layout:      tl,
-						Panes:       panes,
+						ID:                tabID,
+						Name:              tabName,
+						CustomName:        customName,
+						LocalNameOverride: localOverride,
+						HerdrAppName:      herdrAppName,
+						SourceTabID:       sourceTabID,
+						Zoomed:            pt.Zoomed,
+						Layout:            tl,
+						Panes:             panes,
 					})
 				}
 				if len(ws.Tabs) > 0 {
+					if ws.SourceSpaceID != "" {
+						if haSpName, ok := meta.spaceNameByID[ws.SourceSpaceID]; ok && haSpName != "" {
+							if ws.HerdrAppName == nil {
+								ws.HerdrAppName = strPtr(haSpName)
+							}
+							if ws.Name != "" && ws.Name != haSpName && ws.Name != fallbackWorkspaceName(ws.Cwd, ws.Machine) {
+								ws.LocalNameOverride = true
+							}
+						}
+					}
 					if ws.ActiveTab < 0 || ws.ActiveTab >= len(ws.Tabs) {
 						ws.ActiveTab = 0
 					}
@@ -377,12 +414,13 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 				}
 				tbName := strings.TrimSpace(tb.Name)
 				importedTabs = append(importedTabs, &Tab{
-					ID:          s.nextID("tab"),
-					Name:        tbName,
-					CustomName:  tbName != "",
-					SourceTabID: qualifyAddr(tb.ID, machine),
-					Layout:      tl,
-					Panes:       panes,
+					ID:           s.nextID("tab"),
+					Name:         tbName,
+					CustomName:   tbName != "",
+					HerdrAppName: strPtr(tbName),
+					SourceTabID:  qualifyAddr(tb.ID, machine),
+					Layout:       tl,
+					Panes:        panes,
 				})
 			}
 
@@ -394,12 +432,16 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 				s.Workspaces[wsIdx].Tabs = append(s.Workspaces[wsIdx].Tabs, importedTabs...)
 			} else {
 				wsName := strings.TrimSpace(sp.Name)
-				if wsName == "" {
+				var haSpaceName *string
+				if wsName != "" {
+					haSpaceName = strPtr(wsName)
+				} else {
 					wsName = fallbackWorkspaceName(sp.Folder, machine)
 				}
 				s.Workspaces = append(s.Workspaces, &Workspace{
 					ID:            s.nextID("ws"),
 					Name:          wsName,
+					HerdrAppName:  haSpaceName,
 					Cwd:           sp.Folder,
 					Machine:       machine,
 					SourceSpaceID: spID,

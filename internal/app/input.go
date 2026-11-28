@@ -1934,9 +1934,7 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 	a.state.Modal = nil
 	switch action {
 	case state.InputRenameWorkspace:
-		if val != "" && targetWS >= 0 && targetWS < len(a.state.Workspaces) {
-			a.state.Workspaces[targetWS].Name = val
-			a.state.StateDirty = true
+		if a.state.RenameWorkspace(targetWS, val) {
 			a.syncWhereLabels()
 		}
 	case state.InputRenameTab:
