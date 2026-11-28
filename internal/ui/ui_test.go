@@ -247,7 +247,13 @@ func TestRenderLauncherModalAndAnimatedSpinner(t *testing.T) {
 	vt1 := vt.NewPaneVT(40, 28, 100)
 	defer vt1.Close()
 
-	// Spinner advances through Braille frames every 100ms when enabled, and stays static when disabled.
+	// Spinner advances through vertically-centered middle-row Braille frames every 100ms when enabled.
+	for i, r := range brailleSpinnerFrames {
+		bits := r - 0x2800
+		if bits == 0 || (bits&(0x01|0x08|0x40|0x80)) != 0 {
+			t.Fatalf("brailleSpinnerFrames[%d] = %q (U+%04X) should use only middle rows 2 & 3 (dots 2,3,5,6)", i, r, r)
+		}
+	}
 	t0 := time.Unix(0, 0)
 	t1 := t0.Add(100 * time.Millisecond)
 	r0, _ := StatusDotForWordAt("working", false, "dots", true, pal, t0)

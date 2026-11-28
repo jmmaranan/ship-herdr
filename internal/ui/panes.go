@@ -627,7 +627,10 @@ func StatusDotForWord(word string, unseen bool, pal config.Palette) (rune, tcell
 	return StatusDotForWordStyled(word, unseen, "dots", pal)
 }
 
-var brailleSpinnerFrames = [...]rune{'⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'}
+// Vertically centered 2x2 Braille spinner (uses only middle rows 2 & 3: dots 2, 3, 5, 6)
+// so it aligns dead-center with status dots (●/◦), agent icons (✦/❯), and lowercase text
+// instead of floating high like classic 6-dot Braille (⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏).
+var brailleSpinnerFrames = [...]rune{'⠖', '⠒', '⠲', '⠰', '⠴', '⠤', '⠦', '⠆'}
 
 // SpinnerRune returns the active Braille spinner frame for now (100ms per frame).
 func SpinnerRune(now time.Time) rune {
