@@ -1711,3 +1711,97 @@ func TestSidebarWorkspaceRowAlignmentBeyondNine(t *testing.T) {
 		}
 	}
 }
+
+func TestSidebarHerdGroupIndentAndCollapsedTotalCount(t *testing.T) {
+	st := state.NewAppState()
+	st.SidebarVisible = true
+	st.SidebarPanelMode = "split"
+	st.SidebarGroupBy = "type"
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/a", Foreground: &hc.Foreground{Name: "claude"}}
+	st.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Cwd: "/srv/a", Foreground: &hc.Foreground{Name: "gemini"}}
+	st.Terminals["t3"] = &hc.Terminal{Address: "t3", State: "live", Cwd: "/srv/b", Foreground: &hc.Foreground{Name: "bash"}}
+	st.AddWorkspace("alpha", "/srv/a", "", "t1")
+	st.AddTab(0, "gem", "t2")
+	st.AddWorkspace("beta", "/srv/b", "", "t3")
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 36)
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	rowRunes := func(y, x0, w int) []rune {
+		out := make([]rune, w)
+		for i := 0; i < w; i++ {
+			r, _, _, _ := sim.GetContent(x0+i, y)
+			if r == 0 {
+				r = ' '
+			}
+			out[i] = r
+		}
+		return out
+	}
+
+	// 1. Grouped by type: entries are indented by 2 cols (status dot at offset 3, matching header text),
+	// pin hitbox starts at offset 3, and HERD header shows (3).
+	geom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if geom.HerdTotalCount != 3 {
+		t.Fatalf("expected HerdTotalCount=3, got %d", geom.HerdTotalCount)
+	}
+	if !strings.Contains(screenText(sim), "HERD (3)") {
+		t.Fatalf("expected HERD (3) in sidebar:\n%s", screenText(sim))
+	}
+	var entryHit HitRow
+	foundEntry := false
+	for _, h := range geom.SidebarVisibleRows {
+		if h.Index < len(geom.SidebarLowerRows) && geom.SidebarLowerRows[h.Index].Kind == state.SidebarRowEntry {
+			entryHit = h
+			foundEntry = true
+			break
+		}
+	}
+	if !foundEntry {
+		t.Fatalf("expected at least one visible HERD entry row")
+	}
+	groupedRow := rowRunes(entryHit.Rect.Y, entryHit.Rect.X, entryHit.Rect.W)
+	if groupedRow[1] != ' ' || groupedRow[2] != ' ' || groupedRow[3] == ' ' {
+		t.Fatalf("expected grouped HERD entry to be indented 2 cols (dot at offset 3), got %q", string(groupedRow))
+	}
+	if len(geom.SidebarAgentPinRects) == 0 || geom.SidebarAgentPinRects[0].Rect.X != entryHit.Rect.X+3 {
+		t.Fatalf("expected indented pin hitbox at X=%d, got %+v", entryHit.Rect.X+3, geom.SidebarAgentPinRects)
+	}
+
+	// 2. Collapsing AGENTS (2) keeps HERD total count at (3) in both split and tabbed modes!
+	st.ToggleSidebarGroupCollapse("agents")
+	geomCollapsed := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if geomCollapsed.HerdTotalCount != 3 {
+		t.Fatalf("expected HerdTotalCount=3 while agents collapsed, got %d", geomCollapsed.HerdTotalCount)
+	}
+	if !strings.Contains(screenText(sim), "HERD (3)") {
+		t.Fatalf("expected HERD (3) even when AGENTS group is collapsed:\n%s", screenText(sim))
+	}
+	st.SidebarPanelMode = "tabbed"
+	st.SidebarActiveTab = 1
+	st.SidebarWidth = 44
+	geomTabbed := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if geomTabbed.HerdTotalCount != 3 || !strings.Contains(screenText(sim), "HERD(3)") {
+		t.Fatalf("expected tabbed HERD(3) while collapsed (count=%d):\n%s", geomTabbed.HerdTotalCount, screenText(sim))
+	}
+
+	// 3. Ungrouped ("none") renders entries without the 2-col group indent (status dot at offset 1).
+	st.SidebarGroupBy = "none"
+	geomFlat := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if geomFlat.HerdTotalCount != 3 || len(geomFlat.SidebarVisibleRows) == 0 {
+		t.Fatalf("expected flat HERD count=3 and visible rows, got count=%d rows=%d", geomFlat.HerdTotalCount, len(geomFlat.SidebarVisibleRows))
+	}
+	flatHit := geomFlat.SidebarVisibleRows[0]
+	flatRow := rowRunes(flatHit.Rect.Y, flatHit.Rect.X, flatHit.Rect.W)
+	if flatRow[1] == ' ' {
+		t.Fatalf("expected ungrouped HERD entry status dot at offset 1, got %q", string(flatRow))
+	}
+}

@@ -278,7 +278,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 				if st.SidebarAttentionOnly {
 					lblPrefix = "ATTN"
 				}
-				hdLbl := fmt.Sprintf("%s (%d)", lblPrefix, len(geom.AgentEntries))
+				hdLbl := fmt.Sprintf("%s (%d)", lblPrefix, geom.HerdTotalCount)
 				hdCol := pal.Overlay1
 				if panelFocused && st.NavigateSection == 1 {
 					hdCol = pal.Focus
@@ -334,7 +334,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		} else if !geom.SidebarModeRect.Empty() {
 			rightBound = geom.SidebarModeRect.X - 1
 		}
-		spLbl, hdLbl := sidebarTabLabels(rightBound-(contentX+1), len(geom.AgentEntries))
+		spLbl, hdLbl := sidebarTabLabels(rightBound-(contentX+1), geom.HerdTotalCount)
 		activeTabStyle := tcell.StyleDefault.Background(pal.Surface1).Foreground(pal.Text).Bold(true)
 		if panelFocused {
 			activeTabStyle = tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
@@ -469,7 +469,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		if st.SidebarAttentionOnly {
 			lblPrefix = " ATTN"
 		}
-		label := fmt.Sprintf("%s (%d) ", lblPrefix, len(geom.AgentEntries))
+		label := fmt.Sprintf("%s (%d) ", lblPrefix, geom.HerdTotalCount)
 		lblMax := badgeStart - 1
 		if lblMax < 1 {
 			lblMax = div.W - 1
@@ -802,13 +802,43 @@ func drawSidebarTabRow(
 	}
 }
 
+// sidebarHerdIsGrouped reports whether the HERD list currently renders under collapsible group headers.
+func sidebarHerdIsGrouped(rows []state.SidebarRow) bool {
+	for _, r := range rows {
+		if r.Kind == state.SidebarRowGroupHeader {
+			return true
+		}
+	}
+	return false
+}
+
+// sidebarHerdTotalCount returns the total number of HERD entries across all groups,
+// regardless of whether any groups are currently collapsed.
+func sidebarHerdTotalCount(rows []state.SidebarRow, entries []state.AgentEntry) int {
+	total := 0
+	hasGroups := false
+	for _, r := range rows {
+		if r.Kind == state.SidebarRowGroupHeader {
+			hasGroups = true
+			total += r.GroupCount
+		}
+	}
+	if hasGroups {
+		return total
+	}
+	return len(entries)
+}
+
 // SidebarHerdPinRange returns the relative horizontal offset and width of the clickable icon cluster
 // (`[★ ][● ][✦ ]`) on a HERD entry row so clicking/tapping the icon toggles pin state.
-func SidebarHerdPinRange(entry state.AgentEntry, iconStyle programs.IconStyle, width int) (relStart, pinW int) {
+func SidebarHerdPinRange(entry state.AgentEntry, iconStyle programs.IconStyle, width int, grouped bool) (relStart, pinW int) {
 	if width <= 2 {
 		return 0, 0
 	}
 	col := 1
+	if grouped && col+2 < width-4 {
+		col += 2
+	}
 	if entry.IsSubAgent && entry.TreePrefix != "" {
 		pw := runewidth.StringWidth(entry.TreePrefix)
 		if col+pw < width-4 {
@@ -919,6 +949,11 @@ func drawSidebarLowerRow(
 		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
 	}
 	col++
+
+	// Indent entries underneath group headers (type / agent grouping) so they align under header text.
+	if sidebarHerdIsGrouped(geom.SidebarLowerRows) && col+2 < endCol-4 {
+		col += 2
+	}
 
 	if entry.IsSubAgent && entry.TreePrefix != "" {
 		pw := runewidth.StringWidth(entry.TreePrefix)

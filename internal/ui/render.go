@@ -92,6 +92,7 @@ type ViewGeometry struct {
 	SidebarWSHasAbove       bool
 	SidebarWSHasBelow       bool
 	AgentEntries            []state.AgentEntry
+	HerdTotalCount          int
 	AgentRows               []HitRow
 	SidebarLowerRows        []state.SidebarRow
 	SidebarVisibleRows      []HitRow
@@ -574,6 +575,8 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 	st.SyncSelectedAgentRow(rows)
 	g.SidebarLowerRows = rows
 	g.AgentEntries = entries
+	g.HerdTotalCount = sidebarHerdTotalCount(rows, entries)
+	herdGrouped := sidebarHerdIsGrouped(rows)
 	iconStyle := programs.IconStyle(cfg.IconStyle)
 
 	modeLbl := "⊟"
@@ -679,7 +682,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 					Index: rows[rowIdx].EntryIndex,
 					Rect:  r,
 				})
-				if pinOff, pinW := SidebarHerdPinRange(rows[rowIdx].Entry, iconStyle, agRect.W); pinW > 0 {
+				if pinOff, pinW := SidebarHerdPinRange(rows[rowIdx].Entry, iconStyle, agRect.W, herdGrouped); pinW > 0 {
 					g.SidebarAgentPinRects = append(g.SidebarAgentPinRects, HitRow{
 						Index: rowIdx,
 						Rect:  layout.Rect{X: agRect.X + pinOff, Y: y, W: pinW, H: 1},
@@ -745,7 +748,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		}
 
 		availTabs := rightX - (content.X + 1)
-		spLbl, hdLbl := sidebarTabLabels(availTabs, len(entries))
+		spLbl, hdLbl := sidebarTabLabels(availTabs, g.HerdTotalCount)
 		spW := runewidth.StringWidth(spLbl)
 		hdW := runewidth.StringWidth(hdLbl)
 		tx := content.X + 1
