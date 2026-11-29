@@ -37,6 +37,7 @@ type Options struct {
 	Session        string
 	Socket         string
 	ControlSocket  string
+	Takeover       bool
 	HCBinary       string
 	ExtraEnv       []string
 	ConfigPath     string
@@ -243,11 +244,13 @@ type App struct {
 	pendingKeyBuf       []byte
 	omarchyThemeSig     string
 	gitCtx       *gitContextTracker
+	startedAt    time.Time
 	ctrlMu       sync.Mutex
 	ctrlServer   *control.Server
 	ctrlSockPath string
 	ctrlCancel   context.CancelFunc
 	ctrlDone     chan struct{}
+	ctrlStopped  bool
 
 	runCtxMu  sync.RWMutex
 	runCtx    context.Context
@@ -356,6 +359,7 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		openURLFn:       defaultOpenURL,
 		openPathFn:      defaultOpenPath,
 		omarchyThemeSig: config.OmarchyThemeSignature(),
+		startedAt:       time.Now(),
 		postWake:        make(chan struct{}, 1),
 		renderWake:      make(chan struct{}, 1),
 		resizeWake:      make(chan struct{}, 1),
@@ -831,6 +835,7 @@ func (a *App) shutdown() {
 	a.postMu.Unlock()
 
 	a.ctrlMu.Lock()
+	a.ctrlStopped = true
 	ctrlCancel := a.ctrlCancel
 	ctrlDone := a.ctrlDone
 	a.ctrlCancel = nil

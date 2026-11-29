@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -30,8 +31,9 @@ func (a *App) ControlSocketPath() string {
 
 func (a *App) startControlServer(appCtx context.Context) {
 	path := control.SocketPath(a.opts.Session, a.opts.Socket, a.opts.ControlSocket)
-	handler := func(reqCtx context.Context, req control.Request) control.Response {
-		return a.handleControlRequest(appCtx, reqCtx, req)
+	var handler control.Handler
+	handler = func(reqCtx context.Context, req control.Request) control.Response {
+		return a.handleControlRequest(appCtx, reqCtx, path, handler, req)
 	}
 	srv, err := control.Listen(path, handler)
 	if err == nil {
@@ -46,18 +48,112 @@ func (a *App) startControlServer(appCtx context.Context) {
 		return
 	}
 
+	// If --takeover was requested, ask the current holder to gracefully release the control socket
+	// and poll briefly to bind it immediately.
+	takeoverFailed := false
+	if a.opts.Takeover {
+		if holder, acquired := a.tryTakeoverControlSocket(appCtx, path, handler); acquired {
+			msg := "Took over control socket from previous ship instance"
+			if holder.PID > 0 {
+				msg = fmt.Sprintf("Took over control socket from ship pid %d", holder.PID)
+				if holder.Version != "" {
+					msg += fmt.Sprintf(" (%s)", holder.Version)
+				}
+			}
+			a.state.SetToast(msg, false, 4*time.Second)
+			return
+		}
+		takeoverFailed = true
+	}
+
 	// Another live ship instance currently owns this session's control socket.
 	// Stay in lightweight standby so this instance automatically takes over if
-	// the primary exits or is killed.
+	// the primary exits or is killed, and warn the user which instance holds the socket.
+	a.startControlStandby(appCtx, path, handler, 0)
+	a.probeControlHolderAsync(appCtx, path, takeoverFailed)
+}
+
+func (a *App) tryTakeoverControlSocket(appCtx context.Context, path string, handler control.Handler) (control.PingResult, bool) {
+	var holder control.PingResult
+	deadline := time.Now().Add(2 * time.Second)
+	for attempt := 0; attempt < 4 && time.Now().Before(deadline); attempt++ {
+		rctx, cancel := context.WithTimeout(appCtx, 1500*time.Millisecond)
+		rep, err := control.Send(rctx, path, control.Request{Op: "release"})
+		cancel()
+		if err != nil {
+			// Holder may be mid-close (listener closed before flock released); fall through to
+			// the brief poll loop so we bind as soon as flock unlocks.
+		} else if !rep.OK {
+			// Holder refused (e.g. older ship version that doesn't support `release`).
+			return holder, false
+		} else if attempt == 0 {
+			_ = json.Unmarshal(rep.Data, &holder)
+		}
+
+		// Poll briefly for the holder to finish closing its listener and releasing flock.
+		// If another standby instance races in and claims the socket first, loop and ask it to release too.
+		waitUntil := time.Now().Add(250 * time.Millisecond)
+		if waitUntil.After(deadline) {
+			waitUntil = deadline
+		}
+		for time.Now().Before(waitUntil) {
+			if appCtx.Err() != nil {
+				return holder, false
+			}
+			srv, lerr := control.Listen(path, handler)
+			if lerr == nil {
+				a.ctrlMu.Lock()
+				if a.ctrlStopped || appCtx.Err() != nil {
+					a.ctrlMu.Unlock()
+					_ = srv.Close()
+					return holder, false
+				}
+				a.ctrlServer = srv
+				a.ctrlSockPath = srv.Path()
+				a.ctrlMu.Unlock()
+				return holder, true
+			}
+			if !errors.Is(lerr, control.ErrAlreadyServing) {
+				return holder, false
+			}
+			select {
+			case <-appCtx.Done():
+				return holder, false
+			case <-time.After(15 * time.Millisecond):
+			}
+		}
+	}
+	return holder, false
+}
+
+func (a *App) startControlStandby(appCtx context.Context, path string, handler control.Handler, initialDelay time.Duration) {
+	a.ctrlMu.Lock()
+	if a.ctrlStopped || appCtx.Err() != nil {
+		a.ctrlMu.Unlock()
+		return
+	}
+	if a.ctrlCancel != nil {
+		a.ctrlMu.Unlock()
+		return
+	}
 	ctrlCtx, ctrlCancel := context.WithCancel(appCtx)
 	ctrlDone := make(chan struct{})
-	a.ctrlMu.Lock()
 	a.ctrlCancel = ctrlCancel
 	a.ctrlDone = ctrlDone
 	a.ctrlMu.Unlock()
 
 	go func() {
 		defer close(ctrlDone)
+		defer ctrlCancel()
+		if initialDelay > 0 {
+			timer := time.NewTimer(initialDelay)
+			select {
+			case <-ctrlCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
 		ticker := time.NewTicker(controlStandbyPollInterval)
 		defer ticker.Stop()
 		for {
@@ -73,21 +169,97 @@ func (a *App) startControlServer(appCtx context.Context) {
 					return
 				}
 				a.ctrlMu.Lock()
-				if ctrlCtx.Err() != nil {
+				if a.ctrlStopped || ctrlCtx.Err() != nil {
 					a.ctrlMu.Unlock()
 					_ = srv.Close()
 					return
 				}
 				a.ctrlServer = srv
 				a.ctrlSockPath = srv.Path()
+				a.ctrlCancel = nil
+				a.ctrlDone = nil
 				a.ctrlMu.Unlock()
+				a.post(func() {
+					a.state.SetToast("Control socket acquired", false, 3*time.Second)
+					a.markDirty()
+				})
 				return
 			}
 		}
 	}()
 }
 
-func (a *App) handleControlRequest(appCtx, reqCtx context.Context, req control.Request) control.Response {
+func (a *App) releaseControlServer(appCtx context.Context, path string, handler control.Handler) {
+	select {
+	case <-appCtx.Done():
+		return
+	case <-time.After(25 * time.Millisecond):
+	}
+	a.ctrlMu.Lock()
+	if a.ctrlStopped || appCtx.Err() != nil || a.ctrlServer == nil {
+		a.ctrlMu.Unlock()
+		return
+	}
+	srv := a.ctrlServer
+	a.ctrlServer = nil
+	a.ctrlSockPath = ""
+	a.ctrlMu.Unlock()
+
+	_ = srv.Close()
+	a.post(func() {
+		a.state.SetToast("Control socket handed off to another ship instance", false, 5*time.Second)
+		a.markDirty()
+	})
+	delay := 4 * controlStandbyPollInterval
+	if delay < 200*time.Millisecond {
+		delay = 200 * time.Millisecond
+	}
+	a.startControlStandby(appCtx, path, handler, delay)
+}
+
+func formatControlHolderWarning(holder control.PingResult, takeoverFailed bool) string {
+	who := "another ship instance"
+	if holder.PID > 0 {
+		var details []string
+		if holder.Version != "" {
+			details = append(details, holder.Version)
+		}
+		if holder.StartedAt > 0 {
+			details = append(details, "started "+time.Unix(holder.StartedAt, 0).Format("15:04"))
+		}
+		if len(details) > 0 {
+			who = fmt.Sprintf("ship pid %d (%s)", holder.PID, strings.Join(details, ", "))
+		} else {
+			who = fmt.Sprintf("ship pid %d", holder.PID)
+		}
+	}
+	if takeoverFailed {
+		return fmt.Sprintf("Takeover failed: %s still holds control socket — stop it to reclaim", who)
+	}
+	return fmt.Sprintf("Standby: control socket held by %s — use --takeover to claim", who)
+}
+
+func (a *App) probeControlHolderAsync(appCtx context.Context, path string, takeoverFailed bool) {
+	go func() {
+		pctx, cancel := context.WithTimeout(appCtx, 1500*time.Millisecond)
+		rep, err := control.Send(pctx, path, control.Request{Op: "ping"})
+		cancel()
+		var holder control.PingResult
+		if err == nil && rep.OK {
+			_ = json.Unmarshal(rep.Data, &holder)
+		}
+		msg := formatControlHolderWarning(holder, takeoverFailed)
+		a.post(func() {
+			if a.ControlSocketPath() != "" {
+				return
+			}
+			a.state.SetToast(msg, true, 12*time.Second)
+			a.markDirty()
+		})
+	}()
+}
+
+func (a *App) handleControlRequest(appCtx, reqCtx context.Context, path string, handler control.Handler, req control.Request) control.Response {
 	resCh := make(chan control.Response, 1)
 	a.post(func() {
 		if a.quit {
@@ -98,6 +270,9 @@ func (a *App) handleControlRequest(appCtx, reqCtx context.Context, req control.R
 		switch req.Op {
 		case "ping":
 			resp = a.handleControlPing(req)
+		case "release":
+			resp = a.handleControlPing(req)
+			go a.releaseControlServer(appCtx, path, handler)
 		case "ls":
 			resp = control.Response{OK: true, Data: a.state.BuildLSSnapshot(true)}
 		case "status":
@@ -126,10 +301,16 @@ func (a *App) handleControlPing(req control.Request) control.Response {
 	if req.CallerTerminal != "" {
 		_, _, hasTerm = a.state.FindPaneByTerminal(req.CallerTerminal)
 	}
+	var startedUnix int64
+	if !a.startedAt.IsZero() {
+		startedUnix = a.startedAt.Unix()
+	}
 	return control.Response{
 		OK: true,
 		Data: control.PingResult{
 			PID:         os.Getpid(),
+			Version:     a.opts.Version,
+			StartedAt:   startedUnix,
 			Session:     a.opts.Session,
 			HasTerminal: hasTerm,
 		},
@@ -137,8 +318,14 @@ func (a *App) handleControlPing(req control.Request) control.Response {
 }
 
 func (a *App) buildStatusSnapshot() control.StatusSnapshot {
+	var startedUnix int64
+	if !a.startedAt.IsZero() {
+		startedUnix = a.startedAt.Unix()
+	}
 	snap := control.StatusSnapshot{
 		PID:            os.Getpid(),
+		Version:        a.opts.Version,
+		StartedAt:      startedUnix,
 		ControlSocket:  a.ControlSocketPath(),
 		CoreVersion:    a.state.CoreVersion,
 		CoreConnected:  a.state.CoreConnected,

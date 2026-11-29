@@ -435,8 +435,12 @@ func TestFormatDoResultTextAndPaneFlags(t *testing.T) {
 	}
 
 	// I5/D2: pane break / move wire --no-focus, --focus, and --terminal through to control server.
-	dir := t.TempDir()
-	sock := filepath.Join(dir, "ctrl.sock")
+	dir, err := os.MkdirTemp("/tmp", "sh-cli-pane-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "c.sock")
 	var lastReq control.Request
 	srv, err := control.Listen(sock, func(_ context.Context, req control.Request) control.Response {
 		lastReq = req
@@ -498,17 +502,18 @@ func TestFormatDoResultTextAndPaneFlags(t *testing.T) {
 		}
 	}
 
-	// t4d #4a: formatStatus omits empty parens on workspace line when ActiveWorkspaceID is empty (older TUI).
+	// t4d #4a & M1: formatStatus includes Version when present and omits empty parens when ActiveWorkspaceID is empty.
 	var stBuf bytes.Buffer
 	formatStatus(&stBuf, control.StatusSnapshot{
 		PID:                  123,
+		Version:              "0.1.10",
 		CoreConnected:        true,
 		ActiveWorkspace:      "demo",
 		ActiveWorkspaceIndex: 1,
 		WorkspaceCount:       1,
 	})
-	if !strings.Contains(stBuf.String(), "workspace: #1 demo (1 total)") {
-		t.Fatalf("formatStatus unexpected workspace line:\n%s", stBuf.String())
+	if !strings.Contains(stBuf.String(), "ship 0.1.10 pid 123") || !strings.Contains(stBuf.String(), "workspace: #1 demo (1 total)") {
+		t.Fatalf("formatStatus unexpected output:\n%s", stBuf.String())
 	}
 }
 

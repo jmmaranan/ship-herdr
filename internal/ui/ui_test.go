@@ -1876,3 +1876,83 @@ func TestPaneRenderCacheHitInvalidationAndWideRunes(t *testing.T) {
 		t.Fatalf("expected Drop to remove cache entry")
 	}
 }
+
+func TestPinnedRowOmitsRedundantStarUnderPinnedGroupHeader(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(110, 30)
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteByName(cfg.Theme)
+
+	st := state.NewAppState()
+	st.SidebarVisible = true
+	st.SidebarWidth = 38
+	st.SidebarGroupBy = "type"
+	n1, n2 := "chief", "worker"
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1", Name: &n1, State: "live", Cwd: "/tmp/ws", Argv: []string{"claude"},
+		Status: &hc.Status{State: "idle", App: "claude"},
+		Labels: map[string]string{"herdr.pinned": "1"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2", Name: &n2, State: "live", Cwd: "/tmp/ws", Argv: []string{"codex"},
+		Status: &hc.Status{State: "idle", App: "codex"},
+	}
+	st.AddWorkspace("ws", "/tmp/ws", "", "t1")
+	st.AddTab(0, "", "t2")
+
+	rowText := func(r layout.Rect) string {
+		var b strings.Builder
+		for x := r.X; x < r.X+r.W; x++ {
+			ch, _, _, _ := sim.GetContent(x, r.Y)
+			if ch == 0 {
+				ch = ' '
+			}
+			b.WriteRune(ch)
+		}
+		return b.String()
+	}
+
+	// 1. Grouped by type: header shows `★ PINNED (1)`, while the pinned row underneath omits redundant `★`!
+	geom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	var headerLine, pinnedLine, agentLine string
+	for _, h := range geom.SidebarVisibleRows {
+		row := geom.SidebarLowerRows[h.Index]
+		if row.Kind == state.SidebarRowGroupHeader && row.GroupKey == "pinned" {
+			headerLine = rowText(h.Rect)
+		} else if row.Kind == state.SidebarRowEntry && row.Entry.TerminalAddr == "t1" {
+			pinnedLine = rowText(h.Rect)
+		} else if row.Kind == state.SidebarRowEntry && row.Entry.TerminalAddr == "t2" {
+			agentLine = rowText(h.Rect)
+		}
+	}
+	if !strings.Contains(headerLine, "★ PINNED (1)") {
+		t.Fatalf("expected ★ PINNED (1) header, got %q", headerLine)
+	}
+	if strings.Contains(pinnedLine, "★") {
+		t.Fatalf("pinned row under PINNED header must omit redundant ★, got %q", pinnedLine)
+	}
+	// Verify pinned row icon column aligns identically with unpinned agent row.
+	if strings.Index(pinnedLine, "chief") != strings.Index(agentLine, "worker") {
+		t.Fatalf("pinned row text misaligned with agent row:\n  pinned: %q\n  agent:  %q", pinnedLine, agentLine)
+	}
+
+	// 2. Flat list (group_by=none): no PINNED header, so pinned row DOES keep `★`.
+	st.SidebarGroupBy = "none"
+	geomFlat := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	pinnedFlat := ""
+	for _, h := range geomFlat.SidebarVisibleRows {
+		row := geomFlat.SidebarLowerRows[h.Index]
+		if row.Kind == state.SidebarRowEntry && row.Entry.TerminalAddr == "t1" {
+			pinnedFlat = rowText(h.Rect)
+		}
+	}
+	if !strings.Contains(pinnedFlat, "★") {
+		t.Fatalf("pinned row in ungrouped flat list must retain ★, got %q", pinnedFlat)
+	}
+}

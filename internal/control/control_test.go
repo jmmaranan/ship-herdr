@@ -249,7 +249,11 @@ func TestServerOwnershipLockPermissionsIdleConnAndInodeGuard(t *testing.T) {
 }
 
 func TestListenNearSunPathLimitFallsBackToDirectBind(t *testing.T) {
-	base := t.TempDir()
+	base, err := os.MkdirTemp("/tmp", "sh-ctrl-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
 	// Construct a directory so len(dir/.s12345678) > 103 while len(dir/qa.sock) <= 103 (portable Linux+macOS).
 	padLen := 94 - len(base) - 1
 	if padLen < 1 {

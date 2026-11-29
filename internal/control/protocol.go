@@ -23,7 +23,7 @@ var ErrAlreadyServing = errors.New("another ship instance is already serving thi
 
 // Request is a single newline-delimited JSON control request sent from the CLI to a running ship TUI.
 type Request struct {
-	Op             string         `json:"op"`                        // "ping", "ls", "status", "do"
+	Op             string         `json:"op"`                        // "ping", "ls", "status", "do", "release"
 	Command        string         `json:"command,omitempty"`         // for op == "do"
 	Args           map[string]any `json:"args,omitempty"`            // structured arguments for op == "do"
 	CallerTerminal string         `json:"caller_terminal,omitempty"` // $HC_TERMINAL_ID when run inside a pane
@@ -46,6 +46,8 @@ type Reply struct {
 // PingResult reports basic liveness and whether the caller terminal is mounted in this TUI.
 type PingResult struct {
 	PID         int    `json:"pid"`
+	Version     string `json:"version,omitempty"`
+	StartedAt   int64  `json:"started_at,omitempty"`
 	Session     string `json:"session,omitempty"`
 	HasTerminal bool   `json:"has_terminal"`
 }
@@ -130,6 +132,8 @@ type SubAgentView struct {
 // StatusSnapshot is returned by `ship status`.
 type StatusSnapshot struct {
 	PID             int    `json:"pid"`
+	Version         string `json:"version,omitempty"`
+	StartedAt       int64  `json:"started_at,omitempty"`
 	ControlSocket   string `json:"control_socket,omitempty"`
 	CoreVersion     string `json:"core_version,omitempty"`
 	CoreConnected   bool   `json:"core_connected"`

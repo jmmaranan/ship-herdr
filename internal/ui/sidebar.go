@@ -829,9 +829,20 @@ func sidebarHerdTotalCount(rows []state.SidebarRow, entries []state.AgentEntry) 
 	return len(entries)
 }
 
+// sidebarHerdHasPinnedGroup reports whether the HERD list renders a dedicated `★ PINNED`
+// section header, in which case per-row `★` badges are redundant and omitted for clean alignment.
+func sidebarHerdHasPinnedGroup(rows []state.SidebarRow) bool {
+	for _, r := range rows {
+		if r.Kind == state.SidebarRowGroupHeader && r.GroupKey == "pinned" {
+			return true
+		}
+	}
+	return false
+}
+
 // SidebarHerdPinRange returns the relative horizontal offset and width of the clickable icon cluster
 // (`[★ ][● ][✦ ]`) on a HERD entry row so clicking/tapping the icon toggles pin state.
-func SidebarHerdPinRange(entry state.AgentEntry, iconStyle programs.IconStyle, width int, grouped bool) (relStart, pinW int) {
+func SidebarHerdPinRange(entry state.AgentEntry, iconStyle programs.IconStyle, width int, grouped, hasPinnedGroup bool) (relStart, pinW int) {
 	if width <= 2 {
 		return 0, 0
 	}
@@ -846,7 +857,7 @@ func SidebarHerdPinRange(entry state.AgentEntry, iconStyle programs.IconStyle, w
 		}
 	}
 	relStart = col
-	if entry.Pinned && col+2 < width {
+	if entry.Pinned && !hasPinnedGroup && col+2 < width {
 		col += 2
 	}
 	if col < width {
@@ -963,7 +974,7 @@ func drawSidebarLowerRow(
 		}
 	}
 
-	if entry.Pinned && col+2 < endCol {
+	if entry.Pinned && !sidebarHerdHasPinnedGroup(geom.SidebarLowerRows) && col+2 < endCol {
 		lb.setRune(col, '★', tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow))
 		col += 2
 	}

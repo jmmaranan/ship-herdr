@@ -1896,7 +1896,11 @@ func formatStatus(w io.Writer, st control.StatusSnapshot) {
 	} else if !st.CoreConnected {
 		conn = "disconnected"
 	}
-	fmt.Fprintf(w, "ship pid %d · hc %s (%s)\n", st.PID, st.CoreVersion, conn)
+	if st.Version != "" {
+		fmt.Fprintf(w, "ship %s pid %d · hc %s (%s)\n", st.Version, st.PID, st.CoreVersion, conn)
+	} else {
+		fmt.Fprintf(w, "ship pid %d · hc %s (%s)\n", st.PID, st.CoreVersion, conn)
+	}
 	wsDesc := st.ActiveWorkspace
 	if st.ActiveWorkspaceIndex > 0 && st.ActiveWorkspaceID != "" {
 		wsDesc = fmt.Sprintf("#%d %s (%s)", st.ActiveWorkspaceIndex, st.ActiveWorkspace, st.ActiveWorkspaceID)
@@ -2126,5 +2130,6 @@ Global Flags:
   --layout <mode>           Override responsive layout mode (auto, desktop, mobile)
   --json                    Force JSON output on TTY (piped output is JSON automatically)
   --nested                  Allow launching TUI inside an existing ship pane
+  --takeover                Claim the session control socket from an existing ship TUI
 `)
 }
