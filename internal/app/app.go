@@ -101,16 +101,21 @@ func (rt *paneRuntime) recordSentResize(cols, rows int, now time.Time) {
 }
 
 func (rt *paneRuntime) matchSentResize(cols, rows int, now time.Time) bool {
+	return rt.matchSentResizeWithin(cols, rows, now, sentResizeTTL)
+}
+
+func (rt *paneRuntime) matchSentResizeWithin(cols, rows int, now time.Time, window time.Duration) bool {
 	if rt == nil || len(rt.recentResizes) == 0 {
 		return false
 	}
 	cutoff := now.Add(-sentResizeTTL)
+	winCutoff := now.Add(-window)
 	dst := rt.recentResizes[:0]
 	matched := false
 	for _, rec := range rt.recentResizes {
 		if rec.at.After(cutoff) {
 			dst = append(dst, rec)
-			if rec.cols == cols && rec.rows == rows {
+			if rec.cols == cols && rec.rows == rows && rec.at.After(winCutoff) {
 				matched = true
 			}
 		}
@@ -450,7 +455,8 @@ func (a *App) Run(ctx context.Context) error {
 	timerActive := false
 
 	const (
-		resizeDebounceInterval          = 75 * time.Millisecond
+		resizeDebounceInterval          = 50 * time.Millisecond
+		resizeLiveDragMaxDelay          = 65 * time.Millisecond
 		unfocusedResizeDebounceInterval = 140 * time.Millisecond
 	)
 	resizeTimer := time.NewTimer(time.Hour)
@@ -462,6 +468,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	defer resizeTimer.Stop()
 	var resizeTimerC <-chan time.Time
+	var resizeBurstStart time.Time
 	armResizeTimer := func() {
 		if !resizeTimer.Stop() {
 			select {
@@ -469,11 +476,25 @@ func (a *App) Run(ctx context.Context) error {
 			default:
 			}
 		}
+		now := time.Now()
 		delay := resizeDebounceInterval
 		if !a.windowFocused {
 			// Yield briefly when unfocused so a focused sibling viewer (e.g. herdr-app)
 			// sharing the same terminal claims resize ownership first via EventTerminalResized.
 			delay = unfocusedResizeDebounceInterval
+			resizeBurstStart = time.Time{}
+		} else {
+			// Bound continuous drag latency so both split-border and WM drags reflow live
+			// while holding the mouse button rather than waiting until full release.
+			if resizeBurstStart.IsZero() {
+				resizeBurstStart = now
+			}
+			if rem := resizeLiveDragMaxDelay - now.Sub(resizeBurstStart); rem < delay {
+				delay = rem
+			}
+			if delay < time.Millisecond {
+				delay = time.Millisecond
+			}
 		}
 		resizeTimer.Reset(delay)
 		resizeTimerC = resizeTimer.C
@@ -591,6 +612,7 @@ func (a *App) Run(ctx context.Context) error {
 			armResizeTimer()
 		case <-resizeTimerC:
 			resizeTimerC = nil
+			resizeBurstStart = time.Time{}
 			a.recomputeAndSync(runCtx)
 			a.markDirty()
 			scheduleRender()
@@ -997,8 +1019,11 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 				wantResize = true
 			}
 		} else if (canResize || gainedFocus) && rt.stream != nil && a.evSub != nil && (rt.ptyCols != cols || rt.ptyRows != rows) {
-			// Window regained focus while panel/drawer had focus or pane gained focus: sync any deferred resize.
-			wantResize = true
+			// Window regained focus while panel/drawer had focus or pane gained focus: sync any deferred resize
+			// (skipping if the exact same Resize RPC was already sent moments ago and is still in flight).
+			if gainedFocus || !rt.matchSentResizeWithin(cols, rows, time.Now(), 250*time.Millisecond) {
+				wantResize = true
+			}
 		}
 
 		if focusChanged {

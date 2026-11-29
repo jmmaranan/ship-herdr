@@ -499,6 +499,7 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 			a.cfg.SidebarWidth = nw
 			a.state.StateDirty = true
 			a.recomputeLayoutGeometry()
+			a.scheduleDebouncedResize()
 		}
 	case dragSidebarHeight:
 		_, h := a.screen.Size()
@@ -522,6 +523,7 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 			a.state.SidebarHeight = nh
 			a.cfg.SidebarHeight = nh
 			a.recomputeLayoutGeometry()
+			a.scheduleDebouncedResize()
 		}
 	case dragSidebarDivider:
 		if a.geom.SidebarDividerVertical {
@@ -577,6 +579,7 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 			a.state.Drawer.Width = nw
 			a.cfg.DrawerWidth = nw
 			a.recomputeLayoutGeometry()
+			a.scheduleDebouncedResize()
 		}
 	case dragDrawerHeight:
 		_, h := a.screen.Size()
@@ -600,6 +603,7 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 			a.state.Drawer.Height = nh
 			a.cfg.DrawerHeight = nh
 			a.recomputeLayoutGeometry()
+			a.scheduleDebouncedResize()
 		}
 	case dragDrawerDivider:
 		dr := a.geom.Drawer.Rect
@@ -644,6 +648,7 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 		if tab.Layout.SetSplitRatio(a.drag.splitPath, ratio) {
 			a.state.StateDirty = true
 			a.recomputeLayoutGeometry()
+			a.scheduleDebouncedResize()
 		}
 	case dragPaneSelect:
 		pvt := a.PaneVT(a.drag.paneID)
