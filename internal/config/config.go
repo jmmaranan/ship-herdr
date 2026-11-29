@@ -177,7 +177,7 @@ func Default() Config {
 		DrawerSplitRatio:     0.55,
 		ShowTabBar:           true,
 		ShowStatusBar:     true,
-		ScrollbackLines:   10000,
+		ScrollbackLines:   2000,
 		ConfirmClose:      true,
 		Mouse:             true,
 		KeepTerminals:     true,

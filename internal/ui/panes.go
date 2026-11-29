@@ -29,7 +29,7 @@ type PaneCacheProvider interface {
 	PaneRenderCache() *PaneRenderCache
 }
 
-const maxCachedPaneSurfaces = 16
+const maxCachedPaneSurfaces = 6
 
 type cachedPaneCell struct {
 	str   string

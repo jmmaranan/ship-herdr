@@ -1533,3 +1533,105 @@ func TestExitingLastPaneQuitsCleanly(t *testing.T) {
 		t.Fatalf("expected interactive closeWorkspaceNow(quitIfEmpty=true) on last workspace to quit (quit=%v ws=%d)", a4.quit, len(a4.state.Workspaces))
 	}
 }
+
+func TestEvictIdleBackgroundRuntimesLRUAndProtection(t *testing.T) {
+	a := newOfflineApp(t, t.TempDir())
+	a.state.CoreConnected = true
+	_, _, pVis := a.state.AddWorkspace("ws", "/tmp/ws", "", "t0")
+	_, pTab2 := a.state.AddTab(0, "tab2", "t8")
+	a.state.SwitchTab(0)
+	a.recomputeLayoutGeometry()
+
+	for _, addr := range []string{"t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"} {
+		a.state.Terminals[addr] = &hc.Terminal{Address: addr, State: "live"}
+	}
+	a.state.Terminals["tFinished"] = &hc.Terminal{Address: "tFinished", State: "finished"}
+
+	now := time.Now()
+	makeRT := func(id layout.PaneID, addr string, viewedAgo time.Duration, scrolled bool) *paneRuntime {
+		pvt := vt.NewPaneVT(80, 10, 100)
+		pvt.DrainReplies(func([]byte) {})
+		if scrolled {
+			for i := 0; i < 20; i++ {
+				pvt.Write([]byte("scrollback line\r\n"))
+			}
+			pvt.ScrollBy(5)
+		}
+		return &paneRuntime{
+			paneID:       id,
+			addr:         addr,
+			vt:           pvt,
+			lastViewedAt: now.Add(-viewedAgo),
+		}
+	}
+
+	// Visible pane + 8 background panes:
+	// - pScroll (bg, scrolled up): MUST be protected even if old!
+	// - pFinished (bg, State=="finished"): MUST be protected (cannot re-attach)!
+	// - pBG1..pBG4 (recent 10s..40s ago): 4 hottest background panes -> kept!
+	// - pBG5 (50s ago, 5th bg): over maxHotBackgroundPanes=4 -> evicted!
+	// - pExpired (5m ago, past idleBackgroundPaneTTL): evicted!
+	pScroll := layout.PaneID(101)
+	pBG1 := layout.PaneID(102)
+	pBG2 := layout.PaneID(103)
+	pBG3 := layout.PaneID(104)
+	pBG4 := layout.PaneID(105)
+	pBG5 := layout.PaneID(106)
+	pExpired := layout.PaneID(107)
+	pFinished := layout.PaneID(108)
+
+	a.runtimesMu.Lock()
+	a.runtimes[pVis.ID] = makeRT(pVis.ID, "t0", 10*time.Minute, false)
+	a.runtimes[pScroll] = makeRT(pScroll, "t1", 10*time.Minute, true)
+	a.runtimes[pBG1] = makeRT(pBG1, "t2", 10*time.Second, false)
+	a.runtimes[pBG2] = makeRT(pBG2, "t3", 20*time.Second, false)
+	a.runtimes[pBG3] = makeRT(pBG3, "t4", 30*time.Second, false)
+	a.runtimes[pBG4] = makeRT(pBG4, "t5", 40*time.Second, false)
+	a.runtimes[pBG5] = makeRT(pBG5, "t6", 50*time.Second, false)
+	a.runtimes[pExpired] = makeRT(pExpired, "t7", 5*time.Minute, false)
+	a.runtimes[pFinished] = makeRT(pFinished, "tFinished", 5*time.Minute, false)
+	a.runtimesMu.Unlock()
+	t.Cleanup(func() { a.shutdown() })
+
+	// Disconnected core must NEVER evict any background pane.
+	a.state.CoreConnected = false
+	a.evictIdleBackgroundRuntimes(now)
+	a.runtimesMu.RLock()
+	if a.runtimes[pBG5] == nil || a.runtimes[pExpired] == nil {
+		a.runtimesMu.RUnlock()
+		t.Fatalf("evicted background panes while CoreConnected=false")
+	}
+	a.runtimesMu.RUnlock()
+
+	// Connected core evicts only live over-cap / expired panes, preserving finished/scrolled/visible/top-4.
+	a.state.CoreConnected = true
+	a.evictIdleBackgroundRuntimes(now)
+
+	a.runtimesMu.Lock()
+	for _, wantKept := range []layout.PaneID{pVis.ID, pScroll, pFinished, pBG1, pBG2, pBG3, pBG4} {
+		if a.runtimes[wantKept] == nil {
+			a.runtimesMu.Unlock()
+			t.Fatalf("expected runtime %d to be kept, but it was evicted", wantKept)
+		}
+	}
+	for _, wantEvicted := range []layout.PaneID{pBG5, pExpired} {
+		if a.runtimes[wantEvicted] != nil {
+			a.runtimesMu.Unlock()
+			t.Fatalf("expected runtime %d to be evicted, but it is still retained", wantEvicted)
+		}
+	}
+	// Switching away from pVis after working in it for 10m MUST refresh its lastViewedAt so it is NOT evicted!
+	a.runtimes[pVis.ID].lastViewedAt = now.Add(-10 * time.Minute)
+	a.runtimes[pTab2.ID] = makeRT(pTab2.ID, "t8", 5*time.Second, false)
+	a.runtimesMu.Unlock()
+
+	a.state.SwitchTab(1)
+	a.recomputeAndSync(context.Background())
+
+	a.runtimesMu.RLock()
+	keptPrev := a.runtimes[pVis.ID] != nil
+	a.runtimesMu.RUnlock()
+	if !keptPrev {
+		t.Fatalf("previously-visible tab was immediately evicted upon switching tabs despite just being viewed")
+	}
+}

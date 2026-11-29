@@ -2,7 +2,6 @@ package vt
 
 import (
 	"fmt"
-	"slices"
 	"sync"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -24,9 +23,11 @@ var reflowCellSlabPool = sync.Pool{
 // pull/push scrollback lines just like libghostty-vt — in pure Go with zero CGO.
 type wrapTracker struct {
 	emu         *xvt.Emulator
+	sb          *compactScrollback
 	maxSB       int
 	inAlt       bool
 	reflowing   bool
+	sbCleared   bool
 	onAltScreen func(bool)
 	scrWrapped  []bool // len == emu.Height(); scrWrapped[y] == true iff row y soft-wrapped onto y+1
 	sbWrapped   []bool // parallel to emu.Scrollback().Lines()
@@ -51,7 +52,7 @@ type wrapTracker struct {
 	suppressMoves int
 }
 
-func newWrapTracker(emu *xvt.Emulator, height, maxSB int, onAltScreen func(bool)) *wrapTracker {
+func newWrapTracker(emu *xvt.Emulator, sb *compactScrollback, height, maxSB int, onAltScreen func(bool)) *wrapTracker {
 	if height < 1 {
 		height = 1
 	}
@@ -64,6 +65,7 @@ func newWrapTracker(emu *xvt.Emulator, height, maxSB int, onAltScreen func(bool)
 	}
 	wt := &wrapTracker{
 		emu:         emu,
+		sb:          sb,
 		maxSB:       maxSB,
 		onAltScreen: onAltScreen,
 		scrWrapped:  make([]bool, height),
@@ -431,8 +433,10 @@ func (wt *wrapTracker) installHooks() {
 		n, _, _ := params.Param(0, 0)
 		if wt.inAlt {
 			if n == 3 {
-				emu.ClearScrollback()
+				clearEmuScrollback(emu)
+				wt.sb.Clear()
 				wt.sbWrapped = wt.sbWrapped[:0]
+				wt.sbCleared = true
 				return true
 			}
 			return false
@@ -467,8 +471,10 @@ func (wt *wrapTracker) installHooks() {
 			}
 			return false
 		case 3: // clear scrollback only (do NOT wipe visible screen)
-			emu.ClearScrollback()
+			clearEmuScrollback(emu)
+			wt.sb.Clear()
 			wt.sbWrapped = wt.sbWrapped[:0]
+			wt.sbCleared = true
 			return true
 		default:
 			return false
@@ -648,6 +654,14 @@ func (wt *wrapTracker) pushSBWrap(wrapped bool) {
 	wt.sbWrapped = append(wt.sbWrapped, wrapped)
 }
 
+func (wt *wrapTracker) consumeSBCleared() bool {
+	if wt == nil || !wt.sbCleared {
+		return false
+	}
+	wt.sbCleared = false
+	return true
+}
+
 func (wt *wrapTracker) clearAll() {
 	wt.sbWrapped = wt.sbWrapped[:0]
 	for i := range wt.scrWrapped {
@@ -764,7 +778,7 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 		wt.scrollUpArmed = false
 		wt.wrapPending = false
 		wt.suppressMoves = 0
-		if maxOff := emu.ScrollbackLen(); scrollOffset > maxOff {
+		if maxOff := wt.sb.Len(); scrollOffset > maxOff {
 			return maxOff
 		}
 		return scrollOffset
@@ -775,8 +789,8 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 	wt.wrapPending = false
 	wt.suppressMoves = 0
 
-	sb := emu.Scrollback()
-	sbLen := emu.ScrollbackLen()
+	sb := wt.sb
+	sbLen := sb.Len()
 
 	// Reconcile sbWrapped length with actual scrollback length defensively.
 	if len(wt.sbWrapped) > sbLen {
@@ -848,8 +862,8 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 			if curAfter := emu.CursorPosition(); curAfter.X != curX || curAfter.Y != curY || curX >= newW-1 {
 				_, _ = emu.WriteString(fmt.Sprintf("\x1b[%d;%dH", curY+1, curX+1))
 			}
-			if scrollOffset > emu.ScrollbackLen() {
-				return emu.ScrollbackLen()
+			if scrollOffset > sb.Len() {
+				return sb.Len()
 			}
 			return scrollOffset
 		}
@@ -875,7 +889,7 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 					rowBuf[x] = uv.EmptyCell
 				}
 			}
-			sb.Push(rowBuf)
+			sb.PushUVLine(rowBuf)
 			wt.pushSBWrap(wt.scrWrapped[y])
 		}
 		keepWrapped := append([]bool(nil), wt.scrWrapped[pushCount:pushCount+newH]...)
@@ -908,17 +922,17 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 			return 0
 		}
 		newOff := scrollOffset + pushCount
-		if maxOff := emu.ScrollbackLen(); newOff > maxOff {
+		if maxOff := sb.Len(); newOff > maxOff {
 			return maxOff
 		}
 		return newOff
 	}
 
-	// Snapshot scrollback line headers (24B/line, zero cell copies) and only the active primary
+	// Snapshot compact scrollback header (zero copies) and only the active primary
 	// screen rows (<= oldH) before resetting emu, then stream reflow ONE logical line at a time.
-	// This avoids allocating a multi-hundred-MB flat slab across 10k scrollback lines and keeps
-	// the working buffer hot in L1/L2 CPU cache.
-	oldSBLines := slices.Clone(sb.Lines())
+	// Standalone scrollback lines that already fit in newW pass straight through in compact form
+	// with zero unpacking or cell allocations.
+	oldSB := *sb
 	oldSBWrapped := wt.sbWrapped
 	oldScrRows := make([]uv.Line, activeScrRows)
 	if activeScrRows > 0 {
@@ -940,8 +954,7 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 			return false
 		}
 		if r < sbLen {
-			l := oldSBLines[r]
-			return len(l) > 0 && l[0].Width > 1
+			return oldSB.Line(r).startsWide()
 		}
 		l := oldScrRows[r-sbLen]
 		return len(l) > 0 && l[0].Width > 1
@@ -952,9 +965,9 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 
 	emu.Resize(newW, newH)
 	wt.resetScrollRegion(newW, newH)
-	emu.ClearScrollback()
+	clearEmuScrollback(emu)
 
-	newSB := emu.Scrollback()
+	newSB := newCompactScrollback(wt.maxSB)
 	wt.sbWrapped = make([]bool, 0, min(totalOld, wt.maxSB))
 
 	slabPtr := reflowCellSlabPool.Get().(*[]uv.Cell)
@@ -968,16 +981,19 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 	}()
 
 	// Sliding tail ring of the last newH emitted rows (stays tiny: <= newH rows instead of 10k).
-	// Rows evicted from the head stream directly into newSB.Push.
+	// Rows evicted from the head stream directly into newSB.
 	type tailRow struct {
-		cells   uv.Line
-		buf     uv.Line
-		wrapped bool
+		compact   compactLine
+		isCompact bool
+		cells     uv.Line
+		buf       uv.Line
+		wrapped   bool
 	}
 	tail := make([]tailRow, newH)
 	tailHead := 0
 	tailCount := 0
 	uvScratch := make(uv.Line, 0, newW)
+	sbRowScratch := make(uv.Line, 0, oldW)
 
 	totalNew := 0
 	newCurAbsRow := 0
@@ -995,30 +1011,42 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 		return dst
 	}
 
-	emitRawRow := func(raw uv.Line, wrapped bool) {
+	evictTailHead := func() {
+		ev := &tail[tailHead]
+		if ev.isCompact {
+			newSB.PushCompact(ev.compact)
+			ev.compact = compactLine{}
+			ev.isCompact = false
+		} else {
+			newSB.PushUVLine(ev.cells)
+			ev.cells = nil
+		}
+		wt.pushSBWrap(ev.wrapped)
+		tailHead++
+		if tailHead == newH {
+			tailHead = 0
+		}
+		tailCount--
+	}
+
+	emitCompactRow := func(cl compactLine, wrapped bool) {
 		totalNew++
 		if screenCleared {
-			newSB.Push(raw)
+			newSB.PushCompact(cl)
 			wt.pushSBWrap(wrapped)
 			return
 		}
 		if tailCount == newH {
-			ev := &tail[tailHead]
-			newSB.Push(ev.cells)
-			wt.pushSBWrap(ev.wrapped)
-			ev.cells = nil
-			tailHead++
-			if tailHead == newH {
-				tailHead = 0
-			}
-			tailCount--
+			evictTailHead()
 		}
 		slotIdx := tailHead + tailCount
 		if slotIdx >= newH {
 			slotIdx -= newH
 		}
 		slot := &tail[slotIdx]
-		slot.cells = raw
+		slot.compact = cl
+		slot.isCompact = true
+		slot.cells = nil
 		slot.wrapped = wrapped
 		tailCount++
 	}
@@ -1027,30 +1055,24 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 		totalNew++
 		if screenCleared {
 			if len(rc) == 0 {
-				newSB.Push(nil)
+				newSB.PushCompact(compactLine{})
 			} else {
 				uvScratch = formatCellsInto(uvScratch, rc)
-				newSB.Push(uvScratch)
+				newSB.PushUVLine(uvScratch)
 			}
 			wt.pushSBWrap(wrapped)
 			return
 		}
 		if tailCount == newH {
-			ev := &tail[tailHead]
-			newSB.Push(ev.cells)
-			wt.pushSBWrap(ev.wrapped)
-			ev.cells = nil
-			tailHead++
-			if tailHead == newH {
-				tailHead = 0
-			}
-			tailCount--
+			evictTailHead()
 		}
 		slotIdx := tailHead + tailCount
 		if slotIdx >= newH {
 			slotIdx -= newH
 		}
 		slot := &tail[slotIdx]
+		slot.isCompact = false
+		slot.compact = compactLine{}
 		if len(rc) == 0 {
 			slot.cells = nil
 		} else {
@@ -1215,17 +1237,17 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 		isCur := r == oldCurAbsRow
 		isTop := scrollOffset > 0 && r == oldTopAbsRow
 		if r < sbLen {
-			sbLine := oldSBLines[r]
+			cl := oldSB.Line(r)
 			// Fast path: standalone hard-terminated scrollback row whose full visual width
-			// (including any trailing 2-column rune whose placeholder cell Scrollback.Push trimmed)
-			// already fits within newW — stream its uv.Line directly with zero cell copies.
-			sbFits := len(sbLine) == 0 || (len(sbLine)-1+max(1, sbLine[len(sbLine)-1].Width) <= newW)
-			if !inLine && !oldSBWrapped[r] && !isCur && !isTop && sbFits {
-				emitRawRow(sbLine, false)
+			// (including any trailing 2-column rune) already fits within newW — stream its
+			// compactLine header directly with zero unpacking or cell allocations.
+			if !inLine && !oldSBWrapped[r] && !isCur && !isTop && cl.visualWidth() <= newW {
+				emitCompactRow(cl, false)
 				continue
 			}
+			sbRowScratch = oldSB.UnpackLineInto(r, sbRowScratch)
 			nextWide := rowStartsWide(r + 1)
-			appendSliceRow(sbLine, oldSBWrapped[r], true, nextWide, isCur, isTop)
+			appendSliceRow(sbRowScratch, oldSBWrapped[r], true, nextWide, isCur, isTop)
 		} else {
 			sy := r - sbLen
 			nextWide := rowStartsWide(r + 1)
@@ -1253,6 +1275,9 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 	newCurY := clampInt(newCurAbsRow-split, 0, newH-1)
 	newCurCol = clampInt(newCurCol, 0, newW-1)
 
+	// Commit rebuilt compact scrollback into wt.sb (shared pointer with PaneVT.sb).
+	wt.sb.swap(newSB)
+
 	// Clear primary grid and populate reflowed screen rows from the tail ring.
 	blank := uv.EmptyCell
 	wt.scrWrapped = make([]bool, newH)
@@ -1266,8 +1291,15 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 				slotIdx -= newH
 			}
 			slot := &tail[slotIdx]
-			for x := 0; x < len(slot.cells) && x < newW; {
-				c := slot.cells[x]
+			var rowCells uv.Line
+			if slot.isCompact {
+				uvScratch = unpackCompactLineInto(slot.compact, uvScratch)
+				rowCells = uvScratch
+			} else {
+				rowCells = slot.cells
+			}
+			for x := 0; x < len(rowCells) && x < newW; {
+				c := rowCells[x]
 				if c.IsZero() {
 					x++
 					continue

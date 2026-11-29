@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	DefaultScrollbackLines = 10000
+	DefaultScrollbackLines = 2000
 	// Covers delayed Ink/React CLI resize debounces (e.g. agy's ~900-1100ms debounce
 	// before CSI 2J/3J + full-history re-wrap) while keeping normal non-resize clears snappy.
 	postResizeWindow       = 1500 * time.Millisecond
@@ -29,6 +29,7 @@ const (
 type PaneVT struct {
 	mu                 sync.RWMutex
 	emu                *xvt.SafeEmulator
+	sb                 *compactScrollback
 	wt                 *wrapTracker
 	scrollOffset       int // 0 = live bottom; >0 = lines scrolled up into scrollback
 	scrolled           atomic.Bool
@@ -107,10 +108,12 @@ func NewPaneVT(cols, rows, scrollback int) *PaneVT {
 	}
 	emu := xvt.NewSafeEmulator(cols, rows)
 	emu.SetScrollbackSize(scrollback)
+	sb := newCompactScrollback(scrollback)
 	p := &PaneVT{
 		emu: emu,
+		sb:  sb,
 	}
-	p.wt = newWrapTracker(emu.Emulator, rows, scrollback, func(on bool) {
+	p.wt = newWrapTracker(emu.Emulator, sb, rows, scrollback, func(on bool) {
 		p.scrolled.Store(p.scrollOffset > 0 && !on)
 	})
 	return p
@@ -190,7 +193,8 @@ func (p *PaneVT) Close() error {
 
 	p.mu.Lock()
 	err := emu.Close()
-	emu.ClearScrollback()
+	clearEmuScrollback(emu.Emulator)
+	p.sb.Clear()
 	if p.wt != nil {
 		p.wt.clearAll()
 	}
@@ -427,6 +431,10 @@ func (p *PaneVT) clearFreezeLocked() {
 	p.pendingResizeCols = 0
 	p.pendingResizeRows = 0
 	p.pendingResizeUntil = time.Time{}
+	clear(p.freezeCells)
+	if cap(p.freezeCells) > 8192 {
+		p.freezeCells = nil
+	}
 }
 
 // SyncActive reports whether the terminal is currently inside an open DEC Mode 2026
@@ -496,6 +504,41 @@ func (p *PaneVT) flushSyncLocked(unfreeze, holdIfEmpty bool) bool {
 	return hadSync || unfroze
 }
 
+// clearEmuScrollback zeroes charmbracelet/x/vt's internal scrollback slice elements before
+// resetting its length; upstream Scrollback.Clear() only reslices to [:0] and leaks every uv.Line!
+func clearEmuScrollback(emu *xvt.Emulator) {
+	if emu == nil {
+		return
+	}
+	if sb := emu.Scrollback(); sb != nil {
+		clear(sb.Lines())
+	}
+	emu.ClearScrollback()
+}
+
+// chooseSafeWriteChunk splits data near maxChunk on a newline boundary (or ASCII-to-ASCII
+// boundary on huge single lines) so charmbracelet/x/vt's per-Write flushGrapheme() never cuts
+// through a UTF-8 sequence, grapheme cluster (combining marks / ZWJ emoji), or escape sequence.
+func chooseSafeWriteChunk(data []byte, maxChunk int) int {
+	if len(data) <= maxChunk {
+		return len(data)
+	}
+	window := data[:maxChunk]
+	if nl := bytes.LastIndexByte(window, '\n'); nl >= 0 {
+		return nl + 1
+	}
+	// Huge single line with no newline in the window: split only between two printable ASCII
+	// bytes (excluding ESC) so neither UTF-8/graphemes nor escape sequences are bisected.
+	for i := maxChunk - 1; i > 0; i-- {
+		prev := data[i-1]
+		next := data[i]
+		if prev >= 0x20 && prev < 0x7f && prev != 0x1b && next >= 0x20 && next < 0x7f && next != 0x1b {
+			return i
+		}
+	}
+	return len(data)
+}
+
 func (p *PaneVT) applyToEmuLocked(data []byte) {
 	if len(data) == 0 {
 		return
@@ -504,19 +547,36 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 		p.syncSawClear = true
 	}
 	emu := p.emu.Emulator
-	prevSB := emu.ScrollbackLen()
-	_, _ = emu.Write(data)
+	// Chunk large writes (e.g. multi-thousand-line attach replays) on safe line boundaries so
+	// charmbracelet/x/vt's transient uv.Cell scrollback stays tiny and drains continuously.
+	const writeChunkSize = 16 * 1024
+	pushed := 0
+	for len(data) > 0 {
+		nChunk := chooseSafeWriteChunk(data, writeChunkSize)
+		chunk := data[:nChunk]
+		data = data[nChunk:]
+		_, _ = emu.Write(chunk)
+		if p.wt != nil && p.wt.consumeSBCleared() {
+			p.scrollOffset = 0
+			p.scrolled.Store(false)
+			pushed = 0
+		}
+		if n := emu.ScrollbackLen(); n > 0 {
+			p.sb.PushUVLines(emu.Scrollback().Lines())
+			clearEmuScrollback(emu)
+			pushed += n
+		}
+	}
 	p.contentGen++
 	if !p.freezeActive {
 		p.renderGen.Add(1)
 	}
 	// Preserve visual viewport when user is scrolled up in scrollback.
 	if p.scrollOffset > 0 {
-		delta := emu.ScrollbackLen() - prevSB
-		if delta > 0 {
-			p.scrollOffset += delta
+		if pushed > 0 {
+			p.scrollOffset += pushed
 		}
-		maxOff := emu.ScrollbackLen()
+		maxOff := p.sb.Len()
 		if p.scrollOffset > maxOff {
 			p.scrollOffset = maxOff
 		}
@@ -1056,7 +1116,7 @@ func (p *PaneVT) resize(cols, rows int, freezeFirst bool) bool {
 		p.scrollOffset = p.wt.reflowResize(cols, rows, p.scrollOffset)
 	} else {
 		emu.Resize(cols, rows)
-		if maxOff := emu.ScrollbackLen(); p.scrollOffset > maxOff {
+		if maxOff := p.sb.Len(); p.scrollOffset > maxOff {
 			p.scrollOffset = maxOff
 		}
 	}
@@ -1111,7 +1171,7 @@ func (p *PaneVT) ScrollbackLen() int {
 	if emu.IsAltScreen() {
 		return 0
 	}
-	return emu.ScrollbackLen()
+	return p.sb.Len()
 }
 
 func (p *PaneVT) TotalLines() int {
@@ -1121,7 +1181,7 @@ func (p *PaneVT) TotalLines() int {
 	if emu.IsAltScreen() {
 		return emu.Height()
 	}
-	return emu.ScrollbackLen() + emu.Height()
+	return p.sb.Len() + emu.Height()
 }
 
 func (p *PaneVT) ScrollOffset() int {
@@ -1150,7 +1210,7 @@ func (p *PaneVT) ScrollBy(delta int) {
 	if p.scrollOffset < 0 {
 		p.scrollOffset = 0
 	}
-	if maxOff := emu.ScrollbackLen(); p.scrollOffset > maxOff {
+	if maxOff := p.sb.Len(); p.scrollOffset > maxOff {
 		p.scrollOffset = maxOff
 	}
 	p.scrolled.Store(p.scrollOffset > 0)
@@ -1183,7 +1243,7 @@ func (p *PaneVT) EnsureRowVisible(absRow int) {
 		p.scrolled.Store(false)
 		return
 	}
-	sbLen := emu.ScrollbackLen()
+	sbLen := p.sb.Len()
 	h := emu.Height()
 	if h <= 0 {
 		return
@@ -1216,7 +1276,8 @@ func (p *PaneVT) Clear() {
 	p.syncCarry = nil
 	p.clearFreezeLocked()
 	p.freezeCells = nil
-	p.emu.Emulator.ClearScrollback()
+	clearEmuScrollback(p.emu.Emulator)
+	p.sb.Clear()
 	if p.wt != nil {
 		p.wt.clearAll()
 	}
@@ -1240,6 +1301,8 @@ type ViewportView struct {
 	SelR1, SelC1  int
 
 	emu         *xvt.Emulator
+	sb          *compactScrollback
+	scratch     uv.Cell
 	alt         bool
 	sbLen       int
 	scrollOff   int
@@ -1266,7 +1329,7 @@ func (v *ViewportView) CellAt(vx, vy int) *uv.Cell {
 		return nil
 	}
 	if absRow < v.sbLen {
-		return v.emu.ScrollbackCellAt(vx, absRow)
+		return v.sb.CellAtInto(vx, absRow, &v.scratch)
 	}
 	sy := absRow - v.sbLen
 	if sy >= 0 && sy < v.emuH {
@@ -1285,7 +1348,7 @@ func (p *PaneVT) WithViewportRead(fn func(v *ViewportView)) {
 	sbLen := 0
 	scrollOff := 0
 	if !alt {
-		sbLen = emu.ScrollbackLen()
+		sbLen = p.sb.Len()
 		scrollOff = p.scrollOffset
 	}
 	topAbs := 0
@@ -1313,6 +1376,7 @@ func (p *PaneVT) WithViewportRead(fn func(v *ViewportView)) {
 		SelR1:         r1,
 		SelC1:         c1,
 		emu:           emu,
+		sb:            p.sb,
 		alt:           alt,
 		sbLen:         sbLen,
 		scrollOff:     scrollOff,
@@ -1348,7 +1412,7 @@ func (p *PaneVT) viewportCellLocked(vx, vy int) *uv.Cell {
 	if alt || scrollOff == 0 {
 		return emu.CellAt(vx, vy)
 	}
-	sbLen := emu.ScrollbackLen()
+	sbLen := p.sb.Len()
 	absRow := sbLen - scrollOff + vy
 	return p.absCellLocked(absRow, vx)
 }
@@ -1361,12 +1425,34 @@ func (p *PaneVT) absCellLocked(absRow, col int) *uv.Cell {
 		}
 		return emu.CellAt(col, absRow)
 	}
-	sbLen := emu.ScrollbackLen()
+	sbLen := p.sb.Len()
 	if absRow < 0 {
 		return nil
 	}
 	if absRow < sbLen {
-		return emu.ScrollbackCellAt(col, absRow)
+		return p.sb.CellAt(col, absRow)
+	}
+	sy := absRow - sbLen
+	if sy >= 0 && sy < emu.Height() {
+		return emu.CellAt(col, sy)
+	}
+	return nil
+}
+
+func (p *PaneVT) absCellIntoLocked(absRow, col int, scratch *uv.Cell) *uv.Cell {
+	emu := p.emu.Emulator
+	if emu.IsAltScreen() {
+		if absRow < 0 || absRow >= emu.Height() {
+			return nil
+		}
+		return emu.CellAt(col, absRow)
+	}
+	sbLen := p.sb.Len()
+	if absRow < 0 {
+		return nil
+	}
+	if absRow < sbLen {
+		return p.sb.CellAtInto(col, absRow, scratch)
 	}
 	sy := absRow - sbLen
 	if sy >= 0 && sy < emu.Height() {
@@ -1383,7 +1469,7 @@ func (p *PaneVT) ViewportTopAbsRow() int {
 	if emu.IsAltScreen() {
 		return 0
 	}
-	top := emu.ScrollbackLen() - p.scrollOffset
+	top := p.sb.Len() - p.scrollOffset
 	if top < 0 {
 		return 0
 	}
@@ -1408,7 +1494,7 @@ func (p *PaneVT) TailLines(maxLines int) []string {
 	emu := p.emu.Emulator
 	total := emu.Height()
 	if !emu.IsAltScreen() {
-		total += emu.ScrollbackLen()
+		total += p.sb.Len()
 	}
 	if total <= 0 {
 		return nil
@@ -1434,8 +1520,9 @@ func (p *PaneVT) TailLines(maxLines int) []string {
 func (p *PaneVT) lineTextLocked(absRow int) string {
 	w := p.emu.Emulator.Width()
 	var sb strings.Builder
+	var scratch uv.Cell
 	for x := 0; x < w; x++ {
-		c := p.absCellLocked(absRow, x)
+		c := p.absCellIntoLocked(absRow, x, &scratch)
 		if c == nil || c.Width == 0 {
 			if c == nil {
 				sb.WriteByte(' ')
@@ -1458,7 +1545,7 @@ func (p *PaneVT) DumpPlainText() string {
 	emu := p.emu.Emulator
 	total := emu.Height()
 	if !emu.IsAltScreen() {
-		total += emu.ScrollbackLen()
+		total += p.sb.Len()
 	}
 	lines := make([]string, total)
 	for r := 0; r < total; r++ {

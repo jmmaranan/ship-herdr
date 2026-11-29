@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/gdamore/tcell/v2"
 )
@@ -809,5 +810,180 @@ func TestPaneVTKeyboardStateLockFreeReflectsModeChanges(t *testing.T) {
 	p.Write([]byte("\x1b[!p"))
 	if k, m := p.KeyboardState(); k != 0 || m != 0 {
 		t.Fatalf("after DECSTR KeyboardState = (%d, %d), want (0, 0)", k, m)
+	}
+}
+
+func TestCompactScrollbackFidelityAndMemoryFootprint(t *testing.T) {
+	p := NewPaneVT(80, 6, 50)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	// Write styled content: RGB fg/bg, indexed color, bold+underline, wide CJK, emoji grapheme, and OSC-8 link.
+	p.Write([]byte("\x1b[1;4;38;2;137;180;250;48;5;236mRGB_BOLD\x1b[0m 日本語 \x1b]8;;https://herdr.dev\x07link\x1b]8;;\x07 👨‍👩‍👧‍👦\r\n"))
+	for i := 0; i < 12; i++ {
+		fmt.Fprintf(nopWriter{p}, "filler-%02d\r\n", i)
+	}
+	if p.ScrollbackLen() == 0 {
+		t.Fatalf("expected lines in compact scrollback")
+	}
+	// Underlying xvt scrollback must be drained (0 lines retained at rest).
+	p.mu.RLock()
+	emuSB := p.emu.Emulator.ScrollbackLen()
+	p.mu.RUnlock()
+	if emuSB != 0 {
+		t.Fatalf("expected xvt scrollback drained to 0, got %d", emuSB)
+	}
+
+	// Verify row 0 round-trips RGB fg, indexed bg, bold+underline, CJK, OSC-8 link, and ZWJ emoji!
+	p.ScrollBy(p.ScrollbackLen())
+	var line strings.Builder
+	var sawRGB, sawIndexedBg, sawBold, sawLink, sawCJK, sawZWJ bool
+	p.WithViewportRead(func(v *ViewportView) {
+		for x := 0; x < 80; x++ {
+			c := v.CellAt(x, 0)
+			if c == nil {
+				continue
+			}
+			line.WriteString(c.Content)
+			if c.Content == "R" {
+				if c.Style.Fg != nil {
+					r, g, b, _ := c.Style.Fg.RGBA()
+					if r>>8 == 137 && g>>8 == 180 && b>>8 == 250 {
+						sawRGB = true
+					}
+				}
+				if c.Style.Bg != nil {
+					sawIndexedBg = true
+				}
+				if c.Style.Attrs != 0 && c.Style.Underline != 0 {
+					sawBold = true
+				}
+			}
+			if c.Content == "日" && c.Width == 2 {
+				sawCJK = true
+			}
+			if c.Content == "l" && c.Link.URL == "https://herdr.dev" {
+				sawLink = true
+			}
+			if strings.Contains(c.Content, "👨‍👩‍👧‍👦") {
+				sawZWJ = true
+			}
+		}
+	})
+	if !sawRGB || !sawIndexedBg || !sawBold || !sawCJK || !sawLink || !sawZWJ {
+		t.Fatalf("scrollback round-trip mismatch: rgb=%v bg=%v bold=%v cjk=%v link=%v zwj=%v line=%q",
+			sawRGB, sawIndexedBg, sawBold, sawCJK, sawLink, sawZWJ, line.String())
+	}
+
+	// Verify ring-buffer cap evicts oldest lines cleanly at maxLines=50.
+	for i := 0; i < 80; i++ {
+		fmt.Fprintf(nopWriter{p}, "overflow-%03d\r\n", i)
+	}
+	if got := p.ScrollbackLen(); got != 50 {
+		t.Fatalf("expected ring buffer capped at 50, got %d", got)
+	}
+
+	// t4d #4: CSI 3 J followed by new scrolled lines in the same Write must reset scrollOffset to 0.
+	p.ScrollBy(25)
+	if p.ScrollOffset() == 0 {
+		t.Fatalf("expected non-zero scrollOffset before CSI 3 J")
+	}
+	var afterED3 strings.Builder
+	afterED3.WriteString("\x1b[3J")
+	for i := 0; i < 15; i++ {
+		fmt.Fprintf(&afterED3, "post-ed3-%02d\r\n", i)
+	}
+	p.Write([]byte(afterED3.String()))
+	if got := p.ScrollOffset(); got != 0 {
+		t.Fatalf("expected scrollOffset=0 after CSI 3 J + new lines, got %d", got)
+	}
+
+	// t4d #3: 16 KiB chunk boundary must NOT bisect a multi-rune ZWJ emoji cluster!
+	pChunk := NewPaneVT(80, 6, 500)
+	pChunk.DrainReplies(func([]byte) {})
+	defer pChunk.Close()
+	var big strings.Builder
+	for big.Len() < 16*1024-4 {
+		big.WriteString("012345678901234567890123456789\r\n")
+	}
+	big.WriteString("ZWJ_MARK:👨‍👩‍👧‍👦\r\n")
+	pChunk.Write([]byte(big.String()))
+	if dump := pChunk.DumpPlainText(); !strings.Contains(dump, "ZWJ_MARK:👨‍👩‍👧‍👦") {
+		t.Fatalf("16KiB chunking corrupted ZWJ emoji across boundary")
+	}
+}
+
+type nopWriter struct{ p *PaneVT }
+
+func (w nopWriter) Write(b []byte) (int, error) {
+	w.p.Write(b)
+	return len(b), nil
+}
+
+func TestCompactScrollbackMemoryBudget(t *testing.T) {
+	if sz := unsafe.Sizeof(compactCell{}); sz != 16 {
+		t.Fatalf("sizeof(compactCell) = %d, want 16", sz)
+	}
+	makeStyled := func(n int) []byte {
+		var b strings.Builder
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&b, "\x1b[38;2;137;180;250m%05d\x1b[0m \x1b[38;2;166;227;161m●\x1b[0m Reading internal/app/control.go:1234 — verifying reflow & scrollback memory footprint...\r\n", i)
+		}
+		return []byte(b.String())
+	}
+	heapMB := func() float64 {
+		runtime.GC()
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return float64(m.HeapAlloc) / (1024 * 1024)
+	}
+
+	payload2k := makeStyled(2000)
+	payload10k := makeStyled(10000)
+
+	base := heapMB()
+	p2k := NewPaneVT(120, 40, 2000)
+	p2k.DrainReplies(func([]byte) {})
+	p2k.Write(payload2k)
+	mb2k := heapMB() - base
+	t.Logf("1 pane @ 2k compact SB = %.2f MB (sb=%d)", mb2k, p2k.ScrollbackLen())
+	_ = p2k.Close()
+	p2k = nil
+
+	base10 := heapMB()
+	p10k := NewPaneVT(120, 40, 10000)
+	p10k.DrainReplies(func([]byte) {})
+	p10k.Write(payload10k)
+	mb10k := heapMB() - base10
+	t.Logf("1 pane @ 10k compact SB = %.2f MB (sb=%d)", mb10k, p10k.ScrollbackLen())
+	_ = p10k.Close()
+	p10k = nil
+
+	base15 := heapMB()
+	panes := make([]*PaneVT, 15)
+	for i := range panes {
+		p := NewPaneVT(120, 40, 2000)
+		p.DrainReplies(func([]byte) {})
+		p.Write(payload2k)
+		panes[i] = p
+	}
+	mb15 := heapMB() - base15
+	t.Logf("15 panes @ 2k compact SB = %.2f MB (%.2f MB/pane)", mb15, mb15/15.0)
+	for _, p := range panes {
+		_ = p.Close()
+	}
+
+	// Compare against prior ultraviolet 112B/cell scrollback (28 MB @ 2k, 111 MB @ 10k, 393 MB for 15 panes).
+	// Each upstream xvt.SafeEmulator has a fixed ~5.1 MB base (4 MB parser data + dual screens),
+	// so compact scrollback adds only ~1.35 MB per 1,000 styled 120-col lines (~8x smaller).
+	if mb2k > 11.0 {
+		t.Fatalf("1 pane @ 2k compact SB exceeded budget: %.2f MB > 11.0 MB", mb2k)
+	}
+	if mb10k > 24.0 {
+		t.Fatalf("1 pane @ 10k compact SB exceeded budget: %.2f MB > 24.0 MB", mb10k)
+	}
+	if mb15 > 145.0 {
+		t.Fatalf("15 panes @ 2k compact SB exceeded budget: %.2f MB > 145.0 MB", mb15)
 	}
 }

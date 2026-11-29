@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/mattn/go-runewidth"
 )
 
@@ -69,7 +70,7 @@ func (p *PaneVT) totalLinesLocked() int {
 	if emu.IsAltScreen() {
 		return emu.Height()
 	}
-	return emu.ScrollbackLen() + emu.Height()
+	return p.sb.Len() + emu.Height()
 }
 
 func (p *PaneVT) rowSpansLocked(absRow int) (string, []cellSpan) {
@@ -80,9 +81,10 @@ func (p *PaneVT) rowSpansLocked(absRow int) (string, []cellSpan) {
 	var sb strings.Builder
 	sb.Grow(w)
 	spans := make([]cellSpan, 0, w)
+	var scratch uv.Cell
 
 	for x := 0; x < w; x++ {
-		c := p.absCellLocked(absRow, x)
+		c := p.absCellIntoLocked(absRow, x, &scratch)
 		if c != nil && c.Width == 0 {
 			// Continuation cell of a preceding wide glyph; skip unless orphaned at column 0.
 			if x == 0 {

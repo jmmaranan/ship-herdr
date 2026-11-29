@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,8 +55,11 @@ type sentResizeRecord struct {
 }
 
 const (
-	sentResizeTTL     = 2 * time.Second
-	maxRecentResizes  = 8
+	sentResizeTTL           = 2 * time.Second
+	maxRecentResizes        = 8
+	maxHotBackgroundPanes   = 4
+	idleBackgroundPaneTTL   = 2 * time.Minute
+	minFreeOSMemoryInterval = 30 * time.Second
 )
 
 type paneRuntime struct {
@@ -65,6 +70,7 @@ type paneRuntime struct {
 	attaching        bool
 	attachGen        uint64
 	focused          bool
+	lastViewedAt     time.Time
 	cols             int                // ship's local pane viewport columns
 	rows             int                // ship's local pane viewport rows
 	ptyCols          int                // authoritative PTY columns reported by herdr-core
@@ -240,6 +246,7 @@ type App struct {
 	updateCheckInterval time.Duration
 	lastUpdateCheckAt   time.Time
 	lastInputAt         time.Time
+	lastGCFreeAt        time.Time
 	batchingKeys        bool
 	pendingKeyBuf       []byte
 	omarchyThemeSig     string
@@ -663,6 +670,9 @@ func (a *App) Run(ctx context.Context) error {
 					a.markDirty()
 				}
 			}
+			if elapsedTicks%15 == 0 {
+				a.evictIdleBackgroundRuntimes(time.Now())
+			}
 		case <-persistTicker.C:
 			if a.state.StateDirty && !a.persistInFlight && time.Since(a.lastSaveAt) >= 500*time.Millisecond {
 				if c := a.currentClient(); c != nil {
@@ -959,6 +969,10 @@ func (a *App) recomputeLayoutGeometry() {
 
 // recomputeAndSync updates geometry, ensures all visible panes are attached, and syncs PTY sizes/focus.
 func (a *App) recomputeAndSync(ctx context.Context) {
+	prevVisible := make(map[layout.PaneID]struct{}, len(a.geom.Panes))
+	for _, pr := range a.geom.Panes {
+		prevVisible[pr.ID] = struct{}{}
+	}
 	a.recomputeLayoutGeometry()
 	a.syncDrawerWorkspace(ctx)
 	a.maybeRefreshActiveGitContext(false)
@@ -987,7 +1001,10 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 		a.ensureAttached(ctx, pane.ID, pane.TerminalAddr, cols, rows, paneFocused, a.windowFocused)
 	}
 
-	// Update focus on non-visible streams so only the active focused pane holds focus.
+	// Update focus on non-visible streams so only the active focused pane holds focus,
+	// and refresh lastViewedAt on both currently and previously visible runtimes so a tab the
+	// user just left after working in it for >idleBackgroundPaneTTL starts its idle clock at 0s.
+	now := time.Now()
 	type unfocusOp struct {
 		rt     *paneRuntime
 		stream *hc.Stream
@@ -996,6 +1013,10 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 	a.runtimesMu.Lock()
 	for pid, rt := range a.runtimes {
 		_, isVis := visible[pid]
+		_, wasVis := prevVisible[pid]
+		if isVis || wasVis {
+			rt.lastViewedAt = now
+		}
 		if !isVis && rt.focused && rt.stream != nil {
 			rt.focused = false
 			unfocusOps = append(unfocusOps, unfocusOp{rt: rt, stream: rt.stream})
@@ -1007,7 +1028,83 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 		op.rt.enqueueStreamOp(func() { _ = st.Focus(false) })
 	}
 
+	a.evictIdleBackgroundRuntimes(now)
 	a.syncSeenLabels()
+}
+
+// evictIdleBackgroundRuntimes disposes live, re-attachable background PaneVT/stream runtimes
+// beyond the LRU hot cap or idle past idleBackgroundPaneTTL so long multi-workspace sessions
+// stay lean in RAM. Never evicts while disconnected from herdr-core, never evicts finished/lost
+// panes (whose output cannot be re-attached), and protects visible, active-tab, attaching,
+// scrolled-up, and selected panes.
+func (a *App) evictIdleBackgroundRuntimes(now time.Time) {
+	if !a.state.CoreConnected {
+		return
+	}
+	protected := make(map[layout.PaneID]struct{}, len(a.geom.Panes)+4)
+	for _, pr := range a.geom.Panes {
+		protected[pr.ID] = struct{}{}
+	}
+	if tab := a.state.CurrentTab(); tab != nil {
+		for pid := range tab.Panes {
+			protected[pid] = struct{}{}
+		}
+	}
+
+	type bgCandidate struct {
+		paneID       layout.PaneID
+		lastViewedAt time.Time
+	}
+	var candidates []bgCandidate
+	a.runtimesMu.Lock()
+	for pid, rt := range a.runtimes {
+		if rt == nil {
+			continue
+		}
+		if _, keep := protected[pid]; keep {
+			rt.lastViewedAt = now
+			continue
+		}
+		if rt.attaching {
+			continue
+		}
+		// Never evict finished/lost/unknown terminals — they cannot be re-attached to replay output.
+		if t := a.state.Terminals[rt.addr]; t == nil || !t.IsLive() || t.IsLost() {
+			continue
+		}
+		if rt.vt != nil && (rt.vt.IsScrolled() || rt.vt.HasSelection()) {
+			continue
+		}
+		candidates = append(candidates, bgCandidate{
+			paneID:       pid,
+			lastViewedAt: rt.lastViewedAt,
+		})
+	}
+	a.runtimesMu.Unlock()
+
+	if len(candidates) == 0 {
+		return
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if !candidates[i].lastViewedAt.Equal(candidates[j].lastViewedAt) {
+			return candidates[i].lastViewedAt.After(candidates[j].lastViewedAt)
+		}
+		return candidates[i].paneID > candidates[j].paneID
+	})
+
+	evicted := 0
+	for i, c := range candidates {
+		overCap := i >= maxHotBackgroundPanes
+		expired := !c.lastViewedAt.IsZero() && now.Sub(c.lastViewedAt) >= idleBackgroundPaneTTL
+		if overCap || expired {
+			a.disposePaneRuntime(c.paneID)
+			evicted++
+		}
+	}
+	if evicted > 0 && now.Sub(a.lastGCFreeAt) >= minFreeOSMemoryInterval {
+		a.lastGCFreeAt = now
+		go debug.FreeOSMemory()
+	}
 }
 
 func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr string, cols, rows int, focused, canResize bool) {
@@ -1152,6 +1249,7 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 			addr:             addr,
 			vt:               pvt,
 			focused:          focused,
+			lastViewedAt:     time.Now(),
 			cols:             cols,
 			rows:             rows,
 			ptyCols:          initCols,
@@ -1184,13 +1282,17 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 	a.runtimesMu.Unlock()
 	cleanupOld()
 
+	historyLines := a.cfg.ScrollbackLines
+	if historyLines < 100 {
+		historyLines = vt.DefaultScrollbackLines
+	}
 	// Open attach stream asynchronously to avoid blocking UI loop.
 	go func() {
 		attachCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		stream, err := c.Attach(attachCtx, hc.AttachParams{
 			Terminal:            addr,
-			History:             2000,
+			History:             historyLines,
 			Cols:                uint16(cols),
 			Rows:                uint16(rows),
 			ResizeNotifications: true,

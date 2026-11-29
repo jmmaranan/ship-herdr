@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 
@@ -132,6 +133,11 @@ func main() {
 		os.Exit(1)
 	}
 	defer screen.Fini()
+
+	// Keep TUI heap overhead lean (~1.5x live heap instead of 2x) unless caller overrides GOGC.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50)
+	}
 
 	application := app.New(screen, client, app.Options{
 		Version:        version,
