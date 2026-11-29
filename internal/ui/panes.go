@@ -375,14 +375,11 @@ func renderSinglePane(
 
 				if cell != nil {
 					if cell.Width == 0 {
-						// Orphaned continuation cell at column 0 -> clear cleanly; otherwise already covered.
-						if vx == 0 {
-							screen.Put(content.X+vx, screenY, " ", tcell.StyleDefault)
-							if cacheCells != nil {
-								cacheCells[rowOff+vx] = cachedPaneCell{str: " ", style: tcell.StyleDefault, width: 1}
-							}
-						} else if cacheCells != nil {
-							cacheCells[rowOff+vx] = cachedPaneCell{width: 0}
+						// Normal continuation columns of wide glyphs are skipped via vx += width-1 below,
+						// so any cell.Width == 0 reached here is orphaned — clear it cleanly.
+						screen.Put(content.X+vx, screenY, " ", tcell.StyleDefault)
+						if cacheCells != nil {
+							cacheCells[rowOff+vx] = cachedPaneCell{str: " ", style: tcell.StyleDefault, width: 1}
 						}
 						continue
 					}
@@ -404,6 +401,12 @@ func renderSinglePane(
 					}
 					if cell.Content != "" {
 						str = cell.Content
+					}
+					// Never allow a wide glyph (e.g. from a wider frozen snapshot during shrink)
+					// to spill its trailing column past the pane's right content edge.
+					if width > 1 && vx+width > vtWidth {
+						str = " "
+						width = 1
 					}
 				}
 

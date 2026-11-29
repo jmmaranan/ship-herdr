@@ -65,14 +65,15 @@ type cellSpan struct {
 }
 
 func (p *PaneVT) totalLinesLocked() int {
-	if p.emu.IsAltScreen() {
-		return p.emu.Height()
+	emu := p.emu.Emulator
+	if emu.IsAltScreen() {
+		return emu.Height()
 	}
-	return p.emu.ScrollbackLen() + p.emu.Height()
+	return emu.ScrollbackLen() + emu.Height()
 }
 
 func (p *PaneVT) rowSpansLocked(absRow int) (string, []cellSpan) {
-	w := p.emu.Width()
+	w := p.emu.Emulator.Width()
 	if w <= 0 {
 		return "", nil
 	}

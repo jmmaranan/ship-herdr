@@ -45,26 +45,88 @@ type Options struct {
 	InitialCwd     string
 }
 
+type sentResizeRecord struct {
+	cols int
+	rows int
+	at   time.Time
+}
+
+const (
+	sentResizeTTL     = 2 * time.Second
+	maxRecentResizes  = 8
+)
+
 type paneRuntime struct {
-	paneID       layout.PaneID
-	addr         string
-	vt           *vt.PaneVT
-	stream       *hc.Stream
-	attaching    bool
-	attachGen    uint64
-	focused      bool
-	cols         int // ship's local pane viewport columns
-	rows         int // ship's local pane viewport rows
-	ptyCols      int // authoritative PTY columns reported by herdr-core
-	ptyRows      int // authoritative PTY rows reported by herdr-core
-	last2048Cols int // last Mode 2048 in-band resize cols sent via AutomaticInput
-	last2048Rows int // last Mode 2048 in-band resize rows sent via AutomaticInput
-	lastTouchSec atomic.Int64
+	paneID           layout.PaneID
+	addr             string
+	vt               *vt.PaneVT
+	stream           *hc.Stream
+	attaching        bool
+	attachGen        uint64
+	focused          bool
+	cols             int                // ship's local pane viewport columns
+	rows             int                // ship's local pane viewport rows
+	ptyCols          int                // authoritative PTY columns reported by herdr-core
+	ptyRows          int                // authoritative PTY rows reported by herdr-core
+	recentResizes    []sentResizeRecord // recent Resize dimensions requested by ship on this stream
+	ownedByOther     bool               // true if another viewer (e.g. herdr-app) resized this PTY
+	last2048Cols     int                // last Mode 2048 in-band resize cols sent via AutomaticInput
+	last2048Rows     int                // last Mode 2048 in-band resize rows sent via AutomaticInput
+	lastTouchSec     atomic.Int64
+	resizeFreezeWake chan struct{} // signals readStreamLoop to arm fallback unfreeze timer
+	resizeMu         sync.Mutex    // serializes vt.Resize calls outside App.runtimesMu to prevent stale-dim rewinds
 
 	// Serialized FIFO sender for per-pane stream control frames (Focus, Resize, AutomaticInput).
 	ctrlMu      sync.Mutex
 	ctrlQueue   []func()
 	ctrlRunning bool
+}
+
+func (rt *paneRuntime) recordSentResize(cols, rows int, now time.Time) {
+	if rt == nil {
+		return
+	}
+	cutoff := now.Add(-sentResizeTTL)
+	dst := rt.recentResizes[:0]
+	for _, rec := range rt.recentResizes {
+		if rec.at.After(cutoff) {
+			dst = append(dst, rec)
+		}
+	}
+	dst = append(dst, sentResizeRecord{cols: cols, rows: rows, at: now})
+	if len(dst) > maxRecentResizes {
+		dst = dst[len(dst)-maxRecentResizes:]
+	}
+	rt.recentResizes = dst
+}
+
+func (rt *paneRuntime) matchSentResize(cols, rows int, now time.Time) bool {
+	if rt == nil || len(rt.recentResizes) == 0 {
+		return false
+	}
+	cutoff := now.Add(-sentResizeTTL)
+	dst := rt.recentResizes[:0]
+	matched := false
+	for _, rec := range rt.recentResizes {
+		if rec.at.After(cutoff) {
+			dst = append(dst, rec)
+			if rec.cols == cols && rec.rows == rows {
+				matched = true
+			}
+		}
+	}
+	rt.recentResizes = dst
+	return matched
+}
+
+func (rt *paneRuntime) notifyFreezeArmed() {
+	if rt == nil || rt.resizeFreezeWake == nil {
+		return
+	}
+	select {
+	case rt.resizeFreezeWake <- struct{}{}:
+	default:
+	}
 }
 
 func (rt *paneRuntime) enqueueStreamOp(fn func()) {
@@ -387,7 +449,10 @@ func (a *App) Run(ctx context.Context) error {
 	defer renderTimer.Stop()
 	timerActive := false
 
-	const resizeDebounceInterval = 50 * time.Millisecond
+	const (
+		resizeDebounceInterval          = 50 * time.Millisecond
+		unfocusedResizeDebounceInterval = 140 * time.Millisecond
+	)
 	resizeTimer := time.NewTimer(time.Hour)
 	if !resizeTimer.Stop() {
 		select {
@@ -404,7 +469,13 @@ func (a *App) Run(ctx context.Context) error {
 			default:
 			}
 		}
-		resizeTimer.Reset(resizeDebounceInterval)
+		delay := resizeDebounceInterval
+		if !a.windowFocused {
+			// Yield briefly when unfocused so a focused sibling viewer (e.g. herdr-app)
+			// sharing the same terminal claims resize ownership first via EventTerminalResized.
+			delay = unfocusedResizeDebounceInterval
+		}
+		resizeTimer.Reset(delay)
 		resizeTimerC = resizeTimer.C
 	}
 
@@ -737,16 +808,20 @@ func (a *App) shutdown() {
 		_ = srv.Close()
 	}
 	a.runtimesMu.Lock()
+	closingRts := make([]*paneRuntime, 0, len(a.runtimes))
 	for id, rt := range a.runtimes {
+		closingRts = append(closingRts, rt)
+		delete(a.runtimes, id)
+	}
+	a.runtimesMu.Unlock()
+	for _, rt := range closingRts {
 		if rt.stream != nil {
 			_ = rt.stream.Close()
 		}
 		if rt.vt != nil {
 			_ = rt.vt.Close()
 		}
-		delete(a.runtimes, id)
 	}
-	a.runtimesMu.Unlock()
 	a.paneCache.Clear()
 	if a.evSub != nil {
 		_ = a.evSub.Close()
@@ -897,76 +972,116 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 		viewportChanged := rt.cols != cols || rt.rows != rows
 		focusChanged := rt.focused != focused
 		gainedFocus := !rt.focused && focused
-		var queuedOps []func()
+		if canResize {
+			rt.ownedByOther = false
+		}
+		// Allow pushing viewport resizes whenever ship is focused OR no other herdr-core viewer
+		// (e.g. herdr-app) has claimed this terminal's PTY size, so tiling-WM resizes of an
+		// unfocused ship window still reflow cleanly without fighting a focused sibling viewer.
+		allowResize := canResize || !rt.ownedByOther
+
+		var localResizeVT *vt.PaneVT
+		var freezeVT *vt.PaneVT
+		var streamOp func()
+		wantResize := false
+
 		if viewportChanged {
 			rt.cols = cols
 			rt.rows = rows
 			if rt.stream == nil || a.evSub == nil {
-				if rt.vt != nil {
-					rt.vt.Resize(cols, rows)
-				}
+				localResizeVT = rt.vt
 				rt.ptyCols = cols
 				rt.ptyRows = rows
-			} else if canResize && (rt.ptyCols != cols || rt.ptyRows != rows) {
-				// Push our viewport size to herdr-core whenever ship's OS window is focused so
-				// toggling Spaces/Code or resizing splits reflows every visible pane immediately,
-				// without stomping another viewer (e.g. herdr-app) while ship is unfocused or
-				// sending redundant no-op Resize RPCs when the PTY already matches.
-				if rt.vt != nil {
-					rt.vt.FreezeForResize()
-				}
-				s := rt.stream
-				cCols, cRows := uint16(cols), uint16(rows)
-				queuedOps = append(queuedOps, func() { _ = s.Resize(cCols, cRows) })
+			} else if (allowResize || gainedFocus) && (rt.ptyCols != cols || rt.ptyRows != rows) {
+				wantResize = true
 			}
-		} else if canResize && rt.stream != nil && a.evSub != nil && (rt.ptyCols != cols || rt.ptyRows != rows) && !focusChanged {
-			// Window regained focus while panel/drawer had focus: sync any deferred resize.
-			if rt.vt != nil {
-				rt.vt.FreezeForResize()
-			}
-			s := rt.stream
-			cCols, cRows := uint16(cols), uint16(rows)
-			queuedOps = append(queuedOps, func() { _ = s.Resize(cCols, cRows) })
+		} else if (canResize || gainedFocus) && rt.stream != nil && a.evSub != nil && (rt.ptyCols != cols || rt.ptyRows != rows) {
+			// Window regained focus while panel/drawer had focus or pane gained focus: sync any deferred resize.
+			wantResize = true
 		}
+
 		if focusChanged {
 			rt.focused = focused
-			if rt.stream != nil {
-				s := rt.stream
-				f := focused
-				needResize := (gainedFocus || canResize) && (rt.ptyCols != cols || rt.ptyRows != rows)
-				if needResize && rt.vt != nil {
-					rt.vt.FreezeForResize()
-				}
-				cCols, cRows := uint16(cols), uint16(rows)
-				queuedOps = append(queuedOps, func() {
+		}
+
+		if rt.stream != nil && (focusChanged || wantResize) {
+			s := rt.stream
+			f := focused
+			doFocus := focusChanged
+			doResize := wantResize
+			cCols, cRows := uint16(cols), uint16(rows)
+			if doResize {
+				freezeVT = rt.vt
+				rt.recordSentResize(cols, rows, time.Now())
+			}
+			// Always deliver Focus(true) before Resize and emit at most one Resize RPC per ensureAttached.
+			streamOp = func() {
+				if doFocus {
 					_ = s.Focus(f)
-					if needResize {
-						_ = s.Resize(cCols, cRows)
+				}
+				if doResize {
+					if err := s.Resize(cCols, cRows); err != nil {
+						rt.notifyFreezeArmed()
 					}
-				})
+				}
 			}
 		}
+
 		// Never launch a second concurrent attach while already attached or attaching.
 		if rt.stream != nil || rt.attaching {
 			a.runtimesMu.Unlock()
-			for _, op := range queuedOps {
-				rt.enqueueStreamOp(op)
+			if localResizeVT != nil {
+				rt.resizeMu.Lock()
+				a.runtimesMu.RLock()
+				curCols, curRows := rt.ptyCols, rt.ptyRows
+				a.runtimesMu.RUnlock()
+				if curCols > 0 && curRows > 0 {
+					localResizeVT.Resize(curCols, curRows)
+				}
+				rt.resizeMu.Unlock()
+			}
+			if freezeVT != nil {
+				freezeVT.FreezeForResize()
+				rt.notifyFreezeArmed()
+			}
+			if streamOp != nil {
+				rt.enqueueStreamOp(streamOp)
 			}
 			return
 		}
+		if localResizeVT != nil {
+			a.runtimesMu.Unlock()
+			rt.resizeMu.Lock()
+			a.runtimesMu.RLock()
+			curCols, curRows := rt.ptyCols, rt.ptyRows
+			a.runtimesMu.RUnlock()
+			if curCols > 0 && curRows > 0 {
+				localResizeVT.Resize(curCols, curRows)
+			}
+			rt.resizeMu.Unlock()
+			a.runtimesMu.Lock()
+			if cur := a.runtimes[paneID]; cur != rt || cur.addr != addr {
+				a.runtimesMu.Unlock()
+				return
+			}
+			if rt.stream != nil || rt.attaching {
+				a.runtimesMu.Unlock()
+				return
+			}
+		}
 	}
 
+	var oldStream *hc.Stream
+	var oldVT *vt.PaneVT
+	replacedRuntime := false
 	if rt == nil || rt.addr != addr {
 		if rt != nil {
 			rt.attaching = false
 			rt.attachGen++
-			if rt.stream != nil {
-				_ = rt.stream.Close()
-				rt.stream = nil
-			}
-			if rt.vt != nil {
-				_ = rt.vt.Close()
-			}
+			oldStream = rt.stream
+			rt.stream = nil
+			oldVT = rt.vt
+			replacedRuntime = true
 		}
 		initCols, initRows := cols, rows
 		if t != nil && t.Cols > 0 && t.Rows > 0 {
@@ -981,26 +1096,41 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 			pvt.BeginAttachHold()
 		}
 		rt = &paneRuntime{
-			paneID:  paneID,
-			addr:    addr,
-			vt:      pvt,
-			focused: focused,
-			cols:    cols,
-			rows:    rows,
-			ptyCols: initCols,
-			ptyRows: initRows,
+			paneID:           paneID,
+			addr:             addr,
+			vt:               pvt,
+			focused:          focused,
+			cols:             cols,
+			rows:             rows,
+			ptyCols:          initCols,
+			ptyRows:          initRows,
+			resizeFreezeWake: make(chan struct{}, 1),
 		}
 		a.runtimes[paneID] = rt
 	}
 
+	cleanupOld := func() {
+		if oldStream != nil {
+			_ = oldStream.Close()
+		}
+		if oldVT != nil {
+			_ = oldVT.Close()
+		}
+		if replacedRuntime {
+			a.paneCache.Drop(paneID)
+		}
+	}
+
 	if !canAttach {
 		a.runtimesMu.Unlock()
+		cleanupOld()
 		return
 	}
 	rt.attaching = true
 	rt.attachGen++
 	gen := rt.attachGen
 	a.runtimesMu.Unlock()
+	cleanupOld()
 
 	// Open attach stream asynchronously to avoid blocking UI loop.
 	go func() {
@@ -1050,12 +1180,31 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 		rt.ptyRows = actualRows
 		rt.last2048Cols = 0
 		rt.last2048Rows = 0
-		if rt.vt != nil {
-			rt.vt.Resize(actualCols, actualRows)
-		}
+		attachVT := rt.vt
 		wantFocused := rt.focused
 		wantCols, wantRows := rt.cols, rt.rows
+		if wantFocused && (wantCols != actualCols || wantRows != actualRows) {
+			rt.recordSentResize(wantCols, wantRows, time.Now())
+			rt.ownedByOther = false
+		} else if !wantFocused && (wantCols != actualCols || wantRows != actualRows) {
+			// Attached unfocused to a terminal already sized differently (likely owned by a
+			// focused sibling viewer such as herdr-app): yield until ship is focused.
+			rt.ownedByOther = true
+		} else {
+			rt.ownedByOther = false
+		}
 		a.runtimesMu.Unlock()
+
+		if attachVT != nil {
+			rt.resizeMu.Lock()
+			a.runtimesMu.RLock()
+			curCols, curRows := rt.ptyCols, rt.ptyRows
+			a.runtimesMu.RUnlock()
+			if curCols > 0 && curRows > 0 {
+				attachVT.Resize(curCols, curRows)
+			}
+			rt.resizeMu.Unlock()
+		}
 
 		if wantFocused {
 			rt.enqueueStreamOp(func() {
@@ -1078,41 +1227,80 @@ func (a *App) syncTerminalPTYSize(addr string, cols, rows int) {
 	if addr == "" || cols <= 0 || rows <= 0 {
 		return
 	}
-	type notifyTarget struct {
-		rt     *paneRuntime
-		stream *hc.Stream
-		cols   int
-		rows   int
+	type resizeTarget struct {
+		rt           *paneRuntime
+		vt           *vt.PaneVT
+		stream       *hc.Stream
+		fromShip     bool
+		ownedByOther bool
 	}
-	var targets []notifyTarget
-	resizedAny := false
+	var resizeTargets []resizeTarget
+	now := time.Now()
 
 	a.runtimesMu.Lock()
 	for _, rt := range a.runtimes {
 		if rt == nil || rt.addr != addr {
 			continue
 		}
+		fromShip := rt.matchSentResize(cols, rows, now)
+		if fromShip {
+			rt.ownedByOther = false
+		} else if rt.ptyCols != cols || rt.ptyRows != rows {
+			rt.ownedByOther = true
+		}
 		rt.ptyCols = cols
 		rt.ptyRows = rows
 		if rt.vt != nil {
-			rt.vt.FreezeForResize()
-			if rt.vt.Resize(cols, rows) {
-				resizedAny = true
-			}
-			if rt.stream != nil && rt.vt.InBandResizeEnabled() && (rt.last2048Cols != cols || rt.last2048Rows != rows) {
-				rt.last2048Cols = cols
-				rt.last2048Rows = rows
-				targets = append(targets, notifyTarget{rt: rt, stream: rt.stream, cols: cols, rows: rows})
-			}
+			resizeTargets = append(resizeTargets, resizeTarget{
+				rt:           rt,
+				vt:           rt.vt,
+				stream:       rt.stream,
+				fromShip:     fromShip,
+				ownedByOther: rt.ownedByOther,
+			})
 		}
 	}
 	a.runtimesMu.Unlock()
+
+	type notifyTarget struct {
+		rt     *paneRuntime
+		stream *hc.Stream
+		cols   int
+		rows   int
+	}
+	var notifyTargets []notifyTarget
+	resizedAny := false
+
+	for _, tg := range resizeTargets {
+		tg.rt.resizeMu.Lock()
+		a.runtimesMu.RLock()
+		curCols, curRows := tg.rt.ptyCols, tg.rt.ptyRows
+		a.runtimesMu.RUnlock()
+		if curCols > 0 && curRows > 0 && tg.vt.ResizeWithFreeze(curCols, curRows) {
+			resizedAny = true
+			tg.rt.notifyFreezeArmed()
+		}
+		tg.rt.resizeMu.Unlock()
+		if tg.stream != nil && tg.vt.InBandResizeEnabled() {
+			a.runtimesMu.Lock()
+			latestCols, latestRows := tg.rt.ptyCols, tg.rt.ptyRows
+			send2048 := tg.rt.stream == tg.stream && latestCols > 0 && latestRows > 0 && (tg.rt.last2048Cols != latestCols || tg.rt.last2048Rows != latestRows)
+			if send2048 {
+				tg.rt.last2048Cols = latestCols
+				tg.rt.last2048Rows = latestRows
+			}
+			a.runtimesMu.Unlock()
+			if send2048 {
+				notifyTargets = append(notifyTargets, notifyTarget{rt: tg.rt, stream: tg.stream, cols: latestCols, rows: latestRows})
+			}
+		}
+	}
 
 	if resizedAny {
 		a.markDirty()
 	}
 
-	for _, tg := range targets {
+	for _, tg := range notifyTargets {
 		payload := []byte(fmt.Sprintf("\x1b[48;%d;%d;0;0t", tg.rows, tg.cols))
 		s := tg.stream
 		tg.rt.enqueueStreamOp(func() { _ = s.SendAutomaticInput(payload) })
@@ -1263,6 +1451,10 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 		case <-stream.Done():
 			detach()
 			return
+		case <-rt.resizeFreezeWake:
+			if rt.vt != nil && rt.vt.IsFrozen() && !rt.vt.SyncActive() {
+				armBurstTimer()
+			}
 		case <-syncTimerC:
 			syncTimerC = nil
 			syncStarted = time.Time{}
@@ -1329,7 +1521,7 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 					rt.vt.FreezeViewport()
 				}
 				wasFrozen := rt.vt.IsFrozen()
-				rt.vt.Write(data)
+				syncCompleted := rt.vt.WriteSyncStatus(data)
 				// When an app enables Mode 2048 (including during initial attach paint replay),
 				// report herdr-core's authoritative PTY size via AUTOMATIC_INPUT so full-screen
 				// TUIs like Neovim immediately match the active PTY grid.
@@ -1353,15 +1545,16 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 					a.post(func() { a.state.TouchTerminalActivity(addr, nowMs) })
 				}
 				// Hold dirty notification while DEC Mode 2026 synchronized output is open
-				// (sliding 200ms idle timer, 1s hard ceiling). If a Mode 2026 block just closed
-				// and unfroze the viewport, paint immediately with zero extra wait; otherwise
-				// coalesce rapid clear/post-resize/attach bursts while PaneVT stays frozen.
+				// (sliding 200ms idle timer, 2s hard ceiling). If a Mode 2026 block just closed
+				// and unfroze the viewport (even on an initially blank pane), paint immediately
+				// with zero extra wait; otherwise coalesce rapid clear/post-resize/attach bursts
+				// while PaneVT stays frozen.
 				if rt.vt.SyncActive() {
 					stopBurstTimer()
 					armSyncTimer()
 				} else {
 					stopSyncTimer()
-					if wasFrozen && !rt.vt.IsFrozen() {
+					if (syncCompleted || wasFrozen) && !rt.vt.IsFrozen() {
 						stopBurstTimer()
 						attachHolding = false
 						recentResizeUntil = time.Time{}
@@ -1600,16 +1793,20 @@ func (a *App) onReconnected(
 
 	// Dispose old pane runtimes so fresh PaneVTs receive clean replay on re-attach.
 	a.runtimesMu.Lock()
+	closingRts := make([]*paneRuntime, 0, len(a.runtimes))
 	for id, rt := range a.runtimes {
+		closingRts = append(closingRts, rt)
+		delete(a.runtimes, id)
+	}
+	a.runtimesMu.Unlock()
+	for _, rt := range closingRts {
 		if rt.stream != nil {
 			_ = rt.stream.Close()
 		}
 		if rt.vt != nil {
 			_ = rt.vt.Close()
 		}
-		delete(a.runtimes, id)
 	}
-	a.runtimesMu.Unlock()
 	a.paneCache.Clear()
 
 	// If every terminal ended while disconnected, spawn a fresh initial workspace shell.

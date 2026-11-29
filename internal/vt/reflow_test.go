@@ -198,6 +198,168 @@ func TestPaneVTReflowHiddenParkedCursorStaysBottomAnchored(t *testing.T) {
 	}
 }
 
+func TestWrapTrackerCSIScrollUpDownCUPAndDECSTBM(t *testing.T) {
+	p := NewPaneVT(20, 5, 100)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	// Write a wrapped line (rows 0+1) and fill to bottom row (row 4).
+	p.Write([]byte("AAAAAAAAAAAAAAAAAAAAbbbb\r\nline2\r\nline3\r\nline4"))
+	// Cursor is now on bottom row (y == 4).
+	// 1. Explicit CUP bottom -> top -> bottom must NOT trigger false ScrollUp(1).
+	sbBefore := p.ScrollbackLen()
+	p.Write([]byte("\x1b[1;1H\x1b[5;1H"))
+	if p.ScrollbackLen() != sbBefore || len(p.wt.sbWrapped) != sbBefore {
+		t.Fatalf("CUP bottom->top->bottom corrupted sbWrapped: sbLen=%d len(sbWrapped)=%d", p.ScrollbackLen(), len(p.wt.sbWrapped))
+	}
+
+	// 2. CSI S (SU) at bottom row must shift once, NOT twice.
+	p.Write([]byte("\x1b[1S"))
+	if p.ScrollbackLen() != sbBefore+1 || len(p.wt.sbWrapped) != sbBefore+1 {
+		t.Fatalf("CSI S double-shifted sbWrapped: sbLen=%d len(sbWrapped)=%d", p.ScrollbackLen(), len(p.wt.sbWrapped))
+	}
+	if !p.wt.sbWrapped[0] {
+		t.Fatalf("expected wrapped row 0 pushed to sbWrapped[0]=true, got %v", p.wt.sbWrapped)
+	}
+
+	// 3. CSI T (SD) at bottom row must NOT push anything to sbWrapped.
+	sbBeforeSD := p.ScrollbackLen()
+	p.Write([]byte("\x1b[1T"))
+	if p.ScrollbackLen() != sbBeforeSD || len(p.wt.sbWrapped) != sbBeforeSD {
+		t.Fatalf("CSI T falsely pushed to sbWrapped: sbLen=%d len(sbWrapped)=%d", p.ScrollbackLen(), len(p.wt.sbWrapped))
+	}
+
+	// 4. DECSTBM (CSI 2;4 r) scroll up inside region keeps sbWrapped aligned with emu scrollback.
+	p.Write([]byte("\x1b[2;4r\x1b[4;1HrowD\n"))
+	if p.ScrollbackLen() != len(p.wt.sbWrapped) {
+		t.Fatalf("DECSTBM scroll drifted sbWrapped: sbLen=%d len(sbWrapped)=%d", p.ScrollbackLen(), len(p.wt.sbWrapped))
+	}
+
+	// 5. ESC M (RI) at top of scroll region and ESC c (RIS) keep flags aligned.
+	p.Write([]byte("\x1b[2;1H\x1bM"))
+	if p.ScrollbackLen() != len(p.wt.sbWrapped) {
+		t.Fatalf("ESC M drifted sbWrapped: sbLen=%d len(sbWrapped)=%d", p.ScrollbackLen(), len(p.wt.sbWrapped))
+	}
+	p.Write([]byte("\x1bc"))
+	for i, w := range p.wt.scrWrapped {
+		if w {
+			t.Fatalf("RIS left stale scrWrapped[%d]=true", i)
+		}
+	}
+}
+
+func TestPaneVTReflowScrollbackFastPathPreservesTrailingWideCJK(t *testing.T) {
+	p := NewPaneVT(14, 4, 100)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	// "日本語テスト" is 6 wide runes = 12 display columns. Scrollback.Push strips the trailing
+	// width-0 placeholder cell so len(sbLine) == 11 with sbLine[10].Width == 2.
+	p.Write([]byte("日本語テスト\r\nline1\r\nline2\r\nline3\r\nline4"))
+	if p.ScrollbackLen() == 0 {
+		t.Fatalf("expected CJK line in scrollback")
+	}
+
+	// Narrow to 11 columns: visual width 12 > 11, so it MUST wrap rather than taking the
+	// zero-copy fast path and dropping the trailing 'ト' glyph!
+	p.Resize(11, 8)
+	joined := strings.Join(collectAllLines(p), "")
+	if !strings.Contains(joined, "日本語テスト") {
+		t.Fatalf("trailing wide CJK rune lost on narrow to 11 cols; lines=%q", collectAllLines(p))
+	}
+}
+
+func TestPaneVTMode2026SplitPrefixIncompleteTailAndGuards(t *testing.T) {
+	p := NewPaneVT(40, 15, 100)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	// 1. ContainsScreenClear ignores CSI 3 J (scrollback only) and matches CSI 2 J.
+	if ContainsScreenClear([]byte("\x1b[3J")) {
+		t.Fatalf("expected CSI 3 J not to be flagged as full-screen clear")
+	}
+	if !ContainsScreenClear([]byte("\x1b[2J")) {
+		t.Fatalf("expected CSI 2 J to be flagged as full-screen clear")
+	}
+
+	// 2. Split `\x1b | [?2026h` activates Mode 2026 and freezes viewport.
+	p.Write([]byte("BEFORE_SYNC\x1b"))
+	p.Write([]byte("[?2026h\x1b[2J\x1b[HINSIDE_SYNC"))
+	if !p.SyncActive() || !p.IsFrozen() {
+		t.Fatalf("split \\x1b|[?2026h missed sync start: sync=%v frozen=%v", p.SyncActive(), p.IsFrozen())
+	}
+	if !p.WriteSyncStatus([]byte("\x1b[?2026l")) {
+		t.Fatalf("expected WriteSyncStatus to report syncCompleted=true on closing 2026l")
+	}
+	if p.SyncActive() || p.IsFrozen() {
+		t.Fatalf("expected sync and freeze cleared after 2026l: sync=%v frozen=%v", p.SyncActive(), p.IsFrozen())
+	}
+
+	// 3. Split `\x1b[ | ?2026h` also activates Mode 2026.
+	p.Write([]byte("\x1b["))
+	p.Write([]byte("?2026hMIDDLE"))
+	if !p.SyncActive() {
+		t.Fatalf("split \\x1b[|?2026h missed sync start")
+	}
+	p.Write([]byte("\x1b[?2026l"))
+
+	// 4. Non-resize dense -> sparse Mode 2026 transition (e.g. /clear) must NOT stall behind collapse hold.
+	for i := 0; i < 14; i++ {
+		p.Write([]byte(fmt.Sprintf("dense row %02d\r\n", i)))
+	}
+	p.Write([]byte("\x1b[?2026h\x1b[2J\x1b[Hprompt> \x1b[?2026l"))
+	if p.IsFrozen() || p.IsCollapseHolding() {
+		t.Fatalf("non-resize dense->sparse Mode 2026 frame should unfreeze immediately, frozen=%v collapse=%v", p.IsFrozen(), p.IsCollapseHolding())
+	}
+
+	// 5. Incomplete CSI split across Resize() must not leak literal bytes onto screen.
+	p.Write([]byte("\x1b[2J\x1b[H\x1b[38;2;200"))
+	p.Resize(30, 15)
+	p.Write([]byte(";100;50mCOLORED"))
+	got := p.LineText(p.ViewportTopAbsRow())
+	if strings.Contains(got, ";100;50m") || !strings.Contains(got, "COLORED") {
+		t.Fatalf("incomplete CSI corrupted across Resize(): got=%q", got)
+	}
+
+	// 6. ResizeWithFreeze is a no-op (does NOT re-freeze) when dims already match.
+	p.UnfreezeViewport()
+	if p.ResizeWithFreeze(30, 15) || p.IsFrozen() {
+		t.Fatalf("ResizeWithFreeze on unchanged dims must return false and leave pane unfrozen")
+	}
+
+	// 7. Scrolled atomic clears on alt-screen entry and alt-screen resize clears stale primary scrWrapped.
+	for i := 0; i < 20; i++ {
+		p.Write([]byte(fmt.Sprintf("%s\r\n", strings.Repeat("Z", 45))))
+	}
+	p.ScrollBy(5)
+	if !p.IsScrolled() {
+		t.Fatalf("expected IsScrolled()==true in primary screen")
+	}
+	p.Write([]byte("\x1b[?1049h"))
+	if p.IsScrolled() {
+		t.Fatalf("expected IsScrolled()==false inside alt-screen")
+	}
+	p.Resize(20, 15) // alt-screen resize with width change
+	for i, w := range p.wt.scrWrapped {
+		if w {
+			t.Fatalf("alt-screen width change left stale primary scrWrapped[%d]=true", i)
+		}
+	}
+	p.Write([]byte("\x1b[?1049l"))
+	if !p.IsScrolled() {
+		t.Fatalf("expected IsScrolled()==true restored on alt-screen exit")
+	}
+
+	// 8. Post-Close operations are safe no-ops.
+	_ = p.Close()
+	if p.Resize(50, 20) || p.ResizeWithFreeze(50, 20) {
+		t.Fatalf("Resize after Close should return false")
+	}
+	p.ScrollBy(1)
+	p.EnsureRowVisible(0)
+	p.Clear()
+}
+
 func BenchmarkReflowResize5000Lines(b *testing.B) {
 	p := NewPaneVT(100, 50, 5000)
 	p.DrainReplies(func([]byte) {})

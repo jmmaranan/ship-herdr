@@ -625,7 +625,7 @@ func TestDrawerShiftOOpensFileInSystemApp(t *testing.T) {
 }
 
 func TestVisiblePaneResizesImmediatelyWhenDrawerOpens(t *testing.T) {
-	if !vt.ContainsScreenClear([]byte("abc\x1b[2Jdef")) || !vt.ContainsScreenClear([]byte("\x1b[3J")) || vt.ContainsScreenClear([]byte("hello")) {
+	if !vt.ContainsScreenClear([]byte("abc\x1b[2Jdef")) || vt.ContainsScreenClear([]byte("\x1b[3J")) || vt.ContainsScreenClear([]byte("hello")) {
 		t.Fatalf("ContainsScreenClear mismatch")
 	}
 
@@ -883,4 +883,281 @@ func TestReadStreamLoopFreezesViewportAcrossClearBurst(t *testing.T) {
 
 	_ = stream.Close()
 	<-loopDone
+}
+
+func TestUnfocusedResizePushesWhenSoleViewerAndYieldsWhenOwnedByOther(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+
+	resizeCh := make(chan [2]uint16, 8)
+	go func() {
+		defer serverConn.Close()
+		br := bufio.NewReader(serverConn)
+		if _, err := br.ReadBytes('\n'); err != nil {
+			return
+		}
+		_, _ = serverConn.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"generation":1,"version":"0.1.0","core":{"id":"c","name":"local"},"framed":true,"methods":[],"features":[]}}` + "\n"))
+		for {
+			frame, err := hc.ReadFrame(br)
+			if err != nil {
+				return
+			}
+			if frame.Channel == 0 && frame.Kind == hc.FrameData {
+				var req struct {
+					ID     uint64 `json:"id"`
+					Method string `json:"method"`
+				}
+				_ = json.Unmarshal(frame.Payload, &req)
+				switch req.Method {
+				case "events.subscribe":
+					resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"channel": 99}})
+					_, _ = serverConn.Write(hc.EncodeFrame(0, hc.FrameData, resp))
+				case "terminal.attach":
+					resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"channel": 2, "terminal": map[string]any{"address": "t1", "cols": 90, "rows": 32, "state": "live"}, "resize_notifications": true}})
+					_, _ = serverConn.Write(hc.EncodeFrame(0, hc.FrameData, resp))
+				}
+				continue
+			}
+			if frame.Channel == 2 && frame.Kind == hc.FrameResize {
+				c, r, err := hc.DecodeResizePayload(frame.Payload)
+				if err == nil {
+					resizeCh <- [2]uint16{c, r}
+				}
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, err := hc.NewClient(ctx, clientConn, clientConn, clientConn.Close)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+	evSub, err := client.Subscribe(ctx, hc.SubscribeParams{})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer evSub.Close()
+
+	a := newOfflineApp(t, t.TempDir())
+	a.client = client
+	a.evSub = evSub
+	a.state.CoreConnected = true
+	a.windowFocused = false // unfocused (e.g. another tiling-WM app has focus)
+	_, _, pane := a.state.AddWorkspace("ws", t.TempDir(), "", "t1")
+	pvt := vt.NewPaneVT(90, 32, 100)
+	pvt.DrainReplies(func([]byte) {})
+	defer pvt.Close()
+
+	stream, err := client.Attach(ctx, hc.AttachParams{Terminal: "t1", Cols: 90, Rows: 32})
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	defer stream.Close()
+
+	a.runtimesMu.Lock()
+	a.runtimes[pane.ID] = &paneRuntime{
+		paneID:  pane.ID,
+		addr:    "t1",
+		vt:      pvt,
+		stream:  stream,
+		focused: false,
+		cols:    90,
+		rows:    32,
+		ptyCols: 90,
+		ptyRows: 32,
+	}
+	a.runtimesMu.Unlock()
+
+	// 1. Unfocused resize when no other viewer owns t1: ship MUST push FrameResize so tiling-WM
+	// resizes reflow cleanly even while unfocused.
+	a.screen.(tcell.SimulationScreen).SetSize(160, 40)
+	a.recomputeAndSync(ctx)
+
+	select {
+	case got := <-resizeCh:
+		if got[0] <= 90 {
+			t.Fatalf("expected wider FrameResize while unfocused sole viewer, got %dx%d", got[0], got[1])
+		}
+		// Simulate herdr-core confirming ship's own resize.
+		a.syncTerminalPTYSize("t1", int(got[0]), int(got[1]))
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("timed out waiting for FrameResize while unfocused sole viewer")
+	}
+
+	// 2. Another viewer (e.g. herdr-app) takes ownership by resizing t1 to external dims 72x25:
+	// subsequent unfocused resizes of ship MUST yield and NOT fight herdr-app!
+	a.syncTerminalPTYSize("t1", 72, 25)
+	a.screen.(tcell.SimulationScreen).SetSize(180, 40)
+	a.recomputeAndSync(ctx)
+
+	select {
+	case got := <-resizeCh:
+		t.Fatalf("expected unfocused ship to yield when owned by another viewer, but sent FrameResize %dx%d", got[0], got[1])
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// 3. Refocusing ship reclaims ownership and pushes ship's exact viewport size.
+	a.windowFocused = true
+	a.recomputeAndSync(ctx)
+
+	select {
+	case got := <-resizeCh:
+		if got[0] <= 100 {
+			t.Fatalf("expected refocused ship to reclaim wider viewport, got %dx%d", got[0], got[1])
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("timed out waiting for FrameResize on refocus")
+	}
+}
+
+func TestUnfocusedRapidResizesDoNotSelfSabotageAndFocusResizeEmitsSingleOrderedRPC(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+
+	type rpcEv struct {
+		kind string
+		cols uint16
+		rows uint16
+	}
+	rpcCh := make(chan rpcEv, 16)
+	go func() {
+		defer serverConn.Close()
+		br := bufio.NewReader(serverConn)
+		if _, err := br.ReadBytes('\n'); err != nil {
+			return
+		}
+		_, _ = serverConn.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"generation":1,"version":"0.1.0","core":{"id":"c","name":"local"},"framed":true,"methods":[],"features":[]}}` + "\n"))
+		for {
+			frame, err := hc.ReadFrame(br)
+			if err != nil {
+				return
+			}
+			if frame.Channel == 0 && frame.Kind == hc.FrameData {
+				var req struct {
+					ID     uint64 `json:"id"`
+					Method string `json:"method"`
+				}
+				_ = json.Unmarshal(frame.Payload, &req)
+				switch req.Method {
+				case "events.subscribe":
+					resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"channel": 99}})
+					_, _ = serverConn.Write(hc.EncodeFrame(0, hc.FrameData, resp))
+				case "terminal.attach":
+					resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"channel": 2, "terminal": map[string]any{"address": "t1", "cols": 90, "rows": 32, "state": "live"}, "resize_notifications": true}})
+					_, _ = serverConn.Write(hc.EncodeFrame(0, hc.FrameData, resp))
+				}
+				continue
+			}
+			if frame.Channel == 2 {
+				switch frame.Kind {
+				case hc.FrameFocus:
+					rpcCh <- rpcEv{kind: "focus"}
+				case hc.FrameResize:
+					if c, r, err := hc.DecodeResizePayload(frame.Payload); err == nil {
+						rpcCh <- rpcEv{kind: "resize", cols: c, rows: r}
+					}
+				}
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, err := hc.NewClient(ctx, clientConn, clientConn, clientConn.Close)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+	evSub, err := client.Subscribe(ctx, hc.SubscribeParams{})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer evSub.Close()
+
+	a := newOfflineApp(t, t.TempDir())
+	a.client = client
+	a.evSub = evSub
+	a.state.CoreConnected = true
+	a.windowFocused = false
+	_, _, pane := a.state.AddWorkspace("ws", t.TempDir(), "", "t1")
+	pvt := vt.NewPaneVT(90, 32, 100)
+	pvt.DrainReplies(func([]byte) {})
+	pvt.Write([]byte("live content"))
+	defer pvt.Close()
+
+	stream, err := client.Attach(ctx, hc.AttachParams{Terminal: "t1", Cols: 90, Rows: 32})
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	defer stream.Close()
+
+	rt := &paneRuntime{
+		paneID:           pane.ID,
+		addr:             "t1",
+		vt:               pvt,
+		stream:           stream,
+		focused:          false,
+		cols:             90,
+		rows:             32,
+		ptyCols:          90,
+		ptyRows:          32,
+		resizeFreezeWake: make(chan struct{}, 1),
+	}
+	a.runtimesMu.Lock()
+	a.runtimes[pane.ID] = rt
+	a.runtimesMu.Unlock()
+
+	// 1. Rapid unfocused drags A -> B -> C before echo B arrives: echo B must match recentResizes
+	// and NOT falsely flip ownedByOther = true!
+	a.screen.(tcell.SimulationScreen).SetSize(120, 36)
+	a.recomputeAndSync(ctx)
+	evB := <-rpcCh
+	if evB.kind != "resize" {
+		t.Fatalf("expected resize B, got %+v", evB)
+	}
+	a.screen.(tcell.SimulationScreen).SetSize(140, 36)
+	a.recomputeAndSync(ctx)
+	evC := <-rpcCh
+	if evC.kind != "resize" {
+		t.Fatalf("expected resize C, got %+v", evC)
+	}
+	// Late echo of B arrives after C was already sent:
+	a.syncTerminalPTYSize("t1", int(evB.cols), int(evB.rows))
+	a.runtimesMu.RLock()
+	owned := rt.ownedByOther
+	a.runtimesMu.RUnlock()
+	if owned {
+		t.Fatalf("pipelined echo of ship's own resize B falsely set ownedByOther=true")
+	}
+
+	// Late duplicate sync of B after unfreeze must NOT re-freeze the live pane.
+	pvt.UnfreezeViewport()
+	a.syncTerminalPTYSize("t1", int(evB.cols), int(evB.rows))
+	if pvt.IsFrozen() {
+		t.Fatalf("duplicate syncTerminalPTYSize on unchanged dims re-froze live pane")
+	}
+
+	// 2. Simultaneous viewportChanged && focusChanged must send Focus BEFORE Resize and only ONE Resize.
+	a.windowFocused = true
+	a.screen.(tcell.SimulationScreen).SetSize(160, 40)
+	a.recomputeAndSync(ctx)
+
+	first := <-rpcCh
+	second := <-rpcCh
+	if first.kind != "focus" || second.kind != "resize" {
+		t.Fatalf("expected Focus then single Resize, got %+v then %+v", first, second)
+	}
+	select {
+	case extra := <-rpcCh:
+		t.Fatalf("expected no duplicate Resize RPC, got extra %+v", extra)
+	case <-time.After(120 * time.Millisecond):
+	}
 }
