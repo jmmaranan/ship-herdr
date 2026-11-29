@@ -66,6 +66,32 @@ var shells = map[string]bool{
 	"xonsh": true, "tcsh": true, "csh": true, "ksh": true, "ion": true,
 }
 
+// IsShellCommand reports whether name (command path, basename, or login-shell `-zsh`) is a known shell.
+func IsShellCommand(name string) bool {
+	base := strings.TrimPrefix(strings.ToLower(filepath.Base(strings.TrimSpace(name))), "-")
+	base = strings.TrimSuffix(base, ".exe")
+	return shells[base]
+}
+
+// IsInteractiveShellArgv reports whether argv represents a plain interactive/login shell
+// (as opposed to a `-c` / script invocation), so exiting via `exit` or Ctrl+D with a non-zero
+// `$?` from the previous command still counts as a clean interactive shell exit.
+func IsInteractiveShellArgv(argv []string) bool {
+	if len(argv) == 0 {
+		return true
+	}
+	if !IsShellCommand(argv[0]) {
+		return false
+	}
+	for _, arg := range argv[1:] {
+		if arg == "-l" || arg == "-i" || arg == "-li" || arg == "-il" || arg == "--login" || arg == "--interactive" {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 var interpreters = map[string]bool{
 	"node": true, "bun": true, "bunx": true, "deno": true, "python": true, "python3": true,
 	"npx": true, "pnpm": true, "yarn": true, "uv": true, "uvx": true, "ruby": true,

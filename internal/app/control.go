@@ -540,7 +540,7 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		}
 		keep := argBool(args, "keep", false)
 		wsID := a.state.Workspaces[wsIdx].ID
-		a.closeWorkspaceNow(ctx, wsIdx, !keep)
+		a.closeWorkspaceNow(ctx, wsIdx, !keep, false)
 		return control.Response{OK: true, Data: map[string]any{"closed": wsID, "killed_terminals": !keep}}
 
 	case "tab.new":
@@ -605,7 +605,7 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		}
 		keep := argBool(args, "keep", false)
 		tabID := a.state.Workspaces[wsIdx].Tabs[tabIdx].ID
-		a.closeTabNow(ctx, wsIdx, tabIdx, !keep)
+		a.closeTabNow(ctx, wsIdx, tabIdx, !keep, false)
 		return control.Response{OK: true, Data: map[string]any{"closed": tabID, "killed_terminals": !keep}}
 
 	case "tab.next":

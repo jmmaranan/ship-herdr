@@ -1971,7 +1971,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		if err := json.Unmarshal(n.Data, &d); err != nil {
 			return
 		}
+		isInteractiveShell := false
 		if t := a.state.Terminals[n.Terminal]; t != nil {
+			isInteractiveShell = t.Template == nil && programs.IsInteractiveShellArgv(t.Argv)
 			t.State = "finished"
 			t.Reason = d.Reason
 			t.ExitCode = d.ExitCode
@@ -1980,11 +1982,12 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			t.Foreground = nil
 		}
 		a.state.SyncTerminalNotificationState(n.Terminal)
-		// Auto-close pane when killed/closed externally (e.g. tab closed in herdr-app) or exited cleanly (code 0).
+		// Auto-close pane when killed/closed externally (e.g. tab closed in herdr-app), exited cleanly
+		// (code 0), or when an interactive shell exits via `exit`/Ctrl+D (which may carry non-zero `$?`).
 		shouldAutoClose := d.Reason != nil && (*d.Reason == "killed" || *d.Reason == "signaled" || *d.Reason == "closed" ||
-			(*d.Reason == "exited" && d.ExitCode != nil && *d.ExitCode == 0))
+			(*d.Reason == "exited" && ((d.ExitCode != nil && *d.ExitCode == 0) || isInteractiveShell)))
 		if shouldAutoClose {
-			a.autoCloseTerminalPanes(ctx, n.Terminal, false)
+			a.autoCloseTerminalPanes(ctx, n.Terminal)
 		}
 
 	case "removed":
@@ -1996,7 +1999,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		delete(a.closingAddrs, n.Terminal)
 		delete(a.lastAlertAt, n.Terminal)
 		a.state.SyncTerminalNotificationState(n.Terminal)
-		a.autoCloseTerminalPanes(ctx, n.Terminal, true)
+		a.autoCloseTerminalPanes(ctx, n.Terminal)
 
 	case "status":
 		var d struct {
@@ -2213,7 +2216,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 	}
 }
 
-func (a *App) autoCloseTerminalPanes(ctx context.Context, addr string, disposeLast bool) {
+func (a *App) autoCloseTerminalPanes(ctx context.Context, addr string) {
 	if addr == "" {
 		return
 	}
@@ -2225,13 +2228,12 @@ func (a *App) autoCloseTerminalPanes(ctx context.Context, addr string, disposeLa
 		hasOther := len(a.state.Workspaces) > 1 ||
 			len(a.state.Workspaces[loc.WorkspaceIdx].Tabs) > 1 ||
 			a.state.Workspaces[loc.WorkspaceIdx].Tabs[loc.TabIdx].Layout.PaneCount() > 1
+		a.closePaneByLocation(ctx, loc, pane.ID)
 		if !hasOther {
-			if disposeLast {
-				a.disposePaneRuntime(pane.ID)
-			}
+			// Very last pane in the last tab/workspace exited -> exit ship cleanly (tmux/zellij convention).
+			a.quit = true
 			return
 		}
-		a.closePaneByLocation(ctx, loc, pane.ID)
 	}
 }
 
@@ -3225,6 +3227,49 @@ func (a *App) splitFocused(ctx context.Context, dir layout.SplitDir, argv []stri
 	a.syncWhereLabels()
 }
 
+func (a *App) killTerminalsForClose(addrs []string, syncKill bool) {
+	if len(addrs) == 0 {
+		return
+	}
+	for _, addr := range addrs {
+		if addr != "" {
+			a.closingAddrs[addr] = true
+		}
+	}
+	c := a.currentClient()
+	if c == nil {
+		return
+	}
+	if syncKill {
+		if !a.state.CoreConnected {
+			return
+		}
+		kctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		for _, addr := range addrs {
+			if addr == "" || kctx.Err() != nil {
+				continue
+			}
+			if t := a.state.Terminals[addr]; t != nil && !t.IsLive() {
+				continue
+			}
+			_ = c.KillTerminal(kctx, addr)
+		}
+		return
+	}
+	addrsCopy := append([]string(nil), addrs...)
+	go func() {
+		for _, addr := range addrsCopy {
+			if addr == "" {
+				continue
+			}
+			kctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
+			_ = c.KillTerminal(kctx, addr)
+			cancel()
+		}
+	}()
+}
+
 func (a *App) closeFocusedPaneNow(ctx context.Context, killTerminal bool) {
 	_, _, pane := a.state.FocusedPane()
 	if pane == nil {
@@ -3236,17 +3281,15 @@ func (a *App) closeFocusedPaneNow(ctx context.Context, killTerminal bool) {
 		return
 	}
 	a.disposePaneRuntime(paneID)
+	quitting := killTerminal && len(a.state.Workspaces) == 0
 	if killTerminal && addr != "" {
-		a.closingAddrs[addr] = true
-		if c := a.currentClient(); c != nil {
-			go func() {
-				kctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
-				_ = c.KillTerminal(kctx, addr)
-				cancel()
-			}()
-		}
+		a.killTerminalsForClose([]string{addr}, quitting)
 	} else if !killTerminal && addr != "" {
 		a.clearWhereLabels([]string{addr})
+	}
+	if quitting {
+		a.quit = true
+		return
 	}
 	a.recomputeAndSync(ctx)
 	a.syncWhereLabels()
@@ -3327,7 +3370,7 @@ func (a *App) clearDetachedFlag(addr string) {
 	}()
 }
 
-func (a *App) closeTabNow(ctx context.Context, wsIdx, tabIdx int, killTerminals bool) {
+func (a *App) closeTabNow(ctx context.Context, wsIdx, tabIdx int, killTerminals, quitIfEmpty bool) {
 	if wsIdx < 0 || wsIdx >= len(a.state.Workspaces) {
 		return
 	}
@@ -3344,27 +3387,21 @@ func (a *App) closeTabNow(ctx context.Context, wsIdx, tabIdx int, killTerminals 
 		}
 	}
 	a.state.CloseTab(wsIdx, tabIdx)
+	quitting := quitIfEmpty && killTerminals && len(a.state.Workspaces) == 0
 	if killTerminals {
-		for _, addr := range addrs {
-			a.closingAddrs[addr] = true
-		}
-		if c := a.currentClient(); c != nil {
-			go func() {
-				for _, addr := range addrs {
-					kctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
-					_ = c.KillTerminal(kctx, addr)
-					cancel()
-				}
-			}()
-		}
+		a.killTerminalsForClose(addrs, quitting)
 	} else {
 		a.clearWhereLabels(addrs)
+	}
+	if quitting {
+		a.quit = true
+		return
 	}
 	a.recomputeAndSync(ctx)
 	a.syncWhereLabels()
 }
 
-func (a *App) closeWorkspaceNow(ctx context.Context, wsIdx int, killTerminals bool) {
+func (a *App) closeWorkspaceNow(ctx context.Context, wsIdx int, killTerminals, quitIfEmpty bool) {
 	if wsIdx < 0 || wsIdx >= len(a.state.Workspaces) {
 		return
 	}
@@ -3379,21 +3416,15 @@ func (a *App) closeWorkspaceNow(ctx context.Context, wsIdx int, killTerminals bo
 		}
 	}
 	a.state.CloseWorkspace(wsIdx)
+	quitting := quitIfEmpty && killTerminals && len(a.state.Workspaces) == 0
 	if killTerminals {
-		for _, addr := range addrs {
-			a.closingAddrs[addr] = true
-		}
-		if c := a.currentClient(); c != nil {
-			go func() {
-				for _, addr := range addrs {
-					kctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
-					_ = c.KillTerminal(kctx, addr)
-					cancel()
-				}
-			}()
-		}
+		a.killTerminalsForClose(addrs, quitting)
 	} else {
 		a.clearWhereLabels(addrs)
+	}
+	if quitting {
+		a.quit = true
+		return
 	}
 	a.recomputeAndSync(ctx)
 	a.syncWhereLabels()

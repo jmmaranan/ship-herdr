@@ -1467,3 +1467,69 @@ func TestBurstKeystrokeBatchingCoalescesSingleSendInput(t *testing.T) {
 	case <-time.After(30 * time.Millisecond):
 	}
 }
+
+func TestExitingLastPaneQuitsCleanly(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Clean exit (code 0) of the very last pane closes it and sets a.quit=true.
+	a1 := newOfflineApp(t, t.TempDir())
+	a1.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/tmp/ws", Argv: []string{"/bin/zsh"}}
+	a1.state.AddWorkspace("ws", "/tmp/ws", "", "t1")
+	a1.applySingleEvent(ctx, hc.EventNotification{
+		Type:     "finished",
+		Terminal: "t1",
+		Data:     []byte(`{"reason":"exited","exit_code":0}`),
+	})
+	if !a1.quit || len(a1.state.Workspaces) != 0 {
+		t.Fatalf("expected clean exit of last pane to quit ship (quit=%v ws=%d)", a1.quit, len(a1.state.Workspaces))
+	}
+
+	// 2. Interactive shell exiting with non-zero $? (e.g. failed command followed by Ctrl+D) also quits cleanly.
+	a2 := newOfflineApp(t, t.TempDir())
+	a2.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/tmp/ws", Argv: []string{"/bin/bash", "-l"}}
+	a2.state.AddWorkspace("ws", "/tmp/ws", "", "t1")
+	a2.applySingleEvent(ctx, hc.EventNotification{
+		Type:     "finished",
+		Terminal: "t1",
+		Data:     []byte(`{"reason":"exited","exit_code":1}`),
+	})
+	if !a2.quit || len(a2.state.Workspaces) != 0 {
+		t.Fatalf("expected interactive shell non-zero exit of last pane to quit ship (quit=%v ws=%d)", a2.quit, len(a2.state.Workspaces))
+	}
+
+	// 3. Non-shell command crashing with non-zero exit stays open for inspection (even when Foreground is "bash"),
+	// then interactive close quits cleanly.
+	a3 := newOfflineApp(t, t.TempDir())
+	a3.state.Terminals["t1"] = &hc.Terminal{
+		Address: "t1", State: "live", Cwd: "/tmp/ws",
+		Argv:       []string{"bash", "-c", "exit 1"},
+		Foreground: &hc.Foreground{Name: "bash"},
+	}
+	a3.state.AddWorkspace("ws", "/tmp/ws", "", "t1")
+	a3.applySingleEvent(ctx, hc.EventNotification{
+		Type:     "finished",
+		Terminal: "t1",
+		Data:     []byte(`{"reason":"exited","exit_code":1}`),
+	})
+	if a3.quit || len(a3.state.Workspaces) != 1 {
+		t.Fatalf("expected failing non-shell command to stay open for inspection (quit=%v ws=%d)", a3.quit, len(a3.state.Workspaces))
+	}
+	a3.closeFocusedPaneNow(ctx, true)
+	if !a3.quit || len(a3.state.Workspaces) != 0 {
+		t.Fatalf("expected interactive closeFocusedPaneNow on last pane to quit ship (quit=%v ws=%d)", a3.quit, len(a3.state.Workspaces))
+	}
+
+	// 4. Interactive closeTabNow/closeWorkspaceNow on last workspace quit, while CLI/keep close does not.
+	a4 := newOfflineApp(t, t.TempDir())
+	a4.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/tmp/ws"}
+	a4.state.AddWorkspace("ws", "/tmp/ws", "", "t1")
+	a4.closeTabNow(ctx, 0, 0, true, false)
+	if a4.quit || len(a4.state.Workspaces) != 0 {
+		t.Fatalf("expected CLI closeTabNow(quitIfEmpty=false) not to force quit (quit=%v ws=%d)", a4.quit, len(a4.state.Workspaces))
+	}
+	a4.state.AddWorkspace("ws2", "/tmp/ws", "", "t1")
+	a4.closeWorkspaceNow(ctx, 0, true, true)
+	if !a4.quit || len(a4.state.Workspaces) != 0 {
+		t.Fatalf("expected interactive closeWorkspaceNow(quitIfEmpty=true) on last workspace to quit (quit=%v ws=%d)", a4.quit, len(a4.state.Workspaces))
+	}
+}

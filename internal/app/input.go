@@ -267,7 +267,7 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 				a.state.Modal = m
 			}
 		} else if a.state.CurrentWorkspace() != nil {
-			a.closeWorkspaceNow(ctx, a.state.ActiveWorkspace, true)
+			a.closeWorkspaceNow(ctx, a.state.ActiveWorkspace, true, true)
 		}
 	case config.ActionPreviousWorkspace:
 		if a.state.PrevWorkspace() {
@@ -345,7 +345,7 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 					a.state.Modal = m
 				}
 			} else {
-				a.closeTabNow(ctx, a.state.ActiveWorkspace, ws.ActiveTab, true)
+				a.closeTabNow(ctx, a.state.ActiveWorkspace, ws.ActiveTab, true, true)
 			}
 		}
 	case config.ActionRenamePane:
@@ -2401,9 +2401,9 @@ func (a *App) confirmModalAction(ctx context.Context, m *state.ModalState, confi
 	}
 	switch action {
 	case state.ConfirmCloseWorkspace:
-		a.closeWorkspaceNow(ctx, targetWS, true)
+		a.closeWorkspaceNow(ctx, targetWS, true, true)
 	case state.ConfirmCloseTab:
-		a.closeTabNow(ctx, targetWS, targetTab, true)
+		a.closeTabNow(ctx, targetWS, targetTab, true, true)
 	case state.ConfirmClosePane:
 		a.closeFocusedPaneNow(ctx, true)
 	case state.ConfirmRemoveMachine:
