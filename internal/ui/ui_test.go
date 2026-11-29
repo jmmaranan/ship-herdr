@@ -1805,3 +1805,74 @@ func TestSidebarHerdGroupIndentAndCollapsedTotalCount(t *testing.T) {
 		t.Fatalf("expected ungrouped HERD entry status dot at offset 1, got %q", string(flatRow))
 	}
 }
+
+type cachedMapVT struct {
+	panes map[layout.PaneID]*vt.PaneVT
+	cache PaneRenderCache
+}
+
+func (c *cachedMapVT) PaneVT(id layout.PaneID) *vt.PaneVT { return c.panes[id] }
+func (c *cachedMapVT) PaneRenderCache() *PaneRenderCache { return &c.cache }
+
+func TestPaneRenderCacheHitInvalidationAndWideRunes(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(100, 20)
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteByName(cfg.Theme)
+
+	st := state.NewAppState()
+	st.SidebarVisible = false
+	st.AddWorkspace("demo", "/tmp/demo", "", "t1")
+	paneID := st.CurrentTab().Layout.Focus
+
+	pvt := vt.NewPaneVT(80, 14, 100)
+	defer pvt.Close()
+	pvt.Write([]byte("HELLO_CACHE 中文"))
+
+	vts := &cachedMapVT{panes: map[layout.PaneID]*vt.PaneVT{paneID: pvt}}
+
+	// 1. First render populates cache (screenText reads each cell column, so 2-col CJK renders as "中 文").
+	Render(sim, st, vts, cfg, pal, km, time.Now())
+	if !strings.Contains(screenText(sim), "HELLO_CACHE 中 文") {
+		t.Fatalf("first render missing content:\n%s", screenText(sim))
+	}
+	if len(vts.cache.entries) != 1 || vts.cache.entries[paneID] == nil {
+		t.Fatalf("expected pane surface to be cached")
+	}
+
+	// 2. Second render hits cache cleanly even after screen is cleared underneath.
+	sim.Clear()
+	Render(sim, st, vts, cfg, pal, km, time.Now())
+	if !strings.Contains(screenText(sim), "HELLO_CACHE 中 文") {
+		t.Fatalf("cached replay missing content:\n%s", screenText(sim))
+	}
+
+	// 3. Frozen pane keeps serving cached snapshot across clear+resize without blanking.
+	if !pvt.FreezeViewport() {
+		t.Fatalf("expected FreezeViewport=true")
+	}
+	pvt.Write([]byte("\x1b[2J\x1b[H"))
+	Render(sim, st, vts, cfg, pal, km, time.Now())
+	if !strings.Contains(screenText(sim), "HELLO_CACHE 中 文") {
+		t.Fatalf("frozen cached pane flashed blank:\n%s", screenText(sim))
+	}
+
+	// 4. Unfreezing with new content invalidates cache via RenderGen and paints new text.
+	pvt.Write([]byte("UPDATED_FRAME"))
+	pvt.UnfreezeViewport()
+	Render(sim, st, vts, cfg, pal, km, time.Now())
+	if txt := screenText(sim); !strings.Contains(txt, "UPDATED_FRAME") || strings.Contains(txt, "HELLO_CACHE") {
+		t.Fatalf("expected cache invalidation after unfreeze, got:\n%s", txt)
+	}
+
+	vts.cache.Drop(paneID)
+	if len(vts.cache.entries) != 0 {
+		t.Fatalf("expected Drop to remove cache entry")
+	}
+}

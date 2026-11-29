@@ -203,8 +203,14 @@ type App struct {
 	lastClickCount int
 	modalMouseDown bool
 	pasteBuf       strings.Builder
-	inPaste      bool
-	lastSaveAt   time.Time
+	inPaste        bool
+	lastSaveAt     time.Time
+	paneCache      ui.PaneRenderCache
+}
+
+// PaneRenderCache exposes the single-writer TUI loop's pane surface cache to ui.RenderPanesAt.
+func (a *App) PaneRenderCache() *ui.PaneRenderCache {
+	return &a.paneCache
 }
 
 func normalizeLayoutOverride(s string) string {
@@ -741,6 +747,7 @@ func (a *App) shutdown() {
 		delete(a.runtimes, id)
 	}
 	a.runtimesMu.Unlock()
+	a.paneCache.Clear()
 	if a.evSub != nil {
 		_ = a.evSub.Close()
 	}
@@ -900,16 +907,23 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 				}
 				rt.ptyCols = cols
 				rt.ptyRows = rows
-			} else if canResize {
+			} else if canResize && (rt.ptyCols != cols || rt.ptyRows != rows) {
 				// Push our viewport size to herdr-core whenever ship's OS window is focused so
 				// toggling Spaces/Code or resizing splits reflows every visible pane immediately,
-				// without stomping another viewer (e.g. herdr-app) while ship is unfocused.
+				// without stomping another viewer (e.g. herdr-app) while ship is unfocused or
+				// sending redundant no-op Resize RPCs when the PTY already matches.
+				if rt.vt != nil {
+					rt.vt.FreezeForResize()
+				}
 				s := rt.stream
 				cCols, cRows := uint16(cols), uint16(rows)
 				queuedOps = append(queuedOps, func() { _ = s.Resize(cCols, cRows) })
 			}
 		} else if canResize && rt.stream != nil && a.evSub != nil && (rt.ptyCols != cols || rt.ptyRows != rows) && !focusChanged {
 			// Window regained focus while panel/drawer had focus: sync any deferred resize.
+			if rt.vt != nil {
+				rt.vt.FreezeForResize()
+			}
 			s := rt.stream
 			cCols, cRows := uint16(cols), uint16(rows)
 			queuedOps = append(queuedOps, func() { _ = s.Resize(cCols, cRows) })
@@ -920,6 +934,9 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 				s := rt.stream
 				f := focused
 				needResize := (gainedFocus || canResize) && (rt.ptyCols != cols || rt.ptyRows != rows)
+				if needResize && rt.vt != nil {
+					rt.vt.FreezeForResize()
+				}
 				cCols, cRows := uint16(cols), uint16(rows)
 				queuedOps = append(queuedOps, func() {
 					_ = s.Focus(f)
@@ -960,6 +977,9 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 		// without forwarding duplicate DA1/DA2/CPR/OSC/Mode-2048 replies into herdr-core
 		// (herdr-core answers terminal queries authoritatively for all attached viewers).
 		pvt.DrainReplies(func([]byte) {})
+		if canAttach {
+			pvt.BeginAttachHold()
+		}
 		rt = &paneRuntime{
 			paneID:  paneID,
 			addr:    addr,
@@ -1000,6 +1020,9 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 				rt.attaching = false
 			}
 			a.runtimesMu.Unlock()
+			if rt.vt != nil && rt.vt.UnfreezeViewport() {
+				a.markDirty()
+			}
 			return
 		}
 
@@ -1062,6 +1085,7 @@ func (a *App) syncTerminalPTYSize(addr string, cols, rows int) {
 		rows   int
 	}
 	var targets []notifyTarget
+	resizedAny := false
 
 	a.runtimesMu.Lock()
 	for _, rt := range a.runtimes {
@@ -1071,7 +1095,10 @@ func (a *App) syncTerminalPTYSize(addr string, cols, rows int) {
 		rt.ptyCols = cols
 		rt.ptyRows = rows
 		if rt.vt != nil {
-			rt.vt.Resize(cols, rows)
+			rt.vt.FreezeForResize()
+			if rt.vt.Resize(cols, rows) {
+				resizedAny = true
+			}
 			if rt.stream != nil && rt.vt.InBandResizeEnabled() && (rt.last2048Cols != cols || rt.last2048Rows != rows) {
 				rt.last2048Cols = cols
 				rt.last2048Rows = rows
@@ -1080,6 +1107,10 @@ func (a *App) syncTerminalPTYSize(addr string, cols, rows int) {
 		}
 	}
 	a.runtimesMu.Unlock()
+
+	if resizedAny {
+		a.markDirty()
+	}
 
 	for _, tg := range targets {
 		payload := []byte(fmt.Sprintf("\x1b[48;%d;%d;0;0t", tg.rows, tg.cols))
@@ -1090,10 +1121,11 @@ func (a *App) syncTerminalPTYSize(addr string, cols, rows int) {
 
 func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 	const (
-		syncIdleTimeout = 200 * time.Millisecond
-		syncMaxHold     = 1000 * time.Millisecond
-		burstQuietDelay = 24 * time.Millisecond
-		burstMaxHold    = 100 * time.Millisecond
+		syncIdleTimeout       = 200 * time.Millisecond
+		syncMaxHold           = 2000 * time.Millisecond
+		burstQuietDelay       = 50 * time.Millisecond
+		burstMaxHold          = 250 * time.Millisecond
+		resizeCollapseMaxHold = 1800 * time.Millisecond
 	)
 	isActive := func() bool {
 		a.runtimesMu.RLock()
@@ -1147,12 +1179,14 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 	}
 	defer stopSyncTimer()
 
-	// Coalesce rapid non-Mode-2026 full-screen clear/redraw bursts (e.g. post-SIGWINCH or CSI 2J/3J)
-	// across a short quiet window so partial top-to-bottom redraws paint as one clean frame.
+	// Coalesce rapid non-Mode-2026 full-screen clear/redraw bursts (e.g. post-SIGWINCH, CSI 2J/3J,
+	// or initial attach history replay) across a short quiet window while PaneVT holds a frozen
+	// snapshot so concurrent renders never paint a blank or half-replayed pane.
 	var burstTimer *time.Timer
 	var burstTimerC <-chan time.Time
 	var burstStarted time.Time
 	var recentResizeUntil time.Time
+	attachHolding := rt.vt != nil && rt.vt.IsFrozen()
 	stopBurstTimer := func() {
 		if burstTimer != nil {
 			if !burstTimer.Stop() {
@@ -1170,12 +1204,24 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 		if burstStarted.IsZero() {
 			burstStarted = now
 		}
-		delay := burstQuietDelay
-		if rem := burstMaxHold - now.Sub(burstStarted); rem < delay {
+		quietDelay := burstQuietDelay
+		maxHold := burstMaxHold
+		if rt.vt != nil && rt.vt.IsCollapseHolding() {
+			// Hold the pre-resize snapshot across Ink/React CLIs (e.g. agy) that collapse a
+			// dense screen to a 2-line prompt for ~950ms while debouncing a full re-wrap.
+			quietDelay = resizeCollapseMaxHold
+			maxHold = resizeCollapseMaxHold
+		}
+		delay := quietDelay
+		if rem := maxHold - now.Sub(burstStarted); rem < delay {
 			delay = rem
 		}
 		if delay <= 0 {
 			stopBurstTimer()
+			attachHolding = false
+			if rt.vt != nil {
+				rt.vt.UnfreezeViewport()
+			}
 			a.markDirty()
 			return
 		}
@@ -1193,12 +1239,17 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 		burstTimerC = burstTimer.C
 	}
 	defer stopBurstTimer()
+	if attachHolding {
+		armBurstTimer()
+	}
 
 	detach := func() {
 		stopSyncTimer()
 		stopBurstTimer()
-		if rt.vt != nil && rt.vt.FlushSync() {
-			a.markDirty()
+		attachHolding = false
+		if rt.vt != nil {
+			rt.vt.FlushSync()
+			rt.vt.UnfreezeViewport()
 		}
 		a.runtimesMu.Lock()
 		if cur := a.runtimes[rt.paneID]; cur == rt && cur.stream == stream {
@@ -1215,12 +1266,17 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 		case <-syncTimerC:
 			syncTimerC = nil
 			syncStarted = time.Time{}
+			attachHolding = false
 			if rt.vt != nil && rt.vt.FlushSync() {
 				a.markDirty()
 			}
 		case <-burstTimerC:
 			burstTimerC = nil
 			burstStarted = time.Time{}
+			attachHolding = false
+			if rt.vt != nil {
+				rt.vt.UnfreezeViewport()
+			}
 			a.markDirty()
 		case ev, ok := <-stream.Events():
 			if !ok {
@@ -1237,14 +1293,15 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 				var pending *hc.StreamEvent
 				// Coalesce immediately available FrameData chunks so rapid redraws
 				// take one PaneVT write lock and one flow-control credit frame.
-				const maxBatch = 64 * 1024
+				const maxBatch = 128 * 1024
 				for len(data) < maxBatch {
 					select {
 					case nextEv, ok := <-stream.Events():
 						if !ok {
-							rt.vt.Write(data)
 							_ = stream.SendCredit(uint32(len(data)))
+							rt.vt.Write(data)
 							rt.vt.FlushSync()
+							rt.vt.UnfreezeViewport()
 							a.markDirty()
 							detach()
 							return
@@ -1261,10 +1318,18 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 					}
 				}
 			flushBatch:
+				// Return flow-control credit immediately after draining stream.Events() so
+				// herdr-core can pipeline subsequent chunks over the socket while PaneVT parses
+				// this batch, avoiding slow-client snapshot resyncs during multi-MB redraws.
+				_ = stream.SendCredit(uint32(len(data)))
+				wasSync := rt.vt.SyncActive()
 				was2048 := rt.vt.InBandResizeEnabled()
 				hasClear := vt.ContainsScreenClear(data)
+				if hasClear && !wasSync {
+					rt.vt.FreezeViewport()
+				}
+				wasFrozen := rt.vt.IsFrozen()
 				rt.vt.Write(data)
-				_ = stream.SendCredit(uint32(len(data)))
 				// When an app enables Mode 2048 (including during initial attach paint replay),
 				// report herdr-core's authoritative PTY size via AUTOMATIC_INPUT so full-screen
 				// TUIs like Neovim immediately match the active PTY grid.
@@ -1288,13 +1353,20 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 					a.post(func() { a.state.TouchTerminalActivity(addr, nowMs) })
 				}
 				// Hold dirty notification while DEC Mode 2026 synchronized output is open
-				// (sliding 200ms idle timer, 1s hard ceiling), or coalesce rapid clear/post-resize bursts.
+				// (sliding 200ms idle timer, 1s hard ceiling). If a Mode 2026 block just closed
+				// and unfroze the viewport, paint immediately with zero extra wait; otherwise
+				// coalesce rapid clear/post-resize/attach bursts while PaneVT stays frozen.
 				if rt.vt.SyncActive() {
 					stopBurstTimer()
 					armSyncTimer()
 				} else {
 					stopSyncTimer()
-					if hasClear || !burstStarted.IsZero() || (!recentResizeUntil.IsZero() && now.Before(recentResizeUntil)) {
+					if wasFrozen && !rt.vt.IsFrozen() {
+						stopBurstTimer()
+						attachHolding = false
+						recentResizeUntil = time.Time{}
+						a.markDirty()
+					} else if attachHolding || rt.vt.IsFrozen() || hasClear || !burstStarted.IsZero() || (!recentResizeUntil.IsZero() && now.Before(recentResizeUntil)) {
 						armBurstTimer()
 					} else {
 						a.markDirty()
@@ -1538,6 +1610,7 @@ func (a *App) onReconnected(
 		delete(a.runtimes, id)
 	}
 	a.runtimesMu.Unlock()
+	a.paneCache.Clear()
 
 	// If every terminal ended while disconnected, spawn a fresh initial workspace shell.
 	if len(a.state.Workspaces) == 0 {
@@ -2474,6 +2547,7 @@ func (a *App) closePaneByLocation(ctx context.Context, loc state.PaneLocation, p
 }
 
 func (a *App) disposePaneRuntime(paneID layout.PaneID) {
+	a.paneCache.Drop(paneID)
 	a.runtimesMu.Lock()
 	rt := a.runtimes[paneID]
 	delete(a.runtimes, paneID)
@@ -3137,6 +3211,9 @@ func (a *App) sendToVisibleTabPanes(data []byte) bool {
 			if tgt.pvt.ClearSelection() {
 				uiChanged = true
 			}
+			if tgt.pvt.IsCollapseHolding() && tgt.pvt.UnfreezeViewport() {
+				uiChanged = true
+			}
 		}
 		_ = tgt.stream.SendInput(data)
 		if tab != nil {
@@ -3177,6 +3254,9 @@ func (a *App) sendToFocused(data []byte) bool {
 			uiChanged = true
 		}
 		if pvt.ClearSelection() {
+			uiChanged = true
+		}
+		if pvt.IsCollapseHolding() && pvt.UnfreezeViewport() {
 			uiChanged = true
 		}
 	}

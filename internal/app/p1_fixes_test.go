@@ -748,3 +748,139 @@ func TestVisiblePaneResizesImmediatelyWhenDrawerOpens(t *testing.T) {
 		t.Fatal("timed out waiting for FrameResize when Code drawer opened")
 	}
 }
+
+func TestReadStreamLoopFreezesViewportAcrossClearBurst(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+
+	readyCh := make(chan struct{})
+	sendRedrawCh := make(chan struct{})
+	go func() {
+		defer serverConn.Close()
+		br := bufio.NewReader(serverConn)
+		if _, err := br.ReadBytes('\n'); err != nil {
+			return
+		}
+		_, _ = serverConn.Write([]byte(`{"jsonrpc":"2.0","id":0,"result":{"generation":1,"framed":true,"version":"test"}}` + "\n"))
+		for {
+			f, err := hc.ReadFrame(serverConn)
+			if err != nil {
+				return
+			}
+			if f.Channel != 0 || f.Kind != hc.FrameData {
+				continue
+			}
+			var req struct {
+				ID     uint64 `json:"id"`
+				Method string `json:"method"`
+			}
+			if err := json.Unmarshal(f.Payload, &req); err != nil {
+				continue
+			}
+			if req.Method == "terminal.attach" {
+				reply, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"channel":  1,
+						"terminal": map[string]any{"address": "t1", "cols": 40, "rows": 6, "state": "live"},
+					},
+				})
+				_, _ = serverConn.Write(hc.EncodeFrame(0, hc.FrameData, reply))
+				close(readyCh)
+				go func() {
+					for {
+						if _, err := hc.ReadFrame(serverConn); err != nil {
+							return
+						}
+					}
+				}()
+				_, _ = serverConn.Write(hc.EncodeFrame(1, hc.FrameData, []byte("STABLE_BEFORE_CLEAR")))
+				time.Sleep(20 * time.Millisecond)
+				// Emit a bare CSI 2J clear without Mode 2026; pane MUST stay frozen on STABLE_BEFORE_CLEAR.
+				_, _ = serverConn.Write(hc.EncodeFrame(1, hc.FrameData, []byte("\x1b[2J\x1b[H")))
+				<-sendRedrawCh
+				_, _ = serverConn.Write(hc.EncodeFrame(1, hc.FrameData, []byte("REDRAWN_AFTER_CLEAR")))
+				time.Sleep(2 * time.Second)
+				return
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	client, err := hc.NewClient(ctx, clientConn, clientConn, clientConn.Close)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	a := newOfflineApp(t, t.TempDir())
+	pvt := vt.NewPaneVT(40, 6, 100)
+	pvt.DrainReplies(func([]byte) {})
+	defer pvt.Close()
+	stream, err := client.Attach(ctx, hc.AttachParams{Terminal: "t1", Cols: 40, Rows: 6})
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	<-readyCh
+
+	rt := &paneRuntime{paneID: 1, addr: "t1", vt: pvt, stream: stream, ptyCols: 40, ptyRows: 6}
+	a.runtimesMu.Lock()
+	a.runtimes[1] = rt
+	a.runtimesMu.Unlock()
+
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		a.readStreamLoop(rt, stream)
+	}()
+
+	viewportLine0 := func() string {
+		var b strings.Builder
+		pvt.WithViewportRead(func(v *vt.ViewportView) {
+			for x := 0; x < 40; x++ {
+				if c := v.CellAt(x, 0); c != nil && c.Content != "" {
+					b.WriteString(c.Content)
+				} else {
+					b.WriteByte(' ')
+				}
+			}
+		})
+		return strings.TrimRight(b.String(), " ")
+	}
+
+	// Wait until bare CSI 2J freezes the pane, and verify it STILL renders STABLE_BEFORE_CLEAR (not blank!).
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if pvt.IsFrozen() {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if !pvt.IsFrozen() {
+		t.Fatalf("expected CSI 2J clear burst to freeze viewport")
+	}
+	if got := viewportLine0(); !strings.Contains(got, "STABLE_BEFORE_CLEAR") {
+		t.Fatalf("frozen viewport flashed blank instead of holding STABLE_BEFORE_CLEAR, got %q", got)
+	}
+
+	// Now deliver the redraw payload and verify the burst timer unfreezes cleanly to REDRAWN_AFTER_CLEAR.
+	close(sendRedrawCh)
+	deadline = time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if !pvt.IsFrozen() && strings.Contains(viewportLine0(), "REDRAWN_AFTER_CLEAR") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if pvt.IsFrozen() || !strings.Contains(viewportLine0(), "REDRAWN_AFTER_CLEAR") {
+		t.Fatalf("expected unfrozen REDRAWN_AFTER_CLEAR after burst settle, frozen=%v line=%q", pvt.IsFrozen(), viewportLine0())
+	}
+
+	_ = stream.Close()
+	<-loopDone
+}

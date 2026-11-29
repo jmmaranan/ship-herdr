@@ -1,6 +1,7 @@
 package vt
 
 import (
+	"bytes"
 	"fmt"
 	"runtime"
 	"strings"
@@ -319,7 +320,17 @@ func TestPaneVTSynchronizedOutputMode2026(t *testing.T) {
 	defer p.Close()
 
 	screenLine := func(vy int) string {
-		return p.LineText(p.ViewportTopAbsRow() + vy)
+		var b strings.Builder
+		p.WithViewportRead(func(v *ViewportView) {
+			for x := 0; x < 50; x++ {
+				if c := v.CellAt(x, vy); c != nil && c.Content != "" {
+					b.WriteString(c.Content)
+				} else {
+					b.WriteByte(' ')
+				}
+			}
+		})
+		return strings.TrimRight(b.String(), " ")
 	}
 
 	p.Write([]byte("OLD_FRAME_READY"))
@@ -385,10 +396,365 @@ func TestPaneVTSynchronizedOutputMode2026(t *testing.T) {
 		t.Fatalf("expected FlushSync to paint TIMED_OUT_FRAME, sync=%v line=%q", p.SyncActive(), screenLine(0))
 	}
 
-	// 5. Resize flushes pending sync bytes before resizing grid.
+	// 5. Resize ends sync mode while keeping the frozen snapshot until unfreeze, with
+	// pre-resize writes already streamed into the underlying emulator (reflow may pull prior
+	// scrollback rows down into the taller 50x8 grid, keeping BEFORE_RESIZE at the cursor row).
 	p.Write([]byte("\x1b[?2026h\x1b[2J\x1b[HBEFORE_RESIZE"))
 	p.Resize(50, 8)
-	if p.SyncActive() || !strings.Contains(screenLine(0), "BEFORE_RESIZE") {
-		t.Fatalf("expected Resize to flush pending sync bytes, sync=%v line=%q", p.SyncActive(), screenLine(0))
+	p.UnfreezeViewport()
+	_, cy, _, _ := p.Cursor()
+	if p.SyncActive() || !strings.Contains(screenLine(cy), "BEFORE_RESIZE") {
+		t.Fatalf("expected Resize to clear sync mode with BEFORE_RESIZE at cursor row %d, sync=%v line=%q", cy, p.SyncActive(), screenLine(cy))
+	}
+}
+
+func TestPaneVTMode2026StreamingLargeRedrawNoOverflow(t *testing.T) {
+	p := NewPaneVT(80, 10, 500)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	viewportLine := func(y int) string {
+		var b strings.Builder
+		p.WithViewportRead(func(v *ViewportView) {
+			for x := 0; x < 80; x++ {
+				if c := v.CellAt(x, y); c != nil && c.Content != "" {
+					b.WriteString(c.Content)
+				} else {
+					b.WriteByte(' ')
+				}
+			}
+		})
+		return strings.TrimRight(b.String(), " ")
+	}
+
+	p.Write([]byte("PRE_3MB_FRAME"))
+	genBefore := p.RenderGen()
+
+	// Stream >3 MiB inside a single Mode 2026 block in 64 KiB chunks.
+	p.Write([]byte("\x1b[?2026h\x1b[2J\x1b[H"))
+	chunk := bytes.Repeat([]byte("streaming-history-line-0123456789abcdef\r\n"), 1600) // ~64 KiB
+	for i := 0; i < 50; i++ {
+		p.Write(chunk)
+		if !p.SyncActive() {
+			t.Fatalf("chunk %d: Mode 2026 unexpectedly exited mid-stream", i)
+		}
+		if got := viewportLine(0); !strings.Contains(got, "PRE_3MB_FRAME") {
+			t.Fatalf("chunk %d: viewport leaked mid-stream frame %q", i, got)
+		}
+	}
+	if p.RenderGen() != genBefore {
+		t.Fatalf("RenderGen churned during streaming Mode 2026: got %d want %d", p.RenderGen(), genBefore)
+	}
+
+	p.Write([]byte("\x1b[2J\x1b[HFINAL_3MB_READY\x1b[?2026l"))
+	if p.SyncActive() || p.IsFrozen() {
+		t.Fatalf("expected ?2026l to complete sync and unfreeze, sync=%v frozen=%v", p.SyncActive(), p.IsFrozen())
+	}
+	if got := viewportLine(0); !strings.Contains(got, "FINAL_3MB_READY") {
+		t.Fatalf("expected FINAL_3MB_READY after ?2026l, got %q", got)
+	}
+}
+
+func TestPaneVTMode2026ClearOnlyHoldsPreClearSnapshot(t *testing.T) {
+	p := NewPaneVT(40, 6, 100)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	viewportLine := func(y int) string {
+		var b strings.Builder
+		p.WithViewportRead(func(v *ViewportView) {
+			for x := 0; x < 40; x++ {
+				if c := v.CellAt(x, y); c != nil && c.Content != "" {
+					b.WriteString(c.Content)
+				} else {
+					b.WriteByte(' ')
+				}
+			}
+		})
+		return strings.TrimRight(b.String(), " ")
+	}
+
+	p.Write([]byte("KEEP_ACROSS_CLEAR"))
+	// Clear-only Mode 2026 block (like agy's `2026h + 2J + 3J + 2026l` before a full redraw):
+	// must keep KEEP_ACROSS_CLEAR frozen until either a follow-up redraw finishes or burst timer unfreezes.
+	p.Write([]byte("\x1b[?2026h\x1b[2J\x1b[3J\x1b[H\x1b[?2026l"))
+	if p.SyncActive() {
+		t.Fatalf("expected SyncActive=false after clear-only ?2026l")
+	}
+	if !p.IsFrozen() {
+		t.Fatalf("expected clear-only Mode 2026 block to keep pre-clear snapshot frozen")
+	}
+	if got := viewportLine(0); !strings.Contains(got, "KEEP_ACROSS_CLEAR") {
+		t.Fatalf("expected pre-clear snapshot held, got %q", got)
+	}
+
+	// Subsequent Mode 2026 redraw replaces it atomically with zero blank flash.
+	p.Write([]byte("\x1b[?2026hNEW_REDRAW_DONE\x1b[?2026l"))
+	if p.IsFrozen() {
+		t.Fatalf("expected follow-up non-empty Mode 2026 redraw to unfreeze")
+	}
+	if got := viewportLine(0); !strings.Contains(got, "NEW_REDRAW_DONE") {
+		t.Fatalf("expected NEW_REDRAW_DONE, got %q", got)
+	}
+}
+
+func TestPaneVTED3ClearsScrollbackOnly(t *testing.T) {
+	p := NewPaneVT(40, 4, 100)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	for i := 0; i < 8; i++ {
+		p.Write([]byte(fmt.Sprintf("row-%d\r\n", i)))
+	}
+	p.Write([]byte("VISIBLE_KEEP"))
+	if p.ScrollbackLen() == 0 {
+		t.Fatalf("expected non-empty scrollback before CSI 3 J")
+	}
+
+	p.Write([]byte("\x1b[3J"))
+	if got := p.ScrollbackLen(); got != 0 {
+		t.Fatalf("expected CSI 3 J to clear scrollback, got %d", got)
+	}
+	found := false
+	for y := 0; y < 4; y++ {
+		if strings.Contains(p.LineText(p.ViewportTopAbsRow()+y), "VISIBLE_KEEP") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("CSI 3 J must NOT wipe visible screen (VISIBLE_KEEP lost)")
+	}
+}
+
+func TestPaneVTFreezeForResizeHoldsAcrossPromptCollapse(t *testing.T) {
+	p := NewPaneVT(80, 24, 200)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	viewportLine := func(y int) string {
+		var b strings.Builder
+		p.WithViewportRead(func(v *ViewportView) {
+			for x := 0; x < 80; x++ {
+				if c := v.CellAt(x, y); c != nil && c.Content != "" {
+					b.WriteString(c.Content)
+				} else {
+					b.WriteByte(' ')
+				}
+			}
+		})
+		return strings.TrimRight(b.String(), " ")
+	}
+
+	// Populate a dense 20-row screen.
+	var dense strings.Builder
+	for i := 0; i < 20; i++ {
+		fmt.Fprintf(&dense, "OLD_CONVERSATION_ROW_%02d\r\n", i)
+	}
+	p.Write([]byte(dense.String()))
+	if !strings.Contains(viewportLine(0), "OLD_CONVERSATION_ROW_00") {
+		t.Fatalf("expected dense initial screen, got %q", viewportLine(0))
+	}
+
+	// Resize + immediate collapse to a 2-line prompt + background-colored blank space rows
+	// wrapped in Mode 2026 (agy behavior): must keep the pre-resize dense snapshot pinned and
+	// report IsCollapseHolding() == true even though blank rows carry an explicit Bg color.
+	if !p.FreezeForResize() {
+		t.Fatalf("expected FreezeForResize=true on dense pane")
+	}
+	p.Resize(70, 24)
+	var collapse strings.Builder
+	collapse.WriteString("\x1b[?2026h\x1b[H\x1b[48;2;17;18;16m> prompt\r\nmodel status\r\n")
+	blankBgRow := strings.Repeat(" ", 70)
+	for i := 2; i < 24; i++ {
+		collapse.WriteString(blankBgRow)
+		if i < 23 {
+			collapse.WriteString("\r\n")
+		}
+	}
+	collapse.WriteString("\x1b[0m\x1b[?2026l")
+	p.Write([]byte(collapse.String()))
+	if !p.IsFrozen() || !p.IsCollapseHolding() {
+		t.Fatalf("expected collapse hold active after post-resize 2-line collapse, frozen=%v collapse=%v", p.IsFrozen(), p.IsCollapseHolding())
+	}
+	if got := viewportLine(0); !strings.Contains(got, "OLD_CONVERSATION_ROW_00") {
+		t.Fatalf("expected pre-resize snapshot held across collapse, got %q", got)
+	}
+
+	// Subsequent full re-wrap redraw restores density and unfreezes atomically.
+	var reflow strings.Builder
+	reflow.WriteString("\x1b[?2026h\x1b[2J\x1b[3J\x1b[H")
+	for i := 0; i < 20; i++ {
+		fmt.Fprintf(&reflow, "REFLOWED_CONVERSATION_ROW_%02d\r\n", i)
+	}
+	reflow.WriteString("\x1b[?2026l")
+	p.Write([]byte(reflow.String()))
+
+	if p.IsFrozen() || p.IsCollapseHolding() {
+		t.Fatalf("expected full reflow to unfreeze and clear collapse hold, frozen=%v collapse=%v", p.IsFrozen(), p.IsCollapseHolding())
+	}
+	if got := viewportLine(0); !strings.Contains(got, "REFLOWED_CONVERSATION_ROW_00") {
+		t.Fatalf("expected REFLOWED_CONVERSATION_ROW_00 after reflow, got %q", got)
+	}
+
+	// Second post-resize pattern seen in agy: Frame 1 updates dense content (unfreezing initial
+	// FreezeForResize), then 1ms later Frame 2 clears the screen inside Mode 2026 within the
+	// post-resize window — must still engage IsCollapseHolding() so burstTimer holds >50ms.
+	p.FreezeForResize()
+	p.Resize(65, 24)
+	p.Write([]byte("\x1b[?2026h\x1b[20;1HFOOTER_TICK\x1b[?2026l"))
+	if p.IsFrozen() {
+		t.Fatalf("dense post-resize update should unfreeze normally")
+	}
+	p.Write([]byte("\x1b[?2026h\x1b[H\x1b[0J\x1b[?2026l"))
+	if !p.IsFrozen() || !p.IsCollapseHolding() {
+		t.Fatalf("clear frame immediately after post-resize dense frame must engage collapse hold, frozen=%v collapse=%v", p.IsFrozen(), p.IsCollapseHolding())
+	}
+}
+
+func TestPaneVTMode2026CloseBeforeClearKeepsFrozen(t *testing.T) {
+	p := NewPaneVT(40, 6, 100)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	viewportLine := func(y int) string {
+		var b strings.Builder
+		p.WithViewportRead(func(v *ViewportView) {
+			for x := 0; x < 40; x++ {
+				if c := v.CellAt(x, y); c != nil && c.Content != "" {
+					b.WriteString(c.Content)
+				} else {
+					b.WriteByte(' ')
+				}
+			}
+		})
+		return strings.TrimRight(b.String(), " ")
+	}
+
+	p.Write([]byte("STABLE_BEFORE_RESYNC"))
+	p.Write([]byte("\x1b[?2026hPARTIAL_IN_SYNC"))
+	// Resync chunk closes ?2026l and immediately clears with CSI 2J in the same buffer:
+	// must exit sync mode while keeping the pre-sync snapshot frozen across the clear.
+	p.Write([]byte("\x1b[?2026l\x1b[?1049l\x1b[2J\x1b[H"))
+	if p.SyncActive() {
+		t.Fatalf("expected SyncActive=false after ?2026l")
+	}
+	if !p.IsFrozen() {
+		t.Fatalf("expected viewport to remain frozen when CSI 2J follows ?2026l in the same chunk")
+	}
+	if got := viewportLine(0); !strings.Contains(got, "STABLE_BEFORE_RESYNC") {
+		t.Fatalf("expected STABLE_BEFORE_RESYNC held across resync clear, got %q", got)
+	}
+}
+
+func TestPaneVTFreezeViewportAcrossClearAndResize(t *testing.T) {
+	p := NewPaneVT(40, 6, 100)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	viewportLine := func(y int) string {
+		var b strings.Builder
+		p.WithViewportRead(func(v *ViewportView) {
+			for x := 0; x < 40; x++ {
+				if c := v.CellAt(x, y); c != nil && c.Content != "" {
+					b.WriteString(c.Content)
+				} else {
+					b.WriteByte(' ')
+				}
+			}
+		})
+		return strings.TrimRight(b.String(), " ")
+	}
+
+	// Blank pane refuses FreezeViewport so we never snapshot an empty screen.
+	if p.FreezeViewport() {
+		t.Fatalf("expected FreezeViewport=false on blank pane")
+	}
+
+	p.Write([]byte("KEEP_ME_VISIBLE"))
+	genBefore := p.RenderGen()
+	cxBefore, cyBefore, visBefore, _ := p.Cursor()
+
+	if !p.FreezeViewport() || !p.IsFrozen() {
+		t.Fatalf("expected FreezeViewport to freeze non-empty pane")
+	}
+	if p.RenderGen() != genBefore {
+		t.Fatalf("FreezeViewport must keep RenderGen steady, got %d want %d", p.RenderGen(), genBefore)
+	}
+
+	// Clear screen and resize while frozen: viewport & cursor MUST still serve the frozen snapshot!
+	p.Write([]byte("\x1b[2J\x1b[H"))
+	p.Resize(60, 10)
+	if !p.IsFrozen() {
+		t.Fatalf("expected Resize to preserve frozen snapshot until redraw settles")
+	}
+	if got := viewportLine(0); !strings.Contains(got, "KEEP_ME_VISIBLE") {
+		t.Fatalf("expected frozen snapshot during clear+resize, got %q", got)
+	}
+	cxFrozen, cyFrozen, visFrozen, _ := p.Cursor()
+	if cxFrozen != cxBefore || cyFrozen != cyBefore || visFrozen != visBefore {
+		t.Fatalf("cursor changed while frozen: got (%d,%d,%v) want (%d,%d,%v)", cxFrozen, cyFrozen, visFrozen, cxBefore, cyBefore, visBefore)
+	}
+	if p.RenderGen() != genBefore {
+		t.Fatalf("writes while frozen must not churn RenderGen, got %d want %d", p.RenderGen(), genBefore)
+	}
+
+	// Writing final content + UnfreezeViewport atomically exposes the new frame.
+	p.Write([]byte("NEW_CONTENT_READY"))
+	if !p.UnfreezeViewport() || p.IsFrozen() {
+		t.Fatalf("expected UnfreezeViewport to release freeze")
+	}
+	if p.RenderGen() <= genBefore {
+		t.Fatalf("expected UnfreezeViewport to advance RenderGen")
+	}
+	if got := viewportLine(0); !strings.Contains(got, "NEW_CONTENT_READY") {
+		t.Fatalf("expected NEW_CONTENT_READY after unfreeze, got %q", got)
+	}
+
+	// Completed Mode 2026 block automatically unfreezes with zero extra timer wait.
+	if !p.FreezeViewport() {
+		t.Fatalf("expected second FreezeViewport=true")
+	}
+	p.Write([]byte("\x1b[?2026h\x1b[2J\x1b[HAFTER_MODE_2026\x1b[?2026l"))
+	if p.IsFrozen() {
+		t.Fatalf("expected Mode 2026 completion to unfreeze viewport immediately")
+	}
+	if got := viewportLine(0); !strings.Contains(got, "AFTER_MODE_2026") {
+		t.Fatalf("expected AFTER_MODE_2026, got %q", got)
+	}
+}
+
+func TestPaneVTBeginAttachHoldSuppressesReplay(t *testing.T) {
+	p := NewPaneVT(40, 6, 100)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	viewportText := func() string {
+		var b strings.Builder
+		p.WithViewportRead(func(v *ViewportView) {
+			for y := 0; y < 6; y++ {
+				for x := 0; x < 40; x++ {
+					if c := v.CellAt(x, y); c != nil && c.Content != "" {
+						b.WriteString(c.Content)
+					}
+				}
+			}
+		})
+		return strings.TrimSpace(b.String())
+	}
+
+	p.BeginAttachHold()
+	if !p.IsFrozen() {
+		t.Fatalf("expected BeginAttachHold to freeze viewport")
+	}
+	p.Write([]byte("LINE_1\r\nLINE_2\r\nFINAL_PROMPT> "))
+	if got := viewportText(); got != "" {
+		t.Fatalf("expected empty held viewport during initial attach replay, got %q", got)
+	}
+	if !p.UnfreezeViewport() || p.IsFrozen() {
+		t.Fatalf("expected UnfreezeViewport to release attach hold")
+	}
+	if got := viewportText(); !strings.Contains(got, "FINAL_PROMPT>") {
+		t.Fatalf("expected replayed FINAL_PROMPT> after unfreeze, got %q", got)
 	}
 }

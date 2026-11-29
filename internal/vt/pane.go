@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	xvt "github.com/charmbracelet/x/vt"
@@ -15,31 +16,50 @@ import (
 
 const (
 	DefaultScrollbackLines = 10000
-	maxSyncBufBytes        = 2 * 1024 * 1024 // 2 MiB safety cap for DEC Mode 2026 synchronized output
-	maxSyncReuseCap        = 128 * 1024      // release backing arrays larger than 128 KiB after flush
+	postResizeWindow       = 350 * time.Millisecond
 )
 
 // PaneVT wraps charmbracelet/x/vt.SafeEmulator with scrollback navigation,
 // text selection/search for Copy Mode, and tcell key/mouse translation.
 type PaneVT struct {
-	mu           sync.RWMutex
-	emu          *xvt.SafeEmulator
-	scrollOffset int // 0 = live bottom; >0 = lines scrolled up into scrollback
-	scrolled     atomic.Bool
-	selActive    atomic.Bool
-	syncAtomic   atomic.Bool
+	mu                 sync.RWMutex
+	emu                *xvt.SafeEmulator
+	wt                 *wrapTracker
+	scrollOffset       int // 0 = live bottom; >0 = lines scrolled up into scrollback
+	scrolled           atomic.Bool
+	selActive          atomic.Bool
+	syncAtomic         atomic.Bool
+	freezeAtomic       atomic.Bool
+	collapseHoldAtomic atomic.Bool
+	renderGen          atomic.Uint64
 	closed       bool
 	draining     bool
 	drainDone    chan struct{}
 	replyMu      sync.RWMutex
 	onReply      func([]byte)
 
-	// DEC Mode 2026 synchronized output buffering (`CSI ? 2026 h` ... `CSI ? 2026 l`).
-	// Buffers visual writes until the matching end sequence (or FlushSync timeout) so full-screen
-	// redraws from Ink/coding agents paint atomically without mid-redraw top-to-bottom scrolling.
+	// DEC Mode 2026 synchronized output state (`CSI ? 2026 h` ... `CSI ? 2026 l`).
+	// Streams incoming bytes directly into p.emu while pinning the visible viewport on the
+	// pre-frame frozen snapshot so even multi-megabyte agent redraws never stall, overflow,
+	// or flash half-rendered frames.
 	syncActive bool
-	syncBuf    []byte
 	syncCarry  []byte
+
+	// Frozen viewport snapshot held across screen clears (`CSI 2J`/`3J`), Mode 2026 frames,
+	// post-resize reflows, and initial attach history replays so concurrent renders
+	// (spinner ticks, mouse moves, resize events) never flash a blank or half-replayed pane.
+	freezeActive        bool
+	freezeFromResize    bool
+	freezeCollapseHold  bool
+	freezeNonEmptyRows  int
+	lastResizeAt        time.Time
+	freezeCols          int
+	freezeRows          int
+	freezeCells         []uv.Cell
+	freezeCursorX       int
+	freezeCursorY       int
+	freezeCursorVisible bool
+	freezeCursorStyle   xvt.CursorStyle
 
 	// Kitty keyboard protocol stacks (main & alt screen), xterm modifyOtherKeys, and Mode 2048 in-band resize.
 	kittyMain       []uint8
@@ -79,6 +99,7 @@ func NewPaneVT(cols, rows, scrollback int) *PaneVT {
 	emu.SetScrollbackSize(scrollback)
 	return &PaneVT{
 		emu: emu,
+		wt:  newWrapTracker(emu.Emulator, rows, scrollback),
 	}
 }
 
@@ -157,53 +178,264 @@ func (p *PaneVT) Close() error {
 	p.mu.Lock()
 	err := emu.Close()
 	emu.ClearScrollback()
+	if p.wt != nil {
+		p.wt.clearAll()
+	}
 	p.scrollOffset = 0
 	p.scrolled.Store(false)
 	p.syncActive = false
 	p.syncAtomic.Store(false)
-	p.syncBuf = nil
 	p.syncCarry = nil
+	p.clearFreezeLocked()
+	p.freezeCells = nil
 	p.contentGen++
+	p.renderGen.Add(1)
 	p.searchCacheHits = nil
 	p.searchCacheQuery = ""
 	p.mu.Unlock()
 	return err
 }
 
-// SyncActive reports whether the terminal is currently buffering an open DEC Mode 2026
+// RenderGen returns a monotonic generation counter incremented whenever the visible viewport
+// output changes (lock-free; stays steady while the viewport is frozen).
+func (p *PaneVT) RenderGen() uint64 {
+	return p.renderGen.Load()
+}
+
+// IsScrolled reports whether the pane viewport is currently scrolled up into scrollback (lock-free).
+func (p *PaneVT) IsScrolled() bool {
+	return p.scrolled.Load()
+}
+
+// HasSelection reports whether the pane currently has an active mouse drag selection (lock-free).
+func (p *PaneVT) HasSelection() bool {
+	return p.selActive.Load()
+}
+
+// IsFrozen reports whether the viewport is currently serving a frozen pre-clear/pre-resize
+// snapshot or holding back an initial attach replay.
+func (p *PaneVT) IsFrozen() bool {
+	return p.freezeAtomic.Load()
+}
+
+// IsCollapseHolding reports whether the viewport is holding a pre-resize snapshot across
+// a post-resize blank/collapse (e.g. Ink/React CLIs like agy clearing the screen down to a
+// 2-line prompt while debouncing a full history re-wrap).
+func (p *PaneVT) IsCollapseHolding() bool {
+	return p.collapseHoldAtomic.Load()
+}
+
+// FreezeViewport snapshots the current live visible grid and cursor (if non-empty and not
+// already frozen) so concurrent renders continue painting the last good frame while a
+// clear or redraw completes.
+func (p *PaneVT) FreezeViewport() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.freezeViewportLocked(false, false)
+}
+
+// FreezeForResize snapshots the current live visible grid before a PTY resize so post-resize
+// clear/collapse cycles (where a dense screen collapses to a blank or header-only screen before
+// a debounced full re-wrap) stay pinned on the pre-resize frame instead of flashing blank.
+func (p *PaneVT) FreezeForResize() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lastResizeAt = time.Now()
+	return p.freezeViewportLocked(false, true)
+}
+
+func (p *PaneVT) countLiveNonEmptyRowsLocked() int {
+	emu := p.emu.Emulator
+	w, h := emu.Width(), emu.Height()
+	nonEmpty := 0
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := emu.CellAt(x, y)
+			if c != nil && ((c.Content != "" && c.Content != " ") || c.Style.Bg != nil) {
+				nonEmpty++
+				break
+			}
+		}
+	}
+	return nonEmpty
+}
+
+// countLiveTextRowsLocked counts visible rows containing at least one non-space glyph.
+// Unlike countLiveNonEmptyRowsLocked, this ignores rows filled solely with background-colored
+// spaces (which CLIs like agy paint across blank areas during resize debouncing).
+func (p *PaneVT) countLiveTextRowsLocked() int {
+	emu := p.emu.Emulator
+	w, h := emu.Width(), emu.Height()
+	rows := 0
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := emu.CellAt(x, y)
+			if c != nil && c.Content != "" && c.Content != " " {
+				rows++
+				break
+			}
+		}
+	}
+	return rows
+}
+
+func (p *PaneVT) freezeViewportLocked(allowBlank, fromResize bool) bool {
+	if p.closed {
+		return false
+	}
+	if p.freezeActive {
+		if fromResize && p.freezeCols > 0 {
+			p.freezeFromResize = true
+		}
+		return true
+	}
+	emu := p.emu.Emulator
+	w, h := emu.Width(), emu.Height()
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	nonEmpty := p.countLiveNonEmptyRowsLocked()
+	if nonEmpty == 0 {
+		if !allowBlank {
+			return false
+		}
+		p.freezeCols = 0
+		p.freezeRows = 0
+		p.freezeNonEmptyRows = 0
+		p.freezeFromResize = false
+		p.freezeCollapseHold = false
+		p.collapseHoldAtomic.Store(false)
+		p.freezeCursorVisible = false
+		p.freezeActive = true
+		p.freezeAtomic.Store(true)
+		return true
+	}
+	n := w * h
+	if cap(p.freezeCells) < n {
+		p.freezeCells = make([]uv.Cell, n)
+	} else {
+		p.freezeCells = p.freezeCells[:n]
+	}
+	for y := 0; y < h; y++ {
+		rowOff := y * w
+		for x := 0; x < w; x++ {
+			if c := emu.CellAt(x, y); c != nil {
+				p.freezeCells[rowOff+x] = *c
+			} else {
+				p.freezeCells[rowOff+x] = uv.Cell{Content: " ", Width: 1}
+			}
+		}
+	}
+	pos := emu.CursorPosition()
+	p.freezeCols = w
+	p.freezeRows = h
+	p.freezeNonEmptyRows = p.countLiveTextRowsLocked()
+	p.freezeFromResize = fromResize
+	p.freezeCollapseHold = false
+	p.collapseHoldAtomic.Store(false)
+	p.freezeCursorX = pos.X
+	p.freezeCursorY = pos.Y
+	p.freezeCursorVisible = !emu.CursorHidden()
+	p.freezeCursorStyle, _ = emu.CursorStyle()
+	p.freezeActive = true
+	p.freezeAtomic.Store(true)
+	return true
+}
+
+// BeginAttachHold holds the viewport blank while an initial history replay streams into
+// the emulator, preventing visible top-to-bottom history scrolling on first tab attach.
+func (p *PaneVT) BeginAttachHold() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
+	p.freezeCols = 0
+	p.freezeRows = 0
+	p.freezeNonEmptyRows = 0
+	p.freezeFromResize = false
+	p.freezeCollapseHold = false
+	p.collapseHoldAtomic.Store(false)
+	p.freezeCursorVisible = false
+	p.freezeActive = true
+	p.freezeAtomic.Store(true)
+	p.renderGen.Add(1)
+}
+
+// UnfreezeViewport releases any active frozen snapshot or attach hold and advances RenderGen
+// so the next frame renders the live emulator screen atomically.
+func (p *PaneVT) UnfreezeViewport() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.freezeActive {
+		return false
+	}
+	p.clearFreezeLocked()
+	p.renderGen.Add(1)
+	return true
+}
+
+func (p *PaneVT) clearFreezeLocked() {
+	p.freezeActive = false
+	p.freezeAtomic.Store(false)
+	p.freezeFromResize = false
+	p.freezeCollapseHold = false
+	p.collapseHoldAtomic.Store(false)
+	p.freezeNonEmptyRows = 0
+	p.freezeCols = 0
+	p.freezeRows = 0
+}
+
+// SyncActive reports whether the terminal is currently inside an open DEC Mode 2026
 // synchronized output block (`CSI ? 2026 h` awaiting `CSI ? 2026 l`).
 func (p *PaneVT) SyncActive() bool {
 	return p.syncAtomic.Load()
 }
 
-// FlushSync flushes any buffered DEC Mode 2026 synchronized output into the emulator immediately.
-// Returns true if buffered bytes were applied to the emulator.
+// FlushSync ends any open DEC Mode 2026 synchronized output block and releases the frozen
+// viewport immediately (safety timeout path). Returns true if sync or freeze state changed.
 func (p *PaneVT) FlushSync() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return false
 	}
-	return p.flushSyncLocked()
+	return p.flushSyncLocked(true, false)
 }
 
-func (p *PaneVT) flushSyncLocked() bool {
-	hadData := len(p.syncBuf) > 0 || len(p.syncCarry) > 0
+func (p *PaneVT) flushSyncLocked(unfreeze, holdIfEmpty bool) bool {
+	hadSync := p.syncActive || len(p.syncCarry) > 0
 	if len(p.syncCarry) > 0 {
-		p.syncBuf = append(p.syncBuf, p.syncCarry...)
+		carry := p.syncCarry
 		p.syncCarry = nil
-	}
-	if len(p.syncBuf) > 0 {
-		p.applyToEmuLocked(p.syncBuf)
-		if cap(p.syncBuf) > maxSyncReuseCap {
-			p.syncBuf = nil
-		} else {
-			p.syncBuf = p.syncBuf[:0]
-		}
+		p.applyToEmuLocked(carry)
 	}
 	p.syncActive = false
 	p.syncAtomic.Store(false)
-	return hadData
+	unfroze := false
+	if unfreeze && p.freezeActive {
+		liveRows := p.countLiveTextRowsLocked()
+		isEmpty := liveRows == 0
+		isDenseCollapse := p.emu.Height() >= 12 &&
+			p.freezeNonEmptyRows >= 10 &&
+			liveRows <= 8 &&
+			liveRows*5 <= p.freezeNonEmptyRows
+		recentResize := p.freezeFromResize || (!p.lastResizeAt.IsZero() && time.Since(p.lastResizeAt) <= postResizeWindow)
+		if holdIfEmpty && p.freezeCols > 0 && (isEmpty || isDenseCollapse) {
+			// Clear-only or post-resize collapse Mode 2026 block (e.g. agy collapsing a dense
+			// screen down to blank or a 2-line prompt while debouncing its full history re-wrap):
+			// keep the pre-clear/pre-resize snapshot pinned instead of flashing blank.
+			if (isDenseCollapse || isEmpty) && recentResize && p.freezeNonEmptyRows >= 10 {
+				p.freezeCollapseHold = true
+				p.collapseHoldAtomic.Store(true)
+			}
+		} else {
+			p.clearFreezeLocked()
+			p.renderGen.Add(1)
+			unfroze = true
+		}
+	}
+	return hadSync || unfroze
 }
 
 func (p *PaneVT) applyToEmuLocked(data []byte) {
@@ -213,6 +445,9 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 	prevSB := p.emu.ScrollbackLen()
 	_, _ = p.emu.Write(data)
 	p.contentGen++
+	if !p.freezeActive {
+		p.renderGen.Add(1)
+	}
 	// Preserve visual viewport when user is scrolled up in scrollback.
 	if p.scrollOffset > 0 {
 		delta := p.emu.ScrollbackLen() - prevSB
@@ -256,6 +491,10 @@ func (p *PaneVT) Write(data []byte) {
 	}
 	kittyReplies = p.scanKeyboardModesLocked(cleaned)
 	p.writeWithSyncLocked(cleaned)
+	if p.freezeCollapseHold && !p.syncActive && p.countLiveTextRowsLocked() > 8 {
+		p.freezeCollapseHold = false
+		p.collapseHoldAtomic.Store(false)
+	}
 	p.mu.Unlock()
 
 	if len(kittyReplies) > 0 {
@@ -271,7 +510,8 @@ func (p *PaneVT) Write(data []byte) {
 }
 
 // writeWithSyncLocked parses DEC Mode 2026 synchronized output transitions (`CSI ? ... 2026 ... h/l`
-// and `DECSTR` soft reset `CSI ! p`) and applies visual updates to p.emu atomically.
+// and `DECSTR` soft reset `CSI ! p`) and streams bytes directly into p.emu while pinning the visible
+// viewport on a frozen snapshot until the matching end sequence arrives.
 func (p *PaneVT) writeWithSyncLocked(data []byte) {
 	if !p.syncActive && len(p.syncCarry) == 0 && !bytes.Contains(data, decPrivPrefix) {
 		p.applyToEmuLocked(data)
@@ -298,7 +538,9 @@ func (p *PaneVT) writeWithSyncLocked(data []byte) {
 		if seqStart+1 >= len(buf) {
 			if p.syncActive {
 				// Trailing ESC while inside sync block may be start of `\x1b[?2026l`.
-				p.syncBuf = append(p.syncBuf, buf[segStart:seqStart]...)
+				if seqStart > segStart {
+					p.applyToEmuLocked(buf[segStart:seqStart])
+				}
 				p.syncCarry = append([]byte(nil), buf[seqStart:]...)
 				segStart = len(buf)
 			}
@@ -310,7 +552,9 @@ func (p *PaneVT) writeWithSyncLocked(data []byte) {
 		}
 		if seqStart+2 >= len(buf) {
 			if p.syncActive {
-				p.syncBuf = append(p.syncBuf, buf[segStart:seqStart]...)
+				if seqStart > segStart {
+					p.applyToEmuLocked(buf[segStart:seqStart])
+				}
 				p.syncCarry = append([]byte(nil), buf[seqStart:]...)
 				segStart = len(buf)
 			}
@@ -328,9 +572,7 @@ func (p *PaneVT) writeWithSyncLocked(data []byte) {
 		if j >= len(buf) {
 			// Incomplete CSI at chunk end: carry if inside sync block or if it starts with `\x1b[?`.
 			if j-seqStart <= 48 && (p.syncActive || buf[seqStart+2] == '?') {
-				if p.syncActive {
-					p.syncBuf = append(p.syncBuf, buf[segStart:seqStart]...)
-				} else if seqStart > segStart {
+				if seqStart > segStart {
 					p.applyToEmuLocked(buf[segStart:seqStart])
 				}
 				p.syncCarry = append([]byte(nil), buf[seqStart:]...)
@@ -362,14 +604,21 @@ func (p *PaneVT) writeWithSyncLocked(data []byte) {
 				if seqStart > segStart {
 					p.applyToEmuLocked(buf[segStart:seqStart])
 				}
+				p.freezeViewportLocked(true, false)
 				p.syncActive = true
 				p.syncAtomic.Store(true)
-				p.syncBuf = append(p.syncBuf, buf[seqStart:seqEnd]...)
+				p.applyToEmuLocked(buf[seqStart:seqEnd])
 				segStart = seqEnd
 			}
 		} else if isSyncOff && p.syncActive {
-			p.syncBuf = append(p.syncBuf, buf[segStart:seqEnd]...)
-			p.flushSyncLocked()
+			p.applyToEmuLocked(buf[segStart:seqEnd])
+			if bytes.Contains(buf[seqEnd:], csiClear2J) {
+				// Snapshot resync chunks (e.g. `2026l + 2J + altOff + full redraw`) clear right
+				// after closing Mode 2026: keep the viewport frozen across the trailing clear.
+				p.flushSyncLocked(false, false)
+			} else {
+				p.flushSyncLocked(true, true)
+			}
 			segStart = seqEnd
 		}
 
@@ -377,14 +626,7 @@ func (p *PaneVT) writeWithSyncLocked(data []byte) {
 	}
 
 	if segStart < len(buf) {
-		if p.syncActive {
-			p.syncBuf = append(p.syncBuf, buf[segStart:]...)
-			if len(p.syncBuf) >= maxSyncBufBytes {
-				p.flushSyncLocked()
-			}
-		} else {
-			p.applyToEmuLocked(buf[segStart:])
-		}
+		p.applyToEmuLocked(buf[segStart:])
 	}
 }
 
@@ -643,13 +885,31 @@ func (p *PaneVT) Resize(cols, rows int) bool {
 	if p.emu.Width() == cols && p.emu.Height() == rows {
 		return false
 	}
-	if p.syncActive || len(p.syncBuf) > 0 || len(p.syncCarry) > 0 {
-		p.flushSyncLocked()
+	if p.syncActive || len(p.syncCarry) > 0 {
+		p.flushSyncLocked(false, false)
 	}
-	p.emu.Resize(cols, rows)
+	p.lastResizeAt = time.Now()
+	if p.wt != nil {
+		p.scrollOffset = p.wt.reflowResize(cols, rows, p.scrollOffset)
+	} else {
+		p.emu.Resize(cols, rows)
+		if maxOff := p.emu.ScrollbackLen(); p.scrollOffset > maxOff {
+			p.scrollOffset = maxOff
+		}
+	}
 	p.contentGen++
-	if maxOff := p.emu.ScrollbackLen(); p.scrollOffset > maxOff {
-		p.scrollOffset = maxOff
+	if p.freezeActive && p.freezeFromResize && !p.emu.IsAltScreen() {
+		// Primary-screen reflow already updated the grid cleanly for (cols, rows): refresh the
+		// frozen snapshot with the newly reflowed grid so the user sees instant 0ms reflow while
+		// still keeping freezeFromResize armed against a follow-up prompt collapse (e.g. agy).
+		liveRows := p.countLiveTextRowsLocked()
+		if !p.freezeCollapseHold && liveRows > 0 && !(p.freezeNonEmptyRows >= 10 && liveRows <= 8 && liveRows*5 <= p.freezeNonEmptyRows) {
+			p.clearFreezeLocked()
+			p.freezeViewportLocked(false, true)
+			p.renderGen.Add(1)
+		}
+	} else if !p.freezeActive {
+		p.renderGen.Add(1)
 	}
 	p.scrolled.Store(p.scrollOffset > 0)
 	return true
@@ -670,6 +930,9 @@ func (p *PaneVT) IsAltScreen() bool {
 func (p *PaneVT) Cursor() (x, y int, visible bool, style xvt.CursorStyle) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	if p.freezeActive && p.scrollOffset == 0 {
+		return p.freezeCursorX, p.freezeCursorY, p.freezeCursorVisible, p.freezeCursorStyle
+	}
 	pos := p.emu.CursorPosition()
 	st, _ := p.emu.CursorStyle()
 	return pos.X, pos.Y, !p.emu.CursorHidden() && p.scrollOffset == 0, st
@@ -771,18 +1034,24 @@ func (p *PaneVT) Clear() {
 	defer p.mu.Unlock()
 	p.syncActive = false
 	p.syncAtomic.Store(false)
-	p.syncBuf = nil
 	p.syncCarry = nil
+	p.clearFreezeLocked()
+	p.freezeCells = nil
 	p.emu.ClearScrollback()
+	if p.wt != nil {
+		p.wt.clearAll()
+	}
 	p.scrollOffset = 0
 	p.scrolled.Store(false)
 	p.contentGen++
+	p.renderGen.Add(1)
 	p.searchCacheHits = nil
 	p.searchCacheQuery = ""
 }
 
 // ViewportView exposes fast lock-free cell reads inside PaneVT.WithViewportRead.
 type ViewportView struct {
+	RenderGen     uint64
 	ScrollbackLen int
 	ScrollOffset  int
 	TotalLines    int
@@ -791,15 +1060,25 @@ type ViewportView struct {
 	SelR0, SelC0  int
 	SelR1, SelC1  int
 
-	emu       *xvt.Emulator
-	alt       bool
-	sbLen     int
-	scrollOff int
-	emuH      int
+	emu         *xvt.Emulator
+	alt         bool
+	sbLen       int
+	scrollOff   int
+	emuH        int
+	frozen      bool
+	freezeCols  int
+	freezeRows  int
+	freezeCells []uv.Cell
 }
 
 // CellAt returns the cell at visible viewport coordinate (vx, vy) without extra locking.
 func (v *ViewportView) CellAt(vx, vy int) *uv.Cell {
+	if v.frozen {
+		if vx < 0 || vy < 0 || vx >= v.freezeCols || vy >= v.freezeRows {
+			return nil
+		}
+		return &v.freezeCells[vy*v.freezeCols+vx]
+	}
 	if v.alt || v.scrollOff == 0 {
 		return v.emu.CellAt(vx, vy)
 	}
@@ -842,7 +1121,9 @@ func (p *PaneVT) WithViewportRead(fn func(v *ViewportView)) {
 		r0, r1 = r1, r0
 		c0, c1 = c1, c0
 	}
+	frozen := p.freezeActive && scrollOff == 0
 	v := ViewportView{
+		RenderGen:     p.renderGen.Load(),
 		ScrollbackLen: sbLen,
 		ScrollOffset:  scrollOff,
 		TotalLines:    sbLen + emu.Height(),
@@ -857,6 +1138,10 @@ func (p *PaneVT) WithViewportRead(fn func(v *ViewportView)) {
 		sbLen:         sbLen,
 		scrollOff:     scrollOff,
 		emuH:          emu.Height(),
+		frozen:        frozen,
+		freezeCols:    p.freezeCols,
+		freezeRows:    p.freezeRows,
+		freezeCells:   p.freezeCells,
 	}
 	fn(&v)
 }

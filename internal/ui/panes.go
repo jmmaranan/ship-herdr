@@ -23,6 +23,67 @@ type VTProvider interface {
 	PaneVT(id layout.PaneID) *vt.PaneVT
 }
 
+// PaneCacheProvider is an optional interface implemented by VTProvider to reuse converted
+// tcell cell grids across frames (and recent tab switches) when a pane's RenderGen is unchanged.
+type PaneCacheProvider interface {
+	PaneRenderCache() *PaneRenderCache
+}
+
+const maxCachedPaneSurfaces = 16
+
+type cachedPaneCell struct {
+	str   string
+	style tcell.Style
+	width int // 0 = continuation cell already covered by a preceding wide cell
+}
+
+type cachedPaneSurface struct {
+	pvt       *vt.PaneVT
+	renderGen uint64
+	w, h      int
+	cells     []cachedPaneCell
+	lastFrame uint64
+}
+
+// PaneRenderCache stores converted cell grids per pane (owned by the single-writer TUI loop).
+// Unchanged or frozen panes replay directly without acquiring PaneVT's mutex or re-running ConvertStyle.
+type PaneRenderCache struct {
+	frame   uint64
+	entries map[layout.PaneID]*cachedPaneSurface
+}
+
+// Clear drops all cached pane surfaces so closed PaneVT instances can be reclaimed immediately.
+func (c *PaneRenderCache) Clear() {
+	if c == nil {
+		return
+	}
+	c.entries = nil
+}
+
+// Drop removes a single pane's cached surface (e.g. when a pane closes).
+func (c *PaneRenderCache) Drop(id layout.PaneID) {
+	if c == nil || c.entries == nil {
+		return
+	}
+	delete(c.entries, id)
+}
+
+func (c *PaneRenderCache) evictOldestIfNeeded() {
+	for len(c.entries) > maxCachedPaneSurfaces {
+		var oldestID layout.PaneID
+		var oldestFrame uint64
+		first := true
+		for id, e := range c.entries {
+			if first || e.lastFrame < oldestFrame {
+				oldestID = id
+				oldestFrame = e.lastFrame
+				first = false
+			}
+		}
+		delete(c.entries, oldestID)
+	}
+}
+
 // ConvertColor maps an ultraviolet/ansi color.Color to a tcell.Color losslessly.
 func ConvertColor(c color.Color) tcell.Color {
 	if c == nil {
@@ -102,6 +163,14 @@ func RenderPanesAt(
 		return
 	}
 
+	var cache *PaneRenderCache
+	if cp, ok := vts.(PaneCacheProvider); ok {
+		cache = cp.PaneRenderCache()
+		if cache != nil {
+			cache.frame++
+		}
+	}
+
 	multiPane := len(geom.Panes) > 1
 	for _, pr := range geom.Panes {
 		pane := tab.Panes[pr.ID]
@@ -109,7 +178,10 @@ func RenderPanesAt(
 		if vts != nil {
 			pvt = vts.PaneVT(pr.ID)
 		}
-		renderSinglePane(screen, st, tab, pane, pr, pvt, geom, multiPane, cfg, pal, now)
+		renderSinglePane(screen, st, tab, pane, pr, pvt, cache, geom, multiPane, cfg, pal, now)
+	}
+	if cache != nil {
+		cache.evictOldestIfNeeded()
 	}
 
 	// Draw split dividers on top of boundaries.
@@ -152,6 +224,7 @@ func renderSinglePane(
 	pane *state.Pane,
 	pr layout.PaneRect,
 	pvt *vt.PaneVT,
+	cache *PaneRenderCache,
 	geom ViewGeometry,
 	multiPane bool,
 	cfg config.Config,
@@ -217,6 +290,33 @@ func renderSinglePane(
 	matchStyle := tcell.StyleDefault.Background(pal.Yellow).Foreground(pal.AccentFg)
 	curMatchStyle := tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
 
+	// Fast path: when no Copy Mode, selection, or scrollback overlay is active and the pane's
+	// lock-free RenderGen + dimensions match our cached surface, replay converted tcell cells
+	// without acquiring PaneVT's mutex or re-running ConvertStyle.
+	canCache := cache != nil && cm == nil && !pvt.IsScrolled() && !pvt.HasSelection()
+	if canCache && cache.entries != nil {
+		if entry := cache.entries[pr.ID]; entry != nil &&
+			entry.pvt == pvt &&
+			entry.renderGen == pvt.RenderGen() &&
+			entry.w == content.W &&
+			entry.h == content.H &&
+			len(entry.cells) == content.W*content.H {
+			entry.lastFrame = cache.frame
+			for vy := 0; vy < content.H; vy++ {
+				rowOff := vy * content.W
+				screenY := content.Y + vy
+				for vx := 0; vx < content.W; vx++ {
+					cc := entry.cells[rowOff+vx]
+					if cc.width == 0 {
+						continue
+					}
+					screen.Put(content.X+vx, screenY, cc.str, cc.style)
+				}
+			}
+			return
+		}
+	}
+
 	var sbLen, scrollOff, totalLines int
 	var showScrollbar bool
 
@@ -232,6 +332,26 @@ func renderSinglePane(
 			vtWidth = content.W - 1
 		}
 
+		var cacheCells []cachedPaneCell
+		var cacheEntry *cachedPaneSurface
+		if canCache && !showScrollbar && scrollOff == 0 && !view.SelActive {
+			if cache.entries == nil {
+				cache.entries = make(map[layout.PaneID]*cachedPaneSurface, 8)
+			}
+			cacheEntry = cache.entries[pr.ID]
+			if cacheEntry == nil {
+				cacheEntry = &cachedPaneSurface{}
+				cache.entries[pr.ID] = cacheEntry
+			}
+			need := content.W * content.H
+			if cap(cacheEntry.cells) < need {
+				cacheEntry.cells = make([]cachedPaneCell, need)
+			} else {
+				cacheEntry.cells = cacheEntry.cells[:need]
+			}
+			cacheCells = cacheEntry.cells
+		}
+
 		topAbsRow := view.TopAbsRow
 		selActive := view.SelActive
 		selR0, selC0, selR1, selC1 := view.SelR0, view.SelC0, view.SelR1, view.SelC1
@@ -242,6 +362,7 @@ func renderSinglePane(
 		for vy := 0; vy < content.H; vy++ {
 			absRow := topAbsRow + vy
 			screenY := content.Y + vy
+			rowOff := vy * content.W
 			var rowMatches []vt.SearchMatch
 			if matchRows != nil {
 				rowMatches = matchRows[absRow]
@@ -257,6 +378,11 @@ func renderSinglePane(
 						// Orphaned continuation cell at column 0 -> clear cleanly; otherwise already covered.
 						if vx == 0 {
 							screen.Put(content.X+vx, screenY, " ", tcell.StyleDefault)
+							if cacheCells != nil {
+								cacheCells[rowOff+vx] = cachedPaneCell{str: " ", style: tcell.StyleDefault, width: 1}
+							}
+						} else if cacheCells != nil {
+							cacheCells[rowOff+vx] = cachedPaneCell{width: 0}
 						}
 						continue
 					}
@@ -300,10 +426,24 @@ func renderSinglePane(
 				}
 
 				screen.Put(content.X+vx, screenY, str, cellStyle)
+				if cacheCells != nil {
+					cacheCells[rowOff+vx] = cachedPaneCell{str: str, style: cellStyle, width: width}
+					for k := 1; k < width && vx+k < vtWidth; k++ {
+						cacheCells[rowOff+vx+k] = cachedPaneCell{width: 0}
+					}
+				}
 				if width > 1 {
 					vx += width - 1
 				}
 			}
+		}
+
+		if cacheEntry != nil {
+			cacheEntry.pvt = pvt
+			cacheEntry.renderGen = view.RenderGen
+			cacheEntry.w = content.W
+			cacheEntry.h = content.H
+			cacheEntry.lastFrame = cache.frame
 		}
 	})
 
