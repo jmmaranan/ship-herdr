@@ -169,6 +169,35 @@ func TestPaneVTResizeReflowPreservesSpaceAtScrollbackWrapBoundary(t *testing.T) 
 	}
 }
 
+func TestPaneVTReflowHiddenParkedCursorStaysBottomAnchored(t *testing.T) {
+	p := NewPaneVT(80, 10, 200)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	// Fill 10 screen rows with long lines that will wrap when narrowed, then hide the cursor
+	// and park it at row 0 (exactly what inline TUIs like agy do between updates).
+	for i := 0; i < 9; i++ {
+		p.Write([]byte(fmt.Sprintf("ROW_%02d %s\r\n", i, strings.Repeat("word ", 12))))
+	}
+	p.Write([]byte("BOTTOM_PROMPT_ANCHOR> "))
+	p.Write([]byte("\x1b[?25l\x1b[1;1H")) // hide cursor + park at (0,0)
+
+	// Narrow from 80 -> 35 cols: wrapped rows expand past 10 rows, and the viewport MUST stay
+	// anchored to the bottom (BOTTOM_PROMPT_ANCHOR visible) instead of jumping up to row 0!
+	p.Resize(35, 10)
+	top := p.ViewportTopAbsRow()
+	foundBottom := false
+	for vy := 0; vy < 10; vy++ {
+		if strings.Contains(p.LineText(top+vy), "BOTTOM_PROMPT_ANCHOR>") {
+			foundBottom = true
+			break
+		}
+	}
+	if !foundBottom {
+		t.Fatalf("reflow chased parked row-0 cursor instead of staying bottom-anchored; visible=%q", collectAllLines(p)[top:])
+	}
+}
+
 func BenchmarkReflowResize5000Lines(b *testing.B) {
 	p := NewPaneVT(100, 50, 5000)
 	p.DrainReplies(func([]byte) {})
