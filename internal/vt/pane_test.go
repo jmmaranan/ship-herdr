@@ -597,18 +597,36 @@ func TestPaneVTFreezeForResizeHoldsAcrossPromptCollapse(t *testing.T) {
 		t.Fatalf("expected REFLOWED_CONVERSATION_ROW_00 after reflow, got %q", got)
 	}
 
-	// Second post-resize pattern seen in agy: Frame 1 updates dense content (unfreezing initial
-	// FreezeForResize), then 1ms later Frame 2 clears the screen inside Mode 2026 within the
-	// post-resize window — must still engage IsCollapseHolding() so burstTimer holds >50ms.
+	// Second post-resize pattern seen in agy: Frame 1 is an immediate (<40ms) non-clear partial
+	// update (e.g. Ink footer tick before collapse) — stays pinned on the clean reflowed snapshot
+	// during the 40ms settle window, and Frame 2 clearing immediately engages IsCollapseHolding().
 	p.FreezeForResize()
 	p.Resize(65, 24)
 	p.Write([]byte("\x1b[?2026h\x1b[20;1HFOOTER_TICK\x1b[?2026l"))
-	if p.IsFrozen() {
-		t.Fatalf("dense post-resize update should unfreeze normally")
+	if !p.IsFrozen() {
+		t.Fatalf("immediate non-2J post-resize partial update should stay frozen across settle window")
 	}
 	p.Write([]byte("\x1b[?2026h\x1b[H\x1b[0J\x1b[?2026l"))
 	if !p.IsFrozen() || !p.IsCollapseHolding() {
-		t.Fatalf("clear frame immediately after post-resize dense frame must engage collapse hold, frozen=%v collapse=%v", p.IsFrozen(), p.IsCollapseHolding())
+		t.Fatalf("clear frame immediately after post-resize partial frame must engage collapse hold, frozen=%v collapse=%v", p.IsFrozen(), p.IsCollapseHolding())
+	}
+
+	// After the 40ms settle window (still inside 350ms postResizeWindow), a dense update
+	// unfreezes normally, and a subsequent clear frame still engages IsCollapseHolding().
+	p.UnfreezeViewport()
+	p.Write([]byte(reflow.String()))
+	p.FreezeForResize()
+	p.Resize(68, 24)
+	p.mu.Lock()
+	p.lastResizeAt = time.Now().Add(-50 * time.Millisecond)
+	p.mu.Unlock()
+	p.Write([]byte("\x1b[?2026h\x1b[20;1HFOOTER_TICK\x1b[?2026l"))
+	if p.IsFrozen() {
+		t.Fatalf("dense post-resize update after settle window should unfreeze normally")
+	}
+	p.Write([]byte("\x1b[?2026h\x1b[H\x1b[0J\x1b[?2026l"))
+	if !p.IsFrozen() || !p.IsCollapseHolding() {
+		t.Fatalf("clear frame after post-resize dense frame must engage collapse hold, frozen=%v collapse=%v", p.IsFrozen(), p.IsCollapseHolding())
 	}
 }
 

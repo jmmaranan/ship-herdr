@@ -450,7 +450,7 @@ func (a *App) Run(ctx context.Context) error {
 	timerActive := false
 
 	const (
-		resizeDebounceInterval          = 50 * time.Millisecond
+		resizeDebounceInterval          = 75 * time.Millisecond
 		unfocusedResizeDebounceInterval = 140 * time.Millisecond
 	)
 	resizeTimer := time.NewTimer(time.Hour)
@@ -919,13 +919,14 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 		return
 	}
 
-	visible := make(map[layout.PaneID]layout.PaneRect, len(a.geom.Panes))
+	visible := make(map[layout.PaneID]struct{}, len(a.geom.Panes))
 	for _, pr := range a.geom.Panes {
-		visible[pr.ID] = pr
+		visible[pr.ID] = struct{}{}
 	}
 
-	for pid, pr := range visible {
-		pane := tab.Panes[pid]
+	// Iterate in deterministic slice order so side-by-side panes sync in consistent order.
+	for _, pr := range a.geom.Panes {
+		pane := tab.Panes[pr.ID]
 		if pane == nil || pane.TerminalAddr == "" {
 			continue
 		}
@@ -1041,7 +1042,7 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 				rt.resizeMu.Unlock()
 			}
 			if freezeVT != nil {
-				freezeVT.FreezeForResize()
+				freezeVT.FreezeForPendingResize(cols, rows)
 				rt.notifyFreezeArmed()
 			}
 			if streamOp != nil {

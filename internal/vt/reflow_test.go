@@ -360,6 +360,61 @@ func TestPaneVTMode2026SplitPrefixIncompleteTailAndGuards(t *testing.T) {
 	p.Clear()
 }
 
+func TestPaneVTPendingResizeAndPostResizeSettleHold(t *testing.T) {
+	p := NewPaneVT(80, 20, 200)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	for i := 0; i < 16; i++ {
+		p.Write([]byte(fmt.Sprintf("dense history line %02d\r\n", i)))
+	}
+
+	// 1. FreezeForPendingResize holds across an in-flight Mode 2026 frame from the OLD width
+	// until ResizeWithFreeze actually lands.
+	if !p.FreezeForPendingResize(60, 20) {
+		t.Fatalf("expected FreezeForPendingResize to freeze non-empty pane")
+	}
+	p.Write([]byte("\x1b[?2026h\x1b[2J\x1b[HOLD_WIDTH_FRAME\x1b[?2026l"))
+	if !p.IsFrozen() {
+		t.Fatalf("expected Mode 2026 frame before FrameResize lands NOT to unfreeze pane")
+	}
+
+	// 2. Once ResizeWithFreeze(60, 20) lands, a non-2J partial Mode 2026 frame within 40ms
+	// (like Ink's immediate bottom-region redraw before collapse) stays pinned on the clean
+	// reflowed snapshot, while a subsequent collapse triggers collapse-hold without flashing.
+	if !p.ResizeWithFreeze(60, 20) {
+		t.Fatalf("expected ResizeWithFreeze(60, 20) to resize")
+	}
+	p.Write([]byte("\x1b[?2026hPARTIAL_NON_CLEAR_UPDATE\x1b[?2026l"))
+	if !p.IsFrozen() {
+		t.Fatalf("expected non-2J partial Mode 2026 frame within postResizeSettleWindow to stay frozen")
+	}
+
+	// 3. A full CSI 2J Mode 2026 redraw (with dense content) unfreezes immediately.
+	var full strings.Builder
+	full.WriteString("\x1b[?2026h\x1b[2J\x1b[H")
+	for i := 0; i < 14; i++ {
+		fmt.Fprintf(&full, "FINAL_REDRAW_ROW_%02d\r\n", i)
+	}
+	full.WriteString("\x1b[?2026l")
+	if !p.WriteSyncStatus([]byte(full.String())) || p.IsFrozen() {
+		t.Fatalf("expected full 2J Mode 2026 redraw to unfreeze immediately, frozen=%v", p.IsFrozen())
+	}
+
+	// 4. Height-only shrink fast path preserves bottom rows + pushes overflow to scrollback.
+	sbBefore := p.ScrollbackLen()
+	if !p.Resize(60, 8) {
+		t.Fatalf("expected height-only shrink to succeed")
+	}
+	if p.ScrollbackLen() <= sbBefore {
+		t.Fatalf("expected height-only shrink to push overflow rows to scrollback: before=%d after=%d", sbBefore, p.ScrollbackLen())
+	}
+	joined := strings.Join(collectAllLines(p), "\n")
+	if !strings.Contains(joined, "FINAL_REDRAW_ROW_00") || !strings.Contains(joined, "FINAL_REDRAW_ROW_13") {
+		t.Fatalf("height-only shrink lost rows: %q", joined)
+	}
+}
+
 func BenchmarkReflowResize5000Lines(b *testing.B) {
 	p := NewPaneVT(100, 50, 5000)
 	p.DrainReplies(func([]byte) {})
