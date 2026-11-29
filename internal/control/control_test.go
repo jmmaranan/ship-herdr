@@ -247,3 +247,22 @@ func TestServerOwnershipLockPermissionsIdleConnAndInodeGuard(t *testing.T) {
 		t.Fatalf("socket inside sticky dir perm = %v (err=%v), want 0600", fi.Mode().Perm(), err)
 	}
 }
+
+func TestListenNearSunPathLimitFallsBackToDirectBind(t *testing.T) {
+	base := t.TempDir()
+	// Construct a directory so len(dir/.s12345678) > 103 while len(dir/qa.sock) <= 103 (portable Linux+macOS).
+	padLen := 94 - len(base) - 1
+	if padLen < 1 {
+		t.Skipf("TempDir already long (%d bytes)", len(base))
+	}
+	longDir := filepath.Join(base, strings.Repeat("a", padLen))
+	sock := filepath.Join(longDir, "qa.sock")
+	srv, err := Listen(sock, func(_ context.Context, _ Request) Response { return Response{OK: true} })
+	if err != nil {
+		t.Fatalf("Listen near sun_path limit (%d bytes) failed: %v", len(sock), err)
+	}
+	defer srv.Close()
+	if _, err := os.Lstat(sock); err != nil {
+		t.Fatalf("expected socket at %s: %v", sock, err)
+	}
+}

@@ -1,6 +1,7 @@
 package state
 
 import (
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -309,6 +310,44 @@ func IsTerminalPinned(t *hc.Terminal) bool {
 	return strings.TrimSpace(t.Labels["herdr.pinned"]) != ""
 }
 
+// SanitizeStatusMsg strips common inline markdown markup and collapses whitespace so sidebar
+// and `ship ls` status snippets stay clean and readable.
+func SanitizeStatusMsg(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// Keep only the first non-empty line so multi-line snippets don't bleed markdown headers.
+	if nl := strings.IndexAny(s, "\r\n"); nl >= 0 {
+		s = strings.TrimSpace(s[:nl])
+	}
+	// Strip leading markdown heading / bullet prefixes.
+	for {
+		trimmed := strings.TrimLeft(s, " \t")
+		switch {
+		case strings.HasPrefix(trimmed, "#"):
+			s = strings.TrimLeft(trimmed, "#")
+			s = strings.TrimLeft(s, " \t")
+		case strings.HasPrefix(trimmed, "- "):
+			s = strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
+		case strings.HasPrefix(trimmed, "* "):
+			s = strings.TrimSpace(strings.TrimPrefix(trimmed, "* "))
+		case strings.HasPrefix(trimmed, "• "):
+			s = strings.TrimSpace(strings.TrimPrefix(trimmed, "• "))
+		default:
+			goto donePrefix
+		}
+	}
+donePrefix:
+	// Strip inline markdown emphasis and backticks (`**bold**`, `__bold__`, `` `code` ``).
+	s = strings.ReplaceAll(s, "**", "")
+	s = strings.ReplaceAll(s, "__", "")
+	s = strings.ReplaceAll(s, "`", "")
+	// Collapse internal runs of whitespace.
+	s = strings.Join(strings.Fields(s), " ")
+	return s
+}
+
 // EffectiveTerminalStatus resolves the user-visible status and unseen flag for a terminal,
 // honoring herdr-app/docs/labels.md (`herdr.seen` vs `turn`) when present and falling back
 // to local pane sequence tracking when absent.
@@ -327,7 +366,7 @@ func EffectiveTerminalStatus(t *hc.Terminal, pane *Pane) (word, kind, msg string
 	}
 	rawState := t.Status.State
 	kind = t.Status.Kind
-	msg = t.Status.Message
+	msg = SanitizeStatusMsg(t.Status.Message)
 	progress = t.Status.Progress
 	switch rawState {
 	case "blocked", "error":
@@ -718,56 +757,116 @@ func (s *AppState) ResolvePaneTarget(query string) (PaneLocation, *Pane, bool) {
 	return PaneLocation{}, nil, false
 }
 
-// ResolveWorkspaceIndex resolves a 1-based index, workspace ID, herdr.space ID, or name.
+// ResolveWorkspaceIndex resolves a 1-based index, unique workspace ID, herdr.space ID, or unique name.
 func (s *AppState) ResolveWorkspaceIndex(query string) (int, bool) {
+	idx, err := s.ResolveWorkspaceIndexStrict(query)
+	return idx, err == nil
+}
+
+// ResolveWorkspaceIndexStrict resolves a 1-based index, workspace ID, herdr.space ID, or name,
+// returning a descriptive error when query is ambiguous across multiple workspaces.
+func (s *AppState) ResolveWorkspaceIndexStrict(query string) (int, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
-		return -1, false
+		return -1, fmt.Errorf("workspace not found")
 	}
 	if idx, err := strconv.Atoi(q); err == nil {
 		if idx >= 1 && idx <= len(s.Workspaces) {
-			return idx - 1, true
+			return idx - 1, nil
 		}
+		return -1, fmt.Errorf("workspace index %d out of range (1..%d)", idx, len(s.Workspaces))
 	}
+	var idMatches []int
 	for i, ws := range s.Workspaces {
 		if ws.ID == q || ws.SourceSpaceID == q || LocalLabelID(ws.SourceSpaceID, ws.Machine) == q {
-			return i, true
+			idMatches = append(idMatches, i)
 		}
 	}
+	if len(idMatches) == 1 {
+		return idMatches[0], nil
+	}
+	if len(idMatches) > 1 {
+		var cands []string
+		for _, i := range idMatches {
+			cands = append(cands, fmt.Sprintf("#%d (%s: %q)", i+1, s.Workspaces[i].ID, s.Workspaces[i].Name))
+		}
+		return -1, fmt.Errorf("ambiguous workspace %q matches %s (use 1-based index)", q, strings.Join(cands, ", "))
+	}
+	var nameMatches []int
 	for i, ws := range s.Workspaces {
 		if strings.EqualFold(ws.Name, q) {
-			return i, true
+			nameMatches = append(nameMatches, i)
 		}
 	}
-	return -1, false
+	if len(nameMatches) == 1 {
+		return nameMatches[0], nil
+	}
+	if len(nameMatches) > 1 {
+		var cands []string
+		for _, i := range nameMatches {
+			cands = append(cands, fmt.Sprintf("#%d (%s: %q)", i+1, s.Workspaces[i].ID, s.Workspaces[i].Name))
+		}
+		return -1, fmt.Errorf("ambiguous workspace name %q matches %s (use workspace ID or 1-based index)", q, strings.Join(cands, ", "))
+	}
+	return -1, fmt.Errorf("workspace %q not found", q)
 }
 
-// ResolveTabIndex resolves a 1-based index, tab ID, herdr.tab ID, or tab display/custom name within wsIdx.
+// ResolveTabIndex resolves a 1-based index, unique tab ID, herdr.tab ID, or unique display/custom name within wsIdx.
 func (s *AppState) ResolveTabIndex(wsIdx int, query string) (int, bool) {
+	idx, err := s.ResolveTabIndexStrict(wsIdx, query)
+	return idx, err == nil
+}
+
+// ResolveTabIndexStrict resolves a 1-based index, tab ID, herdr.tab ID, or tab name within wsIdx,
+// returning a descriptive error when query is ambiguous across multiple tabs.
+func (s *AppState) ResolveTabIndexStrict(wsIdx int, query string) (int, error) {
 	if wsIdx < 0 || wsIdx >= len(s.Workspaces) {
-		return -1, false
+		return -1, fmt.Errorf("no active workspace")
 	}
 	ws := s.Workspaces[wsIdx]
 	q := strings.TrimSpace(query)
 	if q == "" {
-		return -1, false
+		return -1, fmt.Errorf("tab not found")
 	}
 	if idx, err := strconv.Atoi(q); err == nil {
 		if idx >= 1 && idx <= len(ws.Tabs) {
-			return idx - 1, true
+			return idx - 1, nil
 		}
+		return -1, fmt.Errorf("tab index %d out of range (1..%d)", idx, len(ws.Tabs))
 	}
+	var idMatches []int
 	for i, tab := range ws.Tabs {
 		if tab.ID == q || tab.SourceTabID == q || LocalLabelID(tab.SourceTabID, ws.Machine) == q {
-			return i, true
+			idMatches = append(idMatches, i)
 		}
 	}
+	if len(idMatches) == 1 {
+		return idMatches[0], nil
+	}
+	if len(idMatches) > 1 {
+		var cands []string
+		for _, i := range idMatches {
+			cands = append(cands, fmt.Sprintf("#%d (%s: %q)", i+1, ws.Tabs[i].ID, s.TabDisplayName(ws.Tabs[i])))
+		}
+		return -1, fmt.Errorf("ambiguous tab %q matches %s (use 1-based index)", q, strings.Join(cands, ", "))
+	}
+	var nameMatches []int
 	for i, tab := range ws.Tabs {
 		if (tab.Name != "" && strings.EqualFold(tab.Name, q)) || strings.EqualFold(s.TabDisplayName(tab), q) {
-			return i, true
+			nameMatches = append(nameMatches, i)
 		}
 	}
-	return -1, false
+	if len(nameMatches) == 1 {
+		return nameMatches[0], nil
+	}
+	if len(nameMatches) > 1 {
+		var cands []string
+		for _, i := range nameMatches {
+			cands = append(cands, fmt.Sprintf("#%d (%s: %q)", i+1, ws.Tabs[i].ID, s.TabDisplayName(ws.Tabs[i])))
+		}
+		return -1, fmt.Errorf("ambiguous tab name %q matches %s (use tab ID or 1-based index)", q, strings.Join(cands, ", "))
+	}
+	return -1, fmt.Errorf("tab %q not found", q)
 }
 
 // BuildLSSnapshot builds a structured snapshot of workspaces, tabs, panes, and nested sub-agents
@@ -794,6 +893,7 @@ func (s *AppState) BuildLSSnapshot(liveTUI bool) control.LSSnapshot {
 		})
 	}
 
+	seenSub := make(map[string]bool)
 	var collectSubAgents func(parentAddr string, visited map[string]bool, out *[]control.SubAgentView)
 	collectSubAgents = func(parentAddr string, visited map[string]bool, out *[]control.SubAgentView) {
 		for _, ch := range childrenByParent[parentAddr] {
@@ -801,6 +901,7 @@ func (s *AppState) BuildLSSnapshot(liveTUI bool) control.LSSnapshot {
 				continue
 			}
 			visited[ch.Address] = true
+			seenSub[ch.Address] = true
 			_, isMounted := mounted[ch.Address]
 			prog := programs.Resolve(ch)
 			word, _, msg, _, _ := EffectiveTerminalStatus(ch, nil)
@@ -893,6 +994,43 @@ func (s *AppState) BuildLSSnapshot(liveTUI bool) control.LSSnapshot {
 			wv.Tabs = append(wv.Tabs, tv)
 		}
 		snap.Workspaces = append(snap.Workspaces, wv)
+	}
+
+	// Collect any remaining live unmounted standalone terminals (e.g. kept alive via `close --keep`).
+	var unmounted []*hc.Terminal
+	for addr, t := range s.Terminals {
+		if t == nil || !t.IsLive() {
+			continue
+		}
+		if _, isMounted := mounted[addr]; isMounted || seenSub[addr] {
+			continue
+		}
+		unmounted = append(unmounted, t)
+	}
+	sort.Slice(unmounted, func(i, j int) bool {
+		if unmounted[i].CreatedMs != unmounted[j].CreatedMs {
+			return unmounted[i].CreatedMs < unmounted[j].CreatedMs
+		}
+		return unmounted[i].Address < unmounted[j].Address
+	})
+	for _, t := range unmounted {
+		prog := programs.Resolve(t)
+		word, _, msg, _, _ := EffectiveTerminalStatus(t, nil)
+		name := ""
+		if t.Name != nil {
+			name = *t.Name
+		}
+		snap.Unmounted = append(snap.Unmounted, control.UnmountedTerminalView{
+			Terminal:   t.Address,
+			Name:       name,
+			Program:    prog.Name,
+			ProgramKey: prog.Key,
+			IsAgent:    prog.IsAgent,
+			Status:     word,
+			StatusMsg:  msg,
+			Cwd:        t.EffectiveCwd(),
+			Pinned:     IsTerminalPinned(t),
+		})
 	}
 	return snap
 }

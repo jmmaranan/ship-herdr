@@ -3,6 +3,7 @@ package state
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jmmaranan/ship-herdr/internal/hc"
@@ -1119,5 +1120,137 @@ func TestAgentRenameViaShipNameLabelMountedAndSubAgent(t *testing.T) {
 	}
 	if !foundParent || !foundSub {
 		t.Fatalf("expected both mounted and unmounted ship.name labels in AgentEntries: %+v", entries)
+	}
+}
+
+func TestRestoreSeedsIDCounterDeduplicatesIDsAndStrictResolversRejectAmbiguity(t *testing.T) {
+	live := []hc.Terminal{
+		{Address: "t1", State: "live", Cwd: "/tmp/a"},
+		{Address: "t2", State: "live", Cwd: "/tmp/b"},
+		{Address: "t3", State: "live", Cwd: "/tmp/c"},
+		{Address: "t4", State: "live", Cwd: "/tmp/d"},
+	}
+	// Persisted doc with high IDs (ws-17, tab-9) and pre-existing duplicate IDs (ws-17, tab-9).
+	doc := json.RawMessage(`{
+		"schema_version": 1,
+		"active_workspace": 0,
+		"workspaces": [
+			{
+				"id": "ws-17", "name": "alpha", "cwd": "/tmp/a", "active_tab": 0,
+				"tabs": [
+					{"id": "tab-9", "name": "one", "custom_name": true, "layout": {"root": {"pane": 1}, "focus": 1}, "panes": [{"id": 1, "terminal_addr": "t1"}]},
+					{"id": "tab-9", "name": "two", "custom_name": true, "layout": {"root": {"pane": 2}, "focus": 2}, "panes": [{"id": 2, "terminal_addr": "t2"}]}
+				]
+			},
+			{
+				"id": "ws-17", "name": "beta", "cwd": "/tmp/c", "active_tab": 0,
+				"tabs": [
+					{"id": "tab-2", "name": "three", "custom_name": true, "layout": {"root": {"pane": 3}, "focus": 3}, "panes": [{"id": 3, "terminal_addr": "t3"}]}
+				]
+			}
+		]
+	}`)
+
+	st := NewAppState()
+	st.RestoreAndReconcile(doc, live)
+	if len(st.Workspaces) < 2 {
+		t.Fatalf("expected at least 2 restored workspaces, got %d", len(st.Workspaces))
+	}
+	// Duplicate workspace and tab IDs must be self-healed to unique IDs above 17.
+	if st.Workspaces[0].ID == st.Workspaces[1].ID {
+		t.Fatalf("duplicate workspace ID was not self-healed: both %q", st.Workspaces[0].ID)
+	}
+	if st.Workspaces[0].Tabs[0].ID == st.Workspaces[0].Tabs[1].ID {
+		t.Fatalf("duplicate tab ID was not self-healed: both %q", st.Workspaces[0].Tabs[0].ID)
+	}
+	if !st.StateDirty {
+		t.Fatalf("expected StateDirty=true after self-healing duplicate IDs")
+	}
+	// Subsequent AddWorkspace / AddTab must generate strictly fresh IDs (never colliding with ws-17 or tab-9).
+	seenWS := map[string]bool{}
+	seenTab := map[string]bool{}
+	for _, ws := range st.Workspaces {
+		seenWS[ws.ID] = true
+		for _, tb := range ws.Tabs {
+			seenTab[tb.ID] = true
+		}
+	}
+	newWS, newTab, _ := st.AddWorkspace("gamma", "/tmp/g", "", "t5")
+	if seenWS[newWS.ID] || seenTab[newTab.ID] {
+		t.Fatalf("AddWorkspace collided with existing IDs: ws=%q tab=%q", newWS.ID, newTab.ID)
+	}
+
+	// Strict resolvers must reject duplicate names with an ambiguous error listing candidates.
+	st.Workspaces[0].Name = "dup-space"
+	st.Workspaces[1].Name = "dup-space"
+	if _, err := st.ResolveWorkspaceIndexStrict("dup-space"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("expected ambiguous workspace error, got %v", err)
+	}
+	st.Workspaces[0].Tabs[0].Name = "dup-tab"
+	st.Workspaces[0].Tabs[1].Name = "dup-tab"
+	if _, err := st.ResolveTabIndexStrict(0, "dup-tab"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("expected ambiguous tab error, got %v", err)
+	}
+	// Resolving by unique ID or 1-based index still works unambiguously.
+	if idx, err := st.ResolveWorkspaceIndexStrict(st.Workspaces[1].ID); err != nil || idx != 1 {
+		t.Fatalf("ResolveWorkspaceIndexStrict by ID failed: idx=%d err=%v", idx, err)
+	}
+	if idx, err := st.ResolveTabIndexStrict(0, "2"); err != nil || idx != 1 {
+		t.Fatalf("ResolveTabIndexStrict by 1-based index failed: idx=%d err=%v", idx, err)
+	}
+}
+
+func TestBuildLSSnapshotIncludesUnmountedAndSanitizeStatusMsg(t *testing.T) {
+	st := NewAppState()
+	parent := "t1"
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1", State: "live", Cwd: "/tmp/ws",
+		Status: &hc.Status{State: "blocked", Message: "## **Allow** `rm -rf`?\nSecond line ignored"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2", State: "live", Cwd: "/tmp/kept", Argv: []string{"bash"},
+	}
+	st.Terminals["t3"] = &hc.Terminal{
+		Address: "t3", State: "live", Parent: &parent, Cwd: "/tmp/ws", Argv: []string{"claude"},
+	}
+	st.AddWorkspace("demo", "/tmp/ws", "", "t1")
+
+	// I7: SanitizeStatusMsg strips markdown emphasis/code/heading/bullet markers cleanly (including 3-byte UTF-8 bullet •).
+	_, _, msg, _, _ := EffectiveTerminalStatus(st.Terminals["t1"], nil)
+	if msg != "Allow rm -rf?" {
+		t.Fatalf("SanitizeStatusMsg via EffectiveTerminalStatus = %q, want %q", msg, "Allow rm -rf?")
+	}
+	if got := SanitizeStatusMsg("• ready"); got != "ready" {
+		t.Fatalf("SanitizeStatusMsg(\"• ready\") = %q (%x), want %q", got, []byte(got), "ready")
+	}
+
+	// D4: BuildLSSnapshot reports live unmounted standalone terminal t2, excluding mounted t1 and sub-agent t3.
+	snap := st.BuildLSSnapshot(false)
+	if len(snap.Unmounted) != 1 || snap.Unmounted[0].Terminal != "t2" {
+		t.Fatalf("expected exactly unmounted [t2], got %+v", snap.Unmounted)
+	}
+
+	// D4 persistence: RestoreAndReconcileWithHerdrApp must NOT re-adopt live terminals tagged ship.detached=1,
+	// even if a retained herdr-app layout document still references them.
+	haDoc := json.RawMessage(`{
+		"spaces": [{
+			"id": "sp1", "name": "ws", "folder": "/tmp/ws",
+			"tabs": [
+				{"id": "tb1", "name": "one", "root": {"id": "b1", "type": "block", "content": {"terminal": "t1"}}},
+				{"id": "tb2", "name": "two", "root": {"id": "b2", "type": "block", "content": {"terminal": "t2"}}}
+			]
+		}]
+	}`)
+	st2 := NewAppState()
+	st2.RestoreAndReconcileWithHerdrApp(nil, map[string]json.RawMessage{"": haDoc}, []hc.Terminal{
+		{Address: "t1", State: "live", Cwd: "/tmp/ws"},
+		{Address: "t2", State: "live", Cwd: "/tmp/ws", Labels: map[string]string{"ship.detached": "1"}},
+	})
+	if _, _, mounted := st2.FindPaneByTerminal("t2"); mounted {
+		t.Fatalf("RestoreAndReconcileWithHerdrApp erroneously re-adopted ship.detached=1 terminal t2")
+	}
+	snap2 := st2.BuildLSSnapshot(false)
+	if len(snap2.Unmounted) != 1 || snap2.Unmounted[0].Terminal != "t2" {
+		t.Fatalf("expected detached t2 to remain unmounted after restore, got %+v", snap2.Unmounted)
 	}
 }

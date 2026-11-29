@@ -90,6 +90,7 @@ func main() {
 		Socket:        *socketFlag,
 		ControlSocket: *controlSockFlag,
 		HCBinary:      *hcBinFlag,
+		ConfigPath:    *configFlag,
 		JSON:          *jsonFlag,
 		ForceText:     *textFlag,
 		StdoutIsTTY:   isTerminal(os.Stdout),

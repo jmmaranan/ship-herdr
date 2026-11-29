@@ -776,3 +776,38 @@ func TestPaneVTBeginAttachHoldSuppressesReplay(t *testing.T) {
 		t.Fatalf("expected replayed FINAL_PROMPT> after unfreeze, got %q", got)
 	}
 }
+
+func TestPaneVTKeyboardStateLockFreeReflectsModeChanges(t *testing.T) {
+	p := NewPaneVT(40, 6, 100)
+	p.DrainReplies(func([]byte) {})
+	defer p.Close()
+
+	if k, m := p.KeyboardState(); k != 0 || m != 0 {
+		t.Fatalf("initial KeyboardState = (%d, %d), want (0, 0)", k, m)
+	}
+
+	// Push Kitty keyboard flags=5 and enable modifyOtherKeys=2.
+	p.Write([]byte("\x1b[>5u\x1b[>4;2m"))
+	if k, m := p.KeyboardState(); k != 5 || m != 2 {
+		t.Fatalf("after push/mok KeyboardState = (%d, %d), want (5, 2)", k, m)
+	}
+
+	// Concurrent reads while Write mutates modes must be race-free and never deadlock.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			_, _ = p.KeyboardState()
+		}
+	}()
+	for i := 0; i < 50; i++ {
+		p.Write([]byte("\x1b[>1u\x1b[<u"))
+	}
+	<-done
+
+	// Soft reset (DECSTR) resets keyboard modes back to (0, 0).
+	p.Write([]byte("\x1b[!p"))
+	if k, m := p.KeyboardState(); k != 0 || m != 0 {
+		t.Fatalf("after DECSTR KeyboardState = (%d, %d), want (0, 0)", k, m)
+	}
+}

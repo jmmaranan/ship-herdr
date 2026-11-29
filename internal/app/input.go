@@ -20,6 +20,7 @@ import (
 func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 	switch e := ev.(type) {
 	case *tcell.EventResize:
+		_ = a.flushPendingKeys()
 		// tcell already resizes its cell buffer before posting EventResize; avoid calling
 		// screen.Sync() here (which sets clear=true and flashes stale cells before renderNow).
 		// Recompute layout geometry immediately and coalesce PTY Resize RPCs until resizing settles.
@@ -27,6 +28,7 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 		a.scheduleDebouncedResize()
 		return true
 	case *tcell.EventFocus:
+		_ = a.flushPendingKeys()
 		a.windowFocused = e.Focused
 		if e.Focused {
 			a.syncSeenLabels()
@@ -35,26 +37,28 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 		a.recomputeAndSync(ctx)
 		return true
 	case *tcell.EventPaste:
+		flushed := a.flushPendingKeys()
 		if e.Start() {
 			a.inPaste = true
 			a.pasteBuf.Reset()
-			return false
+			return flushed
 		}
 		a.inPaste = false
 		pasted := a.pasteBuf.String()
 		a.pasteBuf.Reset()
 		if pasted == "" && (a.state.Modal == nil || a.state.Modal.Kind == state.ModalNone) {
 			a.pasteClipboardImage(ctx, false)
-			return false
+			return flushed
 		}
-		return a.handlePastedText(pasted)
+		return a.handlePastedText(pasted) || flushed
 	case *tcell.EventMouse:
+		flushed := a.flushPendingKeys()
 		a.lastInputAt = time.Now()
 		if a.cfg.Mouse {
 			a.handleMouse(ctx, e)
 			return true
 		}
-		return false
+		return flushed
 	case *tcell.EventKey:
 		a.lastInputAt = time.Now()
 		if a.inPaste {
@@ -116,40 +120,49 @@ func (a *App) handlePastedText(text string) bool {
 func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 	// 1. Active modal captures all keys.
 	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
+		_ = a.flushPendingKeys()
 		a.handleModalKey(ctx, ev)
 		return true
 	}
 
 	// 2. Mode-specific handlers.
 	if a.geom.MobileInboxOpen && a.state.Mode == state.ModeNormal && ev.Key() == tcell.KeyEscape {
+		_ = a.flushPendingKeys()
 		a.state.MobileInboxOpen = false
 		a.recomputeAndSync(ctx)
 		return true
 	}
 	switch a.state.Mode {
 	case state.ModeCopy:
+		_ = a.flushPendingKeys()
 		a.handleCopyModeKey(ctx, ev)
 		return true
 	case state.ModeResize:
+		_ = a.flushPendingKeys()
 		a.handleResizeModeKey(ctx, ev)
 		return true
 	case state.ModeNavigate:
+		_ = a.flushPendingKeys()
 		a.handleNavigateModeKey(ctx, ev)
 		return true
 	case state.ModeDrawer:
+		_ = a.flushPendingKeys()
 		a.handleDrawerKey(ctx, ev)
 		return true
 	case state.ModePrefix:
+		_ = a.flushPendingKeys()
 		a.handlePrefixKey(ctx, ev)
 		return true
 	}
 
 	// 3. Normal mode: check prefix trigger, then direct bindings, else forward to terminal.
 	if a.keymap.MatchesPrefix(ev) {
+		_ = a.flushPendingKeys()
 		a.enterPrefixMode()
 		return true
 	}
 	if b, ok := a.keymap.MatchDirect(ev); ok {
+		_ = a.flushPendingKeys()
 		a.executeBinding(ctx, b)
 		return true
 	}
@@ -159,9 +172,14 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 			kittyFlags, modOther = pvt.KeyboardState()
 		}
 	}
+	encoded := vt.EncodeKeyWithMode(ev, kittyFlags, modOther)
+	if a.batchingKeys && len(encoded) > 0 {
+		a.pendingKeyBuf = append(a.pendingKeyBuf, encoded...)
+		return false
+	}
 	// Forwarded PTY keystrokes only need a pre-echo redraw if local UI state (scroll/selection) changed;
 	// otherwise readStreamLoop triggers an immediate render as soon as the PTY echo arrives.
-	return a.sendToFocused(vt.EncodeKeyWithMode(ev, kittyFlags, modOther))
+	return a.sendToFocused(encoded)
 }
 
 func (a *App) enterPrefixMode() {

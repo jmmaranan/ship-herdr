@@ -42,6 +42,7 @@ func (a *App) startControlServer(appCtx context.Context) {
 		return
 	}
 	if !errors.Is(err, control.ErrAlreadyServing) {
+		a.state.SetToast("control socket error: "+err.Error(), true, 6*time.Second)
 		return
 	}
 
@@ -166,6 +167,8 @@ func (a *App) buildStatusSnapshot() control.StatusSnapshot {
 	ws, tab, pane := a.state.FocusedPane()
 	if ws != nil {
 		snap.ActiveWorkspace = ws.Name
+		snap.ActiveWorkspaceID = ws.ID
+		snap.ActiveWorkspaceIndex = a.state.ActiveWorkspace + 1
 		snap.ActiveTabIndex = ws.ActiveTab + 1
 	}
 	if tab != nil {
@@ -255,10 +258,7 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 
 	resolveWS := func(key string) (int, error) {
 		if raw := argString(args, key); raw != "" {
-			if idx, ok := a.state.ResolveWorkspaceIndex(raw); ok {
-				return idx, nil
-			}
-			return -1, fmt.Errorf("workspace %q not found", raw)
+			return a.state.ResolveWorkspaceIndexStrict(raw)
 		}
 		if idx, ok := argInt(args, "index"); ok {
 			if idx >= 1 && idx <= len(a.state.Workspaces) {
@@ -313,14 +313,20 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			q = argString(args, "name")
 		}
 		var idx int
-		var ok bool
+		var err error
 		if q != "" {
-			idx, ok = a.state.ResolveWorkspaceIndex(q)
-		} else if n, hasIdx := argInt(args, "index"); hasIdx && n >= 1 && n <= len(a.state.Workspaces) {
-			idx, ok = n-1, true
+			idx, err = a.state.ResolveWorkspaceIndexStrict(q)
+		} else if n, hasIdx := argInt(args, "index"); hasIdx {
+			if n >= 1 && n <= len(a.state.Workspaces) {
+				idx = n - 1
+			} else {
+				err = fmt.Errorf("workspace index %d out of range (1..%d)", n, len(a.state.Workspaces))
+			}
+		} else {
+			err = errors.New("workspace not found")
 		}
-		if !ok {
-			return control.Response{OK: false, Error: "workspace not found"}
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
 		}
 		a.state.SwitchWorkspace(idx)
 		a.recomputeAndSync(ctx)
@@ -356,10 +362,10 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 	case "tab.select":
 		wsIdx := a.state.ActiveWorkspace
 		if sp := argString(args, "space"); sp != "" {
-			var ok bool
-			wsIdx, ok = a.state.ResolveWorkspaceIndex(sp)
-			if !ok {
-				return control.Response{OK: false, Error: fmt.Sprintf("workspace %q not found", sp)}
+			var err error
+			wsIdx, err = a.state.ResolveWorkspaceIndexStrict(sp)
+			if err != nil {
+				return control.Response{OK: false, Error: err.Error()}
 			}
 		}
 		if wsIdx < 0 || wsIdx >= len(a.state.Workspaces) {
@@ -370,14 +376,20 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			q = argString(args, "name")
 		}
 		var tabIdx int
-		var ok bool
+		var err error
 		if q != "" {
-			tabIdx, ok = a.state.ResolveTabIndex(wsIdx, q)
-		} else if n, hasIdx := argInt(args, "index"); hasIdx && n >= 1 && n <= len(a.state.Workspaces[wsIdx].Tabs) {
-			tabIdx, ok = n-1, true
+			tabIdx, err = a.state.ResolveTabIndexStrict(wsIdx, q)
+		} else if n, hasIdx := argInt(args, "index"); hasIdx {
+			if n >= 1 && n <= len(a.state.Workspaces[wsIdx].Tabs) {
+				tabIdx = n - 1
+			} else {
+				err = fmt.Errorf("tab index %d out of range (1..%d)", n, len(a.state.Workspaces[wsIdx].Tabs))
+			}
+		} else {
+			err = errors.New("tab not found")
 		}
-		if !ok {
-			return control.Response{OK: false, Error: "tab not found"}
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
 		}
 		a.state.SwitchWorkspace(wsIdx)
 		a.state.SwitchTab(tabIdx)
@@ -547,7 +559,10 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		if err != nil {
 			return control.Response{OK: false, Error: err.Error()}
 		}
-		newTab, movedPane, dstLoc, ok := a.state.BreakPaneToTab(loc)
+		_, _, fp := a.state.FocusedPane()
+		srcFocused := fp != nil && fp.ID == loc.PaneID
+		focus := argBool(args, "focus", srcFocused)
+		newTab, movedPane, dstLoc, ok := a.state.BreakPaneToTabWithFocus(loc, focus)
 		if !ok || newTab == nil || movedPane == nil {
 			return control.Response{OK: false, Error: "pane is already in its own tab"}
 		}
@@ -558,9 +573,11 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		return control.Response{OK: true, Data: map[string]any{
 			"workspace": dstWS.Name,
 			"tab":       a.state.TabDisplayName(newTab),
+			"tab_id":    newTab.ID,
 			"tab_index": dstLoc.TabIdx + 1,
 			"pane":      fmt.Sprintf("p%d", pane.ID),
 			"terminal":  pane.TerminalAddr,
+			"focused":   focus,
 		}}
 
 	case "pane.move":
@@ -568,6 +585,9 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		if err != nil {
 			return control.Response{OK: false, Error: err.Error()}
 		}
+		_, _, fp := a.state.FocusedPane()
+		srcFocused := fp != nil && fp.ID == loc.PaneID
+		focus := argBool(args, "focus", srcFocused)
 		splitDir := layout.SplitVertical
 		if d := strings.ToLower(strings.TrimSpace(argString(args, "direction"))); d != "" {
 			switch d {
@@ -587,16 +607,16 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		dstWSIdx := loc.WorkspaceIdx
 		dstTabIdx := -1
 		if spaceArg != "" {
-			idx, ok := a.state.ResolveWorkspaceIndex(spaceArg)
-			if !ok {
-				return control.Response{OK: false, Error: fmt.Sprintf("workspace %q not found", spaceArg)}
+			idx, err := a.state.ResolveWorkspaceIndexStrict(spaceArg)
+			if err != nil {
+				return control.Response{OK: false, Error: err.Error()}
 			}
 			dstWSIdx = idx
 		}
 		if tabArg != "" {
-			idx, ok := a.state.ResolveTabIndex(dstWSIdx, tabArg)
-			if !ok {
-				return control.Response{OK: false, Error: fmt.Sprintf("tab %q not found", tabArg)}
+			idx, err := a.state.ResolveTabIndexStrict(dstWSIdx, tabArg)
+			if err != nil {
+				return control.Response{OK: false, Error: err.Error()}
 			}
 			dstTabIdx = idx
 		}
@@ -605,27 +625,32 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			switch {
 			case strings.HasPrefix(low, "ws:") || strings.HasPrefix(low, "space:"):
 				rawWS := strings.TrimSpace(toArg[strings.IndexByte(toArg, ':')+1:])
-				idx, ok := a.state.ResolveWorkspaceIndex(rawWS)
-				if !ok {
-					return control.Response{OK: false, Error: fmt.Sprintf("workspace %q not found", rawWS)}
+				idx, err := a.state.ResolveWorkspaceIndexStrict(rawWS)
+				if err != nil {
+					return control.Response{OK: false, Error: err.Error()}
 				}
 				dstWSIdx = idx
 				newTabFlag = true
 			case strings.HasPrefix(low, "tab:"):
 				rawTab := strings.TrimSpace(toArg[4:])
-				idx, ok := a.state.ResolveTabIndex(dstWSIdx, rawTab)
-				if !ok {
-					return control.Response{OK: false, Error: fmt.Sprintf("tab %q not found", rawTab)}
+				idx, err := a.state.ResolveTabIndexStrict(dstWSIdx, rawTab)
+				if err != nil {
+					return control.Response{OK: false, Error: err.Error()}
 				}
 				dstTabIdx = idx
 			default:
-				if idx, ok := a.state.ResolveTabIndex(dstWSIdx, toArg); ok && !newTabFlag {
-					dstTabIdx = idx
-				} else if wi, ok := a.state.ResolveWorkspaceIndex(toArg); ok {
+				tabIdx, tabErr := a.state.ResolveTabIndexStrict(dstWSIdx, toArg)
+				if tabErr == nil && !newTabFlag {
+					dstTabIdx = tabIdx
+				} else if tabErr != nil && strings.Contains(tabErr.Error(), "ambiguous") && !newTabFlag {
+					return control.Response{OK: false, Error: tabErr.Error()}
+				} else if wi, wsErr := a.state.ResolveWorkspaceIndexStrict(toArg); wsErr == nil {
 					dstWSIdx = wi
 					if newTabFlag || dstTabIdx < 0 {
 						newTabFlag = true
 					}
+				} else if wsErr != nil && strings.Contains(wsErr.Error(), "ambiguous") {
+					return control.Response{OK: false, Error: wsErr.Error()}
 				} else if ploc, _, ok := a.state.ResolvePaneTarget(toArg); ok {
 					dstWSIdx = ploc.WorkspaceIdx
 					dstTabIdx = ploc.TabIdx
@@ -636,7 +661,7 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		}
 
 		if newTabFlag || (spaceArg != "" && dstTabIdx < 0) {
-			newTab, dstLoc, ok := a.state.MovePaneToNewTab(loc, dstWSIdx)
+			newTab, dstLoc, ok := a.state.MovePaneToNewTabWithFocus(loc, dstWSIdx, focus)
 			if !ok || newTab == nil {
 				return control.Response{OK: false, Error: "cannot move solo pane to new tab in same workspace"}
 			}
@@ -647,16 +672,18 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			return control.Response{OK: true, Data: map[string]any{
 				"workspace": dstWS.Name,
 				"tab":       a.state.TabDisplayName(newTab),
+				"tab_id":    newTab.ID,
 				"tab_index": dstLoc.TabIdx + 1,
 				"pane":      fmt.Sprintf("p%d", pane.ID),
 				"terminal":  pane.TerminalAddr,
 				"new_tab":   true,
+				"focused":   focus,
 			}}
 		}
 		if dstTabIdx < 0 {
 			return control.Response{OK: false, Error: "pane.move requires --to, --tab, or --space"}
 		}
-		dstLoc, ok := a.state.MovePaneToTab(loc, dstWSIdx, dstTabIdx, splitDir)
+		dstLoc, ok := a.state.MovePaneToTabWithFocus(loc, dstWSIdx, dstTabIdx, splitDir, focus)
 		if !ok {
 			return control.Response{OK: false, Error: "could not move pane into destination tab (already in that tab?)"}
 		}
@@ -668,10 +695,12 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		return control.Response{OK: true, Data: map[string]any{
 			"workspace": dstWS.Name,
 			"tab":       a.state.TabDisplayName(dstTab),
+			"tab_id":    dstTab.ID,
 			"tab_index": dstLoc.TabIdx + 1,
 			"pane":      fmt.Sprintf("p%d", pane.ID),
 			"terminal":  pane.TerminalAddr,
 			"direction": string(splitDir),
+			"focused":   focus,
 		}}
 
 	case "pane.join":
@@ -685,10 +714,6 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		if srcTarget == "" {
 			return control.Response{OK: false, Error: "pane.join requires --source <pane|terminal>"}
 		}
-		srcLoc, srcPane, ok := a.state.ResolvePaneTarget(srcTarget)
-		if !ok || srcPane == nil {
-			return control.Response{OK: false, Error: fmt.Sprintf("source pane %q not found", srcTarget)}
-		}
 		splitDir := layout.SplitVertical
 		if d := strings.ToLower(strings.TrimSpace(argString(args, "direction"))); d != "" {
 			switch d {
@@ -699,6 +724,36 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			default:
 				return control.Response{OK: false, Error: fmt.Sprintf("invalid direction %q (want vertical|horizontal)", d)}
 			}
+		}
+		srcLoc, srcPane, ok := a.state.ResolvePaneTarget(srcTarget)
+		if !ok || srcPane == nil {
+			// Fall back to mounting a live unmounted terminal (e.g. closed with --keep) into the active tab.
+			if addr, found := a.state.ResolveTerminalAddress(srcTarget); found {
+				if t := a.state.Terminals[addr]; t != nil && t.IsLive() {
+					dstWS, dstTab, _ := a.state.FocusedPane()
+					if dstWS == nil || dstTab == nil {
+						return control.Response{OK: false, Error: "no active tab to join into"}
+					}
+					newPane := a.state.SplitFocusedPane(splitDir, addr)
+					if newPane == nil {
+						return control.Response{OK: false, Error: "cannot mount unmounted terminal into current tab"}
+					}
+					a.clearDetachedFlag(addr)
+					a.syncPaneHierarchyLabels(addr, dstWS, dstTab)
+					a.syncWhereLabels()
+					a.recomputeAndSync(ctx)
+					return control.Response{OK: true, Data: map[string]any{
+						"workspace": dstWS.Name,
+						"tab":       a.state.TabDisplayName(dstTab),
+						"tab_id":    dstTab.ID,
+						"tab_index": dstWS.ActiveTab + 1,
+						"pane":      fmt.Sprintf("p%d", newPane.ID),
+						"terminal":  addr,
+						"direction": string(splitDir),
+					}}
+				}
+			}
+			return control.Response{OK: false, Error: fmt.Sprintf("source pane %q not found", srcTarget)}
 		}
 		dstLoc, ok := a.state.JoinPaneIntoCurrentTab(srcLoc, splitDir)
 		if !ok {
@@ -1293,10 +1348,10 @@ func (a *App) ctrlTabNew(ctx context.Context, args map[string]any, hasCaller boo
 	}
 	wsIdx := a.state.ActiveWorkspace
 	if sp := argString(args, "space"); sp != "" {
-		var ok bool
-		wsIdx, ok = a.state.ResolveWorkspaceIndex(sp)
-		if !ok {
-			return control.Response{OK: false, Error: fmt.Sprintf("workspace %q not found", sp)}
+		var err error
+		wsIdx, err = a.state.ResolveWorkspaceIndexStrict(sp)
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
 		}
 	} else if hasCaller {
 		wsIdx = callerLoc.WorkspaceIdx
@@ -1461,9 +1516,9 @@ func (a *App) ctrlFocus(ctx context.Context, args map[string]any) control.Respon
 
 	if strings.HasPrefix(strings.ToLower(target), "ws:") {
 		q := strings.TrimSpace(target[3:])
-		idx, ok := a.state.ResolveWorkspaceIndex(q)
-		if !ok {
-			return control.Response{OK: false, Error: fmt.Sprintf("workspace %q not found", q)}
+		idx, err := a.state.ResolveWorkspaceIndexStrict(q)
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
 		}
 		a.state.SwitchWorkspace(idx)
 		a.recomputeAndSync(ctx)
@@ -1471,9 +1526,9 @@ func (a *App) ctrlFocus(ctx context.Context, args map[string]any) control.Respon
 	}
 	if strings.HasPrefix(strings.ToLower(target), "tab:") {
 		q := strings.TrimSpace(target[4:])
-		idx, ok := a.state.ResolveTabIndex(a.state.ActiveWorkspace, q)
-		if !ok {
-			return control.Response{OK: false, Error: fmt.Sprintf("tab %q not found", q)}
+		idx, err := a.state.ResolveTabIndexStrict(a.state.ActiveWorkspace, q)
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
 		}
 		a.state.SwitchTab(idx)
 		a.recomputeAndSync(ctx)
@@ -1492,16 +1547,25 @@ func (a *App) ctrlFocus(ctx context.Context, args map[string]any) control.Respon
 		if t := a.state.Terminals[addr]; t != nil && t.IsLive() {
 			if t.Parent != nil && *t.Parent != "" {
 				if _, mounted := a.state.MountSubAgent(*t.Parent, addr); mounted {
+					a.clearDetachedFlag(addr)
 					a.recomputeAndSync(ctx)
 					a.syncWhereLabels()
 					return control.Response{OK: true, Data: a.buildStatusSnapshot()}
 				}
 			}
 			// Unmounted standalone live terminal -> adopt into a new tab in current workspace and focus.
+			a.clearDetachedFlag(addr)
 			if len(a.state.Workspaces) == 0 {
-				a.state.AddWorkspace("adopted", a.opts.InitialCwd, "", addr)
+				ws, tab, _ := a.state.AddWorkspace("adopted", a.opts.InitialCwd, "", addr)
+				if ws != nil && tab != nil {
+					a.syncPaneHierarchyLabels(addr, ws, tab)
+				}
 			} else {
-				a.state.AddTab(a.state.ActiveWorkspace, "", addr)
+				ws := a.state.CurrentWorkspace()
+				tab, _ := a.state.AddTab(a.state.ActiveWorkspace, "", addr)
+				if ws != nil && tab != nil {
+					a.syncPaneHierarchyLabels(addr, ws, tab)
+				}
 			}
 			a.recomputeAndSync(ctx)
 			a.syncWhereLabels()
@@ -1515,10 +1579,10 @@ func (a *App) ctrlFocus(ctx context.Context, args map[string]any) control.Respon
 func (a *App) resolveTabTarget(args map[string]any, hasCaller bool, callerLoc state.PaneLocation) (int, int, error) {
 	wsIdx := a.state.ActiveWorkspace
 	if sp := argString(args, "space"); sp != "" {
-		var ok bool
-		wsIdx, ok = a.state.ResolveWorkspaceIndex(sp)
-		if !ok {
-			return -1, -1, fmt.Errorf("workspace %q not found", sp)
+		var err error
+		wsIdx, err = a.state.ResolveWorkspaceIndexStrict(sp)
+		if err != nil {
+			return -1, -1, err
 		}
 	} else if hasCaller {
 		wsIdx = callerLoc.WorkspaceIdx
@@ -1528,10 +1592,11 @@ func (a *App) resolveTabTarget(args map[string]any, hasCaller bool, callerLoc st
 	}
 	ws := a.state.Workspaces[wsIdx]
 	if q := argString(args, "id"); q != "" {
-		if ti, ok := a.state.ResolveTabIndex(wsIdx, q); ok {
-			return wsIdx, ti, nil
+		ti, err := a.state.ResolveTabIndexStrict(wsIdx, q)
+		if err != nil {
+			return -1, -1, err
 		}
-		return -1, -1, fmt.Errorf("tab %q not found", q)
+		return wsIdx, ti, nil
 	}
 	if hasCaller && wsIdx == callerLoc.WorkspaceIdx && callerLoc.TabIdx < len(ws.Tabs) {
 		return wsIdx, callerLoc.TabIdx, nil
@@ -1609,6 +1674,8 @@ func (a *App) closePaneByLocationWithKill(ctx context.Context, loc state.PaneLoc
 				cancel()
 			}()
 		}
+	} else if !killTerminal && addr != "" {
+		a.clearWhereLabels([]string{addr})
 	}
 	a.syncWhereLabels()
 }

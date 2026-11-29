@@ -36,6 +36,7 @@ type PaneVT struct {
 	syncAtomic         atomic.Bool
 	freezeAtomic       atomic.Bool
 	collapseHoldAtomic atomic.Bool
+	keyboardAtomic     atomic.Uint32 // packed: low 8 bits = active kittyFlags, bits 8..15 = modifyOtherKeys
 	renderGen          atomic.Uint64
 	closed       bool
 	draining     bool
@@ -204,6 +205,7 @@ func (p *PaneVT) Close() error {
 	p.renderGen.Add(1)
 	p.searchCacheHits = nil
 	p.searchCacheQuery = ""
+	p.keyboardAtomic.Store(0)
 	p.mu.Unlock()
 	return err
 }
@@ -778,11 +780,15 @@ func decParamsContain(rest []byte, target int) bool {
 	return false
 }
 
-// KeyboardState returns the active Kitty keyboard protocol flags and xterm modifyOtherKeys level.
+// KeyboardState returns the active Kitty keyboard protocol flags and xterm modifyOtherKeys level (lock-free).
 func (p *PaneVT) KeyboardState() (kittyFlags uint8, modifyOtherKeys uint8) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.activeKittyFlagsLocked(), p.modifyOtherKeys
+	v := p.keyboardAtomic.Load()
+	return uint8(v & 0xff), uint8((v >> 8) & 0xff)
+}
+
+func (p *PaneVT) syncKeyboardStateAtomicLocked() {
+	packed := uint32(p.activeKittyFlagsLocked()) | (uint32(p.modifyOtherKeys) << 8)
+	p.keyboardAtomic.Store(packed)
 }
 
 // InBandResizeEnabled reports whether the terminal application has enabled DEC private mode 2048
@@ -904,6 +910,7 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 			}
 		}
 	}
+	p.syncKeyboardStateAtomicLocked()
 	return replies
 }
 

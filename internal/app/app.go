@@ -225,6 +225,7 @@ type App struct {
 	writtenSeen     map[string]uint64
 	writtenWhere    map[string]string
 	closingAddrs    map[string]bool
+	detachingAddrs  map[string]int
 	windowFocused   bool
 	installedAgents map[string]map[string]bool
 	lastAlertAt     map[string]time.Time
@@ -238,6 +239,8 @@ type App struct {
 	updateCheckInterval time.Duration
 	lastUpdateCheckAt   time.Time
 	lastInputAt         time.Time
+	batchingKeys        bool
+	pendingKeyBuf       []byte
 	omarchyThemeSig     string
 	gitCtx       *gitContextTracker
 	ctrlMu       sync.Mutex
@@ -345,6 +348,7 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		writtenSeen:     make(map[string]uint64),
 		writtenWhere:    make(map[string]string),
 		closingAddrs:    make(map[string]bool),
+		detachingAddrs:  make(map[string]int),
 		windowFocused:   true,
 		installedAgents: make(map[string]map[string]bool),
 		lastAlertAt:     make(map[string]time.Time),
@@ -555,6 +559,7 @@ func (a *App) Run(ctx context.Context) error {
 	elapsedTicker := time.NewTicker(time.Second)
 	defer elapsedTicker.Stop()
 	elapsedTicks := 0
+	spinnerTicks := 0
 	persistTicker := time.NewTicker(600 * time.Millisecond)
 	defer persistTicker.Stop()
 	gitTicker := time.NewTicker(10 * time.Second)
@@ -570,15 +575,18 @@ func (a *App) Run(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
+			a.batchingKeys = true
 			if a.handleTcellEvent(runCtx, ev) {
 				a.markDirty()
 			}
-			// Drain immediately queued input events (e.g. fast key repeats) before rendering
-			// so held arrow/backspace/delete keys never build up a backlog behind frames.
+			// Drain immediately queued input events (e.g. fast key repeats or mobile swipe/autocorrect
+			// bursts) before rendering so consecutive forwarded keystrokes coalesce into one SendInput.
 			for drain := 0; drain < 64 && !a.quit; drain++ {
 				select {
 				case nextEv, ok := <-tcellEvents:
 					if !ok {
+						a.batchingKeys = false
+						_ = a.flushPendingKeys()
 						return nil
 					}
 					if a.handleTcellEvent(runCtx, nextEv) {
@@ -587,6 +595,10 @@ func (a *App) Run(ctx context.Context) error {
 				default:
 					drain = 64
 				}
+			}
+			a.batchingKeys = false
+			if a.flushPendingKeys() {
+				a.markDirty()
 			}
 			syncSpinner()
 			scheduleRender()
@@ -618,6 +630,15 @@ func (a *App) Run(ctx context.Context) error {
 			scheduleRender()
 		case <-spinnerTicker.C:
 			if a.cfg.AnimateSpinner && a.state.HasWorkingTerminal() {
+				spinnerTicks++
+				// Pause 10Hz spinner repaints during active typing bursts so SSH/mobile links
+				// prioritize keystroke echoes, and throttle hidden-sidebar mobile spinners to ~3Hz.
+				if time.Since(a.lastInputAt) < 350*time.Millisecond {
+					break
+				}
+				if a.geom.IsMobile && !a.geom.MobileInboxOpen && spinnerTicks%3 != 0 {
+					break
+				}
 				a.markDirty()
 			} else {
 				syncSpinner()
@@ -1806,6 +1827,7 @@ func (a *App) onReconnected(
 	a.writtenSeen = make(map[string]uint64)
 	a.writtenWhere = make(map[string]string)
 	a.closingAddrs = make(map[string]bool)
+	a.detachingAddrs = make(map[string]int)
 
 	// Reconcile existing workspaces/tabs against the fresh live snapshot.
 	a.state.ReconcileAfterReconnect(newSub.Initial.Terminals, herdrAppDocs)
@@ -2417,7 +2439,7 @@ func (a *App) syncWhereLabels() {
 
 // tryAdoptTerminal adopts live terminals labeled with `herdr.space` without stealing focus.
 func (a *App) tryAdoptTerminal(ctx context.Context, t *hc.Terminal) {
-	if t == nil || !t.IsLive() || a.closingAddrs[t.Address] {
+	if t == nil || !t.IsLive() || a.closingAddrs[t.Address] || a.detachingAddrs[t.Address] > 0 {
 		return
 	}
 	adopted, wsIdx, tabIdx, _ := a.state.AdoptLiveTerminal(t, a.herdrAppDocs)
@@ -3218,9 +3240,86 @@ func (a *App) closeFocusedPaneNow(ctx context.Context, killTerminal bool) {
 				cancel()
 			}()
 		}
+	} else if !killTerminal && addr != "" {
+		a.clearWhereLabels([]string{addr})
 	}
 	a.recomputeAndSync(ctx)
 	a.syncWhereLabels()
+}
+
+// clearWhereLabels clears stale `where`, `herdr.space`, and `herdr.tab` labels on live terminals
+// detached via `close --keep` and tags `ship.detached=1` so they stay unmounted across in-flight
+// label events, headless `ship ls`, and TUI restarts until explicitly re-mounted.
+func (a *App) clearWhereLabels(addrs []string) {
+	if len(addrs) == 0 {
+		return
+	}
+	c := a.currentClient()
+	var toClear []string
+	for _, addr := range addrs {
+		if addr == "" {
+			continue
+		}
+		delete(a.writtenWhere, addr)
+		if t := a.state.Terminals[addr]; t != nil && t.IsLive() {
+			if t.Labels == nil {
+				t.Labels = make(map[string]string)
+			}
+			delete(t.Labels, "where")
+			delete(t.Labels, "herdr.space")
+			delete(t.Labels, "herdr.tab")
+			t.Labels["ship.detached"] = "1"
+			toClear = append(toClear, addr)
+		}
+	}
+	if c == nil || !a.state.CoreConnected || len(toClear) == 0 {
+		return
+	}
+	for _, addr := range toClear {
+		a.detachingAddrs[addr]++
+	}
+	go func() {
+		for _, addr := range toClear {
+			lctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
+			_ = c.LabelTerminal(lctx, addr, map[string]string{
+				"where":         "",
+				"herdr.space":   "",
+				"herdr.tab":     "",
+				"ship.detached": "1",
+			})
+			cancel()
+			addrCopy := addr
+			a.post(func() {
+				if n := a.detachingAddrs[addrCopy]; n <= 1 {
+					delete(a.detachingAddrs, addrCopy)
+				} else {
+					a.detachingAddrs[addrCopy] = n - 1
+				}
+			})
+		}
+	}()
+}
+
+// clearDetachedFlag removes the `ship.detached` marker when a user explicitly re-mounts an
+// unmounted terminal (via `ship focus` or `ship pane join`).
+func (a *App) clearDetachedFlag(addr string) {
+	if addr == "" {
+		return
+	}
+	delete(a.detachingAddrs, addr)
+	if t := a.state.Terminals[addr]; t != nil && t.Labels != nil {
+		delete(t.Labels, "ship.detached")
+	}
+	c := a.currentClient()
+	if c == nil || !a.state.CoreConnected {
+		return
+	}
+	addrCopy := addr
+	go func() {
+		lctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
+		_ = c.LabelTerminal(lctx, addrCopy, map[string]string{"ship.detached": ""})
+		cancel()
+	}()
 }
 
 func (a *App) closeTabNow(ctx context.Context, wsIdx, tabIdx int, killTerminals bool) {
@@ -3253,6 +3352,8 @@ func (a *App) closeTabNow(ctx context.Context, wsIdx, tabIdx int, killTerminals 
 				}
 			}()
 		}
+	} else {
+		a.clearWhereLabels(addrs)
 	}
 	a.recomputeAndSync(ctx)
 	a.syncWhereLabels()
@@ -3286,6 +3387,8 @@ func (a *App) closeWorkspaceNow(ctx context.Context, wsIdx int, killTerminals bo
 				}
 			}()
 		}
+	} else {
+		a.clearWhereLabels(addrs)
 	}
 	a.recomputeAndSync(ctx)
 	a.syncWhereLabels()
@@ -3449,6 +3552,19 @@ func (a *App) sendToVisibleTabPanes(data []byte) bool {
 	return uiChanged
 }
 
+func (a *App) flushPendingKeys() bool {
+	if len(a.pendingKeyBuf) == 0 {
+		return false
+	}
+	payload := a.pendingKeyBuf
+	if cap(a.pendingKeyBuf) > 4096 {
+		a.pendingKeyBuf = nil
+	} else {
+		a.pendingKeyBuf = a.pendingKeyBuf[:0]
+	}
+	return a.sendToFocused(payload)
+}
+
 func (a *App) sendToFocused(data []byte) bool {
 	if len(data) == 0 {
 		return false
@@ -3484,7 +3600,6 @@ func (a *App) sendToFocused(data []byte) bool {
 		}
 	}
 	a.state.MarkFocusedSeen()
-	a.state.MarkTerminalNotificationsRead(pane.TerminalAddr)
 	_ = stream.SendInput(data)
 	return uiChanged
 }

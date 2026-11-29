@@ -25,6 +25,12 @@ func (s *AppState) BreakFocusedPaneToTab() (*Tab, *Pane, PaneLocation, bool) {
 // BreakPaneToTab detaches a pane from a multi-pane split tab and moves it into a newly created tab
 // right after its source tab in the same workspace, preserving its PaneID and metadata losslessly.
 func (s *AppState) BreakPaneToTab(loc PaneLocation) (*Tab, *Pane, PaneLocation, bool) {
+	return s.BreakPaneToTabWithFocus(loc, true)
+}
+
+// BreakPaneToTabWithFocus detaches a pane from a multi-pane split tab into a newly created tab,
+// optionally leaving the user's active workspace/tab focus unchanged when focus is false.
+func (s *AppState) BreakPaneToTabWithFocus(loc PaneLocation, focus bool) (*Tab, *Pane, PaneLocation, bool) {
 	if loc.WorkspaceIdx < 0 || loc.WorkspaceIdx >= len(s.Workspaces) {
 		return nil, nil, PaneLocation{}, false
 	}
@@ -41,7 +47,9 @@ func (s *AppState) BreakPaneToTab(loc PaneLocation) (*Tab, *Pane, PaneLocation, 
 		return nil, nil, PaneLocation{}, false
 	}
 
-	s.recordLastFocused()
+	if focus {
+		s.recordLastFocused()
+	}
 	if !srcTab.Layout.ClosePane(pane.ID) {
 		return nil, nil, PaneLocation{}, false
 	}
@@ -64,10 +72,14 @@ func (s *AppState) BreakPaneToTab(loc PaneLocation) (*Tab, *Pane, PaneLocation, 
 	ws.Tabs = append(ws.Tabs, nil)
 	copy(ws.Tabs[insertIdx+1:], ws.Tabs[insertIdx:])
 	ws.Tabs[insertIdx] = newTab
-	ws.ActiveTab = insertIdx
-	ws.TabScrollManual = false
-	s.ActiveWorkspace = loc.WorkspaceIdx
-	s.SelectedWorkspace = loc.WorkspaceIdx
+	if focus {
+		ws.ActiveTab = insertIdx
+		ws.TabScrollManual = false
+		s.ActiveWorkspace = loc.WorkspaceIdx
+		s.SelectedWorkspace = loc.WorkspaceIdx
+	} else if insertIdx <= ws.ActiveTab {
+		ws.ActiveTab++
+	}
 	s.StateDirty = true
 
 	dstLoc := PaneLocation{
@@ -82,6 +94,12 @@ func (s *AppState) BreakPaneToTab(loc PaneLocation) (*Tab, *Pane, PaneLocation, 
 // MovePaneToTab detaches src pane from its current tab and inserts it into dstWSIdx/dstTabIdx as a split
 // along dir, collapsing an empty source tab/workspace if needed without killing the underlying terminal.
 func (s *AppState) MovePaneToTab(src PaneLocation, dstWSIdx, dstTabIdx int, dir layout.SplitDir) (PaneLocation, bool) {
+	return s.MovePaneToTabWithFocus(src, dstWSIdx, dstTabIdx, dir, true)
+}
+
+// MovePaneToTabWithFocus behaves like MovePaneToTab, optionally preserving the user's current
+// active workspace/tab/pane focus when focus is false.
+func (s *AppState) MovePaneToTabWithFocus(src PaneLocation, dstWSIdx, dstTabIdx int, dir layout.SplitDir, focus bool) (PaneLocation, bool) {
 	if src.WorkspaceIdx < 0 || src.WorkspaceIdx >= len(s.Workspaces) {
 		return PaneLocation{}, false
 	}
@@ -112,7 +130,11 @@ func (s *AppState) MovePaneToTab(src PaneLocation, dstWSIdx, dstTabIdx int, dir 
 		dir = layout.SplitVertical
 	}
 
-	s.recordLastFocused()
+	prevWS := s.CurrentWorkspace()
+	prevTab := s.CurrentTab()
+	if focus {
+		s.recordLastFocused()
+	}
 
 	// 1. Detach from source tab (collapsing empty tab/workspace cleanly).
 	if srcTab.Layout.PaneCount() > 1 {
@@ -153,12 +175,15 @@ func (s *AppState) MovePaneToTab(src PaneLocation, dstWSIdx, dstTabIdx int, dir 
 		return PaneLocation{}, false
 	}
 	dstTab.Panes[pane.ID] = pane
-	dstTab.Layout.SetFocus(pane.ID)
-
-	dstWS.ActiveTab = dstTabIdx
-	dstWS.TabScrollManual = false
-	s.ActiveWorkspace = dstWSIdx
-	s.SelectedWorkspace = dstWSIdx
+	if focus {
+		dstTab.Layout.SetFocus(pane.ID)
+		dstWS.ActiveTab = dstTabIdx
+		dstWS.TabScrollManual = false
+		s.ActiveWorkspace = dstWSIdx
+		s.SelectedWorkspace = dstWSIdx
+	} else {
+		s.restoreActiveSelection(prevWS, prevTab)
+	}
 	s.StateDirty = true
 
 	return PaneLocation{
@@ -172,6 +197,12 @@ func (s *AppState) MovePaneToTab(src PaneLocation, dstWSIdx, dstTabIdx int, dir 
 // MovePaneToNewTab detaches src pane and places it into a new tab inside dstWSIdx.
 // Returns false if src is already the sole pane of a tab inside dstWSIdx.
 func (s *AppState) MovePaneToNewTab(src PaneLocation, dstWSIdx int) (*Tab, PaneLocation, bool) {
+	return s.MovePaneToNewTabWithFocus(src, dstWSIdx, true)
+}
+
+// MovePaneToNewTabWithFocus behaves like MovePaneToNewTab, optionally preserving the user's
+// active workspace/tab focus when focus is false.
+func (s *AppState) MovePaneToNewTabWithFocus(src PaneLocation, dstWSIdx int, focus bool) (*Tab, PaneLocation, bool) {
 	if src.WorkspaceIdx < 0 || src.WorkspaceIdx >= len(s.Workspaces) {
 		return nil, PaneLocation{}, false
 	}
@@ -194,7 +225,11 @@ func (s *AppState) MovePaneToNewTab(src PaneLocation, dstWSIdx int) (*Tab, PaneL
 		return nil, PaneLocation{}, false
 	}
 
-	s.recordLastFocused()
+	prevWS := s.CurrentWorkspace()
+	prevTab := s.CurrentTab()
+	if focus {
+		s.recordLastFocused()
+	}
 
 	// Preserve tab name if we're moving the entire solo tab to another workspace.
 	carryTabName := ""
@@ -243,10 +278,14 @@ func (s *AppState) MovePaneToNewTab(src PaneLocation, dstWSIdx int) (*Tab, PaneL
 	}
 	dstWS.Tabs = append(dstWS.Tabs, newTab)
 	newTabIdx := len(dstWS.Tabs) - 1
-	dstWS.ActiveTab = newTabIdx
-	dstWS.TabScrollManual = false
-	s.ActiveWorkspace = dstWSIdx
-	s.SelectedWorkspace = dstWSIdx
+	if focus {
+		dstWS.ActiveTab = newTabIdx
+		dstWS.TabScrollManual = false
+		s.ActiveWorkspace = dstWSIdx
+		s.SelectedWorkspace = dstWSIdx
+	} else {
+		s.restoreActiveSelection(prevWS, prevTab)
+	}
 	s.StateDirty = true
 
 	return newTab, PaneLocation{
@@ -255,6 +294,27 @@ func (s *AppState) MovePaneToNewTab(src PaneLocation, dstWSIdx int) (*Tab, PaneL
 		PaneID:       pane.ID,
 		TerminalAddr: pane.TerminalAddr,
 	}, true
+}
+
+func (s *AppState) restoreActiveSelection(prevWS *Workspace, prevTab *Tab) {
+	if prevWS == nil {
+		return
+	}
+	for wi, ws := range s.Workspaces {
+		if ws == prevWS {
+			s.ActiveWorkspace = wi
+			s.SelectedWorkspace = wi
+			if prevTab != nil {
+				for ti, tab := range ws.Tabs {
+					if tab == prevTab {
+						ws.ActiveTab = ti
+						break
+					}
+				}
+			}
+			return
+		}
+	}
 }
 
 // JoinPaneIntoCurrentTab pulls src pane from another tab/workspace into the active tab as a split.

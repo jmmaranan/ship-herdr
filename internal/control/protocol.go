@@ -52,11 +52,26 @@ type PingResult struct {
 
 // LSSnapshot is returned by `ship ls` (both live control socket and headless hc fallback).
 type LSSnapshot struct {
-	LiveTUI         bool            `json:"live_tui"`
-	CoreVersion     string          `json:"core_version,omitempty"`
-	CoreConnected   bool            `json:"core_connected"`
-	ActiveWorkspace int             `json:"active_workspace"`
-	Workspaces      []WorkspaceView `json:"workspaces"`
+	LiveTUI         bool                    `json:"live_tui"`
+	CoreVersion     string                  `json:"core_version,omitempty"`
+	CoreConnected   bool                    `json:"core_connected"`
+	ActiveWorkspace int                     `json:"active_workspace"`
+	Workspaces      []WorkspaceView         `json:"workspaces"`
+	Unmounted       []UnmountedTerminalView `json:"unmounted,omitempty"`
+}
+
+// UnmountedTerminalView represents a live herdr-core terminal not mounted in any ship pane
+// (e.g. kept alive via `ship close --keep`).
+type UnmountedTerminalView struct {
+	Terminal   string `json:"terminal"`
+	Name       string `json:"name,omitempty"`
+	Program    string `json:"program,omitempty"`
+	ProgramKey string `json:"program_key,omitempty"`
+	IsAgent    bool   `json:"is_agent,omitempty"`
+	Status     string `json:"status,omitempty"`
+	StatusMsg  string `json:"status_msg,omitempty"`
+	Cwd        string `json:"cwd,omitempty"`
+	Pinned     bool   `json:"pinned,omitempty"`
 }
 
 type WorkspaceView struct {
@@ -127,19 +142,21 @@ type StatusSnapshot struct {
 	PanelSwapped     bool   `json:"panel_swapped,omitempty"`
 	MobileActive     bool   `json:"mobile_active,omitempty"`
 	MobileInboxOpen  bool   `json:"mobile_inbox_open,omitempty"`
-	DrawerOpen       bool   `json:"drawer_open,omitempty"`
-	DrawerTab        string `json:"drawer_tab,omitempty"`
-	DrawerPanelMode  string `json:"drawer_panel_mode,omitempty"`
-	SidebarVisible   bool   `json:"sidebar_visible"`
-	SidebarPanelMode string `json:"sidebar_panel_mode,omitempty"`
-	SidebarWidth    int    `json:"sidebar_width"`
-	WindowFocused   bool   `json:"window_focused"`
-	WorkspaceCount  int    `json:"workspace_count"`
-	ActiveWorkspace string `json:"active_workspace,omitempty"`
-	ActiveTab       string `json:"active_tab,omitempty"`
-	ActiveTabIndex  int    `json:"active_tab_index,omitempty"`
-	Zoomed          bool   `json:"zoomed,omitempty"`
-	Broadcast       bool   `json:"broadcast,omitempty"`
+	DrawerOpen           bool   `json:"drawer_open"`
+	DrawerTab            string `json:"drawer_tab,omitempty"`
+	DrawerPanelMode      string `json:"drawer_panel_mode,omitempty"`
+	SidebarVisible       bool   `json:"sidebar_visible"`
+	SidebarPanelMode     string `json:"sidebar_panel_mode,omitempty"`
+	SidebarWidth         int    `json:"sidebar_width"`
+	WindowFocused        bool   `json:"window_focused"`
+	WorkspaceCount       int    `json:"workspace_count"`
+	ActiveWorkspace      string `json:"active_workspace,omitempty"`
+	ActiveWorkspaceID    string `json:"active_workspace_id,omitempty"`
+	ActiveWorkspaceIndex int    `json:"active_workspace_index,omitempty"`
+	ActiveTab            string `json:"active_tab,omitempty"`
+	ActiveTabIndex       int    `json:"active_tab_index,omitempty"`
+	Zoomed               bool   `json:"zoomed"`
+	Broadcast            bool   `json:"broadcast"`
 	FocusedPane     string `json:"focused_pane,omitempty"`
 	FocusedTerminal string `json:"focused_terminal,omitempty"`
 	FocusedProgram  string `json:"focused_program,omitempty"`
@@ -320,6 +337,7 @@ func BuiltinCommands() []CommandSpec {
 			Args: []CommandArg{
 				{Name: "pane", Type: "string", Description: "Target pane ID (default: caller/focused)"},
 				{Name: "terminal", Type: "string", Description: "Target terminal address or name"},
+				{Name: "focus", Type: "bool", Description: "Focus the new tab (default: true if source pane is focused, else false)"},
 			},
 		},
 		{
@@ -333,6 +351,7 @@ func BuiltinCommands() []CommandSpec {
 				{Name: "tab", Type: "string", Description: "Destination tab name, ID, or 1-based index"},
 				{Name: "direction", Type: "string", Description: "Split direction when moving into a tab: vertical (default) or horizontal"},
 				{Name: "new_tab", Type: "bool", Description: "Place pane into a new tab in the destination workspace"},
+				{Name: "focus", Type: "bool", Description: "Focus the moved pane (default: true if source pane is focused, else false)"},
 			},
 		},
 		{
@@ -644,27 +663,46 @@ func Listen(path string, handler Handler) (*Server, error) {
 		return nil, fmt.Errorf("generate temp socket name: %w", err)
 	}
 	tmpPath := filepath.Join(dir, fmt.Sprintf(".s%x", rnd[:]))
-	_ = os.Remove(tmpPath)
-
-	ln, err := net.Listen("unix", tmpPath)
-	if err != nil {
-		unlockFile(lockFile)
-		return nil, fmt.Errorf("listen %s: %w", path, err)
-	}
-	if ul, ok := ln.(*net.UnixListener); ok {
-		ul.SetUnlinkOnClose(false)
-	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		_ = ln.Close()
+	useDirect := len(tmpPath) > 103 && len(path) <= 107
+	var ln net.Listener
+	if useDirect {
+		_ = os.Remove(path)
+		ln, err = net.Listen("unix", path)
+		if err != nil {
+			unlockFile(lockFile)
+			return nil, fmt.Errorf("listen %s: %w", path, err)
+		}
+		if ul, ok := ln.(*net.UnixListener); ok {
+			ul.SetUnlinkOnClose(false)
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			_ = ln.Close()
+			_ = os.Remove(path)
+			unlockFile(lockFile)
+			return nil, fmt.Errorf("chmod %s: %w", path, err)
+		}
+	} else {
 		_ = os.Remove(tmpPath)
-		unlockFile(lockFile)
-		return nil, fmt.Errorf("chmod %s: %w", tmpPath, err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = ln.Close()
-		_ = os.Remove(tmpPath)
-		unlockFile(lockFile)
-		return nil, fmt.Errorf("publish control socket %s: %w", path, err)
+		ln, err = net.Listen("unix", tmpPath)
+		if err != nil {
+			unlockFile(lockFile)
+			return nil, fmt.Errorf("listen %s: %w", path, err)
+		}
+		if ul, ok := ln.(*net.UnixListener); ok {
+			ul.SetUnlinkOnClose(false)
+		}
+		if err := os.Chmod(tmpPath, 0o600); err != nil {
+			_ = ln.Close()
+			_ = os.Remove(tmpPath)
+			unlockFile(lockFile)
+			return nil, fmt.Errorf("chmod %s: %w", tmpPath, err)
+		}
+		if err := os.Rename(tmpPath, path); err != nil {
+			_ = ln.Close()
+			_ = os.Remove(tmpPath)
+			unlockFile(lockFile)
+			return nil, fmt.Errorf("publish control socket %s: %w", path, err)
+		}
 	}
 	sockInfo, _ := os.Lstat(path)
 

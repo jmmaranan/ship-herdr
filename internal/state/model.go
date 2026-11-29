@@ -3,6 +3,7 @@ package state
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"strings"
 	"time"
 
 	"github.com/jmmaranan/ship-herdr/internal/hc"
@@ -510,6 +511,26 @@ func (s *AppState) NextStatusSeq() uint64 {
 func (s *AppState) nextID(prefix string) string {
 	s.idCounter++
 	return prefix + "-" + itoa(s.idCounter)
+}
+
+// seedIDCounter advances s.idCounter past any numeric suffix in restored IDs like "ws-17" or "tab-6"
+// so newly created workspaces and tabs after a TUI restart never collide with restored IDs.
+func (s *AppState) seedIDCounter(id string) {
+	dash := strings.LastIndexByte(id, '-')
+	if dash < 0 || dash+1 >= len(id) {
+		return
+	}
+	var n uint64
+	for i := dash + 1; i < len(id); i++ {
+		c := id[i]
+		if c < '0' || c > '9' {
+			return
+		}
+		n = n*10 + uint64(c-'0')
+	}
+	if n > s.idCounter {
+		s.idCounter = n
+	}
 }
 
 // NewSharedSpaceID generates a collision-free space ID for `herdr.space` labels.

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +36,7 @@ type GlobalOptions struct {
 	Socket         string
 	ControlSocket  string
 	HCBinary       string
+	ConfigPath     string
 	ExtraEnv       []string
 	JSON           bool
 	ForceText      bool
@@ -214,11 +217,67 @@ func runLS(ctx context.Context, args []string, opts GlobalOptions, stdout, stder
 	return 0
 }
 
+// findLiveHerdrCoreSessionSocket checks standard herdr-core Unix socket paths for a live
+// listening named session so headless CLI lookups never trigger `hc connect` to auto-start an
+// orphan daemon for a typo'd `--session`, while still allowing legitimately running empty cores.
+func findLiveHerdrCoreSessionSocket(session string) (string, bool) {
+	if session == "" || session == "." || session == ".." || strings.ContainsAny(session, "/\\") {
+		return "", false
+	}
+	var dirs []string
+	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
+		dirs = append(dirs, filepath.Join(xdg, "herdr-core"))
+	}
+	if stateHome := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); stateHome != "" {
+		dirs = append(dirs, filepath.Join(stateHome, "herdr-core"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs,
+			filepath.Join(home, ".local", "state", "herdr-core"),
+			filepath.Join(home, "Library", "Application Support", "herdr-core"),
+			filepath.Join(home, "Library", "Caches", "herdr-core"),
+		)
+	}
+	tmp := os.TempDir()
+	dirs = append(dirs,
+		filepath.Join(tmp, fmt.Sprintf("herdr-core-%d", os.Getuid())),
+		filepath.Join(tmp, "herdr-core"),
+	)
+	names := []string{session + ".sock"}
+	if session == "default" {
+		names = append(names, "core.sock")
+	}
+	seen := make(map[string]bool, len(dirs))
+	for _, dir := range dirs {
+		if dir == "" || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		for _, name := range names {
+			cand := filepath.Join(dir, name)
+			conn, err := net.DialTimeout("unix", cand, 250*time.Millisecond)
+			if err == nil {
+				_ = conn.Close()
+				return cand, true
+			}
+		}
+	}
+	return "", false
+}
+
 func headlessLS(ctx context.Context, opts GlobalOptions) (control.LSSnapshot, error) {
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	connectSocket := opts.Socket
+	if opts.Session != "" && connectSocket == "" && os.Getenv("HC_SOCKET") == "" && (opts.HCBinary == "" || opts.HCBinary == "hc") {
+		sockPath, ok := findLiveHerdrCoreSessionSocket(opts.Session)
+		if !ok {
+			return control.LSSnapshot{}, fmt.Errorf("session %q not found (no running ship TUI or herdr-core session)", opts.Session)
+		}
+		connectSocket = sockPath
+	}
 	client, err := hc.Connect(cctx, hc.ConnectOptions{
-		Socket:   opts.Socket,
+		Socket:   connectSocket,
 		Session:  opts.Session,
 		HCBinary: opts.HCBinary,
 		ExtraEnv: opts.ExtraEnv,
@@ -1009,8 +1068,24 @@ func runPanels(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 
 func runRecipe(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
+	// Also accept trailing --config PATH / --config=PATH on `ship recipe ...` without stealing
+	// --config flags from child commands launched by `ship tab` / `ship split` / `ship space`.
+	filtered := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--config" && i+1 < len(args):
+			opts.ConfigPath = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--config="):
+			opts.ConfigPath = strings.TrimPrefix(a, "--config=")
+		default:
+			filtered = append(filtered, a)
+		}
+	}
+	args = filtered
 	if hasHelpFlag(args) {
-		fmt.Fprintln(stdout, "usage: ship recipe [list | run <name> [--cwd DIR] [--machine M] [--here] | save <name> [--desc TEXT]]")
+		fmt.Fprintln(stdout, "usage: ship recipe [list [--config FILE] | run <name> [--cwd DIR] [--machine M] [--here] | save <name> [--desc TEXT]]")
 		return 0
 	}
 	action := "list"
@@ -1026,21 +1101,23 @@ func runRecipe(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 			fmt.Fprintf(stderr, "ship recipe list: unexpected argument %q\n", rest[0])
 			return 2
 		}
-		rep, err := control.Send(ctx, opts.controlSocketPath(), control.Request{
-			Op:             "do",
-			Command:        "ui.recipe",
-			Args:           map[string]any{"action": "list"},
-			CallerTerminal: opts.callerTerminal(),
-		})
-		if err == nil && rep.OK {
-			if opts.wantJSON() {
-				return writeRawJSON(stdout, rep.Data)
+		if opts.ConfigPath == "" {
+			rep, err := control.Send(ctx, opts.controlSocketPath(), control.Request{
+				Op:             "do",
+				Command:        "ui.recipe",
+				Args:           map[string]any{"action": "list"},
+				CallerTerminal: opts.callerTerminal(),
+			})
+			if err == nil && rep.OK {
+				if opts.wantJSON() {
+					return writeRawJSON(stdout, rep.Data)
+				}
+				formatDoResult(stdout, "ui.recipe", rep.Data)
+				return 0
 			}
-			formatDoResult(stdout, "ui.recipe", rep.Data)
-			return 0
 		}
-		// Offline fallback: read recipes directly from local config.toml when no TUI is running.
-		cfg, _, _ := config.Load("")
+		// Offline fallback (or explicit --config): read recipes directly from config.toml.
+		cfg, _, _ := config.Load(opts.ConfigPath)
 		recipes := cfg.Recipes
 		if recipes == nil {
 			recipes = []config.RecipeConfig{}
@@ -1247,8 +1324,8 @@ func runPane(ctx context.Context, args []string, opts GlobalOptions, stdout, std
 	args, opts = extractCommonFlags(args, opts)
 	if len(args) == 0 || hasLongHelpFlag(args[:1]) || (len(args) == 1 && args[0] == "-h") {
 		fmt.Fprint(stdout, `usage:
-  ship pane break [target]
-  ship pane move [target] --to <tab|ws> [--space <ws>] [--tab <tab>] [-v|-h|--new-tab]
+  ship pane break [target] [--pane ID] [--terminal ADDR] [--focus|--no-focus]
+  ship pane move [target] --to <tab|ws> [--pane ID] [--terminal ADDR] [--space <ws>] [--tab <tab>] [-v|-h|--new-tab] [--focus|--no-focus]
   ship pane join <source> [-v|-h]
   ship pane layout [equalize|even-h|even-v|main-left|main-top|tiled|rotate|cycle]
 `)
@@ -1260,26 +1337,59 @@ func runPane(ctx context.Context, args []string, opts GlobalOptions, stdout, std
 	switch sub {
 	case "break":
 		if hasHelpFlag(rest) {
-			fmt.Fprintln(stdout, "usage: ship pane break [target]")
+			fmt.Fprint(stdout, `usage: ship pane break [target] [--pane ID] [--terminal ADDR] [--focus|--no-focus] [--json|--text]
+
+Break a split pane out into its own new tab in the same workspace.
+Defaults to --no-focus when breaking a background (unfocused) pane.
+`)
 			return 0
 		}
 		cmdArgs := map[string]any{}
-		if len(rest) > 1 {
-			fmt.Fprintf(stderr, "ship pane break: unexpected argument %q\n", rest[1])
-			return 2
-		}
-		if len(rest) == 1 {
-			if strings.HasPrefix(rest[0], "-") {
-				fmt.Fprintf(stderr, "ship pane break: unknown flag %q\n", rest[0])
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch {
+			case a == "--no-focus":
+				cmdArgs["focus"] = false
+			case a == "--focus":
+				cmdArgs["focus"] = true
+			case a == "--pane":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintln(stderr, "ship pane break: --pane requires a value")
+					return 2
+				}
+				cmdArgs["pane"], i = val, next
+			case strings.HasPrefix(a, "--pane="):
+				cmdArgs["pane"] = strings.TrimPrefix(a, "--pane=")
+			case a == "--terminal":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintln(stderr, "ship pane break: --terminal requires a value")
+					return 2
+				}
+				cmdArgs["terminal"], i = val, next
+			case strings.HasPrefix(a, "--terminal="):
+				cmdArgs["terminal"] = strings.TrimPrefix(a, "--terminal=")
+			case strings.HasPrefix(a, "-"):
+				fmt.Fprintf(stderr, "ship pane break: unknown flag %q\n", a)
 				return 2
+			default:
+				if _, hasPane := cmdArgs["pane"]; hasPane || cmdArgs["terminal"] != nil {
+					fmt.Fprintf(stderr, "ship pane break: unexpected argument %q\n", a)
+					return 2
+				}
+				cmdArgs["pane"] = a
 			}
-			cmdArgs["pane"] = rest[0]
 		}
 		return execDo(ctx, "pane.break", cmdArgs, opts, stdout, stderr)
 
 	case "move":
 		if hasLongHelpFlag(rest) {
-			fmt.Fprintln(stdout, "usage: ship pane move [target] --to <tab|ws> [--space <ws>] [--tab <tab>] [-v|-h|--new-tab]")
+			fmt.Fprint(stdout, `usage: ship pane move [target] --to <tab|ws> [--pane ID] [--terminal ADDR] [--space <ws>] [--tab <tab>] [-v|-h|--new-tab] [--focus|--no-focus] [--json|--text]
+
+Move a pane to another tab (as a split) or another workspace (as a new tab).
+Defaults to --no-focus when moving a background (unfocused) pane.
+`)
 			return 0
 		}
 		cmdArgs := map[string]any{}
@@ -1293,6 +1403,28 @@ func runPane(ctx context.Context, args []string, opts GlobalOptions, stdout, std
 				cmdArgs["direction"] = "horizontal"
 			case a == "--new-tab":
 				cmdArgs["new_tab"] = true
+			case a == "--no-focus":
+				cmdArgs["focus"] = false
+			case a == "--focus":
+				cmdArgs["focus"] = true
+			case a == "--pane":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintln(stderr, "ship pane move: --pane requires a value")
+					return 2
+				}
+				cmdArgs["pane"], i = val, next
+			case strings.HasPrefix(a, "--pane="):
+				cmdArgs["pane"] = strings.TrimPrefix(a, "--pane=")
+			case a == "--terminal":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintln(stderr, "ship pane move: --terminal requires a value")
+					return 2
+				}
+				cmdArgs["terminal"], i = val, next
+			case strings.HasPrefix(a, "--terminal="):
+				cmdArgs["terminal"] = strings.TrimPrefix(a, "--terminal=")
 			case a == "--to":
 				val, next, ok := takeVal(rest, i)
 				if !ok {
@@ -1326,7 +1458,7 @@ func runPane(ctx context.Context, args []string, opts GlobalOptions, stdout, std
 				fmt.Fprintf(stderr, "ship pane move: unknown flag %q\n", a)
 				return 2
 			default:
-				if source == "" {
+				if source == "" && cmdArgs["pane"] == nil && cmdArgs["terminal"] == nil {
 					source = a
 				} else if _, hasTo := cmdArgs["to"]; !hasTo {
 					cmdArgs["to"] = a
@@ -1344,7 +1476,7 @@ func runPane(ctx context.Context, args []string, opts GlobalOptions, stdout, std
 			}
 		}
 		if cmdArgs["to"] == nil && cmdArgs["space"] == nil && cmdArgs["tab"] == nil {
-			fmt.Fprintln(stderr, "usage: ship pane move [target] --to <tab|ws> [--space <ws>] [--tab <tab>] [-v|-h|--new-tab]")
+			fmt.Fprintln(stderr, "usage: ship pane move [target] --to <tab|ws> [--pane ID] [--terminal ADDR] [--space <ws>] [--tab <tab>] [-v|-h|--new-tab] [--focus|--no-focus]")
 			return 2
 		}
 		return execDo(ctx, "pane.move", cmdArgs, opts, stdout, stderr)
@@ -1647,7 +1779,9 @@ func formatLS(w io.Writer, snap control.LSSnapshot) {
 	}
 	if len(snap.Workspaces) == 0 {
 		fmt.Fprintln(w, "  (no workspaces)")
-		return
+		if len(snap.Unmounted) == 0 {
+			return
+		}
 	}
 	for _, ws := range snap.Workspaces {
 		mark := " "
@@ -1728,6 +1862,31 @@ func formatLS(w io.Writer, snap control.LSSnapshot) {
 			}
 		}
 	}
+	if len(snap.Unmounted) > 0 {
+		fmt.Fprintf(w, "\n  Unmounted (%d):\n", len(snap.Unmounted))
+		for _, u := range snap.Unmounted {
+			label := u.Name
+			if label == "" {
+				label = u.Program
+			}
+			if label == "" {
+				label = u.Terminal
+			}
+			status := u.Status
+			if u.StatusMsg != "" && status != "" {
+				status += " — " + u.StatusMsg
+			}
+			pin := ""
+			if u.Pinned {
+				pin = " ★"
+			}
+			if status != "" {
+				fmt.Fprintf(w, "      %-8s %-18s %s%s\n", u.Terminal, label, status, pin)
+			} else {
+				fmt.Fprintf(w, "      %-8s %s%s\n", u.Terminal, label, pin)
+			}
+		}
+	}
 }
 
 func formatStatus(w io.Writer, st control.StatusSnapshot) {
@@ -1738,7 +1897,15 @@ func formatStatus(w io.Writer, st control.StatusSnapshot) {
 		conn = "disconnected"
 	}
 	fmt.Fprintf(w, "ship pid %d · hc %s (%s)\n", st.PID, st.CoreVersion, conn)
-	fmt.Fprintf(w, "  workspace: %s (%d total)\n", st.ActiveWorkspace, st.WorkspaceCount)
+	wsDesc := st.ActiveWorkspace
+	if st.ActiveWorkspaceIndex > 0 && st.ActiveWorkspaceID != "" {
+		wsDesc = fmt.Sprintf("#%d %s (%s)", st.ActiveWorkspaceIndex, st.ActiveWorkspace, st.ActiveWorkspaceID)
+	} else if st.ActiveWorkspaceIndex > 0 {
+		wsDesc = fmt.Sprintf("#%d %s", st.ActiveWorkspaceIndex, st.ActiveWorkspace)
+	} else if st.ActiveWorkspaceID != "" {
+		wsDesc = fmt.Sprintf("%s (%s)", st.ActiveWorkspace, st.ActiveWorkspaceID)
+	}
+	fmt.Fprintf(w, "  workspace: %s (%d total)\n", wsDesc, st.WorkspaceCount)
 	zoom := ""
 	if st.Zoomed {
 		zoom = " [zoomed]"
@@ -1825,6 +1992,26 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 		} else {
 			fmt.Fprintf(w, "%v renamed to %s\n", m["terminal"], name)
 		}
+	case "space.select":
+		fmt.Fprintf(w, "workspace #%v: %v (%v)\n", m["index"], m["name"], m["workspace"])
+	case "space.rename":
+		fmt.Fprintf(w, "workspace %v renamed to %v\n", m["workspace"], m["name"])
+	case "space.close":
+		fmt.Fprintf(w, "closed workspace %v (killed_terminals=%v)\n", m["closed"], m["killed_terminals"])
+	case "tab.select":
+		fmt.Fprintf(w, "tab #%v: %v (%v)\n", m["index"], m["name"], m["tab"])
+	case "tab.rename":
+		fmt.Fprintf(w, "tab %v renamed to %v\n", m["tab"], m["name"])
+	case "tab.close":
+		fmt.Fprintf(w, "closed tab %v (killed_terminals=%v)\n", m["closed"], m["killed_terminals"])
+	case "tab.move":
+		fmt.Fprintf(w, "tab moved=%v\n", m["moved"])
+	case "tab.broadcast":
+		fmt.Fprintf(w, "broadcast=%v (panes=%v)\n", m["broadcast"], m["panes"])
+	case "pane.rename":
+		fmt.Fprintf(w, "pane %v (%v) renamed to %v\n", m["pane"], m["terminal"], m["name"])
+	case "pane.close":
+		fmt.Fprintf(w, "closed pane %v (%v, killed_terminal=%v)\n", m["closed"], m["terminal"], m["killed_terminal"])
 	case "agent.unread":
 		if u, ok := m["unread"].(bool); ok && !u {
 			fmt.Fprintf(w, "%v marked read\n", m["terminal"])
@@ -1832,7 +2019,16 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 			fmt.Fprintf(w, "%v marked unread\n", m["terminal"])
 		}
 	default:
-		writePrettyJSON(w, m)
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, fmt.Sprintf("%s=%v", k, m[k]))
+		}
+		fmt.Fprintf(w, "%s: %s\n", command, strings.Join(parts, " "))
 	}
 }
 

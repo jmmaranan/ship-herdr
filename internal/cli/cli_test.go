@@ -364,3 +364,172 @@ func TestCLIRecipeSubcommandsLiveAndOffline(t *testing.T) {
 		t.Fatalf("offline recipe list missing saved recipe:\n%s", out.String())
 	}
 }
+
+func TestOfflineRecipeListHonorsConfigFlag(t *testing.T) {
+	dir := t.TempDir()
+	// Point XDG_CONFIG_HOME to an empty dir so the default config has zero recipes.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "empty-xdg"))
+
+	altCfgPath := filepath.Join(dir, "alt-config.toml")
+	cfg := config.Default()
+	if err := cfg.UpsertRecipe(config.RecipeConfig{
+		Name:        "alt-stack",
+		Description: "alternate config recipe",
+		Tabs: []config.RecipeTabConfig{{
+			Name:  "dev",
+			Panes: []config.RecipePaneConfig{{Command: "zsh"}},
+		}},
+	}); err != nil {
+		t.Fatalf("UpsertRecipe: %v", err)
+	}
+	if err := config.Save(altCfgPath, cfg); err != nil {
+		t.Fatalf("Save alt config: %v", err)
+	}
+
+	var out, errBuf bytes.Buffer
+	// Passing via GlobalOptions.ConfigPath (from main.go --config before subcommand).
+	opts := GlobalOptions{ControlSocket: filepath.Join(dir, "missing.sock"), ConfigPath: altCfgPath, StdoutIsTTY: false}
+	if code := Run(context.Background(), []string{"recipe", "list"}, opts, &out, &errBuf); code != 0 {
+		t.Fatalf("offline recipe list with ConfigPath failed (%d): %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"alt-stack"`) {
+		t.Fatalf("offline recipe list ignored GlobalOptions.ConfigPath:\n%s", out.String())
+	}
+
+	// Passing --config after the subcommand via extractCommonFlags.
+	out.Reset()
+	errBuf.Reset()
+	opts2 := GlobalOptions{ControlSocket: filepath.Join(dir, "missing.sock"), StdoutIsTTY: false}
+	if code := Run(context.Background(), []string{"recipe", "list", "--config", altCfgPath}, opts2, &out, &errBuf); code != 0 {
+		t.Fatalf("offline recipe list with trailing --config failed (%d): %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"alt-stack"`) {
+		t.Fatalf("offline recipe list ignored trailing --config:\n%s", out.String())
+	}
+}
+
+func TestFormatDoResultTextAndPaneFlags(t *testing.T) {
+	// I4: `ship do ... --text` produces readable text, never raw JSON.
+	cases := []struct {
+		cmd  string
+		data map[string]any
+		want string
+	}{
+		{"space.select", map[string]any{"workspace": "ws-2", "name": "backend", "index": 2}, "workspace #2: backend (ws-2)"},
+		{"tab.select", map[string]any{"tab": "tab-2", "name": "api", "index": 2}, "tab #2: api (tab-2)"},
+		{"tab.close", map[string]any{"closed": "tab-2", "killed_terminals": false}, "closed tab tab-2 (killed_terminals=false)"},
+		{"pane.rename", map[string]any{"pane": "p2", "terminal": "t2", "name": "worker"}, "pane p2 (t2) renamed to worker"},
+		{"custom.action", map[string]any{"alpha": "1", "beta": "two"}, "alpha=1 beta=two"},
+	}
+	for _, tc := range cases {
+		raw, err := json.Marshal(tc.data)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", tc.cmd, err)
+		}
+		var buf bytes.Buffer
+		formatDoResult(&buf, tc.cmd, raw)
+		got := buf.String()
+		if strings.HasPrefix(strings.TrimSpace(got), "{") || !strings.Contains(got, tc.want) {
+			t.Fatalf("formatDoResult(%q) = %q, want substring %q (non-JSON)", tc.cmd, got, tc.want)
+		}
+	}
+
+	// I5/D2: pane break / move wire --no-focus, --focus, and --terminal through to control server.
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "ctrl.sock")
+	var lastReq control.Request
+	srv, err := control.Listen(sock, func(_ context.Context, req control.Request) control.Response {
+		lastReq = req
+		return control.Response{OK: true, Data: map[string]any{
+			"workspace": "demo", "tab": "t2", "tab_id": "tab-2", "tab_index": 2, "pane": "p2", "terminal": "t2", "focused": false,
+		}}
+	})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer srv.Close()
+
+	var out, errBuf bytes.Buffer
+	opts := GlobalOptions{ControlSocket: sock, StdoutIsTTY: true}
+	if code := Run(context.Background(), []string{"pane", "break", "--terminal", "t2", "--no-focus"}, opts, &out, &errBuf); code != 0 {
+		t.Fatalf("pane break --terminal t2 --no-focus failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "pane.break" || lastReq.Args["terminal"] != "t2" || lastReq.Args["focus"] != false {
+		t.Fatalf("unexpected pane.break request: %+v", lastReq)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := Run(context.Background(), []string{"pane", "move", "--terminal", "t2", "--to", "tab-1", "--focus"}, opts, &out, &errBuf); code != 0 {
+		t.Fatalf("pane move --terminal t2 --to tab-1 --focus failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "pane.move" || lastReq.Args["terminal"] != "t2" || lastReq.Args["to"] != "tab-1" || lastReq.Args["focus"] != true {
+		t.Fatalf("unexpected pane.move request: %+v", lastReq)
+	}
+
+	// D4: formatLS renders Unmounted section when present.
+	var lsBuf bytes.Buffer
+	formatLS(&lsBuf, control.LSSnapshot{
+		Unmounted: []control.UnmountedTerminalView{
+			{Terminal: "t9", Name: "bash", Cwd: "/tmp/orphan", Status: "idle"},
+		},
+	})
+	if !strings.Contains(lsBuf.String(), "Unmounted (1):") || !strings.Contains(lsBuf.String(), "t9") {
+		t.Fatalf("formatLS missing unmounted section:\n%s", lsBuf.String())
+	}
+
+	// t4n #1: `ship tab --raw tool --config qa.toml` must NOT swallow child --config args!
+	out.Reset()
+	errBuf.Reset()
+	if code := Run(context.Background(), []string{"tab", "--raw", "tool", "--config", "qa.toml"}, opts, &out, &errBuf); code != 0 {
+		t.Fatalf("tab --raw tool --config qa.toml failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "tab.new" {
+		t.Fatalf("expected tab.new, got %+v", lastReq)
+	}
+	gotArgv, _ := lastReq.Args["argv"].([]any)
+	wantArgv := []string{"tool", "--config", "qa.toml"}
+	if len(gotArgv) != len(wantArgv) {
+		t.Fatalf("child argv was altered: got %#v, want %#v", gotArgv, wantArgv)
+	}
+	for i, w := range wantArgv {
+		if gotArgv[i] != w {
+			t.Fatalf("child argv[%d] = %#v, want %q", i, gotArgv[i], w)
+		}
+	}
+
+	// t4d #4a: formatStatus omits empty parens on workspace line when ActiveWorkspaceID is empty (older TUI).
+	var stBuf bytes.Buffer
+	formatStatus(&stBuf, control.StatusSnapshot{
+		PID:                  123,
+		CoreConnected:        true,
+		ActiveWorkspace:      "demo",
+		ActiveWorkspaceIndex: 1,
+		WorkspaceCount:       1,
+	})
+	if !strings.Contains(stBuf.String(), "workspace: #1 demo (1 total)") {
+		t.Fatalf("formatStatus unexpected workspace line:\n%s", stBuf.String())
+	}
+}
+
+func TestHeadlessLSNamedSessionPrecheck(t *testing.T) {
+	// Point all standard herdr-core runtime dirs to a fresh empty temp dir.
+	tmp := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", tmp)
+	t.Setenv("XDG_STATE_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("HC_SOCKET", "")
+
+	// Missing named session fails immediately without invoking hc or spawning an orphan core,
+	// including when HCBinary is defaulted to "hc" (matching cmd/ship/main.go).
+	for _, hcBin := range []string{"", "hc"} {
+		var out, errBuf bytes.Buffer
+		opts := GlobalOptions{Session: "nosuchsession99", HCBinary: hcBin, StdoutIsTTY: false}
+		if code := Run(context.Background(), []string{"ls"}, opts, &out, &errBuf); code == 0 {
+			t.Fatalf("HCBinary=%q: expected non-zero exit for missing --session, got 0 (stdout=%s)", hcBin, out.String())
+		}
+		if !strings.Contains(errBuf.String(), `session "nosuchsession99" not found`) {
+			t.Fatalf("HCBinary=%q: unexpected stderr for missing session: %s", hcBin, errBuf.String())
+		}
+	}
+}

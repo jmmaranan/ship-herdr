@@ -201,6 +201,17 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 			}
 			s.SidebarVisible = doc.SidebarVisible
 
+			// Pre-seed idCounter past every restored workspace/tab ID before assigning any new IDs
+			// so restarts never collide with existing persisted IDs.
+			for _, pw := range doc.Workspaces {
+				s.seedIDCounter(pw.ID)
+				for _, pt := range pw.Tabs {
+					s.seedIDCounter(pt.ID)
+				}
+			}
+			seenWSIDs := make(map[string]bool, len(doc.Workspaces))
+			seenTabIDs := make(map[string]bool)
+
 			for _, pw := range doc.Workspaces {
 				ws := &Workspace{
 					ID:                pw.ID,
@@ -212,9 +223,11 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 					SourceSpaceID:     pw.SourceSpaceID,
 					ActiveTab:         pw.ActiveTab,
 				}
-				if ws.ID == "" {
+				if ws.ID == "" || seenWSIDs[ws.ID] {
 					ws.ID = s.nextID("ws")
+					s.StateDirty = true
 				}
+				seenWSIDs[ws.ID] = true
 				for _, pt := range pw.Tabs {
 					if pt.Layout == nil || pt.Layout.Root == nil {
 						continue
@@ -222,7 +235,7 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 					panes := make(map[layout.PaneID]*Pane)
 					for _, pp := range pt.Panes {
 						layout.SyncPaneID(pp.ID)
-						if _, alive := liveSet[pp.TerminalAddr]; !alive || mounted[pp.TerminalAddr] {
+						if t, alive := liveSet[pp.TerminalAddr]; !alive || mounted[pp.TerminalAddr] || (t.Labels != nil && t.Labels["ship.detached"] == "1") {
 							continue
 						}
 						mounted[pp.TerminalAddr] = true
@@ -253,9 +266,11 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 						}
 					}
 					tabID := pt.ID
-					if tabID == "" {
+					if tabID == "" || seenTabIDs[tabID] {
 						tabID = s.nextID("tab")
+						s.StateDirty = true
 					}
+					seenTabIDs[tabID] = true
 					sourceTabID := pt.SourceTabID
 					if sourceTabID == "" {
 						for _, pid := range tl.PaneIDs() {
@@ -452,10 +467,11 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 		}
 	}
 
-	// 3. Adopt any remaining live terminals using herdr.space/herdr.tab labels or (machine, cwd).
+	// 3. Adopt any remaining live terminals using herdr.space/herdr.tab labels or (machine, cwd),
+	// skipping terminals explicitly detached via `close --keep` (`ship.detached=1`).
 	var orphans []*hc.Terminal
 	for addr, t := range liveSet {
-		if !mounted[addr] {
+		if !mounted[addr] && (t.Labels == nil || t.Labels["ship.detached"] != "1") {
 			orphans = append(orphans, t)
 		}
 	}

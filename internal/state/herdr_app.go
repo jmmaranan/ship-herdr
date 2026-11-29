@@ -200,7 +200,7 @@ func convertHerdrAppTree(
 		}
 		addr := qualifyAddr(n.Content.Terminal, machine)
 		t, alive := liveSet[addr]
-		if !alive || mounted[addr] {
+		if !alive || mounted[addr] || (t.Labels != nil && t.Labels["ship.detached"] == "1") {
 			return nil, 0
 		}
 		mounted[addr] = true
@@ -497,6 +497,9 @@ func fallbackWorkspaceName(cwd, machine string) string {
 // without stealing focus from the currently active workspace, tab, or pane.
 func (s *AppState) AdoptLiveTerminal(t *hc.Terminal, herdrAppByMachine map[string]json.RawMessage) (adopted bool, wsIdx, tabIdx int, paneID layout.PaneID) {
 	if t == nil || !t.IsLive() || t.Address == "" || t.Labels == nil {
+		return false, -1, -1, 0
+	}
+	if t.Labels["ship.detached"] == "1" {
 		return false, -1, -1, 0
 	}
 	if _, _, mounted := s.FindPaneByTerminal(t.Address); mounted {

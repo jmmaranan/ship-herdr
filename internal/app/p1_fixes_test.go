@@ -16,7 +16,9 @@ import (
 	"github.com/gdamore/tcell/v2"
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/control"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/state"
 	"github.com/jmmaranan/ship-herdr/internal/vt"
 )
@@ -1159,5 +1161,309 @@ func TestUnfocusedRapidResizesDoNotSelfSabotageAndFocusResizeEmitsSingleOrderedR
 	case extra := <-rpcCh:
 		t.Fatalf("expected no duplicate Resize RPC, got extra %+v", extra)
 	case <-time.After(120 * time.Millisecond):
+	}
+}
+
+func TestControlPaneBreakMoveFocusDefaultAndStatusSnapshotKeys(t *testing.T) {
+	a := newOfflineApp(t, t.TempDir())
+	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/tmp/ws1"}
+	a.state.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Cwd: "/tmp/ws1"}
+	a.state.Terminals["t3"] = &hc.Terminal{Address: "t3", State: "live", Cwd: "/tmp/ws2"}
+	a.state.AddWorkspace("ws1", "/tmp/ws1", "", "t1")
+	a.state.SplitFocusedPane(layout.SplitVertical, "t2")
+	_, _, p3 := a.state.AddWorkspace("ws2", "/tmp/ws2", "", "t3")
+	a.state.SwitchWorkspace(1) // focus is ws2/t3
+
+	// I2 & I3: StatusSnapshot JSON always emits zoomed, broadcast, drawer_open, active_workspace_id, active_workspace_index.
+	snap := a.buildStatusSnapshot()
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal StatusSnapshot: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal StatusSnapshot map: %v", err)
+	}
+	for _, key := range []string{"zoomed", "broadcast", "drawer_open", "active_workspace_id", "active_workspace_index"} {
+		if _, ok := m[key]; !ok {
+			t.Fatalf("StatusSnapshot JSON missing key %q: %s", key, string(raw))
+		}
+	}
+
+	// D2: pane.break on background pane t2 defaults focus=false so ws2/p3 stays focused!
+	resp := a.handleControlDo(context.Background(), control.Request{
+		Op:      "do",
+		Command: "pane.break",
+		Args:    map[string]any{"terminal": "t2"},
+	})
+	if !resp.OK {
+		t.Fatalf("pane.break background failed: %+v", resp)
+	}
+	_, _, curPane := a.state.FocusedPane()
+	if a.state.ActiveWorkspace != 1 || curPane == nil || curPane.ID != p3.ID {
+		t.Fatalf("pane.break on background pane stole focus: ws=%d pane=%+v", a.state.ActiveWorkspace, curPane)
+	}
+
+	// D2: pane.move on background pane t2 with explicit focus=true DOES switch focus.
+	respMove := a.handleControlDo(context.Background(), control.Request{
+		Op:      "do",
+		Command: "pane.move",
+		Args:    map[string]any{"terminal": "t2", "to": "ws:ws1", "tab": "1", "focus": true},
+	})
+	if !respMove.OK {
+		t.Fatalf("pane.move with focus=true failed: %+v", respMove)
+	}
+	_, _, curPane = a.state.FocusedPane()
+	if a.state.ActiveWorkspace != 0 || curPane == nil || curPane.TerminalAddr != "t2" {
+		t.Fatalf("pane.move with focus=true did not focus moved pane: ws=%d pane=%+v", a.state.ActiveWorkspace, curPane)
+	}
+}
+
+func TestCloseKeepClearsWhereAndSpaceLabelsAndPreventsReadoption(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+
+	labelCh := make(chan map[string]string, 4)
+	go func() {
+		defer serverConn.Close()
+		br := bufio.NewReader(serverConn)
+		if _, err := br.ReadBytes('\n'); err != nil {
+			return
+		}
+		_, _ = serverConn.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"generation":1,"version":"0.1.0","core":{"id":"c","name":"local"},"framed":true,"methods":[],"features":[]}}` + "\n"))
+		for {
+			frame, err := hc.ReadFrame(br)
+			if err != nil {
+				return
+			}
+			if frame.Channel != 0 || frame.Kind != hc.FrameData {
+				continue
+			}
+			var req struct {
+				ID     uint64          `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			_ = json.Unmarshal(frame.Payload, &req)
+			if req.Method == "terminal.label" {
+				var lp struct {
+					Terminal string            `json:"terminal"`
+					Labels   map[string]string `json:"labels"`
+				}
+				_ = json.Unmarshal(req.Params, &lp)
+				if lp.Terminal == "t2" {
+					labelCh <- lp.Labels
+				}
+				resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{}})
+				_, _ = serverConn.Write(hc.EncodeFrame(0, hc.FrameData, resp))
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	client, err := hc.NewClient(ctx, clientConn, clientConn, clientConn.Close)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	a := newOfflineApp(t, t.TempDir())
+	a.client = client
+	a.state.CoreConnected = true
+	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/tmp/ws"}
+	a.state.Terminals["t2"] = &hc.Terminal{
+		Address: "t2", State: "live", Cwd: "/tmp/ws",
+		Labels: map[string]string{"where": "ws / 1", "herdr.space": "sp-1", "herdr.tab": "tb-1"},
+	}
+	a.state.AddWorkspace("ws", "/tmp/ws", "", "t1")
+	p2 := a.state.SplitFocusedPane(layout.SplitVertical, "t2")
+	loc := state.PaneLocation{WorkspaceIdx: 0, TabIdx: 0, PaneID: p2.ID, TerminalAddr: "t2"}
+
+	// Close pane with keep (killTerminal=false): clears where/herdr.space/herdr.tab and lists t2 as Unmounted!
+	a.closePaneByLocationWithKill(ctx, loc, p2.ID, false)
+
+	select {
+	case cleared := <-labelCh:
+		if cleared["where"] != "" || cleared["herdr.space"] != "" || cleared["herdr.tab"] != "" || cleared["ship.detached"] != "1" {
+			t.Fatalf("expected empty strings for where/herdr.space/herdr.tab and ship.detached=1, got %+v", cleared)
+		}
+		if _, hasWhere := cleared["where"]; !hasWhere {
+			t.Fatalf("missing where clear in %+v", cleared)
+		}
+		if _, hasSpace := cleared["herdr.space"]; !hasSpace {
+			t.Fatalf("missing herdr.space clear in %+v", cleared)
+		}
+		if _, hasTab := cleared["herdr.tab"]; !hasTab {
+			t.Fatalf("missing herdr.tab clear in %+v", cleared)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("timed out waiting for LabelTerminal clear on close --keep")
+	}
+
+	// Local record must have no stale where/space/tab labels, must be tagged ship.detached=1,
+	// must NOT re-adopt (even if an in-flight labels event carries stale herdr.space), and must appear in ls Unmounted.
+	if _, ok := a.state.Terminals["t2"].Labels["where"]; ok {
+		t.Fatalf("expected local where label deleted")
+	}
+	if a.state.Terminals["t2"].Labels["ship.detached"] != "1" {
+		t.Fatalf("expected local ship.detached=1, got %+v", a.state.Terminals["t2"].Labels)
+	}
+	a.detachingAddrs["t2"] = 1
+	stale := &hc.Terminal{Address: "t2", State: "live", Cwd: "/tmp/ws", Labels: map[string]string{"herdr.space": "sp-1"}}
+	a.tryAdoptTerminal(ctx, stale)
+	if _, _, found := a.state.FindPaneByTerminal("t2"); found {
+		t.Fatalf("in-flight stale labels event erroneously re-adopted detaching terminal t2")
+	}
+	delete(a.detachingAddrs, "t2")
+	a.tryAdoptTerminal(ctx, a.state.Terminals["t2"])
+	if _, _, found := a.state.FindPaneByTerminal("t2"); found {
+		t.Fatalf("kept terminal t2 was erroneously re-adopted")
+	}
+	ls := a.state.BuildLSSnapshot(false)
+	if len(ls.Unmounted) != 1 || ls.Unmounted[0].Terminal != "t2" {
+		t.Fatalf("expected kept terminal t2 in BuildLSSnapshot.Unmounted, got %+v", ls.Unmounted)
+	}
+
+	// t4f R1: `pane.join` accepts an unmounted live terminal, mounts it in the active tab, and clears ship.detached!
+	joinResp := a.handleControlDo(ctx, control.Request{
+		Op:      "do",
+		Command: "pane.join",
+		Args:    map[string]any{"source": "t2", "direction": "horizontal"},
+	})
+	if !joinResp.OK {
+		t.Fatalf("pane.join unmounted terminal failed: %+v", joinResp)
+	}
+	if _, _, found := a.state.FindPaneByTerminal("t2"); !found {
+		t.Fatalf("expected pane.join to mount unmounted terminal t2")
+	}
+	if _, stillDetached := a.state.Terminals["t2"].Labels["ship.detached"]; stillDetached {
+		t.Fatalf("expected pane.join to clear local ship.detached label")
+	}
+	sawDetachedClear := false
+	deadline := time.After(1500 * time.Millisecond)
+	for !sawDetachedClear {
+		select {
+		case cleared := <-labelCh:
+			if v, ok := cleared["ship.detached"]; ok && v == "" {
+				sawDetachedClear = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for ship.detached clear on pane.join")
+		}
+	}
+
+	// t4n #3: Focusing a detached sub-agent whose parent is mounted mounts it AND clears ship.detached!
+	parentAddr := "t1"
+	a.state.Terminals["t3"] = &hc.Terminal{
+		Address: "t3", State: "live", Parent: &parentAddr, Cwd: "/tmp/ws",
+		Labels: map[string]string{"ship.detached": "1"},
+	}
+	focusSubResp := a.ctrlFocus(ctx, map[string]any{"target": "t3"})
+	if !focusSubResp.OK {
+		t.Fatalf("ctrlFocus detached sub-agent failed: %+v", focusSubResp)
+	}
+	if _, _, found := a.state.FindPaneByTerminal("t3"); !found {
+		t.Fatalf("expected ctrlFocus to mount detached sub-agent t3")
+	}
+	if _, stillDetached := a.state.Terminals["t3"].Labels["ship.detached"]; stillDetached {
+		t.Fatalf("expected ctrlFocus on detached sub-agent to clear local ship.detached label")
+	}
+}
+
+func TestBurstKeystrokeBatchingCoalescesSingleSendInput(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+
+	inputCh := make(chan string, 8)
+	go func() {
+		defer serverConn.Close()
+		br := bufio.NewReader(serverConn)
+		if _, err := br.ReadBytes('\n'); err != nil {
+			return
+		}
+		_, _ = serverConn.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"generation":1,"version":"0.1.0","core":{"id":"c","name":"local"},"framed":true,"methods":[],"features":[]}}` + "\n"))
+		for {
+			frame, err := hc.ReadFrame(br)
+			if err != nil {
+				return
+			}
+			if frame.Channel == 0 && frame.Kind == hc.FrameData {
+				var req struct {
+					ID     uint64 `json:"id"`
+					Method string `json:"method"`
+				}
+				_ = json.Unmarshal(frame.Payload, &req)
+				if req.Method == "terminal.attach" {
+					resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"channel": 7, "terminal": map[string]any{"address": "t1", "cols": 80, "rows": 24, "state": "live"}}})
+					_, _ = serverConn.Write(hc.EncodeFrame(0, hc.FrameData, resp))
+				}
+				continue
+			}
+			if frame.Channel == 7 && frame.Kind == hc.FrameData {
+				inputCh <- string(frame.Payload)
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	client, err := hc.NewClient(ctx, clientConn, clientConn, clientConn.Close)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	stream, err := client.Attach(ctx, hc.AttachParams{Terminal: "t1", Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	defer stream.Close()
+
+	a := newOfflineApp(t, t.TempDir())
+	a.client = client
+	a.state.CoreConnected = true
+	_, _, pane := a.state.AddWorkspace("ws", t.TempDir(), "", "t1")
+	pvt := vt.NewPaneVT(80, 24, 100)
+	pvt.DrainReplies(func([]byte) {})
+	defer pvt.Close()
+	a.runtimesMu.Lock()
+	a.runtimes[pane.ID] = &paneRuntime{paneID: pane.ID, addr: "t1", vt: pvt, stream: stream, focused: true}
+	a.runtimesMu.Unlock()
+
+	// Simulate draining a burst of 5 typed runes (e.g. mobile autocorrect / swipe word) while batchingKeys=true.
+	a.batchingKeys = true
+	for _, r := range "hello" {
+		if a.handleTcellEvent(ctx, tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone)) {
+			t.Fatalf("batched rune %q should not force pre-echo UI dirty", r)
+		}
+	}
+	// Nothing sent until flushPendingKeys()!
+	select {
+	case premature := <-inputCh:
+		t.Fatalf("expected keys to batch until flush, got early frame %q", premature)
+	case <-time.After(20 * time.Millisecond):
+	}
+	a.batchingKeys = false
+	_ = a.flushPendingKeys()
+
+	select {
+	case got := <-inputCh:
+		if got != "hello" {
+			t.Fatalf("expected single coalesced frame %q, got %q", "hello", got)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("timed out waiting for coalesced input frame")
+	}
+	select {
+	case extra := <-inputCh:
+		t.Fatalf("expected exactly one coalesced frame, got extra %q", extra)
+	case <-time.After(30 * time.Millisecond):
 	}
 }

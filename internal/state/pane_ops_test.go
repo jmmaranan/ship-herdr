@@ -174,3 +174,45 @@ func TestPersistenceRoundTripPanelAndPaneState(t *testing.T) {
 			legacy.PanelOrientation, legacy.PanelSwapped, legacy.Drawer.Open)
 	}
 }
+
+func TestPaneOpsWithFocusPreservesActiveFocusWhenFalse(t *testing.T) {
+	st := NewAppState()
+	st.AddWorkspace("ws1", "/tmp/ws1", "", "t1")
+	p2 := st.SplitFocusedPane(layout.SplitVertical, "t2")
+	ws2, tab2, p3 := st.AddWorkspace("ws2", "/tmp/ws2", "", "t3")
+	if ws2 == nil || tab2 == nil || p3 == nil {
+		t.Fatalf("AddWorkspace ws2 failed")
+	}
+	// Focus stays on ws2/t3.
+	st.SwitchWorkspace(1)
+
+	// 1. Break background pane p2 from ws1/tab0 into a new tab with focus=false -> active focus stays on ws2/p3!
+	loc2 := PaneLocation{WorkspaceIdx: 0, TabIdx: 0, PaneID: p2.ID, TerminalAddr: "t2"}
+	brokenTab, _, dstLoc, ok := st.BreakPaneToTabWithFocus(loc2, false)
+	if !ok || brokenTab == nil {
+		t.Fatalf("BreakPaneToTabWithFocus(false) failed")
+	}
+	_, _, curPane := st.FocusedPane()
+	if st.ActiveWorkspace != 1 || curPane == nil || curPane.ID != p3.ID {
+		t.Fatalf("expected focus to stay on ws2/p3, got ws=%d pane=%+v", st.ActiveWorkspace, curPane)
+	}
+
+	// 2. Move background pane p2 from ws1/brokenTab back into ws1/tab0 with focus=false -> still on ws2/p3!
+	if _, ok := st.MovePaneToTabWithFocus(dstLoc, 0, 0, layout.SplitHorizontal, false); !ok {
+		t.Fatalf("MovePaneToTabWithFocus(false) failed")
+	}
+	_, _, curPane = st.FocusedPane()
+	if st.ActiveWorkspace != 1 || curPane == nil || curPane.ID != p3.ID {
+		t.Fatalf("expected focus to stay on ws2/p3 after MovePaneToTabWithFocus(false), got ws=%d pane=%+v", st.ActiveWorkspace, curPane)
+	}
+
+	// 3. Move background pane p2 into a new tab in ws2 with focus=false -> still on ws2/tab0/p3!
+	loc2Back := PaneLocation{WorkspaceIdx: 0, TabIdx: 0, PaneID: p2.ID, TerminalAddr: "t2"}
+	if _, _, ok := st.MovePaneToNewTabWithFocus(loc2Back, 1, false); !ok {
+		t.Fatalf("MovePaneToNewTabWithFocus(false) failed")
+	}
+	_, curTab, curPane := st.FocusedPane()
+	if st.ActiveWorkspace != 1 || curTab != tab2 || curPane == nil || curPane.ID != p3.ID {
+		t.Fatalf("expected focus to stay on ws2/tab0/p3 after MovePaneToNewTabWithFocus(false), got ws=%d tab=%+v pane=%+v", st.ActiveWorkspace, curTab, curPane)
+	}
+}
