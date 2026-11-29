@@ -332,7 +332,9 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 	pos = <-posCh
 	clickAt(pos[0], pos[1])
 	waitFor("Ship menu reopened", func() bool {
-		return readState(func() bool { return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu })
+		return readState(func() bool {
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) > 1
+		})
 	})
 	a.post(func() {
 		r := a.geom.Modal.Rows[1].Rect
@@ -378,7 +380,9 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 	pos = <-posCh
 	clickAt(pos[0], pos[1])
 	waitFor("Ship menu reopened for Herd", func() bool {
-		return readState(func() bool { return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu })
+		return readState(func() bool {
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) > 2
+		})
 	})
 	a.post(func() {
 		r := a.geom.Modal.Rows[2].Rect
@@ -429,7 +433,9 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 	pos = <-posCh
 	clickAt(pos[0], pos[1])
 	waitFor("Ship menu opened from Herd", func() bool {
-		return readState(func() bool { return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu })
+		return readState(func() bool {
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) > 0
+		})
 	})
 	a.post(func() {
 		r := a.geom.Modal.Rows[0].Rect
