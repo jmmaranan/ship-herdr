@@ -17,7 +17,9 @@ import (
 
 const (
 	DefaultScrollbackLines = 10000
-	postResizeWindow       = 350 * time.Millisecond
+	// Covers delayed Ink/React CLI resize debounces (e.g. agy's ~900-1100ms debounce
+	// before CSI 2J/3J + full-history re-wrap) while keeping normal non-resize clears snappy.
+	postResizeWindow       = 1500 * time.Millisecond
 	postResizeSettleWindow = 40 * time.Millisecond
 	pendingResizeMaxWait   = 250 * time.Millisecond
 )
@@ -463,9 +465,10 @@ func (p *PaneVT) flushSyncLocked(unfreeze, holdIfEmpty bool) bool {
 		}
 		liveRows := p.countLiveTextRowsLocked()
 		isEmpty := liveRows == 0
+		collapseRowCap := max(8, emu.Height()/5)
 		isDenseCollapse := emu.Height() >= 12 &&
 			p.freezeNonEmptyRows >= 10 &&
-			liveRows <= 8 &&
+			liveRows <= collapseRowCap &&
 			liveRows*5 <= p.freezeNonEmptyRows
 		recentResize := p.freezeFromResize || (!p.lastResizeAt.IsZero() && time.Since(p.lastResizeAt) <= postResizeWindow)
 		inPostResizeSettle := p.freezeFromResize && p.freezeCols > 0 && !p.freezeCollapseHold &&
@@ -554,7 +557,7 @@ func (p *PaneVT) WriteSyncStatus(data []byte) (syncCompleted bool) {
 	}
 	kittyReplies = p.scanKeyboardModesLocked(cleaned)
 	syncCompleted = p.writeWithSyncLocked(cleaned)
-	if p.freezeCollapseHold && !p.syncActive && p.countLiveTextRowsLocked() > 8 {
+	if p.freezeCollapseHold && !p.syncActive && p.countLiveTextRowsLocked() > max(8, p.emu.Emulator.Height()/5) {
 		p.freezeCollapseHold = false
 		p.collapseHoldAtomic.Store(false)
 	}
@@ -1056,7 +1059,8 @@ func (p *PaneVT) resize(cols, rows int, freezeFirst bool) bool {
 		// frozen snapshot with the newly reflowed grid so the user sees instant 0ms reflow while
 		// still keeping freezeFromResize armed against a follow-up prompt collapse (e.g. agy).
 		liveRows := p.countLiveTextRowsLocked()
-		if !p.freezeCollapseHold && liveRows > 0 && !(p.freezeNonEmptyRows >= 10 && liveRows <= 8 && liveRows*5 <= p.freezeNonEmptyRows) {
+		collapseRowCap := max(8, emu.Height()/5)
+		if !p.freezeCollapseHold && liveRows > 0 && !(p.freezeNonEmptyRows >= 10 && liveRows <= collapseRowCap && liveRows*5 <= p.freezeNonEmptyRows) {
 			p.clearFreezeLocked()
 			p.freezeViewportLocked(false, true)
 			p.renderGen.Add(1)
