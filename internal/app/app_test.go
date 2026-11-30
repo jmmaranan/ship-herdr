@@ -1859,7 +1859,7 @@ func TestResponsiveMobileInboxDrawerAutoZoomAndResizeTransitions(t *testing.T) {
 		})
 		return <-ch
 	})
-	clickPt(func() (int, int) { return a.geom.WorkspaceRows[1].Rect.X + 2, a.geom.WorkspaceRows[1].Rect.Y })
+	clickPt(func() (int, int) { return a.geom.WorkspaceRows[1].Rect.X + 5, a.geom.WorkspaceRows[1].Rect.Y })
 	waitFor("selecting workspace 2 closed mobile Inbox", func() bool {
 		return readState(func(st *state.AppState) bool {
 			return st.ActiveWorkspace == 1 && !st.MobileInboxOpen && st.Mode == state.ModeNormal

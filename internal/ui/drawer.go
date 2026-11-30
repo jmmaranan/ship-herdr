@@ -617,6 +617,15 @@ func renderDrawerContextRow(
 
 // --- Side-by-side body rendering (wide desktop) ---
 
+// DrawerDetailHeaderRows returns how many top rows of DetailRect are reserved for the
+// detail header/action bar plus a 1-row breathing gap before line 1 of file/diff content.
+func DrawerDetailHeaderRows(detailH int) int {
+	if detailH >= 5 {
+		return 2
+	}
+	return 1
+}
+
 func renderDrawerSideBySide(
 	lb *lineBuf,
 	rect layout.Rect,
@@ -642,7 +651,8 @@ func renderDrawerSideBySide(
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
 
 	listState := prepareListState(vm, listRect.H)
-	detailState := prepareDetailState(vm, detailRect.W, maxInt(0, detailRect.H-1))
+	detailHdrRows := DrawerDetailHeaderRows(detailRect.H)
+	detailState := prepareDetailState(vm, detailRect.W, maxInt(0, detailRect.H-detailHdrRows))
 
 	splitCol := leftCol + listRect.W
 	detailStartCol := splitCol + 1
@@ -673,12 +683,12 @@ func renderDrawerSideBySide(
 			lb.setRune(splitCol, ch, st)
 		}
 
-		// Right half: Detail action bar (r == 0) or detail body row (r > 0).
+		// Right half: Detail action bar (r == 0), breathing gap (r < detailHdrRows), or detail body row.
 		if !detailRect.Empty() && r < detailRect.H && detailStartCol < rect.W {
 			if r == 0 {
 				drawDetailActionBarInto(lb, detailStartCol, detailRect.W, rect.X+detailStartCol, y, bounds, pal, vm, geom)
-			} else {
-				drawDetailBodyRowInto(lb, detailStartCol, detailRect.W, rect.X+detailStartCol, y, r-1, detailState, pal, vm, geom)
+			} else if r >= detailHdrRows {
+				drawDetailBodyRowInto(lb, detailStartCol, detailRect.W, rect.X+detailStartCol, y, r-detailHdrRows, detailState, pal, vm, geom)
 			}
 		}
 
@@ -731,15 +741,16 @@ func renderDrawerDetailSection(
 	}
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
-	ds := prepareDetailState(vm, detailRect.W, maxInt(0, detailRect.H-1))
+	detailHdrRows := DrawerDetailHeaderRows(detailRect.H)
+	ds := prepareDetailState(vm, detailRect.W, maxInt(0, detailRect.H-detailHdrRows))
 
 	for r := 0; r < detailRect.H; r++ {
 		y := detailRect.Y + r
 		lb.reset(rect.W, " ", baseStyle)
 		if r == 0 {
 			drawDetailActionBarInto(lb, leftCol, detailRect.W, detailRect.X, y, bounds, pal, vm, geom)
-		} else {
-			drawDetailBodyRowInto(lb, leftCol, detailRect.W, detailRect.X, y, r-1, ds, pal, vm, geom)
+		} else if r >= detailHdrRows {
+			drawDetailBodyRowInto(lb, leftCol, detailRect.W, detailRect.X, y, r-detailHdrRows, ds, pal, vm, geom)
 		}
 		flushRow(y, borderStyle)
 	}
@@ -958,11 +969,13 @@ func drawFileTreeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palet
 		if vm.PanelFocused && vm.Focus == DrawerFocusList {
 			barCol = pal.Focus
 		}
-		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(barCol).Bold(true))
+		drawActiveBarInto(lb, col, barCol)
 	}
-	col++
-
-	// `tree`-CLI style hierarchy connectors (`│  `, `├─ `, `└─ `), capped so filenames stay readable.
+	if width >= 8 {
+		col += 2
+	} else {
+		col++
+	}
 	prefix := fileTreePrefix(vm.TreeEntries, idx)
 	if prefix != "" {
 		maxPref := maxInt(0, width-10)
@@ -1043,11 +1056,13 @@ func drawChangeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palette
 		if vm.PanelFocused && vm.Focus == DrawerFocusList {
 			barCol = pal.Focus
 		}
-		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(barCol).Bold(true))
+		drawActiveBarInto(lb, col, barCol)
 	}
-	col++
-
-	// Status badge (M/A/D/R/U/?).
+	if width >= 8 {
+		col += 2
+	} else {
+		col++
+	}
 	status := f.PrimaryStatus()
 	if status == "" {
 		status = "·"
@@ -1213,11 +1228,15 @@ func previewTextAvailWidth(detailW, gutterW int, hasVScroll bool) int {
 	if hasVScroll && detailW >= 4 {
 		contentW = detailW - 1
 	}
-	// Leading 1-col active indicator/pad + gutter (digits + trailing space).
+	// Leading accent bar + 1-col breathing gap (when wide enough) + gutter (digits + trailing space).
+	leadW := 1
+	if contentW >= 8 {
+		leadW = 2
+	}
 	numW := gutterW + 1
-	avail := contentW - 1
-	if 1+numW < contentW {
-		avail = contentW - 1 - numW
+	avail := contentW - leadW
+	if leadW+numW < contentW {
+		avail = contentW - leadW - numW
 	}
 	if avail < 1 {
 		avail = 1
@@ -1629,10 +1648,14 @@ func drawDetailActionBarInto(
 		}
 		backChip := HotkeyChip{Label: backLbl, HotkeyIdx: 0, Tone: ChipIdle}
 		bw := backChip.Width()
+		backGap := 2
+		if width < 40 {
+			backGap = 1
+		}
 		if leftCol+bw <= rightLimit {
 			if addDrawerButton(geom, "back", screenX+(leftCol-colStart), screenY, bw, bounds) {
 				drawHotkeyChipInto(lb, leftCol, backChip, pal)
-				leftCol += bw + 1
+				leftCol += bw + backGap
 			}
 		}
 	}
@@ -1645,8 +1668,8 @@ func drawDetailActionBarInto(
 		if vm.Preview == nil {
 			return
 		}
-		// Right-aligned hotkey chips: Open (for images/binary), or [@Ref] [Edit] [Wrap] for text files.
-		// Placed right-to-left so Wrap sits right after Edit visually.
+		// Right-aligned hotkey chips: Open (for images/binary), or [@Ref]  [Edit]  [Wrap] for text files.
+		// Placed right-to-left so Wrap sits right after Edit visually with comfortable breathing gaps.
 		var chips []actionChipSpec
 		if vm.Preview.Image != nil || vm.Preview.Binary {
 			chips = []actionChipSpec{
@@ -1669,6 +1692,10 @@ func drawDetailActionBarInto(
 				{id: "ref", chip: refChip},
 			}
 		}
+		chipGap := 2
+		if width < 38 {
+			chipGap = 1
+		}
 		for _, ch := range chips {
 			cw := ch.chip.Width()
 			if rightLimit-leftCol < cw {
@@ -1677,7 +1704,7 @@ func drawDetailActionBarInto(
 			cx := rightLimit - cw
 			if addDrawerButton(geom, ch.id, screenX+(cx-colStart), screenY, cw, bounds) {
 				drawHotkeyChipInto(lb, cx, ch.chip, pal)
-				rightLimit = cx - 1
+				rightLimit = cx - chipGap
 			}
 		}
 
@@ -1764,13 +1791,22 @@ func drawDetailActionBarInto(
 	// Choose maximal subset that fits within (rightLimit - leftCol), preferring Stage/Ref/Edit/Hunks.
 	availForButtons := rightLimit - leftCol
 	fit := selectFittingChips(ordered, availForButtons)
-	// Draw selected chips right-aligned while preserving left-to-right visual order.
-	totalW := 0
-	for i, ch := range fit {
-		totalW += ch.chip.Width()
-		if i > 0 {
-			totalW++
+	// Draw selected chips right-aligned with 2-col breathing gaps when room permits (falling back to 1).
+	measureFit := func(gap int) int {
+		w := 0
+		for i, ch := range fit {
+			w += ch.chip.Width()
+			if i > 0 {
+				w += gap
+			}
 		}
+		return w
+	}
+	chipGap := 2
+	totalW := measureFit(2)
+	if totalW > availForButtons {
+		chipGap = 1
+		totalW = measureFit(1)
 	}
 	cx := rightLimit - totalW
 	if cx < leftCol {
@@ -1783,7 +1819,7 @@ func drawDetailActionBarInto(
 		}
 		if addDrawerButton(geom, ch.id, screenX+(cx-colStart), screenY, cw, bounds) {
 			drawHotkeyChipInto(lb, cx, ch.chip, pal)
-			cx += cw + 1
+			cx += cw + chipGap
 		}
 	}
 
@@ -2080,9 +2116,13 @@ func drawPreviewBodyRowInto(
 		if vm.PanelFocused {
 			barCol = pal.Focus
 		}
-		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(barCol).Bold(true))
+		drawActiveBarInto(lb, col, barCol)
 	}
-	col++
+	if contentW >= 8 {
+		col += 2
+	} else {
+		col++
+	}
 
 	// Line number gutter (first segment shows line number; wrapped continuations show a dim marker).
 	var numStr string
@@ -2219,9 +2259,13 @@ func drawDiffBodyRowInto(
 	lb.fillRange(colStart, contentW, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Text))
 	col := colStart
 	if isCursor {
-		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
+		drawActiveBarInto(lb, col, pal.Accent)
 	}
-	col++
+	if contentW >= 8 {
+		col += 2
+	} else {
+		col++
+	}
 
 	// Meta and hunk headers span the row without line-number columns.
 	if dl.Kind == workspace.DiffMeta || dl.Kind == workspace.DiffHunkHeader {

@@ -779,9 +779,9 @@ func drawSidebarSpaceSubRow(
 	}
 	lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
 	if isSelected {
-		lb.setRune(startCol, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
+		drawActiveBarInto(lb, startCol, pal.Focus)
 	} else if isActive {
-		lb.setRune(startCol, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
+		drawActiveBarInto(lb, startCol, pal.Accent)
 	}
 
 	var parts []string
@@ -843,13 +843,15 @@ func drawSidebarWorkspaceRow(
 	col := startCol
 	endCol := startCol + width
 	if isSelected && col < endCol {
-		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
+		drawActiveBarInto(lb, col, pal.Focus)
 	} else if isActive && col < endCol {
-		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
+		drawActiveBarInto(lb, col, pal.Accent)
 	}
-	col++
-
-	// Accordion chevron (▸ collapsed / ▾ expanded) aligned with HERD group chevrons.
+	if width >= 10 {
+		col += 2
+	} else {
+		col++
+	}
 	if sr.HasTabs && col < endCol {
 		chev := '▸'
 		if sr.Expanded {
@@ -1021,9 +1023,9 @@ func drawSidebarTabRow(
 	col := startCol
 	endCol := startCol + width
 	if isSelected && col < endCol {
-		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
+		drawActiveBarInto(lb, col, pal.Focus)
 	} else if isActive && col < endCol {
-		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
+		drawActiveBarInto(lb, col, pal.Accent)
 	}
 	col++
 
@@ -1117,6 +1119,9 @@ func SidebarHerdPinRange(entry state.AgentEntry, iconStyle programs.IconStyle, w
 		return 0, 0
 	}
 	col := 1
+	if width >= 10 {
+		col = 2
+	}
 	if grouped && col+2 < width-4 {
 		col += 2
 	}
@@ -1177,9 +1182,12 @@ func drawSidebarLowerRow(
 		rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
 		lb.fillRange(startCol, width, " ", rowStyle)
 		if isNavSelected && startCol < endCol {
-			lb.setRune(startCol, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
+			drawActiveBarInto(lb, startCol, pal.Focus)
 		}
 		col := startCol + 1
+		if width >= 10 {
+			col = startCol + 2
+		}
 		chevron := '▾'
 		if row.Collapsed {
 			chevron = '▸'
@@ -1232,11 +1240,15 @@ func drawSidebarLowerRow(
 
 	col := startCol
 	if isNavSelected && col < endCol {
-		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
+		drawActiveBarInto(lb, col, pal.Focus)
 	} else if entry.Active && col < endCol {
-		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
+		drawActiveBarInto(lb, col, pal.Accent)
 	}
-	col++
+	if width >= 10 {
+		col += 2
+	} else {
+		col++
+	}
 
 	// Indent entries underneath group headers (type / agent grouping) so they align under header text.
 	if sidebarHerdIsGrouped(geom.SidebarLowerRows) && col+2 < endCol-4 {
@@ -1359,9 +1371,9 @@ func drawSidebarLowerSubRow(
 	}
 	lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
 	if isNavSelected {
-		lb.setRune(startCol, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
+		drawActiveBarInto(lb, startCol, pal.Focus)
 	} else if entry.Active {
-		lb.setRune(startCol, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
+		drawActiveBarInto(lb, startCol, pal.Accent)
 	}
 
 	sub := strings.TrimSpace(entry.Message)
@@ -1384,9 +1396,12 @@ func drawSidebarLowerSubRow(
 	case "working":
 		subCol = pal.Accent
 	}
-	indent := 5
+	indent := 6
+	if width < 10 {
+		indent = 5
+	}
 	if sidebarHerdIsGrouped(geom.SidebarLowerRows) {
-		indent = 7
+		indent += 2
 	}
 	trail := 1
 	if geom.IsMobile && width >= 16 {

@@ -1628,7 +1628,7 @@ func TestRowDensitySpacingInSidebarAndDrawer(t *testing.T) {
 	if !geomMobDrw.DrawerOpen || geomMobDrw.DrawerRect != geomMobDrw.TerminalArea {
 		t.Fatalf("expected mobile DrawerRect to cover TerminalArea, got drawer=%+v term=%+v", geomMobDrw.DrawerRect, geomMobDrw.TerminalArea)
 	}
-	filterY := geomMobDrw.DrawerRect.Y + 2 // row 0 = top box border, row 1 = FILES header, row 2 = filter bar
+	filterY := geomMobDrw.DrawerRect.Y + 3 // row 0 = top box border, row 1 = FILES header, row 2 = breathing gap, row 3 = filter bar
 	if gap := geomMobDrw.Drawer.FilesListRect.Y - filterY; gap != 2 {
 		t.Fatalf("expected 1-line gap below FILES filter bar before FilesListRect, got filterY=%d filesY=%d", filterY, geomMobDrw.Drawer.FilesListRect.Y)
 	}
@@ -1802,8 +1802,8 @@ func TestSidebarWorkspaceRowAlignmentBeyondNine(t *testing.T) {
 	if nameCol1 < 0 {
 		t.Fatalf("row 1 missing ws01: %q", line1)
 	}
-	if row1[3] != '1' {
-		t.Fatalf("expected digit '1' at offset 3 on row 1, got %q in %q", row1[3], line1)
+	if row1[4] != '1' {
+		t.Fatalf("expected digit '1' at offset 4 on row 1, got %q in %q", row1[4], line1)
 	}
 
 	for _, idx := range []int{8, 9, 10} {
@@ -1815,11 +1815,11 @@ func TestSidebarWorkspaceRowAlignmentBeyondNine(t *testing.T) {
 		if gotCol != nameCol1 {
 			t.Errorf("row %d (%s) name column = %d, want %d (aligned with row 1)\nrow 1 : %q\nrow %2d: %q", idx+1, wantName, gotCol, nameCol1, line1, idx+1, line)
 		}
-		if idx >= 9 && (row[3] != ' ' || row[4] != ' ') {
-			t.Errorf("row %d expected blank number gutter at offsets 3..4, got %q%q in %q", idx+1, row[3], row[4], line)
+		if idx >= 9 && (row[4] != ' ' || row[5] != ' ') {
+			t.Errorf("row %d expected blank number gutter at offsets 4..5, got %q%q in %q", idx+1, row[4], row[5], line)
 		}
-		if row[5] != row1[5] {
-			t.Errorf("row %d status dot at offset 5 = %q, want %q (aligned with row 1)", idx+1, row[5], row1[5])
+		if row[6] != row1[6] {
+			t.Errorf("row %d status dot at offset 6 = %q, want %q (aligned with row 1)", idx+1, row[6], row1[6])
 		}
 	}
 }
@@ -1882,11 +1882,11 @@ func TestSidebarHerdGroupIndentAndCollapsedTotalCount(t *testing.T) {
 		t.Fatalf("expected at least one visible HERD entry row")
 	}
 	groupedRow := rowRunes(entryHit.Rect.Y, entryHit.Rect.X, entryHit.Rect.W)
-	if groupedRow[1] != ' ' || groupedRow[2] != ' ' || groupedRow[3] == ' ' {
-		t.Fatalf("expected grouped HERD entry to be indented 2 cols (dot at offset 3), got %q", string(groupedRow))
+	if groupedRow[1] != ' ' || groupedRow[2] != ' ' || groupedRow[3] != ' ' || groupedRow[4] == ' ' {
+		t.Fatalf("expected grouped HERD entry to have 1-col bar gap + 2-col group indent (dot at offset 4), got %q", string(groupedRow))
 	}
-	if len(geom.SidebarAgentPinRects) == 0 || geom.SidebarAgentPinRects[0].Rect.X != entryHit.Rect.X+3 {
-		t.Fatalf("expected indented pin hitbox at X=%d, got %+v", entryHit.Rect.X+3, geom.SidebarAgentPinRects)
+	if len(geom.SidebarAgentPinRects) == 0 || geom.SidebarAgentPinRects[0].Rect.X != entryHit.Rect.X+4 {
+		t.Fatalf("expected indented pin hitbox at X=%d, got %+v", entryHit.Rect.X+4, geom.SidebarAgentPinRects)
 	}
 
 	// 2. Collapsing AGENTS (2) keeps HERD total count at (3) in both split and tabbed modes!
@@ -1906,7 +1906,7 @@ func TestSidebarHerdGroupIndentAndCollapsedTotalCount(t *testing.T) {
 		t.Fatalf("expected tabbed HERD (3) while collapsed (count=%d):\n%s", geomTabbed.HerdTotalCount, screenText(sim))
 	}
 
-	// 3. Ungrouped ("none") renders entries without the 2-col group indent (status dot at offset 1).
+	// 3. Ungrouped ("none") renders entries without the 2-col group indent (1-col gap after accent bar, status dot at offset 2).
 	st.SidebarGroupBy = "none"
 	geomFlat := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if geomFlat.HerdTotalCount != 3 || len(geomFlat.SidebarVisibleRows) == 0 {
@@ -1914,8 +1914,8 @@ func TestSidebarHerdGroupIndentAndCollapsedTotalCount(t *testing.T) {
 	}
 	flatHit := geomFlat.SidebarVisibleRows[0]
 	flatRow := rowRunes(flatHit.Rect.Y, flatHit.Rect.X, flatHit.Rect.W)
-	if flatRow[1] == ' ' {
-		t.Fatalf("expected ungrouped HERD entry status dot at offset 1, got %q", string(flatRow))
+	if flatRow[1] != ' ' || flatRow[2] == ' ' {
+		t.Fatalf("expected ungrouped HERD entry status dot at offset 2, got %q", string(flatRow))
 	}
 }
 
@@ -2282,8 +2282,8 @@ func TestM3BorderlessDialogStackedRailsAndLightThemeHerdHeaders(t *testing.T) {
 	}
 	r0, _, st0, _ := sim.GetContent(box.X, box.Y)
 	_, bg0, _ := st0.Decompose()
-	if r0 != '│' || bg0 != pal.SurfaceHigh {
-		t.Errorf("expected pane-style modal header bar (│ on SurfaceHigh), got rune=%q bg=%v want=%v", r0, bg0, pal.SurfaceHigh)
+	if r0 != ' ' || bg0 != pal.Focus {
+		t.Errorf("expected zero-overhang cell-background accent bar (' ' on Focus), got rune=%q bg=%v want=%v", r0, bg0, pal.Focus)
 	}
 	if strings.Contains(txt, "▎") {
 		t.Errorf("expected no overhanging U+258E '▎' glyphs anywhere on screen")
@@ -2689,5 +2689,164 @@ func TestFocusedPaneBoxBordersPaddingAndMobileWrapAction(t *testing.T) {
 				t.Errorf("H=%d: non-boxed split border Pos=%d must not overlap pane rect %+v (inner=%+v)", totalH, sb.Pos, p.Rect, p.Inner)
 			}
 		}
+	}
+
+	// 7. New Workspace folder tree modal renders path input, validation badge, helper chips, tree rows, and action chips on desktop & mobile.
+	stNW := state.NewAppState()
+	stNW.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/workspace"}
+	stNW.AddWorkspace("workspace", "/srv/workspace", "", "t1")
+	stNW.Modal = &state.ModalState{
+		Kind:          state.ModalNewWorkspace,
+		Title:         "New Workspace",
+		Query:         "~/workspace/",
+		DirBrowsePath: "/home/dev/workspace",
+		DirExists:     true,
+		DirEntries: []state.DirPickerEntry{
+			{Kind: "current", Name: "~/workspace", Path: "/home/dev/workspace"},
+			{Kind: "parent", Name: "..", Path: "/home/dev"},
+			{Kind: "dir", Name: "ship-herdr", Path: "/home/dev/workspace/ship-herdr", IsGit: true},
+			{Kind: "dir", Name: "playground", Path: "/home/dev/workspace/playground", IsLast: true},
+		},
+	}
+	for _, sz := range [][2]int{{120, 34}, {44, 28}} {
+		sim.SetSize(sz[0], sz[1])
+		gNW := Render(sim, stNW, mapVT{}, cfg, pal, km, time.Now())
+		txtNW := screenText(sim)
+		for _, want := range []string{"New Workspace", "~/workspace/", "ship-herdr", "playground", "├─", "└─"} {
+			if !strings.Contains(txtNW, want) {
+				t.Errorf("%dx%d: New Workspace modal missing %q:\n%s", sz[0], sz[1], want, txtNW)
+			}
+		}
+		btnIDs := map[string]bool{}
+		for _, b := range gNW.Modal.Buttons {
+			btnIDs[b.ID] = true
+		}
+		for _, wantID := range []string{"nw:up", "nw:home", "nw:hidden", "nw:create", "cancel", "close"} {
+			if !btnIDs[wantID] {
+				t.Errorf("%dx%d: New Workspace modal missing button %q (got %+v)", sz[0], sz[1], wantID, gNW.Modal.Buttons)
+			}
+		}
+		if len(gNW.Modal.Rows) != 4 {
+			t.Errorf("%dx%d: expected 4 clickable folder rows, got %d", sz[0], sz[1], len(gNW.Modal.Rows))
+		}
+	}
+}
+
+func TestZeroDangleActiveBarAndFilesPreviewBreathingGaps(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(140, 36)
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.SidebarVisible = true
+	st.SidebarPanelMode = "split"
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1", State: "live", Cwd: "/srv/app", Argv: []string{"claude"},
+		Status: &hc.Status{State: "working", App: "claude"},
+	}
+	st.AddWorkspace("app", "/srv/app", "", "t1")
+	st.Drawer.Open = true
+	st.Drawer.PanelMode = "split"
+	st.Drawer.Width = 48
+	st.Drawer.Tab = int(DrawerTabFiles)
+	st.Drawer.Focus = int(DrawerFocusList)
+	st.Drawer.RootDir = "/srv/app"
+	st.Drawer.TreeEntries = []workspace.TreeEntry{
+		{Name: "main.go", RelPath: "main.go", Depth: 0},
+		{Name: "go.mod", RelPath: "go.mod", Depth: 0},
+	}
+	st.Drawer.FileSelected = 0
+	st.Mode = state.ModeDrawer
+
+	// 1. Split FILES pane: zero-dangle cell-background accent bar + vertical/horizontal breathing gaps.
+	g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(g.WorkspaceRows) == 0 {
+		t.Fatalf("expected visible workspace rows")
+	}
+	rWS, _, stWS, _ := sim.GetContent(g.WorkspaceRows[0].Rect.X, g.WorkspaceRows[0].Rect.Y)
+	_, bgWS, _ := stWS.Decompose()
+	if rWS != ' ' || bgWS != pal.Accent {
+		t.Errorf("active SPACES row col 0: got rune=%q bg=%v, want ' ' with Accent=%v", rWS, bgWS, pal.Accent)
+	}
+	if len(g.Drawer.FilesRows) == 0 {
+		t.Fatalf("expected visible FILES rows")
+	}
+	rFile, _, stFile, _ := sim.GetContent(g.Drawer.FilesRows[0].Rect.X, g.Drawer.FilesRows[0].Rect.Y)
+	_, bgFile, _ := stFile.Decompose()
+	if rFile != ' ' || bgFile != pal.Focus {
+		t.Errorf("selected focused FILES row col 0: got rune=%q bg=%v, want ' ' with Focus=%v", rFile, bgFile, pal.Focus)
+	}
+	btnByID := func(btns []ModalButtonHit, id string) (ModalButtonHit, bool) {
+		for _, b := range btns {
+			if b.ID == id {
+				return b, true
+			}
+		}
+		return ModalButtonHit{}, false
+	}
+	bClose, okC := btnByID(g.Drawer.Buttons, "close")
+	bMode, okM := btnByID(g.Drawer.Buttons, "mode:toggle")
+	bRef, okR := btnByID(g.Drawer.Buttons, "refresh")
+	bFilter, okF := btnByID(g.Drawer.Buttons, "filter")
+	if !okC || !okM || !okR || !okF {
+		t.Fatalf("missing expected FILES header/filter buttons: %+v", g.Drawer.Buttons)
+	}
+	if gap := bClose.Rect.X - (bMode.Rect.X + bMode.Rect.W); gap != 2 {
+		t.Errorf("expected 2-col breathing gap between mode and close chips, got %d (mode=%+v close=%+v)", gap, bMode.Rect, bClose.Rect)
+	}
+	if gap := bMode.Rect.X - (bRef.Rect.X + bRef.Rect.W); gap != 2 {
+		t.Errorf("expected 2-col breathing gap between refresh and mode chips, got %d (ref=%+v mode=%+v)", gap, bRef.Rect, bMode.Rect)
+	}
+	if vGap := bFilter.Rect.Y - bClose.Rect.Y; vGap != 2 {
+		t.Errorf("expected 1-row vertical breathing gap between FILES header (Y=%d) and filter bar (Y=%d), got delta=%d", bClose.Rect.Y, bFilter.Rect.Y, vGap)
+	}
+
+	// 2. Desktop File Preview: 1-row breathing gap below action bar, 2-col horizontal gaps between chips,
+	//    and zero-dangle accent bar on the active preview cursor line.
+	st.Drawer.ShowDetail = true
+	st.Drawer.Focus = int(DrawerFocusDetail)
+	st.Drawer.Width = 56
+	st.Drawer.PreviewCursor = 1
+	st.Drawer.Preview = &workspace.FilePreview{
+		RelPath:    "main.go",
+		SizeBytes:  64,
+		TotalLines: 2,
+		Lines:      []string{"package main", "func main() {}"},
+	}
+	gPrev := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(gPrev.Drawer.DetailRows) == 0 {
+		t.Fatalf("expected visible detail preview rows")
+	}
+	if vGap := gPrev.Drawer.DetailRows[0].Rect.Y - gPrev.Drawer.DetailRect.Y; vGap != 2 {
+		t.Errorf("expected 1-row vertical breathing gap below preview action bar (DetailRect.Y=%d, first row Y=%d)", gPrev.Drawer.DetailRect.Y, gPrev.Drawer.DetailRows[0].Rect.Y)
+	}
+	rCur, _, stCur, _ := sim.GetContent(gPrev.Drawer.DetailRows[0].Rect.X, gPrev.Drawer.DetailRows[0].Rect.Y)
+	_, bgCur, _ := stCur.Decompose()
+	if rCur != ' ' || bgCur != pal.Focus {
+		t.Errorf("focused preview cursor col 0: got rune=%q bg=%v, want ' ' with Focus=%v", rCur, bgCur, pal.Focus)
+	}
+	bWrap, okW := btnByID(gPrev.Drawer.Buttons, "wrap")
+	bEdit, okE := btnByID(gPrev.Drawer.Buttons, "edit")
+	bAtRef, okAR := btnByID(gPrev.Drawer.Buttons, "ref")
+	bPrevClose, okPC := btnByID(gPrev.Drawer.Buttons, "close")
+	if !okW || !okE || !okAR || !okPC {
+		t.Fatalf("missing expected File preview chips: %+v", gPrev.Drawer.Buttons)
+	}
+	if gap := bPrevClose.Rect.X - (bWrap.Rect.X + bWrap.Rect.W); gap != 2 {
+		t.Errorf("expected 2-col gap between Wrap and Close chips, got %d", gap)
+	}
+	if gap := bWrap.Rect.X - (bEdit.Rect.X + bEdit.Rect.W); gap != 2 {
+		t.Errorf("expected 2-col gap between Edit and Wrap chips, got %d", gap)
+	}
+	if gap := bEdit.Rect.X - (bAtRef.Rect.X + bAtRef.Rect.W); gap != 2 {
+		t.Errorf("expected 2-col gap between @Ref and Edit chips, got %d", gap)
 	}
 }

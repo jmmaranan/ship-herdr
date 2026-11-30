@@ -13,11 +13,18 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/state"
 )
 
-// activeBarRune is the leading vertical accent indicator for active/selected rows, pane headers,
-// and dialog top bars. Using Box Drawings Light Vertical '│' (U+2502, rendered bold) ensures
-// pixel-exact top-to-bottom continuity across 2-line tiles with zero overhang in Blink/CoreText
-// (where block elements like '▎' overshoot cell height and ASCII '|' leaves vertical gaps).
-const activeBarRune = '│'
+// drawActiveBarInto paints a 1-column left accent strip using the cell's own background color
+// rather than a box-drawing or block-element glyph ('│', '▎'), whose vector strokes overshoot
+// cell height by 1–2px on HiDPI terminal renderers (Blink/iOS CoreText, Ghostty, Alacritty, Foot)
+// and leave dangling whiskers above/below highlighted rows.
+func drawActiveBarInto(lb *lineBuf, col int, barCol tcell.Color) {
+	lb.setRune(col, ' ', tcell.StyleDefault.Background(barCol))
+}
+
+// putActiveBar writes the same zero-overhang 1-column left accent strip directly to a tcell.Screen.
+func putActiveBar(screen tcell.Screen, x, y int, barCol tcell.Color) {
+	screen.SetContent(x, y, ' ', nil, tcell.StyleDefault.Background(barCol))
+}
 
 // RowActionItem represents one action inside the per-row M3 Bottom Sheet (mobile)
 // or M3 Row Menu Dialog (desktop), opened via trailing `⋮` or desktop right-click.
@@ -278,7 +285,7 @@ func renderMobileActionBar(screen tcell.Screen, st *state.AppState, geom *ViewGe
 		return
 	}
 
-	totalW := func(useShort bool) int {
+	totalW := func(useShort bool, gap int) int {
 		w := 0
 		for i, b := range btns {
 			lbl := b.label
@@ -287,14 +294,18 @@ func renderMobileActionBar(screen tcell.Screen, st *state.AppState, geom *ViewGe
 			}
 			w += (HotkeyChip{Label: lbl, HotkeyIdx: -1, Tone: b.tone}).Width()
 			if i > 0 {
-				w++
+				w += gap
 			}
 		}
 		return w
 	}
-	useShort := totalW(false) > area.W-2
+	useShort := totalW(false, 1) > area.W-2
+	chipGap := 2
+	if totalW(useShort, 2) > area.W-2 {
+		chipGap = 1
+	}
 	col := 1
-	if tw := totalW(useShort); tw < area.W-2 {
+	if tw := totalW(useShort, chipGap); tw < area.W-2 {
 		col = (area.W - tw) / 2
 	}
 	for _, b := range btns {
@@ -312,7 +323,7 @@ func renderMobileActionBar(screen tcell.Screen, st *state.AppState, geom *ViewGe
 			ID:   b.id,
 			Rect: layout.Rect{X: area.X + col, Y: area.Y, W: cw, H: 1},
 		})
-		col += cw + 1
+		col += cw + chipGap
 	}
 
 	lb.flush(screen, area.X, area.Y)
@@ -641,7 +652,7 @@ func renderRowActionsModal(
 
 		if isSel {
 			for dy := 0; dy < hitH; dy++ {
-				screen.SetContent(rowRect.X, y+dy, activeBarRune, nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
+				putActiveBar(screen, rowRect.X, y+dy, pal.Focus)
 			}
 		}
 

@@ -798,13 +798,17 @@ func renderPaneHeader(
 		if paneFocused {
 			barCol = pal.Focus
 		}
-		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(bg).Foreground(barCol).Bold(true))
+		drawActiveBarInto(&lb, col, barCol)
 	} else if paneFocused {
-		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(bg).Foreground(pal.Focus).Bold(true))
+		drawActiveBarInto(&lb, col, pal.Focus)
 	} else if pr.IsFocused {
-		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+		drawActiveBarInto(&lb, col, pal.Overlay1)
 	}
-	col++
+	if col+2 < maxCol {
+		col += 2
+	} else {
+		col++
+	}
 
 	// Status dot.
 	lb.setRune(col, dot, tcell.StyleDefault.Background(bg).Foreground(dotColor))

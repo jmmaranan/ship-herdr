@@ -243,13 +243,7 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 	case config.ActionOpenNavigator:
 		a.state.Modal = &state.ModalState{Kind: state.ModalNavigator, Title: "Session Navigator"}
 	case config.ActionNewWorkspace:
-		a.state.Modal = &state.ModalState{
-			Kind:        state.ModalInput,
-			Title:       "New Workspace",
-			Prompt:      "Working directory (empty = current directory):",
-			Query:       a.opts.InitialCwd,
-			InputAction: state.InputNewWorkspacePath,
-		}
+		a.openNewWorkspaceModal()
 	case config.ActionRenameWorkspace:
 		if ws := a.state.CurrentWorkspace(); ws != nil {
 			a.state.Modal = &state.ModalState{
@@ -1535,6 +1529,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleSettingsModalKey(ctx, m, ev)
 	case state.ModalInput:
 		a.handleInputModalKey(ctx, m, ev)
+	case state.ModalNewWorkspace:
+		a.handleNewWorkspaceModalKey(ctx, m, ev)
 	case state.ModalConfirm:
 		a.handleConfirmModalKey(ctx, m, ev)
 	case state.ModalMachines:

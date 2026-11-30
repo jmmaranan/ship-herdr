@@ -249,6 +249,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false
 		a.executeBinding(ctx, config.Binding{Action: config.ActionNewWorkspace})
+		a.modalMouseDown = true
 		return
 	}
 
@@ -983,6 +984,8 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			maxIdx = len(ui.BuildShipMenuItemsForViewport(a.state, a.geom.IsMobile)) - 1
 		case state.ModalRowActions:
 			maxIdx = len(ui.BuildRowActionItems(m)) - 1
+		case state.ModalNewWorkspace:
+			maxIdx = len(m.DirEntries) - 1
 		}
 		if maxIdx >= 0 {
 			m.Selected += delta
@@ -1091,6 +1094,15 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			a.togglePaneTransferSplitDir(m)
 		case "update:run", "update:copy", "update:notes", "update:skip", "update:later", "update:recheck":
 			a.handleUpdateModalAction(ctx, b.ID)
+		case "nw:up":
+			a.newWorkspaceGoParent(m)
+		case "nw:home":
+			a.newWorkspaceGoHome(m)
+		case "nw:hidden":
+			m.DirShowHidden = !m.DirShowHidden
+			a.refreshNewWorkspaceModal(m, false)
+		case "nw:create":
+			a.confirmNewWorkspaceModal(ctx, m, true)
 		}
 		return
 	}
@@ -1146,6 +1158,17 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		case state.ModalRowActions:
 			m.Selected = hit.Index
 			a.executeRowAction(ctx, m, hit.Index)
+		case state.ModalNewWorkspace:
+			if hit.Index >= 0 && hit.Index < len(m.DirEntries) {
+				m.Selected = hit.Index
+				sel := m.DirEntries[hit.Index]
+				switch sel.Kind {
+				case "current":
+					a.confirmNewWorkspaceModal(ctx, m, false)
+				case "parent", "dir":
+					a.newWorkspaceDrillInto(m, sel.Path)
+				}
+			}
 		}
 		return
 	}

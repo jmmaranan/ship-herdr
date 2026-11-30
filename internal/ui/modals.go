@@ -44,6 +44,8 @@ func RenderModal(
 		return renderSettingsModal(screen, full, m, cfg, pal)
 	case state.ModalInput:
 		return renderInputModal(screen, full, m, pal)
+	case state.ModalNewWorkspace:
+		return renderNewWorkspaceModal(screen, full, m, pal)
 	case state.ModalConfirm:
 		mg = renderConfirmModal(screen, full, m, pal)
 		return 0, 0, false, mg
@@ -134,11 +136,11 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 		return r, mg
 	}
 	x0, y0 := r.X, r.Y
-	// Top bar matches focused pane header style: solid SurfaceHigh strip, leading | focus bar,
+	// Top bar matches focused pane header style: solid SurfaceHigh strip, leading accent bar,
 	// bold Text title, and clean top-right ✕ close button — no outer box borders.
 	headerStyle := tcell.StyleDefault.Background(headerBg).Foreground(pal.Text)
 	fillRect(screen, layout.Rect{X: x0, Y: y0, W: r.W, H: 1}, ' ', headerStyle)
-	screen.SetContent(x0, y0, activeBarRune, nil, tcell.StyleDefault.Background(headerBg).Foreground(pal.Focus).Bold(true))
+	putActiveBar(screen, x0, y0, pal.Focus)
 
 	closeReserve := 0
 	if r.W >= 12 {
@@ -608,7 +610,7 @@ func renderHelpModal(
 		mg.Rows = append(mg.Rows, HitRow{Index: ln.EntryIndex, Rect: rowRect})
 		fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg))
 		if isSel {
-			screen.SetContent(inner.X, y, activeBarRune, nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
+			putActiveBar(screen, inner.X, y, pal.Accent)
 		}
 		keyStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow)
 		lblStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text)
@@ -802,7 +804,7 @@ func renderSettingsModal(
 		lblStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text)
 		if i == sel {
 			lblStyle = lblStyle.Bold(true)
-			screen.SetContent(inner.X, y, activeBarRune, nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
+			putActiveBar(screen, inner.X, y, pal.Accent)
 		}
 
 		valText := r.Value
@@ -867,6 +869,297 @@ func renderInputModal(
 		bx++
 		drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, cancelChip, pal, "cancel", &mg)
 	}
+	return curX, fieldY, true, mg
+}
+
+func renderNewWorkspaceModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	m *state.ModalState,
+	pal config.Palette,
+) (int, int, bool, ModalGeometry) {
+	box := centeredRect(full, 74, 22)
+	title := m.Title
+	if title == "" {
+		title = "New Workspace"
+	}
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "enter open  tab/→ browse  ← up  ↑↓ move  esc cancel", "tap folder · Open Here · esc"), pal)
+	if inner.Empty() {
+		return 0, 0, false, mg
+	}
+	bg := modalBodyBg(pal)
+
+	// --- Row 0: Path input box with live validation / match status badge ---
+	fieldY := inner.Y
+	fieldX := inner.X + 1
+	fieldW := inner.W - 2
+	if fieldW < 4 {
+		fieldX = inner.X
+		fieldW = inner.W
+	}
+	fieldBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceHighest)
+	fillRect(screen, layout.Rect{X: fieldX, Y: fieldY, W: fieldW, H: 1}, ' ', tcell.StyleDefault.Background(fieldBg).Foreground(pal.Text))
+
+	prompt := "▸ "
+	promptW := runewidth.StringWidth(prompt)
+	drawText(screen, fieldX+1, fieldY, promptW, prompt, tcell.StyleDefault.Background(fieldBg).Foreground(pal.Focus).Bold(true))
+
+	// Count matching child dirs for live feedback.
+	childDirCount := 0
+	for _, e := range m.DirEntries {
+		if e.Kind == "dir" {
+			childDirCount++
+		}
+	}
+
+	badgeTxt := ""
+	badgeFg := pal.Overlay1
+	if fieldW >= 28 {
+		switch {
+		case m.DirExists:
+			badgeTxt = " ✓ dir "
+			badgeFg = pal.Green
+		case m.DirFilter != "" && childDirCount > 0:
+			badgeTxt = fmt.Sprintf(" %d match ", childDirCount)
+			badgeFg = pal.Accent
+		case m.DirError != "" || strings.TrimSpace(m.Query) != "":
+			badgeTxt = " ✗ missing "
+			badgeFg = pal.Red
+		}
+	}
+	badgeW := runewidth.StringWidth(badgeTxt)
+	if badgeW > 0 && fieldW < promptW+badgeW+10 {
+		badgeTxt = ""
+		badgeW = 0
+	}
+
+	textX := fieldX + 1 + promptW
+	textAvail := (fieldX + fieldW - 1) - badgeW - textX
+	if textAvail < 1 {
+		textAvail = 1
+	}
+	shownQuery := tailToWidth(m.Query, textAvail)
+	drawText(screen, textX, fieldY, textAvail, shownQuery, tcell.StyleDefault.Background(fieldBg).Foreground(pal.Text))
+	if badgeW > 0 {
+		drawText(screen, fieldX+fieldW-badgeW, fieldY, badgeW, badgeTxt, tcell.StyleDefault.Background(fieldBg).Foreground(badgeFg).Bold(true))
+	}
+	curX := textX + runewidth.StringWidth(shownQuery)
+	if curX >= textX+textAvail {
+		curX = textX + textAvail - 1
+	}
+	if curX < textX {
+		curX = textX
+	}
+
+	// --- Row 2: Quick helper toolbar ([↑ Up] [~ Home] [.dot] + folder count) ---
+	listY := inner.Y + 2
+	if inner.H >= 7 {
+		barY := inner.Y + 2
+		bx := fieldX
+		maxX := fieldX + fieldW
+		upLbl := "↑ Up"
+		homeLbl := "~ Home"
+		if fieldW < 34 {
+			upLbl = "↑"
+			homeLbl = "~"
+		}
+		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: upLbl, HotkeyIdx: -1, Tone: ChipIdle}, pal, "nw:up", &mg)
+		bx++
+		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: homeLbl, HotkeyIdx: -1, Tone: ChipIdle}, pal, "nw:home", &mg)
+		bx++
+		dotTone := ChipIdle
+		if m.DirShowHidden {
+			dotTone = ChipSecondary
+		}
+		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: ".dot", HotkeyIdx: -1, Tone: dotTone}, pal, "nw:hidden", &mg)
+
+		countLbl := fmt.Sprintf("%d folders", childDirCount)
+		if childDirCount == 1 {
+			countLbl = "1 folder"
+		}
+		cw := runewidth.StringWidth(countLbl)
+		if maxX-bx >= cw+2 {
+			drawText(screen, maxX-cw, barY, cw, countLbl, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+		}
+		listY = inner.Y + 4
+	}
+
+	// Reserve bottom action bar ([Cancel] [Open Here]).
+	actionBarH := 0
+	if inner.H >= 9 {
+		actionBarH = 2 // divider rule + chips
+	} else if inner.H >= 5 {
+		actionBarH = 1
+	}
+	listH := (inner.Y + inner.H - actionBarH) - listY
+	if listH < 0 {
+		listH = 0
+	}
+
+	// --- Scrollable Folder Tree ---
+	entries := m.DirEntries
+	sel := m.Selected
+	if sel >= len(entries) {
+		sel = len(entries) - 1
+	}
+	if sel < 0 {
+		sel = 0
+	}
+	m.Selected = sel
+
+	top := m.Scroll
+	if listH > 0 {
+		if sel < top {
+			top = sel
+		}
+		if sel >= top+listH {
+			top = sel - listH + 1
+		}
+		if maxTop := len(entries) - listH; top > maxTop {
+			top = maxTop
+		}
+	}
+	if top < 0 {
+		top = 0
+	}
+	m.Scroll = top
+
+	if listH > 0 {
+		if m.DirError != "" {
+			drawText(screen, fieldX+1, listY, maxInt(1, fieldW-2), "Cannot read folder: "+m.DirError, tcell.StyleDefault.Background(bg).Foreground(pal.Yellow))
+		} else if len(entries) == 0 {
+			msg := "No matching folders"
+			if m.DirFilter == "" {
+				msg = "No subfolders — press Enter to open here"
+			}
+			drawText(screen, fieldX+1, listY, maxInt(1, fieldW-2), msg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		} else {
+			hasAbove := top > 0
+			hasBelow := top+listH < len(entries)
+			for row := 0; row < listH && top+row < len(entries); row++ {
+				idx := top + row
+				e := entries[idx]
+				y := listY + row
+				isSel := idx == sel
+				rowBg := bg
+				if isSel {
+					rowBg = pal.SelectionBg
+				}
+				rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}
+				mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: rowRect})
+				fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg))
+				if isSel {
+					putActiveBar(screen, inner.X, y, pal.Focus)
+				}
+
+				contentRight := inner.X + inner.W - 1
+				if hasAbove || hasBelow {
+					contentRight--
+					if row == 0 && hasAbove {
+						screen.SetContent(inner.X+inner.W-1, y, '▲', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+					} else if row == listH-1 && hasBelow {
+						screen.SetContent(inner.X+inner.W-1, y, '▼', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+					}
+				}
+
+				// Right-aligned tag(s): git / current / parent.
+				var rightTag string
+				var rightCol tcell.Color
+				switch e.Kind {
+				case "current":
+					rightTag = "current"
+					if e.IsGit {
+						rightTag = "git · current"
+					}
+					rightCol = pal.Overlay1
+				case "parent":
+					rightTag = "parent"
+					rightCol = pal.Overlay0
+				default:
+					if e.IsGit {
+						rightTag = "git"
+						rightCol = pal.Green
+					}
+				}
+				rw := runewidth.StringWidth(rightTag)
+				labelRight := contentRight
+				if rw > 0 && labelRight-(inner.X+4) > rw+4 {
+					drawText(screen, labelRight-rw, y, rw, rightTag, tcell.StyleDefault.Background(rowBg).Foreground(rightCol))
+					labelRight -= rw + 2
+				}
+
+				col := inner.X + 2
+				switch e.Kind {
+				case "current":
+					glyphStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true)
+					nameStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true)
+					if isSel {
+						glyphStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true)
+						nameStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true)
+					}
+					drawText(screen, col, y, 2, "▾ ", glyphStyle)
+					col += 2
+					if avail := labelRight - col; avail > 0 {
+						drawText(screen, col, y, avail, e.Name, nameStyle)
+					}
+				case "parent":
+					stPar := tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0)
+					if isSel {
+						stPar = tcell.StyleDefault.Background(rowBg).Foreground(pal.Text).Bold(true)
+					}
+					drawText(screen, col, y, maxInt(1, labelRight-col), "↑ ..", stPar)
+				default:
+					if m.DirFilter == "" {
+						conn := "├─ "
+						if e.IsLast {
+							conn = "└─ "
+						}
+						connW := runewidth.StringWidth(conn)
+						if col+connW < labelRight {
+							drawText(screen, col, y, connW, conn, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+							col += connW
+						}
+					}
+					if col+2 < labelRight {
+						drawText(screen, col, y, 2, "▸ ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+						col += 2
+					}
+					nameStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text)
+					if isSel {
+						nameStyle = nameStyle.Bold(true)
+					}
+					if avail := labelRight - col; avail > 0 {
+						drawText(screen, col, y, avail, e.Name, nameStyle)
+					}
+				}
+			}
+		}
+	}
+
+	// --- Bottom action buttons: [Cancel] [Open Here] ---
+	if actionBarH > 0 {
+		if actionBarH >= 2 {
+			ruleY := inner.Y + inner.H - 2
+			for x := inner.X; x < inner.X+inner.W; x++ {
+				screen.SetContent(x, ruleY, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+			}
+		}
+		btnY := inner.Y + inner.H - 1
+		openLbl := "Open Here"
+		if fieldW < 28 {
+			openLbl = "Open"
+		}
+		cancelChip := HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}
+		openChip := HotkeyChip{Label: openLbl, HotkeyIdx: -1, Tone: ChipPrimary}
+		bx := inner.X + inner.W - cancelChip.Width() - openChip.Width() - 2
+		if bx < inner.X+1 {
+			bx = inner.X + 1
+		}
+		bx += drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, cancelChip, pal, "cancel", &mg)
+		bx++
+		drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, openChip, pal, "nw:create", &mg)
+	}
+
 	return curX, fieldY, true, mg
 }
 
@@ -1297,11 +1590,13 @@ func renderLauncherModal(
 		}
 		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}})
 		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}, ' ', tcell.StyleDefault.Background(rowBg))
-		x := inner.X + 1
+		x := inner.X + 2
 		maxX := inner.X + inner.W - 1
 
 		if idx == sel {
-			screen.SetContent(inner.X, y, activeBarRune, nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
+			for dy := 0; dy < hitH; dy++ {
+				putActiveBar(screen, inner.X, y+dy, pal.Accent)
+			}
 		}
 
 		// Program icon.
@@ -1463,7 +1758,9 @@ func renderPaletteModal(
 		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}})
 		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}, ' ', tcell.StyleDefault.Background(rowBg))
 		if idx == sel {
-			screen.SetContent(inner.X, y, activeBarRune, nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
+			for dy := 0; dy < hitH; dy++ {
+				putActiveBar(screen, inner.X, y+dy, pal.Accent)
+			}
 		}
 
 		x := inner.X + 2
@@ -1662,9 +1959,13 @@ func renderNotificationsModal(
 
 			rx := inner.X
 			if idx == sel {
-				screen.SetContent(rx, y, activeBarRune, nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
+				for dy := 0; dy < hitH; dy++ {
+					putActiveBar(screen, rx, y+dy, pal.Focus)
+				}
 			} else if !n.Read {
-				screen.SetContent(rx, y, activeBarRune, nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
+				for dy := 0; dy < hitH; dy++ {
+					putActiveBar(screen, rx, y+dy, pal.Accent)
+				}
 			}
 			rx += 2
 
@@ -2112,9 +2413,9 @@ func renderShipMenuModal(
 
 		col := inner.X
 		if isSel {
-			screen.SetContent(col, y, activeBarRune, nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
+			putActiveBar(screen, col, y, pal.Focus)
 		}
-		col++
+		col += 2
 
 		keyStr := string(it.Hotkey)
 		drawText(screen, col, y, 2, keyStr, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
@@ -2217,7 +2518,7 @@ func renderMobileShipQuickSheet(
 
 		if isSel {
 			for dy := 0; dy < hitH; dy++ {
-				screen.SetContent(rowRect.X, y+dy, activeBarRune, nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
+				putActiveBar(screen, rowRect.X, y+dy, pal.Focus)
 			}
 		}
 

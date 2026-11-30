@@ -303,6 +303,15 @@ type PaletteItem struct {
 	Value    string // payload (theme name, layout mode, custom command index)
 }
 
+// DirPickerEntry represents one browsable folder entry inside ModalNewWorkspace.
+type DirPickerEntry struct {
+	Kind   string // "current", "parent", "dir"
+	Name   string // display name ("..", folder basename, or compacted current path)
+	Path   string // absolute directory path
+	IsGit  bool   // true when .git exists inside Path
+	IsLast bool   // true when this is the last child dir in the list (for └─ vs ├─)
+}
+
 // ModalState stores UI state for the currently open modal overlay.
 type ModalState struct {
 	Kind            ModalKind
@@ -336,6 +345,14 @@ type ModalState struct {
 	Extra           string // secondary field (e.g. machine name or selected launcher key)
 	RowActionKind   string // "agent" or "workspace" (for ModalRowActions)
 	RowActionPinned bool   // current pin state for ModalRowActions
+
+	// New Workspace folder tree & autocomplete state (ModalNewWorkspace)
+	DirBrowsePath string
+	DirFilter     string
+	DirEntries    []DirPickerEntry
+	DirShowHidden bool
+	DirExists     bool
+	DirError      string
 }
 
 // DrawerState holds the state of the toggleable Files & Changes panel.

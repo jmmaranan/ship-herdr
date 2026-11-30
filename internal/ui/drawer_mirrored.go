@@ -33,6 +33,19 @@ func insetListTopPad(r layout.Rect) layout.Rect {
 	return r
 }
 
+// splitFilesFilterOffset returns the 0-based row offset of the `/ filter files…` bar inside
+// the FILES split section: row 2 (leaving a 1-row breathing gap below the FILES header) when
+// availH >= 6, row 1 when availH >= 3, or -1 when too short to show the filter bar.
+func splitFilesFilterOffset(availH int) int {
+	if availH >= 6 {
+		return 2
+	}
+	if availH >= 3 {
+		return 1
+	}
+	return -1
+}
+
 func renderMirroredDrawer(
 	screen tcell.Screen,
 	rect layout.Rect,
@@ -208,10 +221,7 @@ func renderMirroredDrawer(
 		drawBoxTopBottom(borderStyle, borderStyle)
 		detailH := inner.H
 		geom.DetailRect = layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: detailH}
-		detailHeaderRows := 1
-		if vm.Mobile && detailH >= 5 {
-			detailHeaderRows = 2
-		}
+		detailHeaderRows := DrawerDetailHeaderRows(detailH)
 		ds := prepareDetailState(vm, inner.W, maxInt(0, detailH-detailHeaderRows))
 
 		for r := 0; r < detailH; r++ {
@@ -225,12 +235,16 @@ func renderMirroredDrawer(
 					barW := inner.W
 					closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
 					cw := closeChip.Width()
+					closeGap := 2
+					if inner.W < 40 {
+						closeGap = 1
+					}
 					if barW >= cw+6 {
 						cx := colOff + inner.W - cw
 						if addDrawerButton(&geom, "close", rect.X+cx, y, cw, inner) {
 							lb.fillRange(colOff, inner.W, " ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0))
 							drawHotkeyChipInto(&lb, cx, closeChip, pal)
-							barW = inner.W - cw - 1
+							barW = inner.W - cw - closeGap
 						}
 					}
 					drawDetailActionBarInto(&lb, colOff, barW, inner.X, y, inner, pal, vm, &geom)
@@ -281,7 +295,8 @@ func renderMirroredDrawer(
 
 		fState := prepareFilesListState(vm, geom.FilesListRect.H)
 		cState := prepareChangesListState(vm, geom.ChangesListRect.H)
-		dState := prepareDetailState(vm, detailBounds.W, maxInt(0, detailBounds.H-1))
+		detailHeaderRows := DrawerDetailHeaderRows(detailBounds.H)
+		dState := prepareDetailState(vm, detailBounds.W, maxInt(0, detailBounds.H-detailHeaderRows))
 
 		leftSt, rightSt := mutedBorderStyle, mutedBorderStyle
 		if vm.PanelFocused {
@@ -333,17 +348,21 @@ func renderMirroredDrawer(
 				barW := detailBounds.W
 				closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
 				cw := closeChip.Width()
+				closeGap := 2
+				if detailBounds.W < 40 {
+					closeGap = 1
+				}
 				if barW >= cw+6 {
 					cx := detailStart + detailBounds.W - cw
 					if addDrawerButton(&geom, "close", rect.X+cx, y, cw, detailBounds) {
 						lb.fillRange(detailStart, detailBounds.W, " ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0))
 						drawHotkeyChipInto(&lb, cx, closeChip, pal)
-						barW = detailBounds.W - cw - 1
+						barW = detailBounds.W - cw - closeGap
 					}
 				}
 				drawDetailActionBarInto(&lb, detailStart, barW, detailBounds.X, y, detailBounds, pal, vm, &geom)
-			} else {
-				drawDetailBodyRowInto(&lb, detailStart, detailBounds.W, detailBounds.X, y, r-1, dState, pal, vm, &geom)
+			} else if r >= detailHeaderRows {
+				drawDetailBodyRowInto(&lb, detailStart, detailBounds.W, detailBounds.X, y, r-detailHeaderRows, dState, pal, vm, &geom)
 			}
 
 			flushSideBoxes(y)
@@ -455,7 +474,12 @@ func renderMirroredDrawer(
 
 		geom.DividerVertical = true
 		geom.DividerRect = layout.Rect{X: filesBox.X + filesBox.W - 1, Y: rect.Y, W: 2, H: rect.H}
-		geom.FilesListRect = insetListTopPad(layout.Rect{X: fInner.X, Y: fInner.Y + 2, W: fInner.W, H: maxInt(0, fBodyH-2)})
+		fFilterOff := splitFilesFilterOffset(fBodyH)
+		fHdrRows := 1
+		if fFilterOff >= 0 {
+			fHdrRows = fFilterOff + 1
+		}
+		geom.FilesListRect = insetListTopPad(layout.Rect{X: fInner.X, Y: fInner.Y + fHdrRows, W: fInner.W, H: maxInt(0, fBodyH-fHdrRows)})
 		geom.ChangesListRect = insetListTopPad(layout.Rect{X: cInner.X, Y: cInner.Y + 1, W: cInner.W, H: maxInt(0, cBodyH-1)})
 		if vm.Tab == DrawerTabFiles {
 			geom.ListRect = geom.FilesListRect
@@ -490,12 +514,12 @@ func renderMirroredDrawer(
 
 			if r == 0 {
 				drawSplitFilesHeaderInto(&lb, fCol, fInner.W, rect.X, y, filesBounds, pal, vm, &geom, false)
-			} else if r == 1 {
+			} else if fFilterOff >= 0 && r == fFilterOff {
 				cx, cy, cv := drawFilesFilterBarInto(&lb, fCol, fInner.W, rect.X, y, filesBounds, pal, vm, &geom, false)
 				if cv {
 					curX, curY, curVisible = cx, cy, true
 				}
-			} else {
+			} else if r >= fHdrRows {
 				drawFilesRowAtY(&lb, fCol, fInner.W, y, fState, pal, vm, &geom)
 			}
 
@@ -507,7 +531,7 @@ func renderMirroredDrawer(
 
 			lb.setRune(0, '│', leftSt)
 			fCh, fSt := '│', leftSt
-			if r == 2 && fState.hasAbove {
+			if y == geom.FilesListRect.Y && fState.hasAbove {
 				fCh, fSt = '▲', scrollCueStyle
 			} else if r == fBodyH-1 && fState.hasBelow {
 				fCh, fSt = '▼', scrollCueStyle
@@ -555,11 +579,15 @@ func renderMirroredDrawer(
 		fInner := layout.Rect{X: filesBox.X + 1 + padX, Y: filesBox.Y + 1, W: filesBox.W - 2 - 2*padX, H: filesBox.H - 2}
 		cInner := layout.Rect{X: changesBox.X + 1 + padX, Y: changesBox.Y + 1, W: changesBox.W - 2 - 2*padX, H: changesBox.H - 2}
 
-		filesListH := maxInt(0, fInner.H-2)
-		if fInner.H < 3 {
+		fFilterOff := splitFilesFilterOffset(fInner.H)
+		fHdrRows := 1
+		if fFilterOff >= 0 {
+			fHdrRows = fFilterOff + 1
+		}
+		if fFilterOff < 0 {
 			geom.FilesListRect = layout.Rect{X: fInner.X, Y: fInner.Y + 1, W: fInner.W, H: maxInt(0, fInner.H-1)}
 		} else {
-			geom.FilesListRect = insetListTopPad(layout.Rect{X: fInner.X, Y: fInner.Y + 2, W: fInner.W, H: filesListH})
+			geom.FilesListRect = insetListTopPad(layout.Rect{X: fInner.X, Y: fInner.Y + fHdrRows, W: fInner.W, H: maxInt(0, fInner.H-fHdrRows)})
 		}
 
 		cFooter := !vm.Mobile && cInner.H >= 4
@@ -594,12 +622,12 @@ func renderMirroredDrawer(
 			lb.reset(rect.W, " ", baseStyle)
 			if r == 0 {
 				drawSplitFilesHeaderInto(&lb, colOff, fInner.W, rect.X, y, fInner, pal, vm, &geom, true)
-			} else if r == 1 && fInner.H >= 3 {
+			} else if fFilterOff >= 0 && r == fFilterOff {
 				cx, cy, cv := drawFilesFilterBarInto(&lb, colOff, fInner.W, rect.X, y, fInner, pal, vm, &geom, false)
 				if cv {
 					curX, curY, curVisible = cx, cy, true
 				}
-			} else {
+			} else if r >= fHdrRows {
 				drawFilesRowAtY(&lb, colOff, fInner.W, y, fState, pal, vm, &geom)
 			}
 			flushRow(y, filesSt)
@@ -682,7 +710,12 @@ func computeSplitColumnRects(bounds layout.Rect, vm DrawerViewModel, geom *Drawe
 	if filesTotalH > bounds.H-3 {
 		filesTotalH = bounds.H - 3
 	}
-	geom.FilesListRect = insetListTopPad(layout.Rect{X: bounds.X, Y: bounds.Y + 2, W: bounds.W, H: maxInt(0, filesTotalH-2)})
+	fFilterOff := splitFilesFilterOffset(filesTotalH)
+	fHdrRows := 1
+	if fFilterOff >= 0 {
+		fHdrRows = fFilterOff + 1
+	}
+	geom.FilesListRect = insetListTopPad(layout.Rect{X: bounds.X, Y: bounds.Y + fHdrRows, W: bounds.W, H: maxInt(0, filesTotalH-fHdrRows)})
 	geom.DividerRect = layout.Rect{X: bounds.X, Y: bounds.Y + filesTotalH, W: bounds.W, H: 1}
 	geom.ChangesListRect = insetListTopPad(layout.Rect{X: bounds.X, Y: bounds.Y + filesTotalH + 1, W: bounds.W, H: maxInt(0, bounds.H-filesTotalH-1)})
 	if vm.Tab == DrawerTabChanges {
@@ -745,7 +778,11 @@ func drawSplitColumnRowAtY(
 		drawSplitChangesDividerInto(lb, colStart, width, rectX, y, bounds, pal, vm, geom)
 		return 0, 0, false
 	}
-	if y == bounds.Y+1 && !geom.FilesListRect.Empty() && geom.FilesListRect.Y >= bounds.Y+2 {
+	filesTotalH := bounds.H
+	if !geom.DividerRect.Empty() {
+		filesTotalH = geom.DividerRect.Y - bounds.Y
+	}
+	if fFilterOff := splitFilesFilterOffset(filesTotalH); fFilterOff >= 0 && y == bounds.Y+fFilterOff && !geom.FilesListRect.Empty() && geom.FilesListRect.Y >= bounds.Y+fFilterOff+1 {
 		return drawFilesFilterBarInto(lb, colStart, width, rectX, y, bounds, pal, vm, geom, false)
 	}
 	if !geom.FilesListRect.Empty() && y >= geom.FilesListRect.Y && y < geom.FilesListRect.Y+geom.FilesListRect.H {
@@ -771,6 +808,10 @@ func drawSplitFilesHeaderInto(
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
+	chipGap := 2
+	if width < 32 {
+		chipGap = 1
+	}
 
 	if includePanelControls {
 		closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
@@ -778,7 +819,7 @@ func drawSplitFilesHeaderInto(
 			cx := rightLimit - cw
 			if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
 				drawHotkeyChipInto(lb, cx, closeChip, pal)
-				rightLimit = cx - 1
+				rightLimit = cx - chipGap
 			}
 		}
 		modeKeyIdx := -1
@@ -790,7 +831,7 @@ func drawSplitFilesHeaderInto(
 			mx := rightLimit - mw
 			if addDrawerButton(geom, "mode:toggle", rectX+mx, y, mw, bounds) {
 				drawHotkeyChipInto(lb, mx, modeChip, pal)
-				rightLimit = mx - 1
+				rightLimit = mx - chipGap
 			}
 		}
 		refChip := HotkeyChip{Label: "↻", HotkeyIdx: -1, Tone: ChipIdle}
@@ -801,7 +842,7 @@ func drawSplitFilesHeaderInto(
 			rx := rightLimit - rw
 			if addDrawerButton(geom, "refresh", rectX+rx, y, rw, bounds) {
 				drawHotkeyChipInto(lb, rx, refChip, pal)
-				rightLimit = rx - 1
+				rightLimit = rx - chipGap
 			}
 		}
 	}
@@ -815,7 +856,7 @@ func drawSplitFilesHeaderInto(
 		dx := rightLimit - dw
 		if addDrawerButton(geom, "hidden", rectX+dx, y, dw, bounds) {
 			drawHotkeyChipInto(lb, dx, dotChip, pal)
-			rightLimit = dx - 1
+			rightLimit = dx - chipGap
 		}
 	}
 
@@ -856,6 +897,10 @@ func drawSplitChangesDividerInto(
 	rightLimit := colStart + width
 	if vm.Repo.IsRepo {
 		compact := width < 32
+		chipGap := 2
+		if width < 32 {
+			chipGap = 1
+		}
 		sChip := HotkeyChip{Label: "S", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
 		uChip := HotkeyChip{Label: "U", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
 		if vm.ShowStaged {
@@ -867,7 +912,7 @@ func drawSplitChangesDividerInto(
 			sx := rightLimit - sw
 			if addDrawerButton(geom, "diff:staged", rectX+sx, y, sw, bounds) {
 				drawHotkeyChipInto(lb, sx, sChip, pal)
-				rightLimit = sx - 1
+				rightLimit = sx - chipGap
 			}
 		}
 		if uw := uChip.Width(); rightLimit-colStart >= uw+2 {
@@ -912,6 +957,10 @@ func drawSplitChangesHeaderInto(
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
+	chipGap := 2
+	if width < 32 {
+		chipGap = 1
+	}
 
 	if includePanelControls {
 		closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
@@ -919,7 +968,7 @@ func drawSplitChangesHeaderInto(
 			cx := rightLimit - cw
 			if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
 				drawHotkeyChipInto(lb, cx, closeChip, pal)
-				rightLimit = cx - 1
+				rightLimit = cx - chipGap
 			}
 		}
 		modeKeyIdx := -1
@@ -931,7 +980,7 @@ func drawSplitChangesHeaderInto(
 			mx := rightLimit - mw
 			if addDrawerButton(geom, "mode:toggle", rectX+mx, y, mw, bounds) {
 				drawHotkeyChipInto(lb, mx, modeChip, pal)
-				rightLimit = mx - 1
+				rightLimit = mx - chipGap
 			}
 		}
 		refChip := HotkeyChip{Label: "↻", HotkeyIdx: -1, Tone: ChipIdle}
@@ -942,7 +991,7 @@ func drawSplitChangesHeaderInto(
 			rx := rightLimit - rw
 			if addDrawerButton(geom, "refresh", rectX+rx, y, rw, bounds) {
 				drawHotkeyChipInto(lb, rx, refChip, pal)
-				rightLimit = rx - 1
+				rightLimit = rx - chipGap
 			}
 		}
 	}
@@ -960,14 +1009,14 @@ func drawSplitChangesHeaderInto(
 			sx := rightLimit - sw
 			if addDrawerButton(geom, "diff:staged", rectX+sx, y, sw, bounds) {
 				drawHotkeyChipInto(lb, sx, sChip, pal)
-				rightLimit = sx - 1
+				rightLimit = sx - chipGap
 			}
 		}
 		if uw := uChip.Width(); rightLimit-colStart >= uw+2 {
 			ux := rightLimit - uw
 			if addDrawerButton(geom, "diff:unstaged", rectX+ux, y, uw, bounds) {
 				drawHotkeyChipInto(lb, ux, uChip, pal)
-				rightLimit = ux - 1
+				rightLimit = ux - chipGap
 			}
 		}
 	}
@@ -1011,11 +1060,15 @@ func drawFilesFilterBarInto(
 			dotTone = ChipSecondary
 		}
 		dotChip := HotkeyChip{Label: ".dot", HotkeyIdx: 0, Tone: dotTone, Compact: width < 30}
+		chipGap := 2
+		if width < 28 {
+			chipGap = 1
+		}
 		if dw := dotChip.Width(); rightLimit-colStart >= dw+4 {
 			dx := rightLimit - dw
 			if addDrawerButton(geom, "hidden", rectX+dx, y, dw, bounds) {
 				drawHotkeyChipInto(lb, dx, dotChip, pal)
-				rightLimit = dx - 1
+				rightLimit = dx - chipGap
 			}
 		}
 	}
@@ -1069,13 +1122,17 @@ func drawCodeDrawerTopBarInto(
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
+	chipGap := 2
+	if width < 24 {
+		chipGap = 1
+	}
 
 	closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
 	if cw := closeChip.Width(); rightLimit-colStart >= cw {
 		cx := rightLimit - cw
 		if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
 			drawHotkeyChipInto(lb, cx, closeChip, pal)
-			rightLimit = cx - 1
+			rightLimit = cx - chipGap
 		}
 	}
 	modeKeyIdx := -1
@@ -1087,7 +1144,7 @@ func drawCodeDrawerTopBarInto(
 		mx := rightLimit - mw
 		if addDrawerButton(geom, "mode:toggle", rectX+mx, y, mw, bounds) {
 			drawHotkeyChipInto(lb, mx, modeChip, pal)
-			rightLimit = mx - 1
+			rightLimit = mx - chipGap
 		}
 	}
 	refChip := HotkeyChip{Label: "↻", HotkeyIdx: -1, Tone: ChipIdle}
@@ -1098,7 +1155,7 @@ func drawCodeDrawerTopBarInto(
 		rx := rightLimit - rw
 		if addDrawerButton(geom, "refresh", rectX+rx, y, rw, bounds) {
 			drawHotkeyChipInto(lb, rx, refChip, pal)
-			rightLimit = rx - 1
+			rightLimit = rx - chipGap
 		}
 	}
 	brandCol := pal.Accent
@@ -1188,6 +1245,10 @@ func drawTabbedHeaderInto(
 	segBg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
+	chipGap := 2
+	if width < 34 {
+		chipGap = 1
+	}
 
 	if includeClose {
 		closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
@@ -1195,7 +1256,7 @@ func drawTabbedHeaderInto(
 			cx := rightLimit - cw
 			if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
 				drawHotkeyChipInto(lb, cx, closeChip, pal)
-				rightLimit = cx - 1
+				rightLimit = cx - chipGap
 			}
 		}
 	}
@@ -1208,7 +1269,7 @@ func drawTabbedHeaderInto(
 		mx := rightLimit - mw
 		if addDrawerButton(geom, "mode:toggle", rectX+mx, y, mw, bounds) {
 			drawHotkeyChipInto(lb, mx, modeChip, pal)
-			rightLimit = mx - 1
+			rightLimit = mx - chipGap
 		}
 	}
 	refChip := HotkeyChip{Label: "↻", HotkeyIdx: -1, Tone: ChipIdle}
@@ -1219,7 +1280,7 @@ func drawTabbedHeaderInto(
 		rx := rightLimit - rw
 		if addDrawerButton(geom, "refresh", rectX+rx, y, rw, bounds) {
 			drawHotkeyChipInto(lb, rx, refChip, pal)
-			rightLimit = rx - 1
+			rightLimit = rx - chipGap
 		}
 	}
 
@@ -1503,11 +1564,15 @@ func drawChangesRowAtY(
 				if vm.PanelFocused {
 					barCol = pal.Focus
 				}
-				lb.setRune(colStart, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(barCol).Bold(true))
+				drawActiveBarInto(lb, colStart, barCol)
 			}
-			if slash := strings.LastIndexByte(f.Path, '/'); slash > 0 && contentW > 5 {
+			if slash := strings.LastIndexByte(f.Path, '/'); slash > 0 && contentW > 6 {
 				dir := f.Path[:slash+1]
-				lb.drawText(colStart+4, contentW-5, dir, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+				dirOff := 5
+				if contentW < 8 {
+					dirOff = 4
+				}
+				lb.drawText(colStart+dirOff, contentW-dirOff-1, dir, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
 			}
 		}
 		return
@@ -1587,6 +1652,17 @@ func renderMirroredDrawerFooter(
 	}
 	cx := colStart + 1
 	endCol := colStart + width - 1
+	chipGap := 2
+	totalW := 0
+	for i, fc := range chips {
+		totalW += fc.chip.Width()
+		if i > 0 {
+			totalW += chipGap
+		}
+	}
+	if totalW > endCol-cx {
+		chipGap = 1
+	}
 	for _, fc := range chips {
 		cw := fc.chip.Width()
 		if cx+cw > endCol {
@@ -1595,7 +1671,7 @@ func renderMirroredDrawerFooter(
 		if addDrawerButton(geom, fc.id, rect.X+cx, y, cw, bounds) {
 			drawHotkeyChipInto(lb, cx, fc.chip, pal)
 		}
-		cx += cw + 1
+		cx += cw + chipGap
 	}
 	_ = inDrillIn
 }

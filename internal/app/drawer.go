@@ -843,10 +843,7 @@ func (a *App) drawerDetailBodySize() (detailW, bodyH int) {
 	if detailW < 10 {
 		detailW = 40
 	}
-	headerRows := 1
-	if a.geom.IsMobile && dr.H >= 5 {
-		headerRows = 2
-	}
+	headerRows := ui.DrawerDetailHeaderRows(dr.H)
 	bodyH = dr.H - headerRows
 	if bodyH < 1 {
 		bodyH = 10

@@ -918,10 +918,10 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 					})
 				}
 				if sr.HasTabs && wsRect.W >= 3 {
-					// Left chevron hitbox (`▎▸`, 2-row tall on mobile) plus right `Nt` count badge.
+					// Left chevron hitbox (accent bar + gap + ▸, 2-row tall on mobile) plus right `Nt` count badge.
 					g.WorkspaceToggleRects = append(g.WorkspaceToggleRects, HitRow{
 						Index: sr.WorkspaceIdx,
-						Rect:  layout.Rect{X: wsRect.X, Y: y, W: 2, H: hitH},
+						Rect:  layout.Rect{X: wsRect.X, Y: y, W: minInt(3, wsRect.W), H: hitH},
 					})
 					if sr.WorkspaceIdx >= 0 && sr.WorkspaceIdx < len(st.Workspaces) {
 						ws := st.Workspaces[sr.WorkspaceIdx]
