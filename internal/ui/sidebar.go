@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -77,25 +78,28 @@ func SidebarSortStatusSummary(st *state.AppState) string {
 }
 
 func sidebarHerdChips(st *state.AppState, compact bool) (groupChip, sortChip, filterChip HotkeyChip) {
-	gLbl, sLbl, fLbl := sidebarDividerBadgeLabels(st)
+	gLbl, sLbl, fLbl := "Group", "Sort", "Alert"
+	if compact {
+		gLbl, sLbl, fLbl = "G", "S", "A"
+	}
 
-	gTone, gKey := ChipIdle, -1
+	gTone := ChipIdle
 	if st.SidebarGroupBy != "none" {
-		gTone, gKey = ChipActive, 0
+		gTone = ChipSecondary
 	}
-	groupChip = HotkeyChip{Label: gLbl, HotkeyIdx: gKey, Tone: gTone, Compact: compact}
+	groupChip = HotkeyChip{Label: gLbl, HotkeyIdx: 0, Tone: gTone, Compact: compact}
 
-	sTone, sKey := ChipIdle, -1
+	sTone := ChipIdle
 	if st.SidebarSortBy != "attention" || st.SidebarSortDir != "desc" {
-		sTone, sKey = ChipActive, 0
+		sTone = ChipSecondary
 	}
-	sortChip = HotkeyChip{Label: sLbl, HotkeyIdx: sKey, Tone: sTone, Compact: compact}
+	sortChip = HotkeyChip{Label: sLbl, HotkeyIdx: 0, Tone: sTone, Compact: compact}
 
 	fTone := ChipIdle
 	if st.SidebarAttentionOnly {
-		fTone = ChipWarnFill
+		fTone = ChipErrorTonal
 	}
-	filterChip = HotkeyChip{Label: fLbl, HotkeyIdx: -1, Tone: fTone, Compact: compact}
+	filterChip = HotkeyChip{Label: fLbl, HotkeyIdx: 0, Tone: fTone, Compact: compact}
 	return groupChip, sortChip, filterChip
 }
 
@@ -111,11 +115,12 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	if area.Empty() {
 		return
 	}
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
 
 	panelFocused := st.Mode == state.ModeNavigate
-	borderStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
+	borderCol := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
+	borderStyle := tcell.StyleDefault.Background(bg).Foreground(borderCol)
 	if panelFocused {
 		borderStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Focus)
 	}
@@ -177,9 +182,13 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	agLastRowY := agRect.Y + agRect.H - 1 - SidebarAgentBottomPad(agRect.H)
 
 	flushSidebarRow := func(y int) {
+		edgeRune := ' '
+		if panelFocused || pal.Name == "terminal" {
+			edgeRune = '│'
+		}
 		switch dock {
 		case DockLeft:
-			ch := '│'
+			ch := edgeRune
 			stBorder := borderStyle
 			switch {
 			case geom.SidebarWSHasAbove && y == wsFirstRowY && wsRect.H >= 2:
@@ -193,7 +202,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			}
 			lb.setRune(area.W-1, ch, stBorder)
 		case DockRight:
-			ch := '│'
+			ch := edgeRune
 			stBorder := borderStyle
 			switch {
 			case geom.SidebarWSHasAbove && y == wsFirstRowY && wsRect.H >= 2:
@@ -215,7 +224,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	drawModeAndClose := func(_ tcell.Color) {
 		if !geom.SidebarModeRect.Empty() {
 			lbl := "⊟"
-			if st.SidebarPanelMode == "tabbed" {
+			if EffectiveSidebarPanelMode(st, geom.IsMobile) == "tabbed" {
 				lbl = "◫"
 			}
 			keyIdx := -1
@@ -225,12 +234,16 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			drawHotkeyChipInto(&lb, geom.SidebarModeRect.X-area.X, HotkeyChip{Label: lbl, HotkeyIdx: keyIdx, Tone: ChipIdle}, pal)
 		}
 		if !geom.SidebarCloseRect.Empty() {
-			drawHotkeyChipInto(&lb, geom.SidebarCloseRect.X-area.X, HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}, pal)
+			closeLbl := "✕"
+			if !geom.IsMobile {
+				closeLbl = "«"
+			}
+			drawHotkeyChipInto(&lb, geom.SidebarCloseRect.X-area.X, HotkeyChip{Label: closeLbl, HotkeyIdx: -1, Tone: ChipIdle}, pal)
 		}
 	}
 
 	drawHerdBadges := func(_ tcell.Color) {
-		compact := !geom.SidebarFilterRect.Empty() && geom.SidebarFilterRect.W == 1
+		compact := !geom.SidebarFilterRect.Empty() && geom.SidebarFilterRect.W <= 2
 		gChip, sChip, fChip := sidebarHerdChips(st, compact)
 		if !geom.SidebarGroupRect.Empty() {
 			drawHotkeyChipInto(&lb, geom.SidebarGroupRect.X-area.X, gChip, pal)
@@ -321,59 +334,139 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		return
 	}
 
-	// --- Case 2: Tabbed mode ([SPACES] [HERD] on row 0, full-height active list) ---
-	if st.SidebarPanelMode == "tabbed" {
-		// Header row 0
-		hdrBg := pal.PanelBg
-		lb.reset(area.W, " ", tcell.StyleDefault.Background(hdrBg).Foreground(pal.Subtext0))
-		rightBound := contentX + contentW
-		if !geom.NewWSRect.Empty() && st.SidebarActiveTab == 0 {
-			rightBound = geom.NewWSRect.X - 1
-		} else if !geom.SidebarGroupRect.Empty() && st.SidebarActiveTab == 1 {
-			rightBound = geom.SidebarGroupRect.X - 1
-		} else if !geom.SidebarModeRect.Empty() {
-			rightBound = geom.SidebarModeRect.X - 1
+	// --- Case 2: Tabbed mode (M3 Navigation Drawer: Brand header + Connected Segmented Tabs + Filter Chips) ---
+	if EffectiveSidebarPanelMode(st, geom.IsMobile) == "tabbed" {
+		drawn := make([]bool, contentH)
+		markDrawn := func(y int) {
+			if idx := y - contentY; idx >= 0 && idx < len(drawn) {
+				drawn[idx] = true
+			}
 		}
-		spLbl, hdLbl := sidebarTabLabels(rightBound-(contentX+1), geom.HerdTotalCount)
-		activeTabStyle := tcell.StyleDefault.Background(pal.Surface1).Foreground(pal.Text).Bold(true)
+
+		deskHeader := !geom.IsMobile && contentH >= 8
+		segY := contentY
+		if deskHeader {
+			// Row 0: SHIP brand on left, [+ New]/[+], [◫], [«] on right.
+			lb.reset(area.W, " ", baseStyle)
+			brandCol := pal.Accent
+			if panelFocused {
+				brandCol = pal.Focus
+			}
+			lb.drawText(colOff+1, 5, "SHIP", tcell.StyleDefault.Background(bg).Foreground(brandCol).Bold(true))
+			if !geom.NewWSRect.Empty() {
+				newLbl := "+"
+				if geom.NewWSRect.W >= 7 {
+					newLbl = "+ New"
+				}
+				drawHotkeyChipInto(&lb, geom.NewWSRect.X-area.X, HotkeyChip{Label: newLbl, HotkeyIdx: -1, Tone: ChipPrimaryTonal}, pal)
+			}
+			drawModeAndClose(bg)
+			flushSidebarRow(contentY)
+			markDrawn(contentY)
+			segY = contentY + 1
+		}
+
+		// Connected Button Group row ([ ✓ Spaces ] [ Herd •N ])
+		segBg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
+		lb.reset(area.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+		activeBg := m3SurfaceBg(pal, pal.Surface1, pal.SecondaryContainer)
+		activeFg := pal.OnSecondaryContainer
+		if activeFg == tcell.ColorDefault {
+			activeFg = pal.Text
+		}
+		activeTabStyle := tcell.StyleDefault.Background(activeBg).Foreground(activeFg).Bold(true)
 		if panelFocused {
 			activeTabStyle = tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
 		}
-		inactiveTabStyle := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Subtext0)
-		if !geom.SidebarTabSpacesRect.Empty() {
-			ts := inactiveTabStyle
-			if st.SidebarActiveTab == 0 {
-				ts = activeTabStyle
-			}
-			lb.fillRange(geom.SidebarTabSpacesRect.X-area.X, geom.SidebarTabSpacesRect.W, " ", ts)
-			lb.drawText(geom.SidebarTabSpacesRect.X-area.X, geom.SidebarTabSpacesRect.W, spLbl, ts)
-		}
-		if !geom.SidebarTabHerdRect.Empty() {
-			ts := inactiveTabStyle
-			if st.SidebarActiveTab == 1 {
-				ts = activeTabStyle
-			}
-			lb.fillRange(geom.SidebarTabHerdRect.X-area.X, geom.SidebarTabHerdRect.W, " ", ts)
-			lb.drawText(geom.SidebarTabHerdRect.X-area.X, geom.SidebarTabHerdRect.W, hdLbl, ts)
-		}
-		if st.SidebarActiveTab == 0 && !geom.NewWSRect.Empty() {
-			drawHotkeyChipInto(&lb, geom.NewWSRect.X-area.X, HotkeyChip{Label: "+", HotkeyIdx: 0, Tone: ChipIdle}, pal)
-		} else if st.SidebarActiveTab == 1 {
-			drawHerdBadges(hdrBg)
-		}
-		drawModeAndClose(hdrBg)
-		flushSidebarRow(contentY)
+		inactiveTabStyle := tcell.StyleDefault.Background(segBg).Foreground(pal.Subtext0)
 
-		drawn := make([]bool, contentH)
-		drawn[0] = true
+		attnCount, attnStatus := st.AttentionSummary()
+		drawSegCell := func(r layout.Rect, active bool, label string, badge string, badgeCol tcell.Color) {
+			if r.Empty() {
+				return
+			}
+			ts := inactiveTabStyle
+			if active {
+				ts = activeTabStyle
+			}
+			rx := r.X - area.X
+			lb.fillRange(rx, r.W, " ", ts)
+			fullTxt := label
+			totalW := runewidth.StringWidth(fullTxt) + runewidth.StringWidth(badge)
+			startX := rx + (r.W-totalW)/2
+			if startX < rx {
+				startX = rx
+			}
+			lb.drawText(startX, r.W-(startX-rx), fullTxt, ts)
+			if badge != "" {
+				bx := startX + runewidth.StringWidth(fullTxt)
+				if bx+runewidth.StringWidth(badge) <= rx+r.W {
+					bStyle := ts.Foreground(badgeCol).Bold(true)
+					if active && panelFocused {
+						bStyle = ts
+					}
+					lb.drawText(bx, rx+r.W-bx, badge, bStyle)
+				}
+			}
+		}
+
+		spName := "SPACES"
+		if geom.SidebarTabSpacesRect.W < 7 {
+			spName = "Spc"
+		}
+		hdName := "HERD"
+		hdBadge := ""
+		hdBadgeCol := pal.Red
+		if attnCount > 0 {
+			hdBadge = fmt.Sprintf(" •%d", attnCount)
+			if attnStatus == "working" {
+				hdBadgeCol = pal.Yellow
+			} else if attnStatus == "done" {
+				hdBadgeCol = pal.Green
+			}
+		} else if geom.HerdTotalCount > 0 && geom.SidebarTabHerdRect.W >= 10 {
+			hdBadge = fmt.Sprintf(" (%d)", geom.HerdTotalCount)
+			hdBadgeCol = pal.Overlay1
+		}
+		if geom.SidebarTabHerdRect.W < 5 {
+			hdName = "Hrd"
+			hdBadge = ""
+		}
+
+		drawSegCell(geom.SidebarTabSpacesRect, st.SidebarActiveTab == 0, spName, "", pal.Text)
+		drawSegCell(geom.SidebarTabHerdRect, st.SidebarActiveTab == 1, hdName, hdBadge, hdBadgeCol)
+
+		if !deskHeader {
+			if st.SidebarActiveTab == 0 && !geom.NewWSRect.Empty() {
+				drawHotkeyChipInto(&lb, geom.NewWSRect.X-area.X, HotkeyChip{Label: "+", HotkeyIdx: 0, Tone: ChipPrimaryTonal}, pal)
+			} else if st.SidebarActiveTab == 1 && !geom.SidebarFilterRect.Empty() && geom.SidebarFilterRect.Y == segY {
+				drawHerdBadges(bg)
+			}
+			drawModeAndClose(bg)
+		}
+		flushSidebarRow(segY)
+		markDrawn(segY)
+
+		// Dedicated M3 Filter Chips row for HERD tab when space permits
+		if st.SidebarActiveTab == 1 && !geom.SidebarFilterRect.Empty() && geom.SidebarFilterRect.Y > segY {
+			chipY := geom.SidebarFilterRect.Y
+			lb.reset(area.W, " ", baseStyle)
+			drawHerdBadges(bg)
+			flushSidebarRow(chipY)
+			markDrawn(chipY)
+		}
 
 		if st.SidebarActiveTab == 0 {
 			for _, hit := range geom.SidebarSpaceVisibleRows {
 				lb.reset(area.W, " ", baseStyle)
 				drawSidebarSpaceRow(&lb, colOff, contentW, hit.Index, geom, st, cfg, pal, now)
 				flushSidebarRow(hit.Rect.Y)
-				if idx := hit.Rect.Y - contentY; idx >= 0 && idx < len(drawn) {
-					drawn[idx] = true
+				markDrawn(hit.Rect.Y)
+				if hit.Rect.H >= 2 && hit.Rect.Y+1 < contentY+contentH {
+					lb.reset(area.W, " ", baseStyle)
+					drawSidebarSpaceSubRow(&lb, colOff, contentW, hit.Index, geom, st, cfg, pal)
+					flushSidebarRow(hit.Rect.Y + 1)
+					markDrawn(hit.Rect.Y + 1)
 				}
 			}
 		} else {
@@ -381,14 +474,18 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 				lb.reset(area.W, " ", baseStyle)
 				drawSidebarLowerRow(&lb, colOff, contentW, hit.Index, geom, st, cfg, pal, now)
 				flushSidebarRow(hit.Rect.Y)
-				if idx := hit.Rect.Y - contentY; idx >= 0 && idx < len(drawn) {
-					drawn[idx] = true
+				markDrawn(hit.Rect.Y)
+				if hit.Rect.H >= 2 && hit.Rect.Y+1 < contentY+contentH {
+					lb.reset(area.W, " ", baseStyle)
+					drawSidebarLowerSubRow(&lb, colOff, contentW, hit.Index, geom, st, cfg, pal)
+					flushSidebarRow(hit.Rect.Y + 1)
+					markDrawn(hit.Rect.Y + 1)
 				}
 			}
 			if len(geom.SidebarLowerRows) == 0 && !agRect.Empty() && agRect.H > 0 {
 				emptyY := agFirstRowY
 				if emptyY >= contentY+contentH {
-					emptyY = contentY + 1
+					emptyY = segY + 1
 				}
 				if emptyY < contentY+contentH {
 					lb.reset(area.W, " ", baseStyle)
@@ -398,7 +495,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 					}
 					lb.drawText(colOff+2, maxInt(1, contentW-2), emptyMsg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
 					flushSidebarRow(emptyY)
-					drawn[emptyY-contentY] = true
+					markDrawn(emptyY)
 				}
 			}
 		}
@@ -444,19 +541,24 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		markRow(wsRect.Y)
 	}
 
-	// Workspaces & expanded tab accordion rows
+	// Workspaces & expanded tab accordion rows (2-line tiles when RowDensity == comfortable)
 	for _, hit := range geom.SidebarSpaceVisibleRows {
 		lb.reset(area.W, " ", baseStyle)
 		drawSidebarSpaceRow(&lb, colOff, contentW, hit.Index, geom, st, cfg, pal, now)
 		flushSidebarRow(hit.Rect.Y)
 		markRow(hit.Rect.Y)
+		if hit.Rect.H >= 2 && hit.Rect.Y+1 < wsRect.Y+wsRect.H {
+			lb.reset(area.W, " ", baseStyle)
+			drawSidebarSpaceSubRow(&lb, colOff, contentW, hit.Index, geom, st, cfg, pal)
+			flushSidebarRow(hit.Rect.Y + 1)
+			markRow(hit.Rect.Y + 1)
+		}
 	}
 
-	// Divider between SPACES and HERD
+	// Section header between SPACES and HERD (matches ▤ SPACES cleanly without leading dash).
 	div := geom.SidebarDividerRect
 	if !div.Empty() {
-		divStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
-		lb.reset(area.W, "─", divStyle)
+		lb.reset(area.W, " ", baseStyle)
 
 		badgeStart := contentW
 		if !geom.SidebarGroupRect.Empty() {
@@ -465,11 +567,11 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			badgeStart = (geom.SidebarSortRect.X - contentX) - 1
 		}
 
-		lblPrefix := " HERD"
+		lblPrefix := "HERD"
 		if st.SidebarAttentionOnly {
-			lblPrefix = " ATTN"
+			lblPrefix = "ATTN"
 		}
-		label := fmt.Sprintf("%s (%d) ", lblPrefix, geom.HerdTotalCount)
+		label := fmt.Sprintf("%s (%d)", lblPrefix, geom.HerdTotalCount)
 		lblMax := badgeStart - 1
 		if lblMax < 1 {
 			lblMax = div.W - 1
@@ -486,12 +588,18 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		markRow(div.Y)
 	}
 
-	// Lower HERD rows
+	// Lower HERD rows (2-line tiles when RowDensity == comfortable)
 	for _, hit := range geom.SidebarVisibleRows {
 		lb.reset(area.W, " ", baseStyle)
 		drawSidebarLowerRow(&lb, colOff, contentW, hit.Index, geom, st, cfg, pal, now)
 		flushSidebarRow(hit.Rect.Y)
 		markRow(hit.Rect.Y)
+		if hit.Rect.H >= 2 && hit.Rect.Y+1 < agRect.Y+agRect.H {
+			lb.reset(area.W, " ", baseStyle)
+			drawSidebarLowerSubRow(&lb, colOff, contentW, hit.Index, geom, st, cfg, pal)
+			flushSidebarRow(hit.Rect.Y + 1)
+			markRow(hit.Rect.Y + 1)
+		}
 	}
 
 	if len(geom.SidebarLowerRows) == 0 && !agRect.Empty() && agRect.H > 0 {
@@ -532,10 +640,67 @@ func drawSidebarSpaceRow(
 	}
 	sr := geom.SidebarSpaceRows[spaceRowIdx]
 	if sr.Kind == state.SidebarSpaceRowTab {
-		drawSidebarTabRow(lb, startCol, width, spaceRowIdx, sr, st, cfg, pal, now)
+		drawSidebarTabRow(lb, startCol, width, spaceRowIdx, sr, st, cfg, pal, now, geom.IsMobile)
 		return
 	}
-	drawSidebarWorkspaceRow(lb, startCol, width, spaceRowIdx, sr, st, cfg, pal, now)
+	drawSidebarWorkspaceRow(lb, startCol, width, spaceRowIdx, sr, st, cfg, pal, now, geom.IsMobile)
+}
+
+func drawSidebarSpaceSubRow(
+	lb *lineBuf,
+	startCol, width, spaceRowIdx int,
+	geom ViewGeometry,
+	st *state.AppState,
+	cfg config.Config,
+	pal config.Palette,
+) {
+	if width <= 4 || spaceRowIdx < 0 || spaceRowIdx >= len(geom.SidebarSpaceRows) {
+		return
+	}
+	sr := geom.SidebarSpaceRows[spaceRowIdx]
+	baseBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	if sr.Kind != state.SidebarSpaceRowWorkspace || sr.WorkspaceIdx < 0 || sr.WorkspaceIdx >= len(st.Workspaces) {
+		lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(baseBg).Foreground(pal.Subtext0))
+		return
+	}
+	ws := st.Workspaces[sr.WorkspaceIdx]
+	isActive := sr.WorkspaceIdx == st.ActiveWorkspace
+	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && sr.WorkspaceIdx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
+	rowBg := baseBg
+	if isSelected {
+		rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
+	} else if isActive {
+		rowBg = m3SurfaceBg(pal, pal.ActiveRowBg, pal.Surface)
+	}
+	lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
+	if isSelected {
+		lb.setRune(startCol, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+	} else if isActive {
+		lb.setRune(startCol, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+	}
+
+	var parts []string
+	if st.WorkspaceGit != nil {
+		if g, ok := st.WorkspaceGit[ws.ID]; ok && g.IsRepo && g.Branch != "" {
+			br := g.Branch
+			if g.DirtyCount > 0 {
+				br += fmt.Sprintf(" ±%d", g.DirtyCount)
+			}
+			if g.Ahead > 0 {
+				br += fmt.Sprintf(" ↑%d", g.Ahead)
+			}
+			parts = append(parts, br)
+		}
+	}
+	if ws.Machine != "" {
+		parts = append(parts, "@"+ws.Machine)
+	} else if ws.Cwd != "" {
+		parts = append(parts, ws.Cwd)
+	}
+	sub := strings.Join(parts, " · ")
+	if sub != "" && width > 5 {
+		lb.drawText(startCol+4, width-5, sub, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+	}
 }
 
 func drawSidebarWorkspaceRow(
@@ -546,6 +711,7 @@ func drawSidebarWorkspaceRow(
 	cfg config.Config,
 	pal config.Palette,
 	now time.Time,
+	isMobile bool,
 ) {
 	idx := sr.WorkspaceIdx
 	if width <= 0 || idx < 0 || idx >= len(st.Workspaces) {
@@ -555,15 +721,15 @@ func drawSidebarWorkspaceRow(
 	isActive := idx == st.ActiveWorkspace
 	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && idx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
 
-	rowBg := pal.SidebarBg
+	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	rowFg := pal.Subtext0
 	if isSelected {
-		rowBg = pal.SelectionBg
+		rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
 		rowFg = pal.Text
 	} else if isActive {
-		rowBg = pal.ActiveRowBg
+		rowBg = m3SurfaceBg(pal, pal.ActiveRowBg, pal.Surface)
 		rowFg = pal.Text
-	} else if cfg.ListRowStep() == 1 && spaceRowIdx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+	} else if EffectiveListRowStep(cfg, isMobile) == 1 && spaceRowIdx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
 		rowBg = pal.AltRowBg
 	}
 	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
@@ -616,9 +782,13 @@ func drawSidebarWorkspaceRow(
 	}
 	sw := runewidth.StringWidth(suffix)
 
-	// Right-aligned suffix (@machine or Nt) sits at far right; optional compact git hint
-	// sits to its left only when workspace name keeps comfortable breathing room.
+	// Right-aligned trailing `⋮` overflow action (mobile all rows; desktop selected row),
+	// then suffix (@machine or Nt), then optional compact git hint.
 	rightEdge := endCol - 1
+	if (isMobile && width >= 16) || (!isMobile && isSelected && width >= 22) {
+		lb.drawText(endCol-3, 3, " ⋮ ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
+		rightEdge = endCol - 3
+	}
 	if sw > 0 && rightEdge-sw >= col {
 		sufCol := pal.Overlay0
 		if ws.Machine != "" {
@@ -716,6 +886,7 @@ func drawSidebarTabRow(
 	cfg config.Config,
 	pal config.Palette,
 	now time.Time,
+	isMobile bool,
 ) {
 	if width <= 0 || sr.WorkspaceIdx < 0 || sr.WorkspaceIdx >= len(st.Workspaces) {
 		return
@@ -728,15 +899,15 @@ func drawSidebarTabRow(
 	isActive := sr.WorkspaceIdx == st.ActiveWorkspace && sr.TabIdx == ws.ActiveTab
 	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && sr.WorkspaceIdx == st.SelectedWorkspace && sr.TabIdx == st.SelectedSpaceTab
 
-	rowBg := pal.SidebarBg
+	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	rowFg := pal.Subtext0
 	if isSelected {
-		rowBg = pal.SelectionBg
+		rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
 		rowFg = pal.Text
 	} else if isActive {
-		rowBg = pal.ActiveRowBg
+		rowBg = m3SurfaceBg(pal, pal.ActiveRowBg, pal.Surface)
 		rowFg = pal.Text
-	} else if cfg.ListRowStep() == 1 && spaceRowIdx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+	} else if EffectiveListRowStep(cfg, isMobile) == 1 && spaceRowIdx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
 		rowBg = pal.AltRowBg
 	}
 	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
@@ -920,9 +1091,6 @@ func drawSidebarLowerRow(
 				lb.setRune(col, icon, tcell.StyleDefault.Background(rowBg).Foreground(ic))
 				col += 2
 			}
-		} else if row.GroupKey == "pinned" && col+2 < endCol {
-			lb.setRune(col, '★', tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow))
-			col += 2
 		}
 		hdrText := fmt.Sprintf("%s (%d)", row.GroupTitle, row.GroupCount)
 		hdrCol := pal.Subtext0
@@ -939,15 +1107,15 @@ func drawSidebarLowerRow(
 	}
 
 	entry := row.Entry
-	rowBg := pal.SidebarBg
+	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	rowFg := pal.Subtext0
 	if isNavSelected {
-		rowBg = pal.SelectionBg
+		rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
 		rowFg = pal.Text
 	} else if entry.Active {
-		rowBg = pal.ActiveRowBg
+		rowBg = m3SurfaceBg(pal, pal.ActiveRowBg, pal.Surface)
 		rowFg = pal.Text
-	} else if cfg.ListRowStep() == 1 && rowIdx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+	} else if EffectiveListRowStep(cfg, geom.IsMobile) == 1 && rowIdx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
 		rowBg = pal.AltRowBg
 	}
 	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
@@ -994,6 +1162,14 @@ func drawSidebarLowerRow(
 		col += 2
 	}
 
+	// Trailing overflow menu button (⋮): mobile renders on every row; desktop renders on the active/selected row.
+	trailReserve := 0
+	if (geom.IsMobile && width >= 16) || (!geom.IsMobile && (isNavSelected || entry.Active) && width >= 20) {
+		trailReserve = 3
+		lb.drawText(endCol-3, 3, " ⋮ ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
+	}
+	contentEnd := endCol - trailReserve
+
 	statusTag := ""
 	if entry.Progress != nil && entry.Status == "working" {
 		statusTag = fmt.Sprintf("%d%%", *entry.Progress)
@@ -1002,7 +1178,7 @@ func drawSidebarLowerRow(
 		statusTag = formatRelativeAge(elapsed)
 	}
 	tw := runewidth.StringWidth(statusTag)
-	avail := endCol - col - tw - 1
+	avail := contentEnd - col - tw - 1
 	if tw > 0 {
 		avail--
 	}
@@ -1021,7 +1197,7 @@ func drawSidebarLowerRow(
 		}
 		lb.drawText(col, avail, label, lblStyle)
 	}
-	if tw > 0 && endCol-tw-1 >= col {
+	if tw > 0 && contentEnd-tw-1 >= col {
 		tagCol := pal.Overlay0
 		tagBold := false
 		switch entry.Status {
@@ -1040,7 +1216,79 @@ func drawSidebarLowerRow(
 		if tagBold {
 			tagStyle = tagStyle.Bold(true)
 		}
-		lb.drawText(endCol-tw-1, tw, statusTag, tagStyle)
+		lb.drawText(contentEnd-tw-1, tw, statusTag, tagStyle)
+	}
+}
+
+// drawSidebarLowerSubRow renders Line 2 of a Material 3 2-line HERD list tile (OSC 7501 status
+// message or workspace/state subtitle), keeping the same tonal surface and left indicator.
+func drawSidebarLowerSubRow(
+	lb *lineBuf,
+	startCol, width, rowIdx int,
+	geom ViewGeometry,
+	st *state.AppState,
+	cfg config.Config,
+	pal config.Palette,
+) {
+	baseBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	if width <= 4 || rowIdx < 0 || rowIdx >= len(geom.SidebarLowerRows) {
+		lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(baseBg).Foreground(pal.Subtext0))
+		return
+	}
+	row := geom.SidebarLowerRows[rowIdx]
+	if row.Kind != state.SidebarRowEntry {
+		lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(baseBg).Foreground(pal.Subtext0))
+		return
+	}
+	entry := row.Entry
+	isNavSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 1 && rowIdx == st.SelectedAgentRow
+	rowBg := baseBg
+	if isNavSelected {
+		rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
+	} else if entry.Active {
+		rowBg = m3SurfaceBg(pal, pal.ActiveRowBg, pal.Surface)
+	}
+	lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
+	if isNavSelected {
+		lb.setRune(startCol, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+	} else if entry.Active {
+		lb.setRune(startCol, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+	}
+
+	sub := strings.TrimSpace(entry.Message)
+	subCol := pal.Overlay1
+	subBold := false
+	if sub == "" {
+		if entry.Status != "" {
+			sub = entry.Status
+			if entry.Workspace != "" {
+				sub = entry.Workspace + " · " + sub
+			}
+		} else if entry.Workspace != "" {
+			sub = entry.Workspace
+		}
+	}
+	switch entry.Status {
+	case "blocked", "error":
+		subCol = pal.Red
+		subBold = true
+	case "working":
+		subCol = pal.Accent
+	}
+	indent := 5
+	if sidebarHerdIsGrouped(geom.SidebarLowerRows) {
+		indent = 7
+	}
+	trail := 1
+	if geom.IsMobile && width >= 16 {
+		trail = 3
+	}
+	if avail := width - indent - trail; avail > 2 && sub != "" {
+		stSub := tcell.StyleDefault.Background(rowBg).Foreground(subCol)
+		if subBold {
+			stSub = stSub.Bold(true)
+		}
+		lb.drawText(startCol+indent, avail, sub, stSub)
 	}
 }
 

@@ -16,6 +16,7 @@ type Config struct {
 	ThemeFocus        map[string]string `toml:"theme_focus,omitempty"` // optional per-theme focus overrides when focus_color = "theme"
 	RowDensity        string            `toml:"row_density"`           // "comfortable" (1 blank line between rows) or "compact"
 	IconStyle         string            `toml:"icon_style"`            // "unicode", "nerd", "off"
+	PillStyle         string            `toml:"pill_style"`            // "tonal" (universal M3 blocks) or "nerd" (rounded Powerline half-caps)
 	StatusIndicators  string     `toml:"status_indicators"` // "dots", "symbols"
 	AnimateSpinner    bool       `toml:"animate_spinner"`
 	Notifications     string     `toml:"notifications"` // "auto", "osc", "desktop", "off"
@@ -147,13 +148,14 @@ func (c Config) ListRowStep() int {
 	return 1
 }
 
-// Default returns a Config populated with sensible herdr-compatible defaults.
+// Default returns a Config populated with Material Design 3 defaults.
 func Default() Config {
 	return Config{
 		Theme:             "auto",
 		FocusColor:        "theme",
-		RowDensity:        "compact",
+		RowDensity:        "comfortable",
 		IconStyle:         "unicode",
+		PillStyle:         "tonal",
 		StatusIndicators:  "dots",
 		AnimateSpinner:    true,
 		Notifications:     "auto",
@@ -162,8 +164,8 @@ func Default() Config {
 		PanelOrientation:     "auto",
 		PanelSwapped:         false,
 		SidebarVisible:       true,
-		SidebarPanelMode:     "split",
-		SidebarWidth:         28,
+		SidebarPanelMode:     "tabbed",
+		SidebarWidth:         30,
 		SidebarHeight:        10,
 		SidebarSplitRatio:    0.45,
 		SidebarGroupBy:       "type",
@@ -171,8 +173,8 @@ func Default() Config {
 		SidebarSortDir:       "desc",
 		SidebarAttentionOnly: false,
 		SidebarPeek:          true,
-		DrawerPanelMode:      "split",
-		DrawerWidth:          48,
+		DrawerPanelMode:      "tabbed",
+		DrawerWidth:          44,
 		DrawerHeight:         14,
 		DrawerSplitRatio:     0.55,
 		ShowTabBar:           true,
@@ -228,7 +230,7 @@ func Load(path string) (Config, *Keymap, []string) {
 	case "comfortable", "compact":
 		cfg.RowDensity = strings.ToLower(strings.TrimSpace(cfg.RowDensity))
 	default:
-		cfg.RowDensity = "compact"
+		cfg.RowDensity = "comfortable"
 	}
 	if len(cfg.ThemeFocus) > 0 {
 		clean := make(map[string]string, len(cfg.ThemeFocus))
@@ -306,6 +308,12 @@ func Load(path string) (Config, *Keymap, []string) {
 		cfg.LayoutMode = strings.ToLower(strings.TrimSpace(cfg.LayoutMode))
 	default:
 		cfg.LayoutMode = "auto"
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.PillStyle)) {
+	case "tonal", "nerd":
+		cfg.PillStyle = strings.ToLower(strings.TrimSpace(cfg.PillStyle))
+	default:
+		cfg.PillStyle = "tonal"
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.SidebarGroupBy)) {
 	case "type", "agent", "none":

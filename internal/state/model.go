@@ -233,6 +233,7 @@ const (
 	ModalPaneTransfer
 	ModalUpdate
 	ModalShipMenu
+	ModalRowActions
 )
 
 // InputAction identifies what a text input modal applies to on Enter.
@@ -333,6 +334,8 @@ type ModalState struct {
 	KeysDirty       bool   // unsaved keybinding changes exist
 	NotifFilter     string // "", "unread", "blocked" (for ModalNotifications)
 	Extra           string // secondary field (e.g. machine name or selected launcher key)
+	RowActionKind   string // "agent" or "workspace" (for ModalRowActions)
+	RowActionPinned bool   // current pin state for ModalRowActions
 }
 
 // DrawerState holds the state of the toggleable Files & Changes panel.
@@ -418,6 +421,8 @@ type AppState struct {
 	PanelOrientation       string // "auto", "horizontal", "vertical"
 	PanelSwapped           bool   // swap Spaces/Herd <-> Files/Changes (Left<->Right or Top<->Bottom)
 	MobileInboxOpen        bool   // full-screen Inbox / Spaces & Herd drawer in mobile mode
+	MobileSidebarPanelMode string // transient mobile-only override ("", "tabbed", "split"); "" defaults to "tabbed"
+	MobileDrawerPanelMode  string // transient mobile-only override ("", "tabbed", "split"); "" defaults to "tabbed"
 	Drawer                 DrawerState
 	SidebarVisible         bool
 	SidebarPanelMode       string // "split" or "tabbed"
@@ -480,16 +485,16 @@ func NewAppState() *AppState {
 		LayoutMode:       "auto",
 		PanelOrientation: "auto",
 		Drawer: DrawerState{
-			PanelMode:    "split",
-			Width:        48,
+			PanelMode:    "tabbed",
+			Width:        44,
 			Height:       14,
 			SplitRatio:   0.55,
 			ExpandedDirs: make(map[string]bool),
 			DiffCursor:   -1,
 		},
 		SidebarVisible:         true,
-		SidebarPanelMode:       "split",
-		SidebarWidth:           28,
+		SidebarPanelMode:       "tabbed",
+		SidebarWidth:           30,
 		SidebarHeight:          10,
 		SidebarSplitRatio:      0.45,
 		SidebarGroupBy:         "type",

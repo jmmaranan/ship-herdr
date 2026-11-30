@@ -36,6 +36,26 @@ type Palette struct {
 	Blue        tcell.Color
 	Teal        tcell.Color
 	Peach       tcell.Color
+
+	// Material Design 3 (m3.material.io) 5-step tonal surface elevation & container roles
+	// derived programmatically for every built-in theme and Omarchy live auto-theme.
+	SurfaceLowest        tcell.Color // Terminal PTY canvas (deepest recess)
+	SurfaceLow           tcell.Color // Navigation Rail, Navigation Drawer, Supporting Pane
+	Surface              tcell.Color // Top App Bar, Bottom Navigation Bar, Status Bar
+	SurfaceHigh          tcell.Color // Selected List Tiles, Bottom Sheets, Dialogs
+	SurfaceHighest       tcell.Color // Search Bar, Input Fields, Floating Controls
+	PrimaryContainer     tcell.Color // Tonal primary fill (FAB, active primary tab)
+	OnPrimaryContainer   tcell.Color
+	SecondaryContainer   tcell.Color // Active nav pill indicator, selected connected button / chip
+	OnSecondaryContainer tcell.Color
+	TertiaryContainer    tcell.Color // Positive / success tonal container
+	OnTertiaryContainer  tcell.Color
+	ErrorContainer       tcell.Color // Blocked / error / destructive tonal container
+	OnErrorContainer     tcell.Color
+	OutlineVariant       tcell.Color // Subtle hairline / sheet drag handle
+	InverseSurface       tcell.Color // High-contrast M3 bottom Snackbar background
+	InverseOnSurface     tcell.Color // Text on M3 Snackbar
+	InversePrimary       tcell.Color // Action button on M3 Snackbar (UNDO / JUMP)
 }
 
 var BuiltinThemes = []string{
@@ -142,6 +162,191 @@ func absInt32(v int32) int32 {
 	return v
 }
 
+// MixRGB linearly interpolates between RGB colors a and b by t in [0, 1].
+func MixRGB(a, b tcell.Color, t float64) tcell.Color {
+	if a == tcell.ColorDefault {
+		return b
+	}
+	if b == tcell.ColorDefault {
+		return a
+	}
+	if t <= 0 {
+		return a
+	}
+	if t >= 1 {
+		return b
+	}
+	ar, ag, ab := a.RGB()
+	br, bg, bb := b.RGB()
+	lerp := func(x, y int32) int32 {
+		return clampRGBByte(int32(float64(x) + float64(y-x)*t + 0.5))
+	}
+	return rgb(lerp(ar, br), lerp(ag, bg), lerp(ab, bb))
+}
+
+// DimColor blends c toward dark scrim black (or light veil in light mode) by factor in [0, 1]
+// for M3 modal/sheet scrim backdrops.
+func DimColor(c tcell.Color, factor float64, isLight bool) tcell.Color {
+	if c == tcell.ColorDefault {
+		if isLight {
+			return rgb(196, 198, 206)
+		}
+		return rgb(10, 10, 16)
+	}
+	target := rgb(6, 6, 12)
+	if isLight {
+		target = rgb(140, 144, 158)
+	}
+	return MixRGB(c, target, factor)
+}
+
+func colorLuminance(c tcell.Color) float64 {
+	r, g, b := c.RGB()
+	return 0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(b)
+}
+
+// populateM3Tokens derives Material Design 3 5-step tonal surface containers and semantic
+// container roles from pal's base, surface, and accent colors (for both dark and light themes).
+func populateM3Tokens(pal *Palette) {
+	if pal == nil {
+		return
+	}
+	if pal.Name == "terminal" {
+		pal.SurfaceLowest = tcell.ColorDefault
+		pal.SurfaceLow = tcell.ColorDefault
+		pal.Surface = tcell.ColorDarkGray
+		pal.SurfaceHigh = tcell.ColorDarkGray
+		pal.SurfaceHighest = tcell.ColorGray
+		pal.PrimaryContainer = tcell.ColorBlue
+		pal.OnPrimaryContainer = tcell.ColorWhite
+		pal.SecondaryContainer = tcell.ColorNavy
+		pal.OnSecondaryContainer = tcell.ColorWhite
+		pal.TertiaryContainer = tcell.ColorGreen
+		pal.OnTertiaryContainer = tcell.ColorBlack
+		pal.ErrorContainer = tcell.ColorRed
+		pal.OnErrorContainer = tcell.ColorWhite
+		pal.OutlineVariant = tcell.ColorGray
+		pal.InverseSurface = tcell.ColorWhite
+		pal.InverseOnSurface = tcell.ColorBlack
+		pal.InversePrimary = tcell.ColorBlue
+		return
+	}
+
+	light := pal.IsLight || isLightTheme(pal.Name)
+	pal.IsLight = light
+
+	base := pal.PanelBg
+	if base == tcell.ColorDefault {
+		base = pal.SurfaceDim
+	}
+	if base == tcell.ColorDefault {
+		if light {
+			base = rgb(239, 241, 245)
+		} else {
+			base = rgb(24, 24, 37)
+		}
+	}
+	accent := pal.Accent
+	if accent == tcell.ColorDefault {
+		accent = rgb(137, 180, 250)
+	}
+	secondarySeed := pal.Mauve
+	if secondarySeed == tcell.ColorDefault {
+		secondarySeed = pal.Focus
+	}
+	if secondarySeed == tcell.ColorDefault {
+		secondarySeed = accent
+	}
+	tertiarySeed := pal.Green
+	if tertiarySeed == tcell.ColorDefault {
+		tertiarySeed = pal.Teal
+	}
+	errorSeed := pal.Red
+	if errorSeed == tcell.ColorDefault {
+		errorSeed = rgb(243, 139, 168)
+	}
+	surf0 := pal.Surface0
+	if surf0 == tcell.ColorDefault || surf0 == base {
+		if light {
+			surf0 = MixRGB(base, rgb(170, 174, 186), 0.32)
+		} else {
+			surf0 = MixRGB(base, rgb(120, 126, 154), 0.22)
+		}
+	}
+	surf1 := pal.Surface1
+	if surf1 == tcell.ColorDefault || surf1 == surf0 {
+		if light {
+			surf1 = MixRGB(surf0, rgb(140, 146, 160), 0.25)
+		} else {
+			surf1 = MixRGB(surf0, rgb(160, 166, 196), 0.22)
+		}
+	}
+
+	if light {
+		// Light M3 surface ramp: Lowest (brightest canvas) -> Highest (coolest/deepest tonal card)
+		pal.SurfaceLowest = MixRGB(base, rgb(255, 255, 255), 0.65)
+		pal.SurfaceLow = MixRGB(base, rgb(255, 255, 255), 0.28)
+		pal.Surface = MixRGB(base, accent, 0.03)
+		pal.SurfaceHigh = MixRGB(MixRGB(base, surf0, 0.62), accent, 0.04)
+		pal.SurfaceHighest = MixRGB(surf1, accent, 0.05)
+
+		pal.PrimaryContainer = MixRGB(pal.SurfaceLowest, accent, 0.22)
+		pal.OnPrimaryContainer = MixRGB(pal.Text, accent, 0.28)
+		pal.SecondaryContainer = MixRGB(pal.SurfaceLowest, secondarySeed, 0.22)
+		pal.OnSecondaryContainer = MixRGB(pal.Text, secondarySeed, 0.28)
+		pal.TertiaryContainer = MixRGB(pal.SurfaceLowest, tertiarySeed, 0.20)
+		pal.OnTertiaryContainer = MixRGB(pal.Text, tertiarySeed, 0.25)
+		pal.ErrorContainer = MixRGB(pal.SurfaceLowest, errorSeed, 0.20)
+		pal.OnErrorContainer = MixRGB(pal.Text, errorSeed, 0.30)
+		pal.OutlineVariant = MixRGB(base, pal.Overlay0, 0.45)
+
+		pal.InverseSurface = MixRGB(pal.Text, rgb(28, 30, 38), 0.30)
+		pal.InverseOnSurface = pal.SurfaceLowest
+		pal.InversePrimary = MixRGB(accent, rgb(255, 255, 255), 0.35)
+	} else {
+		// Dark M3 surface ramp matching m3.material.io tonal elevation:
+		// SurfaceLowest (deepest PTY canvas) -> SurfaceLow (drawer/rail/supporting pane) ->
+		// Surface (top app bar / status bar / bottom nav) -> SurfaceHigh (selected cards / sheets / dialogs) ->
+		// SurfaceHighest (search inputs / focused controls).
+		pal.SurfaceLowest = MixRGB(base, rgb(4, 4, 9), 0.36)
+		pal.SurfaceLow = MixRGB(base, accent, 0.02)
+		pal.Surface = MixRGB(MixRGB(base, surf0, 0.45), accent, 0.04)
+		pal.SurfaceHigh = MixRGB(MixRGB(base, surf0, 0.82), accent, 0.06)
+		pal.SurfaceHighest = MixRGB(MixRGB(surf0, surf1, 0.65), accent, 0.07)
+
+		// Guarantee clean, clearly perceptible tonal separation on every theme (including flat/Omarchy seeds).
+		if colorLuminance(pal.SurfaceLow) <= colorLuminance(pal.SurfaceLowest)+4.0 {
+			pal.SurfaceLow = MixRGB(pal.SurfaceLowest, rgb(210, 218, 245), 0.05)
+		}
+		if colorLuminance(pal.Surface) <= colorLuminance(pal.SurfaceLow)+5.0 {
+			pal.Surface = MixRGB(pal.SurfaceLow, rgb(220, 226, 248), 0.07)
+		}
+		if colorLuminance(pal.SurfaceHigh) <= colorLuminance(pal.Surface)+6.0 {
+			pal.SurfaceHigh = MixRGB(pal.Surface, rgb(224, 230, 250), 0.09)
+		}
+		if colorLuminance(pal.SurfaceHighest) <= colorLuminance(pal.SurfaceHigh)+6.0 {
+			pal.SurfaceHighest = MixRGB(pal.SurfaceHigh, rgb(228, 234, 252), 0.10)
+		}
+
+		pal.PrimaryContainer = MixRGB(pal.SurfaceLow, accent, 0.30)
+		pal.OnPrimaryContainer = MixRGB(pal.Text, rgb(255, 255, 255), 0.40)
+		pal.SecondaryContainer = MixRGB(pal.SurfaceLow, secondarySeed, 0.32)
+		pal.OnSecondaryContainer = MixRGB(pal.Text, rgb(255, 255, 255), 0.40)
+		pal.TertiaryContainer = MixRGB(pal.SurfaceLow, tertiarySeed, 0.25)
+		pal.OnTertiaryContainer = MixRGB(pal.Text, rgb(255, 255, 255), 0.35)
+		pal.ErrorContainer = MixRGB(pal.SurfaceLow, errorSeed, 0.32)
+		pal.OnErrorContainer = MixRGB(pal.Text, rgb(255, 255, 255), 0.40)
+		pal.OutlineVariant = MixRGB(pal.SurfaceLow, pal.Overlay0, 0.38)
+
+		pal.InverseSurface = pal.Text
+		if pal.InverseSurface == tcell.ColorDefault {
+			pal.InverseSurface = rgb(228, 232, 245)
+		}
+		pal.InverseOnSurface = pal.SurfaceLowest
+		pal.InversePrimary = MixRGB(accent, rgb(12, 16, 28), 0.38)
+	}
+}
+
 // deriveAltRowBg computes a whisper-subtle alternating row tint derived from the theme's
 // background and surface tokens so compact 1-line rows separate cleanly without harsh striping.
 func deriveAltRowBg(pal Palette) tcell.Color {
@@ -208,11 +413,13 @@ func ApplyFocusColor(pal Palette, focusColor string) Palette {
 		if pal.Focus == tcell.ColorDefault {
 			pal.Focus = pal.Accent
 		}
+		populateM3Tokens(&pal)
 		return pal
 	}
 	if col, _, ok := ParseHexColor(fc); ok {
 		pal.Focus = col
 		pal.FocusFg = contrastFgForRGB(col)
+		populateM3Tokens(&pal)
 		return pal
 	}
 	pal.FocusFg = pal.AccentFg
@@ -233,15 +440,18 @@ func ApplyFocusColor(pal Palette, focusColor string) Palette {
 		default: // coral, ember
 			pal.Focus = tcell.ColorRed
 		}
+		populateM3Tokens(&pal)
 		return pal
 	}
 	light := pal.IsLight || isLightTheme(pal.Name)
 	switch fc {
 	case "accent":
 		pal.Focus = pal.Accent
+		populateM3Tokens(&pal)
 		return pal
 	case "peach":
 		pal.Focus = pal.Peach
+		populateM3Tokens(&pal)
 		return pal
 	case "amber":
 		if light {
@@ -287,6 +497,7 @@ func ApplyFocusColor(pal Palette, focusColor string) Palette {
 		}
 	}
 	pal.FocusFg = contrastFgForRGB(pal.Focus)
+	populateM3Tokens(&pal)
 	return pal
 }
 

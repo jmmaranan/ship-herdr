@@ -960,8 +960,9 @@ func (a *App) recomputeLayoutGeometry() {
 	}
 	// Preserve status-bar hit rects populated during Render until the next frame redraws
 	// so rapid clicks right after a layout recompute never miss the status bar.
-	if a.geom.StatusBarRect == prevGeom.StatusBarRect {
+	if !a.geom.StatusBarRect.Empty() && a.geom.StatusBarRect == prevGeom.StatusBarRect {
 		a.geom.StatusModeRect = prevGeom.StatusModeRect
+		a.geom.StatusKeysRect = prevGeom.StatusKeysRect
 		a.geom.StatusNotifRect = prevGeom.StatusNotifRect
 		a.geom.StatusUpdateRect = prevGeom.StatusUpdateRect
 	}

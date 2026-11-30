@@ -41,8 +41,9 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// Right-click (Button2) or middle-click (Button3) on a tab pill always prompts
-	// before closing so an accidental click never kills running panes.
+	// Right-click (Button2) or middle-click (Button3):
+	// - On a tab pill: confirm-close tab.
+	// - On a HERD agent row or SPACES workspace row: open M3 Row Action Menu.
 	if btn&(tcell.Button2|tcell.Button3) != 0 {
 		for _, hit := range a.geom.TabHits {
 			if hit.Rect.Contains(x, y) {
@@ -50,6 +51,26 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 					a.state.Modal = m
 					a.modalMouseDown = true
 				}
+				return
+			}
+		}
+		for _, hit := range a.geom.SidebarVisibleRows {
+			if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.geom.SidebarLowerRows) {
+				row := a.geom.SidebarLowerRows[hit.Index]
+				if row.Kind == state.SidebarRowEntry && row.Entry.TerminalAddr != "" {
+					a.state.SelectAgentRow(a.geom.SidebarLowerRows, hit.Index)
+					a.openAgentRowActionsModal(row.Entry)
+					a.modalMouseDown = true
+					return
+				}
+			}
+		}
+		for _, hit := range a.geom.WorkspaceRows {
+			if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.state.Workspaces) {
+				a.state.SelectedWorkspace = hit.Index
+				a.state.SelectedSpaceTab = -1
+				a.openWorkspaceRowActionsModal(hit.Index)
+				a.modalMouseDown = true
 				return
 			}
 		}
@@ -65,7 +86,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		a.state.Mode = state.ModeNavigate
 		if section == 0 || section == 1 {
 			a.state.NavigateSection = section
-			if a.state.SidebarPanelMode == "tabbed" {
+			if ui.EffectiveSidebarPanelMode(a.state, a.geom.IsMobile) == "tabbed" {
 				a.state.SidebarActiveTab = section
 			}
 		}
@@ -87,6 +108,48 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	// 0b. Single right-aligned Files/Changes panel toggle button (mirrors ▤ Spaces on the left).
 	if !a.geom.DrawerButtonRect.Empty() && a.geom.DrawerButtonRect.Contains(x, y) {
 		a.toggleDrawerPanel(ctx)
+		return
+	}
+
+	// 0c. Mobile M3 Bottom Navigation Bar (Ship / Spaces / Herd / Code).
+	if !a.geom.MobileNavRect.Empty() && a.geom.MobileNavRect.Contains(x, y) {
+		for _, b := range a.geom.MobileNavButtons {
+			if b.Rect.Contains(x, y) {
+				a.handleMobileNavButton(ctx, b.ID)
+				return
+			}
+		}
+		return
+	}
+
+	// 0d. Mobile docked contextual toolbar (Code detail / Copy / Resize).
+	if !a.geom.MobileActionBarRect.Empty() && a.geom.MobileActionBarRect.Contains(x, y) {
+		for _, b := range a.geom.MobileActionButtons {
+			if b.Rect.Contains(x, y) {
+				a.handleMobileActionButton(ctx, b.ID)
+				return
+			}
+		}
+		return
+	}
+
+	// 0e. Desktop collapsed M3 Navigation Rail (FAB +, Spaces, Herd, Code, Alerts, Expand »).
+	if !a.geom.NavRailRect.Empty() && a.geom.NavRailRect.Contains(x, y) {
+		for _, b := range a.geom.NavRailButtons {
+			if b.Rect.Contains(x, y) {
+				a.handleDesktopNavRailButton(ctx, b.ID)
+				return
+			}
+		}
+		return
+	}
+	if !a.geom.CodeRailRect.Empty() && a.geom.CodeRailRect.Contains(x, y) {
+		for _, b := range a.geom.CodeRailButtons {
+			if b.Rect.Contains(x, y) {
+				a.handleDesktopCodeRailButton(ctx, b.ID)
+				return
+			}
+		}
 		return
 	}
 
@@ -131,6 +194,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	}
 	if !a.geom.SidebarTabHerdRect.Empty() && a.geom.SidebarTabHerdRect.Contains(x, y) {
 		a.state.SidebarActiveTab = 1
+		a.selectFirstHerdEntryIfNeeded()
 		focusSidebar(1)
 		a.recomputeAndSync(ctx)
 		return
@@ -174,7 +238,16 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// 4. Sidebar SPACES accordion: chevron / tab-count toggle first, then workspace or nested tab rows.
+	// 4. Sidebar SPACES accordion: trailing ⋮ menu, chevron / tab-count toggle, then workspace or nested tab rows.
+	for _, hit := range a.geom.WorkspaceMenuRects {
+		if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.state.Workspaces) {
+			a.state.SelectedWorkspace = hit.Index
+			a.state.SelectedSpaceTab = -1
+			a.openWorkspaceRowActionsModal(hit.Index)
+			a.modalMouseDown = true
+			return
+		}
+	}
 	for _, hit := range a.geom.WorkspaceToggleRects {
 		if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.state.Workspaces) {
 			ws := a.state.Workspaces[hit.Index]
@@ -220,7 +293,18 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// 5. Lower sidebar HERD rows: clicking the left icon cluster toggles pin; clicking the row focuses the agent.
+	// 5. Lower sidebar HERD rows: trailing ⋮ menu, ★/☆ pin toggle, or row tap to focus agent.
+	for _, hit := range a.geom.SidebarAgentMenuRects {
+		if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.geom.SidebarLowerRows) {
+			row := a.geom.SidebarLowerRows[hit.Index]
+			if row.Kind == state.SidebarRowEntry && row.Entry.TerminalAddr != "" {
+				a.state.SelectAgentRow(a.geom.SidebarLowerRows, hit.Index)
+				a.openAgentRowActionsModal(row.Entry)
+				a.modalMouseDown = true
+				return
+			}
+		}
+	}
 	for _, hit := range a.geom.SidebarAgentPinRects {
 		if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.geom.SidebarLowerRows) {
 			row := a.geom.SidebarLowerRows[hit.Index]
@@ -273,7 +357,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		switch {
 		case a.geom.SidebarAgentRect.Contains(x, y) || a.geom.SidebarAgentHeaderRect.Contains(x, y):
 			focusSidebar(1)
-		case a.state.SidebarPanelMode == "tabbed":
+		case ui.EffectiveSidebarPanelMode(a.state, a.geom.IsMobile) == "tabbed":
 			focusSidebar(a.state.SidebarActiveTab)
 		default:
 			focusSidebar(0)
@@ -294,9 +378,14 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		a.openUpdateModal()
 		return
 	}
-	// 5e. Lower-left status pill (`SHIP` / mode pill) -> open Ship quick menu (navigation + actions).
-	if !a.geom.StatusModeRect.Empty() && a.geom.StatusModeRect.Contains(x, y) {
+	// 5e. Mobile top-left ≡ hamburger button -> open mobile M3 Ship Quick Sheet (desktop status bar does not open it).
+	if a.geom.IsMobile && !a.geom.StatusModeRect.Empty() && a.geom.StatusModeRect.Contains(x, y) {
 		a.openShipMenuModal()
+		return
+	}
+	// 5f. Status-bar `KEYS` button beside SHIP -> toggle Help / Keybindings modal.
+	if !a.geom.StatusKeysRect.Empty() && a.geom.StatusKeysRect.Contains(x, y) {
+		a.executeBinding(ctx, config.Binding{Action: config.ActionHelp})
 		return
 	}
 
@@ -357,10 +446,14 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		a.recomputeAndSync(ctx)
 	}
 
-	// 6b. Clickable [1/N] pane-cycle badge in pane header (mobile auto-zoom or desktop zoom).
+	// 6b. Clickable [1/N] / [‹ 1/N ›] pane-cycle badge in pane header (mobile auto-zoom or desktop zoom).
 	if !a.geom.PaneCycleRect.Empty() && a.geom.PaneCycleRect.Contains(x, y) {
 		if tab := a.state.CurrentTab(); tab != nil && tab.Layout != nil {
-			tab.Layout.CycleNext()
+			if a.geom.IsMobile && a.geom.PaneCycleRect.W >= 7 && x < a.geom.PaneCycleRect.X+a.geom.PaneCycleRect.W/2 {
+				tab.Layout.CyclePrev()
+			} else {
+				tab.Layout.CycleNext()
+			}
 			a.state.MarkFocusedSeen()
 			a.state.StateDirty = true
 			a.recomputeAndSync(ctx)
@@ -730,7 +823,7 @@ func (a *App) finishMouseDrag(ctx context.Context) {
 }
 
 func (a *App) handleMouseWheel(x, y int, up bool) {
-	rowStep := a.cfg.ListRowStep()
+	rowStep := ui.EffectiveListRowStep(a.cfg, a.geom.IsMobile)
 	wheelStep := 3
 	if rowStep > 1 {
 		wheelStep = 2
@@ -875,7 +968,9 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		case state.ModalPaneTransfer:
 			maxIdx = len(a.state.BuildPaneTransferItems(m.Extra, m.Query)) - 1
 		case state.ModalShipMenu:
-			maxIdx = len(ui.BuildShipMenuItems(a.state)) - 1
+			maxIdx = len(ui.BuildShipMenuItemsForViewport(a.state, a.geom.IsMobile)) - 1
+		case state.ModalRowActions:
+			maxIdx = len(ui.BuildRowActionItems(m)) - 1
 		}
 		if maxIdx >= 0 {
 			m.Selected += delta
@@ -1036,6 +1131,9 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		case state.ModalShipMenu:
 			m.Selected = hit.Index
 			a.executeShipMenuItem(ctx, hit.Index)
+		case state.ModalRowActions:
+			m.Selected = hit.Index
+			a.executeRowAction(ctx, m, hit.Index)
 		}
 		return
 	}

@@ -23,6 +23,10 @@ const (
 	ChipSuccessFill          // Green bg; AccentFg bold (dirty Save*)
 	ChipWarnFill             // Yellow bg; AccentFg bold (active attention filter / Task prompt)
 	ChipDangerFill           // Red bg; AccentFg bold (destructive Confirm / Override)
+	ChipSecondary            // M3 SecondaryContainer bg; OnSecondaryContainer bold (active nav pill / connected tab)
+	ChipPrimaryTonal         // M3 PrimaryContainer bg; OnPrimaryContainer bold (FAB / tonal CTA)
+	ChipSuccessTonal         // M3 TertiaryContainer bg; OnTertiaryContainer bold
+	ChipErrorTonal           // M3 ErrorContainer bg; OnErrorContainer bold
 )
 
 // HotkeyChip describes a bracket-free soft chip control with an optional btop-style
@@ -76,14 +80,87 @@ func chipStyles(c HotkeyChip, pal config.Palette) (baseStyle, keyStyle tcell.Sty
 	case ChipDangerFill:
 		s := tcell.StyleDefault.Background(pal.Red).Foreground(pal.AccentFg).Bold(true)
 		return s, s
+	case ChipSecondary:
+		s := tcell.StyleDefault.Background(pal.SecondaryContainer).Foreground(pal.OnSecondaryContainer).Bold(true)
+		if c.HotkeyIdx >= 0 {
+			return s, tcell.StyleDefault.Background(pal.SecondaryContainer).Foreground(pal.Accent).Bold(true)
+		}
+		return s, s
+	case ChipPrimaryTonal:
+		s := tcell.StyleDefault.Background(pal.PrimaryContainer).Foreground(pal.OnPrimaryContainer).Bold(true)
+		return s, s
+	case ChipSuccessTonal:
+		s := tcell.StyleDefault.Background(pal.TertiaryContainer).Foreground(pal.OnTertiaryContainer).Bold(true)
+		return s, s
+	case ChipErrorTonal:
+		s := tcell.StyleDefault.Background(pal.ErrorContainer).Foreground(pal.OnErrorContainer).Bold(true)
+		if c.HotkeyIdx >= 0 {
+			return s, tcell.StyleDefault.Background(pal.ErrorContainer).Foreground(pal.Red).Bold(true)
+		}
+		return s, s
 	default: // ChipIdle
-		bg := pal.Surface0
+		bg := pal.SurfaceHigh
+		if bg == tcell.ColorDefault {
+			bg = pal.Surface0
+		}
 		if c.HotkeyIdx >= 0 {
 			return tcell.StyleDefault.Background(bg).Foreground(pal.Text),
 				tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
 		}
 		return tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0).Bold(true),
 			tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0).Bold(true)
+	}
+}
+
+// drawM3PillInto renders a Material 3 pill/chip into lb. When nerdCaps is true, outer 1-cell padding
+// is rendered with Powerline rounded half-circles (...) blended cleanly into outerBg.
+func drawM3PillInto(lb *lineBuf, colStart int, label string, pillBg, pillFg, outerBg tcell.Color, bold, nerdCaps bool) int {
+	lw := runewidth.StringWidth(label)
+	totalW := lw + 2
+	if totalW <= 2 {
+		return 0
+	}
+	innerStyle := tcell.StyleDefault.Background(pillBg).Foreground(pillFg)
+	if bold {
+		innerStyle = innerStyle.Bold(true)
+	}
+	if nerdCaps && pillBg != tcell.ColorDefault {
+		capStyle := tcell.StyleDefault.Background(outerBg).Foreground(pillBg)
+		lb.setRune(colStart, '\ue0b6', capStyle)
+		lb.fillRange(colStart+1, lw, " ", innerStyle)
+		lb.drawText(colStart+1, lw, label, innerStyle)
+		lb.setRune(colStart+1+lw, '\ue0b4', capStyle)
+		return totalW
+	}
+	lb.fillRange(colStart, totalW, " ", innerStyle)
+	lb.drawText(colStart+1, lw, label, innerStyle)
+	return totalW
+}
+
+// dimScreenScrim applies a fast Material 3 scrim pass over screen cells before rendering a
+// modal dialog or bottom sheet, giving crisp visual depth without ASCII drop shadows.
+func dimScreenScrim(screen tcell.Screen, full layout.Rect, pal config.Palette) {
+	if screen == nil || full.Empty() || pal.Name == "terminal" {
+		return
+	}
+	for y := full.Y; y < full.Y+full.H; y++ {
+		for x := full.X; x < full.X+full.W; x++ {
+			str, style, _ := screen.Get(x, y)
+			fg, bg, attrs := style.Decompose()
+			if bg == tcell.ColorDefault {
+				bg = pal.SurfaceLowest
+			}
+			if fg == tcell.ColorDefault {
+				fg = pal.Text
+			}
+			dimBg := config.DimColor(bg, 0.52, pal.IsLight)
+			dimFg := config.DimColor(fg, 0.58, pal.IsLight)
+			newStyle := tcell.StyleDefault.Background(dimBg).Foreground(dimFg).Attributes(attrs &^ tcell.AttrBold)
+			if str == "" {
+				str = " "
+			}
+			screen.Put(x, y, str, newStyle)
+		}
 	}
 }
 

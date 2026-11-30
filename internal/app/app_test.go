@@ -491,11 +491,15 @@ func TestAppInteropLabelsLiveAdoptionSubAgentsAndReconnect(t *testing.T) {
 		return ok
 	})
 
-	// 2. Toggle pin via ctrl+b * -> writes herdr.pinned=1 to core and renders ★ in sidebar.
+	// 2. Switch sidebar to Herd tab & toggle pin via ctrl+b * -> writes herdr.pinned=1 to core and renders ★ in sidebar.
+	a.post(func() {
+		a.state.SidebarActiveTab = 1
+		a.renderNow()
+	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, '*', tcell.ModShift)
 	waitFor("pinned label reflected in core and UI", func() bool {
-		if !strings.Contains(readScreen(), "★") {
+		if !strings.Contains(readScreen(), "PINNED (1)") {
 			return false
 		}
 		term, err := a.currentClient().GetTerminal(ctx, firstAddr)
@@ -1438,7 +1442,11 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 		return out.String(), errBuf.String(), code
 	}
 
-	// Open 7 additional tabs (8 total) so both sidebar lower list and tab bar overflow.
+	// Open 7 additional tabs (8 total) in split mode so sidebar lower list and tab bar overflow.
+	a.post(func() {
+		a.state.SidebarPanelMode = "split"
+		a.renderNow()
+	})
 	for i := 0; i < 7; i++ {
 		if _, errStr, code := runCLI("tab", "--name", fmt.Sprintf("Tab-%02d", i+2), "--no-focus"); code != 0 {
 			t.Fatalf("create tab %d failed (%d): %s", i+2, code, errStr)
@@ -1785,7 +1793,8 @@ func TestResponsiveMobileInboxDrawerAutoZoomAndResizeTransitions(t *testing.T) {
 			tab := a.state.CurrentTab()
 			ch <- a.geom.IsMobile &&
 				a.geom.SidebarRect.Empty() &&
-				!a.geom.InboxButtonRect.Empty() &&
+				!a.geom.StatusModeRect.Empty() &&
+				!a.geom.MobileNavRect.Empty() &&
 				!a.geom.PaneCycleRect.Empty() &&
 				len(a.geom.Panes) == 1 &&
 				tab != nil && !tab.Zoomed && tab.Layout.PaneCount() == 2
@@ -1822,9 +1831,28 @@ func TestResponsiveMobileInboxDrawerAutoZoomAndResizeTransitions(t *testing.T) {
 		})
 	})
 
-	// 3. Click top-bar ☰ Inbox button -> opens full-screen Inbox drawer; click workspace 2 -> switches & auto-closes!
-	clickPt(func() (int, int) { return a.geom.InboxButtonRect.X + 1, a.geom.InboxButtonRect.Y })
-	waitFor("mobile full-screen Inbox opened", func() bool {
+	// 3. Tap Mobile M3 Bottom Navigation Bar Spaces -> opens full-screen Spaces; click workspace 2 -> switches & auto-closes!
+	waitMobNav := func(id string) (int, int) {
+		var bx, by int
+		waitFor("mobile nav "+id+" ready", func() bool {
+			ch := make(chan bool, 1)
+			a.post(func() {
+				for _, b := range a.geom.MobileNavButtons {
+					if b.ID == id {
+						bx, by = b.Rect.X+1, b.Rect.Y
+						ch <- true
+						return
+					}
+				}
+				ch <- false
+			})
+			return <-ch
+		})
+		return bx, by
+	}
+	sx, sy := waitMobNav("nav:spaces")
+	clickPt(func() (int, int) { return sx, sy })
+	waitFor("mobile full-screen Spaces opened", func() bool {
 		ch := make(chan bool, 1)
 		a.post(func() {
 			ch <- a.state.MobileInboxOpen && a.geom.MobileInboxOpen && len(a.geom.WorkspaceRows) >= 2
@@ -1836,6 +1864,35 @@ func TestResponsiveMobileInboxDrawerAutoZoomAndResizeTransitions(t *testing.T) {
 		return readState(func(st *state.AppState) bool {
 			return st.ActiveWorkspace == 1 && !st.MobileInboxOpen && st.Mode == state.ModeNormal
 		})
+	})
+
+	// 3b. Mobile M3 Bottom Navigation Bar (Herd -> trailing ⋮ Row Action Sheet -> Esc -> Ship).
+	hx, hy := waitMobNav("nav:herd")
+	clickPt(func() (int, int) { return hx, hy })
+	waitFor("nav:herd opened mobile HERD tab with trailing ⋮ button", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			ch <- a.state.MobileInboxOpen && a.state.SidebarActiveTab == 1 && len(a.geom.SidebarAgentMenuRects) > 0
+		})
+		return <-ch
+	})
+	clickPt(func() (int, int) {
+		r := a.geom.SidebarAgentMenuRects[0].Rect
+		return r.X + 1, r.Y
+	})
+	waitFor("tapping trailing ⋮ opened M3 Row Action Sheet", func() bool {
+		return readState(func(st *state.AppState) bool {
+			return st.Modal != nil && st.Modal.Kind == state.ModalRowActions && st.Modal.RowActionKind == "agent"
+		})
+	})
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	waitFor("Esc dismissed M3 Row Action Sheet", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal == nil })
+	})
+	shx, shy := waitMobNav("nav:ship")
+	clickPt(func() (int, int) { return shx, shy })
+	waitFor("nav:ship returned to terminal", func() bool {
+		return readState(func(st *state.AppState) bool { return !st.MobileInboxOpen && st.Mode == state.ModeNormal })
 	})
 
 	// 4. Unified `ctrl+b w` toggles mobile Inbox drawer (preserving desktop SidebarVisible=true) and Esc dismisses it.
@@ -2392,13 +2449,14 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 		})
 	})
 
-	// Verify desktop docked mirrored split layout (both FILES & CHANGES lists visible) and single DrawerButtonRect.
-	waitFor("desktop docked mirrored split drawer geometry", func() bool {
+	// Verify desktop docked M3 tabbed supporting pane geometry (Files active) with clean top bar (no duplicate Spaces/Code buttons).
+	waitFor("desktop docked M3 tabbed drawer geometry", func() bool {
 		ch := make(chan bool, 1)
 		a.post(func() {
 			ch <- a.geom.DrawerOpen && a.geom.DrawerDock == ui.DockRight &&
-				!a.geom.Drawer.FilesListRect.Empty() && !a.geom.Drawer.ChangesListRect.Empty() &&
-				!a.geom.DrawerButtonRect.Empty()
+				!a.geom.Drawer.FilesListRect.Empty() &&
+				a.geom.DrawerButtonRect.Empty() &&
+				a.geom.InboxButtonRect.Empty()
 		})
 		return <-ch
 	})
@@ -2463,28 +2521,14 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 		return readState(func(st *state.AppState) bool { return !st.Drawer.ShowDetail })
 	})
 
-	// 3b. Focus-first toggle semantics on BOTH Spaces (SPACES/HERD) and Code (FILES/CHANGES):
-	// Currently Code (Changes) is focused (ModeDrawer) and Spaces is open but unfocused.
-	var spacesBtnPt, codeBtnPt [2]int
-	waitFor("desktop Spaces & Code toggle button rects", func() bool {
-		ch := make(chan bool, 1)
-		a.post(func() {
-			if !a.geom.InboxButtonRect.Empty() && !a.geom.DrawerButtonRect.Empty() {
-				spacesBtnPt = [2]int{a.geom.InboxButtonRect.X + 1, a.geom.InboxButtonRect.Y}
-				codeBtnPt = [2]int{a.geom.DrawerButtonRect.X + 1, a.geom.DrawerButtonRect.Y}
-				ch <- true
-				return
-			}
-			ch <- false
-		})
-		return <-ch
-	})
-	// Click 1 on Spaces button while Code is focused: focuses Spaces WITHOUT collapsing it!
-	click(spacesBtnPt[0], spacesBtnPt[1])
-	waitFor("clicking unfocused Spaces button focused Spaces without collapsing", func() bool {
+	// 3b. Symmetric Left & Right Collapsible Rails + focus-first shortcuts + status-bar KEYS button:
+	// Currently Code (Changes) is focused (ModeDrawer) and Spaces is open on left.
+	// Pressing ctrl+b w focuses Spaces WITHOUT collapsing it; pressing ctrl+b d returns focus to Code Changes!
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
+	waitFor("ctrl+b w focused Spaces without collapsing", func() bool {
 		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate })
 	})
-	// While Spaces is focused, pressing ctrl+b d focuses Code (Changes) WITHOUT closing it!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'd', tcell.ModNone)
 	waitFor("ctrl+b d while Spaces focused switched focus to Code Changes without closing", func() bool {
@@ -2492,7 +2536,7 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 			return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == int(ui.DrawerTabChanges)
 		})
 	})
-	// Pressing ctrl+b f while focused on Changes switches to Files (does NOT close); second ctrl+b f closes Code!
+	// Pressing ctrl+b f while focused on Changes switches to Files (does NOT close); second ctrl+b f collapses Code to Right Rail!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'f', tcell.ModNone)
 	waitFor("ctrl+b f switched focus from Changes to Files", func() bool {
@@ -2502,32 +2546,41 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'f', tcell.ModNone)
-	waitFor("second ctrl+b f while focused on Files closed Code panel", func() bool {
-		return readState(func(st *state.AppState) bool { return !st.Drawer.Open && st.Mode == state.ModeNormal })
+	waitFor("second ctrl+b f collapsed Code panel to right Code Rail", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			ch <- !a.state.Drawer.Open && a.state.Mode == state.ModeNormal && !a.geom.CodeRailRect.Empty()
+		})
+		return <-ch
 	})
-	// Re-open Code on Changes via ctrl+b d, then verify Code button focuses when unfocused and closes when focused.
-	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
-	sim.InjectKey(tcell.KeyRune, 'd', tcell.ModNone)
-	waitFor("ctrl+b d reopened Code panel on Changes", func() bool {
+	// Click Changes icon on the Right Code Rail -> reopens Code drawer directly on Changes!
+	var codeRailChgPt, leftCollapsePt, leftRailExpPt, keysBtnPt [2]int
+	waitFor("right Code Rail Changes button ready", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			for _, b := range a.geom.CodeRailButtons {
+				if b.ID == "coderail:changes" {
+					codeRailChgPt = [2]int{b.Rect.X + 1, b.Rect.Y}
+					ch <- true
+					return
+				}
+			}
+			ch <- false
+		})
+		return <-ch
+	})
+	click(codeRailChgPt[0], codeRailChgPt[1])
+	waitFor("clicking right Code Rail Changes reopened Code drawer on Changes", func() bool {
 		return readState(func(st *state.AppState) bool {
 			return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == int(ui.DrawerTabChanges)
 		})
 	})
-	// Click Spaces button once -> focuses Spaces; click Spaces button a second time -> collapses Spaces!
-	click(spacesBtnPt[0], spacesBtnPt[1])
-	waitFor("Spaces focused before collapsing", func() bool {
-		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate })
-	})
-	click(spacesBtnPt[0], spacesBtnPt[1])
-	waitFor("clicking focused Spaces button collapsed desktop sidebar", func() bool {
-		return readState(func(st *state.AppState) bool { return !st.SidebarVisible && st.Mode == state.ModeNormal })
-	})
-	// Clicking Code button while ModeNormal (unfocused) focuses Code without closing!
-	waitFor("Code button rect while sidebar collapsed", func() bool {
+	// Click top « collapse button on Left Drawer -> collapses to Left Rail; click top » expand -> restores Left Drawer!
+	waitFor("left drawer collapse button ready", func() bool {
 		ch := make(chan bool, 1)
 		a.post(func() {
-			if !a.geom.DrawerButtonRect.Empty() {
-				codeBtnPt = [2]int{a.geom.DrawerButtonRect.X + 1, a.geom.DrawerButtonRect.Y}
+			if !a.geom.SidebarCloseRect.Empty() {
+				leftCollapsePt = [2]int{a.geom.SidebarCloseRect.X + 1, a.geom.SidebarCloseRect.Y}
 				ch <- true
 				return
 			}
@@ -2535,15 +2588,38 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 		})
 		return <-ch
 	})
-	click(codeBtnPt[0], codeBtnPt[1])
-	waitFor("clicking unfocused Code button focused Code without closing", func() bool {
-		return readState(func(st *state.AppState) bool { return st.Drawer.Open && st.Mode == state.ModeDrawer })
-	})
-	waitFor("Spaces button still clickable while collapsed", func() bool {
+	click(leftCollapsePt[0], leftCollapsePt[1])
+	waitFor("clicking left drawer collapse button collapsed to Left Rail", func() bool {
 		ch := make(chan bool, 1)
 		a.post(func() {
-			if !a.geom.InboxButtonRect.Empty() {
-				spacesBtnPt = [2]int{a.geom.InboxButtonRect.X + 1, a.geom.InboxButtonRect.Y}
+			ch <- !a.state.SidebarVisible && !a.geom.NavRailRect.Empty()
+		})
+		return <-ch
+	})
+	waitFor("left rail top expand button ready", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			for _, b := range a.geom.NavRailButtons {
+				if b.ID == "rail:expand" {
+					leftRailExpPt = [2]int{b.Rect.X + 1, b.Rect.Y}
+					ch <- true
+					return
+				}
+			}
+			ch <- false
+		})
+		return <-ch
+	})
+	click(leftRailExpPt[0], leftRailExpPt[1])
+	waitFor("clicking left rail expand restored desktop sidebar", func() bool {
+		return readState(func(st *state.AppState) bool { return st.SidebarVisible })
+	})
+	// Click KEYS chip beside SHIP in status bar -> opens Help / Keybindings modal; Esc closes it.
+	waitFor("status-bar KEYS chip ready", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			if !a.geom.StatusKeysRect.Empty() {
+				keysBtnPt = [2]int{a.geom.StatusKeysRect.X + 1, a.geom.StatusKeysRect.Y}
 				ch <- true
 				return
 			}
@@ -2551,9 +2627,13 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 		})
 		return <-ch
 	})
-	click(spacesBtnPt[0], spacesBtnPt[1])
-	waitFor("clicking collapsed Spaces button restored and focused desktop sidebar", func() bool {
-		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate })
+	click(keysBtnPt[0], keysBtnPt[1])
+	waitFor("clicking KEYS chip opened Help modal", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalHelp })
+	})
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	waitFor("Esc closed Help modal", func() bool {
+		return readState(func(st *state.AppState) bool { return st.Modal == nil })
 	})
 
 	// 3b2. Zen mode (`ctrl+b Z`): hides both Spaces & Code + zooms splits, then restores everything cleanly!

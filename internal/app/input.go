@@ -831,7 +831,7 @@ func (a *App) ensureSelectedSpaceRowVisible() {
 
 func (a *App) ensureSpaceRowIndexVisible(rowIdx int) {
 	wsH := a.geom.SidebarWSRect.H - ui.SidebarWSHeaderRows(a.geom.SidebarWSRect.H) - ui.SidebarWSBottomPad(a.geom.SidebarWSRect.H)
-	wsSlots := ui.VisibleRowSlots(wsH, a.cfg.ListRowStep())
+	wsSlots := ui.VisibleRowSlots(wsH, ui.EffectiveListRowStep(a.cfg, a.geom.IsMobile))
 	if wsSlots <= 0 || rowIdx < 0 {
 		return
 	}
@@ -851,7 +851,7 @@ func (a *App) ensureAgentRowVisibleInSidebar(rowIdx int) {
 	if len(rows) == 0 {
 		rows, _ = a.state.SidebarLowerRows()
 	}
-	a.state.SidebarAgentScroll = ui.EnsureSidebarLowerScroll(rows, a.state.SidebarAgentScroll, rowIdx, agH, a.cfg.ListRowStep())
+	a.state.SidebarAgentScroll = ui.EnsureSidebarLowerScroll(rows, a.state.SidebarAgentScroll, rowIdx, agH, ui.EffectiveListRowStep(a.cfg, a.geom.IsMobile))
 }
 
 func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
@@ -949,7 +949,7 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 		} else {
 			a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
 		}
-		if a.state.SidebarPanelMode == "tabbed" {
+		if ui.EffectiveSidebarPanelMode(a.state, a.geom.IsMobile) == "tabbed" {
 			a.recomputeAndSync(ctx)
 		}
 	case tcell.KeyUp:
@@ -1554,6 +1554,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleUpdateModalKey(ctx, ev)
 	case state.ModalShipMenu:
 		a.handleShipMenuModalKey(ctx, m, ev)
+	case state.ModalRowActions:
+		a.handleRowActionsModalKey(ctx, m, ev)
 	}
 }
 
@@ -1569,7 +1571,7 @@ func (a *App) openShipMenuModal() {
 }
 
 func (a *App) handleShipMenuModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
-	items := ui.BuildShipMenuItems(a.state)
+	items := ui.BuildShipMenuItemsForViewport(a.state, a.geom.IsMobile)
 	switch ev.Key() {
 	case tcell.KeyEscape:
 		a.state.Modal = nil
@@ -1608,7 +1610,7 @@ func (a *App) handleShipMenuModalKey(ctx context.Context, m *state.ModalState, e
 }
 
 func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
-	items := ui.BuildShipMenuItems(a.state)
+	items := ui.BuildShipMenuItemsForViewport(a.state, a.geom.IsMobile)
 	if idx < 0 || idx >= len(items) {
 		a.state.Modal = nil
 		return
@@ -1670,6 +1672,14 @@ func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
 		closeMobileOverlays()
 		a.state.Mode = state.ModeNormal
 		a.openLauncher(ctx)
+	case "menu:palette":
+		closeMobileOverlays()
+		a.state.Mode = state.ModeNormal
+		a.executeBinding(ctx, config.Binding{Action: config.ActionCommandPalette})
+	case "menu:alerts":
+		closeMobileOverlays()
+		a.state.Mode = state.ModeNormal
+		a.executeBinding(ctx, config.Binding{Action: config.ActionOpenNotifications})
 	case "menu:new_space":
 		closeMobileOverlays()
 		a.state.Mode = state.ModeNormal

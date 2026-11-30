@@ -67,6 +67,7 @@ func TestRenderFullFrameAndModals(t *testing.T) {
 	vt2.Write([]byte("RIGHT PANE BLOCKED\r\n"))
 
 	vts := mapVT{p1.ID: vt1, p2.ID: vt2}
+	st.SidebarPanelMode = "split"
 	geom := Render(sim, st, vts, cfg, pal, km, time.Now())
 
 	if len(geom.Panes) != 2 || len(geom.SplitBorders) != 1 {
@@ -213,9 +214,10 @@ func TestRenderSubAgentTreePinnedAndReconnectBadge(t *testing.T) {
 
 	vt1 := vt.NewPaneVT(40, 28, 100)
 	defer vt1.Close()
+	st.SidebarActiveTab = 1
 	Render(sim, st, mapVT{p1.ID: vt1}, cfg, pal, km, time.Now())
 	txt := screenText(sim)
-	for _, want := range []string{"★", "└ ", "researcher", "hc reconnecting (#3)…"} {
+	for _, want := range []string{"PINNED (2)", "└ ", "researcher", "hc reconnecting (#3)…"} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("expected %q in rendered frame\nscreen:\n%s", want, txt)
 		}
@@ -446,6 +448,7 @@ func TestSidebarScrollingGroupHeadersStatusMsgAndTabOverflow(t *testing.T) {
 		st.AddTabWithFocus(0, fmt.Sprintf("feature-tab-%02d", j+2), addr, false)
 	}
 
+	st.SidebarPanelMode = "split"
 	geom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txt := screenText(sim)
 
@@ -517,13 +520,16 @@ func TestSidebarScrollingGroupHeadersStatusMsgAndTabOverflow(t *testing.T) {
 	st.SidebarSortBy = "updated"
 	st.SidebarSortDir = "desc"
 	st.SidebarAttentionOnly = false
-	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	gHerd := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txtHerd := screenText(sim)
-	if !strings.Contains(txtHerd, "ship 0.1.2 · hc 0.1.22") {
+	if !strings.Contains(txtHerd, "ship 0.1.2  hc 0.1.22") {
 		t.Errorf("status bar missing ship version beside hc version:\n%s", txtHerd)
 	}
-	if !strings.Contains(txtHerd, "g:type · s:newest↓ · f:all") {
-		t.Errorf("HERD status bar missing live sort/group/filter summary:\n%s", txtHerd)
+	if strings.Contains(txtHerd, " live") {
+		t.Errorf("status bar should omit agent/terminal live count:\n%s", txtHerd)
+	}
+	if gHerd.StatusKeysRect.Empty() || !strings.Contains(txtHerd, "KEYS") {
+		t.Errorf("status bar missing clickable KEYS chip beside mode badge:\n%s", txtHerd)
 	}
 	st.Mode = state.ModeNormal
 
@@ -613,12 +619,12 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 	vt3.Write([]byte("PANE-THREE-BODY\r\n"))
 	vts := mapVT{p1.ID: vt1, p2.ID: vt2, p3.ID: vt3}
 
-	// 2. Desktop (120x40): pinned sidebar + all 3 split panes visible.
+	// 2. Desktop (120x40): pinned sidebar + collapsed Code rail + all 3 split panes visible (no duplicate Spaces/Code pills beside tabs).
 	sim.SetSize(120, 40)
 	deskGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
-	if deskGeom.IsMobile || deskGeom.SidebarRect.Empty() || deskGeom.InboxButtonRect.Empty() || deskGeom.DrawerButtonRect.Empty() {
-		t.Fatalf("desktop geometry invalid: mobile=%v sidebar=%+v spacesBtn=%+v codeBtn=%+v",
-			deskGeom.IsMobile, deskGeom.SidebarRect, deskGeom.InboxButtonRect, deskGeom.DrawerButtonRect)
+	if deskGeom.IsMobile || deskGeom.SidebarRect.Empty() || deskGeom.CodeRailRect.Empty() || !deskGeom.InboxButtonRect.Empty() || !deskGeom.DrawerButtonRect.Empty() {
+		t.Fatalf("desktop geometry invalid: mobile=%v sidebar=%+v codeRail=%+v spacesBtn=%+v codeBtn=%+v",
+			deskGeom.IsMobile, deskGeom.SidebarRect, deskGeom.CodeRailRect, deskGeom.InboxButtonRect, deskGeom.DrawerButtonRect)
 	}
 	if len(deskGeom.Panes) != 3 || len(deskGeom.SplitBorders) != 2 {
 		t.Fatalf("desktop expected 3 panes and 2 split borders, got %d / %d", len(deskGeom.Panes), len(deskGeom.SplitBorders))
@@ -637,11 +643,11 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 		t.Fatalf("mobile auto-zoom must show 1 pane non-destructively: panes=%d borders=%d zoomed=%v count=%d",
 			len(mobGeom.Panes), len(mobGeom.SplitBorders), tab0.Zoomed, tab0.Layout.PaneCount())
 	}
-	if mobGeom.PaneCycleRect.Empty() || mobGeom.InboxButtonRect.Empty() || mobGeom.NewTabRect.Empty() {
-		t.Fatalf("mobile interactive rects missing: cycle=%+v inbox=%+v plus=%+v",
-			mobGeom.PaneCycleRect, mobGeom.InboxButtonRect, mobGeom.NewTabRect)
+	if mobGeom.PaneCycleRect.Empty() || mobGeom.StatusModeRect.Empty() || mobGeom.NewTabRect.Empty() || mobGeom.MobileNavRect.Empty() {
+		t.Fatalf("mobile interactive rects missing: cycle=%+v menu=%+v plus=%+v nav=%+v",
+			mobGeom.PaneCycleRect, mobGeom.StatusModeRect, mobGeom.NewTabRect, mobGeom.MobileNavRect)
 	}
-	for _, want := range []string{"▤", "•1", "1/3", "PANE-ONE-BODY", "SHIP 0.1.2", "hc 0.1.22 ●8"} {
+	for _, want := range []string{"≡", "1/3", "PANE-ONE-BODY", "Ship", "Spaces", "Herd", "Code"} {
 		if !strings.Contains(mobTxt, want) {
 			t.Errorf("mobile frame missing %q\nscreen:\n%s", want, mobTxt)
 		}
@@ -650,59 +656,72 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 		t.Errorf("mobile frame should auto-zoom single pane and omit desktop cwd/live suffix\nscreen:\n%s", mobTxt)
 	}
 
-	// 4. Full-screen Mobile Spaces/Herd panel on 45x30 uses unified SPACES/HERD labels (not INBOX).
+	// 4. Full-screen Mobile Spaces/Herd panel on 45x30 defaults to tabbed mode (Spaces / Herd) without overwriting desktop split config.
 	st.MobileInboxOpen = true
 	st.Mode = state.ModeNavigate
 	st.NavigateSection = 0
+	st.SidebarActiveTab = 0
 	inboxGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
 	inboxTxt := screenText(sim)
 	if !inboxGeom.MobileInboxOpen || inboxGeom.SidebarRect != inboxGeom.TerminalArea || inboxGeom.SidebarResizeX != -1 {
 		t.Fatalf("mobile inbox drawer geometry invalid: open=%v sidebar=%+v term=%+v resizeX=%d",
 			inboxGeom.MobileInboxOpen, inboxGeom.SidebarRect, inboxGeom.TerminalArea, inboxGeom.SidebarResizeX)
 	}
-	if inboxGeom.SidebarGroupRect.Empty() || inboxGeom.SidebarSortRect.Empty() || inboxGeom.SidebarFilterRect.Empty() {
-		t.Fatalf("mobile inbox missing divider badge rects")
+	if inboxGeom.SidebarTabSpacesRect.Empty() || inboxGeom.SidebarTabHerdRect.Empty() {
+		t.Fatalf("expected mobile Spaces/Herd to default to tabbed mode")
 	}
-	for _, want := range []string{"SPACES", "HERD", "AGENTS"} {
+	for _, want := range []string{"Spaces", "Herd"} {
 		if !strings.Contains(inboxTxt, want) {
 			t.Errorf("mobile spaces frame missing %q\nscreen:\n%s", want, inboxTxt)
 		}
 	}
 	if strings.Contains(inboxTxt, "INBOX") {
-		t.Errorf("mobile spaces frame should use unified SPACES/HERD labels, not INBOX:\n%s", inboxTxt)
+		t.Errorf("mobile spaces frame should use unified Spaces/Herd labels, not INBOX:\n%s", inboxTxt)
 	}
 	if strings.Contains(inboxTxt, "PANE-ONE-BODY") {
 		t.Errorf("mobile inbox should cover panes completely")
 	}
 
-	// Mobile Drawer mode uses unified FILES / CHANGES labels (not FILE / DIFF).
+	// Switching to HERD tab on mobile shows HERD filter/sort/group controls + AGENTS + trailing pin/menu buttons.
+	st.NavigateSection = 1
+	st.SidebarActiveTab = 1
+	herdGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
+	herdTxt := screenText(sim)
+	if herdGeom.SidebarGroupRect.Empty() || herdGeom.SidebarSortRect.Empty() || herdGeom.SidebarFilterRect.Empty() {
+		t.Fatalf("mobile HERD tab missing header badge rects")
+	}
+	if !strings.Contains(herdTxt, "AGENTS") {
+		t.Errorf("mobile HERD tab frame missing AGENTS\nscreen:\n%s", herdTxt)
+	}
+
+	// Mobile Drawer mode uses M3 Connected Button Group (Files / Changes).
 	st.MobileInboxOpen = false
 	st.Mode = state.ModeDrawer
 	st.Drawer.Open = true
 	st.Drawer.Tab = int(DrawerTabFiles)
 	Render(sim, st, vts, cfg, pal, km, time.Now())
-	if filesTxt := screenText(sim); !strings.Contains(filesTxt, " FILES ") {
-		t.Errorf("mobile files drawer should use unified FILES status label:\n%s", filesTxt)
+	if filesTxt := screenText(sim); !strings.Contains(filesTxt, "FILES") {
+		t.Errorf("mobile files drawer should show FILES tab:\n%s", filesTxt)
 	}
 	st.Drawer.Tab = int(DrawerTabChanges)
 	Render(sim, st, vts, cfg, pal, km, time.Now())
-	if chgTxt := screenText(sim); !strings.Contains(chgTxt, " CHANGES ") {
-		t.Errorf("mobile changes drawer should use unified CHANGES status label:\n%s", chgTxt)
+	if chgTxt := screenText(sim); !strings.Contains(chgTxt, "CHANGES") {
+		t.Errorf("mobile changes drawer should show CHANGES tab:\n%s", chgTxt)
 	}
 	st.Drawer.Open = false
 
-	// Mobile Update indicator shows clickable `SHIP 0.1.2 ` menu pill + `↑ ` update badge on left.
+	// Mobile Update indicator shows clickable `☰` menu chip + `↑` update badge on top-left.
 	st.Mode = state.ModeNormal
 	st.Update = &state.UpdateNotice{CurrentVersion: "0.1.2", LatestVersion: "0.1.3", HasUpdate: true}
 	mobUpdGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
 	if mobUpdGeom.StatusModeRect.Empty() || mobUpdGeom.StatusModeRect.X != 0 {
-		t.Fatalf("expected clickable left SHIP menu pill on mobile, got %+v", mobUpdGeom.StatusModeRect)
+		t.Fatalf("expected clickable top-left ☰ menu chip on mobile, got %+v", mobUpdGeom.StatusModeRect)
 	}
 	if mobUpdGeom.StatusUpdateRect.Empty() || mobUpdGeom.StatusUpdateRect.X != mobUpdGeom.StatusModeRect.W {
-		t.Fatalf("expected clickable left ↑ update badge beside SHIP pill on mobile, got mode=%+v upd=%+v", mobUpdGeom.StatusModeRect, mobUpdGeom.StatusUpdateRect)
+		t.Fatalf("expected clickable ↑ update badge beside ☰ chip on mobile, got mode=%+v upd=%+v", mobUpdGeom.StatusModeRect, mobUpdGeom.StatusUpdateRect)
 	}
-	if updTxt := screenText(sim); !strings.Contains(updTxt, "SHIP 0.1.2 ↑") {
-		t.Errorf("expected SHIP 0.1.2 ↑ pill on mobile:\n%s", updTxt)
+	if updTxt := screenText(sim); !strings.Contains(updTxt, "≡ ↑") {
+		t.Errorf("expected ≡ ↑ chip on mobile top app bar:\n%s", updTxt)
 	}
 	st.Update = nil
 
@@ -876,13 +895,15 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 	st.Mode = state.ModeDrawer
 
 	// Desktop 120x36: mirrored FILES+CHANGES split panel full-height on right, single DrawerButtonRect.
+	st.Drawer.PanelMode = "split"
+	st.SidebarPanelMode = "split"
 	sim.SetSize(120, 36)
 	g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if !g.DrawerOpen || g.DrawerDock != DockRight || g.DrawerRect.Y != 0 || g.DrawerRect.H != g.SidebarRect.H {
 		t.Fatalf("expected full-height right-docked drawer mirroring sidebar, got dock=%v drw=%+v sb=%+v", g.DrawerDock, g.DrawerRect, g.SidebarRect)
 	}
-	if g.DrawerButtonRect.Empty() {
-		t.Fatalf("expected single tab-bar DrawerButtonRect")
+	if !g.DrawerButtonRect.Empty() || !g.InboxButtonRect.Empty() {
+		t.Fatalf("expected clean desktop tab bar without duplicate Spaces/Code buttons when drawers are docked, got drw=%+v sp=%+v", g.DrawerButtonRect, g.InboxButtonRect)
 	}
 	if g.Drawer.FilesListRect.Empty() || g.Drawer.ChangesListRect.Empty() || g.Drawer.DividerRect.Empty() {
 		t.Fatalf("expected mirrored split FILES + CHANGES + divider, got %+v", g.Drawer)
@@ -910,8 +931,8 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 	if gSwap.DrawerDock != DockLeft || gSwap.DrawerRect.X != 0 || gSwap.SidebarDock != DockRight || gSwap.SidebarRect.X <= gSwap.TerminalArea.X {
 		t.Fatalf("expected swapped horizontal docks, got drw=%v(%+v) sb=%v(%+v) term=%+v", gSwap.DrawerDock, gSwap.DrawerRect, gSwap.SidebarDock, gSwap.SidebarRect, gSwap.TerminalArea)
 	}
-	if gSwap.DrawerButtonRect.Empty() || gSwap.InboxButtonRect.Empty() || gSwap.DrawerButtonRect.X >= gSwap.InboxButtonRect.X {
-		t.Fatalf("expected swapped tab-bar buttons (Code left of Spaces), got code=%+v spaces=%+v", gSwap.DrawerButtonRect, gSwap.InboxButtonRect)
+	if !gSwap.DrawerButtonRect.Empty() || !gSwap.InboxButtonRect.Empty() {
+		t.Fatalf("expected clean swapped tab bar without duplicate top buttons, got code=%+v spaces=%+v", gSwap.DrawerButtonRect, gSwap.InboxButtonRect)
 	}
 	st.PanelSwapped = false
 
@@ -970,14 +991,21 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 	st.SidebarPanelMode = "split"
 	st.Drawer.PanelMode = "split"
 
-	// Mobile 45x28: full-screen overlay covering TerminalArea with single compact DrawerButtonRect.
+	// Mobile 45x28: full-screen overlay covering TerminalArea with Code destination in M3 Bottom Navigation Bar.
 	sim.SetSize(45, 28)
 	gMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if !gMob.IsMobile || !gMob.DrawerOpen || gMob.DrawerRect != gMob.TerminalArea {
 		t.Fatalf("expected mobile full-screen drawer overlay, got %+v", gMob)
 	}
-	if gMob.DrawerButtonRect.Empty() {
-		t.Fatalf("expected mobile tab-bar DrawerButtonRect")
+	hasMobCodeNav := false
+	for _, b := range gMob.MobileNavButtons {
+		if b.ID == "nav:code" {
+			hasMobCodeNav = true
+			break
+		}
+	}
+	if !hasMobCodeNav {
+		t.Fatalf("expected nav:code destination in mobile M3 Bottom Navigation Bar, got %+v", gMob.MobileNavButtons)
 	}
 
 	// Verify dedicated panel focus color (pal.Focus distinct from pal.Accent) follows focus across Spaces, Code, and Terminal!
@@ -992,59 +1020,53 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 		return fg, bg
 	}
 
-	// 1. Code focused (ModeDrawer): Code border & Code pill use pal.Focus; Spaces border stays Surface1.
+	// 1. Code focused (ModeDrawer): Code border uses pal.Focus; Spaces border stays M3 OutlineVariant.
 	st.Mode = state.ModeDrawer
 	gCodeF := Render(sim, st, mapVT{}, cfg, palCoral, km, time.Now())
 	if fg, _ := cellFgBg(gCodeF.Drawer.ResizeX, gCodeF.DrawerRect.Y+2); fg != palCoral.Focus {
 		t.Fatalf("Code border fg=%v, want pal.Focus (%v)", fg, palCoral.Focus)
 	}
-	if fg, _ := cellFgBg(gCodeF.SidebarResizeX, gCodeF.SidebarRect.Y+2); fg != palCoral.Surface1 {
-		t.Fatalf("unfocused Spaces border fg=%v, want Surface1 (%v)", fg, palCoral.Surface1)
-	}
-	if _, bg := cellFgBg(gCodeF.DrawerButtonRect.X+1, gCodeF.DrawerButtonRect.Y); bg != palCoral.Focus {
-		t.Fatalf("focused Code pill bg=%v, want pal.Focus (%v)", bg, palCoral.Focus)
+	if fg, _ := cellFgBg(gCodeF.SidebarResizeX, gCodeF.SidebarRect.Y+2); fg != palCoral.OutlineVariant {
+		t.Fatalf("unfocused Spaces border fg=%v, want OutlineVariant (%v)", fg, palCoral.OutlineVariant)
 	}
 
-	// 2. Spaces focused (ModeNavigate): Spaces border & Spaces pill use pal.Focus; Code border stays Surface1.
+	// 2. Spaces focused (ModeNavigate): Spaces border uses pal.Focus; Code border stays M3 OutlineVariant.
 	st.Mode = state.ModeNavigate
 	gSpacesF := Render(sim, st, mapVT{}, cfg, palCoral, km, time.Now())
 	if fg, _ := cellFgBg(gSpacesF.SidebarResizeX, gSpacesF.SidebarRect.Y+2); fg != palCoral.Focus {
 		t.Fatalf("Spaces border fg=%v, want pal.Focus (%v)", fg, palCoral.Focus)
 	}
-	if fg, _ := cellFgBg(gSpacesF.Drawer.ResizeX, gSpacesF.DrawerRect.Y+2); fg != palCoral.Surface1 {
-		t.Fatalf("unfocused Code border fg=%v, want Surface1 (%v)", fg, palCoral.Surface1)
-	}
-	if _, bg := cellFgBg(gSpacesF.InboxButtonRect.X+1, gSpacesF.InboxButtonRect.Y); bg != palCoral.Focus {
-		t.Fatalf("focused Spaces pill bg=%v, want pal.Focus (%v)", bg, palCoral.Focus)
+	if fg, _ := cellFgBg(gSpacesF.Drawer.ResizeX, gSpacesF.DrawerRect.Y+2); fg != palCoral.OutlineVariant {
+		t.Fatalf("unfocused Code border fg=%v, want OutlineVariant (%v)", fg, palCoral.OutlineVariant)
 	}
 
-	// 3. Center terminal focused (ModeNormal): active tab pill uses pal.Focus; both side borders stay Surface1.
+	// 3. Center terminal focused (ModeNormal): active tab pill uses M3 PrimaryContainer; both side borders stay OutlineVariant.
 	st.Mode = state.ModeNormal
 	gTermF := Render(sim, st, mapVT{}, cfg, palCoral, km, time.Now())
 	if len(gTermF.TabHits) == 0 {
 		t.Fatalf("expected active tab hit")
 	}
-	if _, bg := cellFgBg(gTermF.TabHits[0].Rect.X+1, gTermF.TabHits[0].Rect.Y); bg != palCoral.Focus {
-		t.Fatalf("focused terminal active tab pill bg=%v, want pal.Focus (%v)", bg, palCoral.Focus)
+	if _, bg := cellFgBg(gTermF.TabHits[0].Rect.X+1, gTermF.TabHits[0].Rect.Y); bg != palCoral.PrimaryContainer {
+		t.Fatalf("focused terminal active tab pill bg=%v, want PrimaryContainer (%v)", bg, palCoral.PrimaryContainer)
 	}
-	if fg, _ := cellFgBg(gTermF.SidebarResizeX, gTermF.SidebarRect.Y+2); fg != palCoral.Surface1 {
-		t.Fatalf("unfocused Spaces border fg=%v, want Surface1 (%v)", fg, palCoral.Surface1)
+	if fg, _ := cellFgBg(gTermF.SidebarResizeX, gTermF.SidebarRect.Y+2); fg != palCoral.OutlineVariant {
+		t.Fatalf("unfocused Spaces border fg=%v, want OutlineVariant (%v)", fg, palCoral.OutlineVariant)
 	}
-	if fg, _ := cellFgBg(gTermF.Drawer.ResizeX, gTermF.DrawerRect.Y+2); fg != palCoral.Surface1 {
-		t.Fatalf("unfocused Code border fg=%v, want Surface1 (%v)", fg, palCoral.Surface1)
+	if fg, _ := cellFgBg(gTermF.Drawer.ResizeX, gTermF.DrawerRect.Y+2); fg != palCoral.OutlineVariant {
+		t.Fatalf("unfocused Code border fg=%v, want OutlineVariant (%v)", fg, palCoral.OutlineVariant)
 	}
 
-	// Verify Option D control consistency: Spaces, Code, and Modal close chips all render as bracket-free 3-col Surface0 chips.
+	// Verify M3 control consistency: Spaces, Code, and Modal close chips all render as bracket-free 3-col SurfaceHigh chips.
 	if gTermF.SidebarCloseRect.W != 3 {
 		t.Fatalf("expected 3-col Spaces close chip, got %+v", gTermF.SidebarCloseRect)
 	}
-	if _, bg := cellFgBg(gTermF.SidebarCloseRect.X+1, gTermF.SidebarCloseRect.Y); bg != palCoral.Surface0 {
-		t.Fatalf("expected Spaces close chip Surface0 bg, got %v", bg)
+	if _, bg := cellFgBg(gTermF.SidebarCloseRect.X+1, gTermF.SidebarCloseRect.Y); bg != palCoral.SurfaceHigh {
+		t.Fatalf("expected Spaces close chip SurfaceHigh bg, got %v", bg)
 	}
 	if drwClose, ok := findButton(gTermF.Drawer, "close"); !ok || drwClose.Rect.W != 3 {
 		t.Fatalf("expected 3-col Code close chip, got %+v ok=%v", drwClose, ok)
-	} else if _, bg := cellFgBg(drwClose.Rect.X+1, drwClose.Rect.Y); bg != palCoral.Surface0 {
-		t.Fatalf("expected Code close chip Surface0 bg, got %v", bg)
+	} else if _, bg := cellFgBg(drwClose.Rect.X+1, drwClose.Rect.Y); bg != palCoral.SurfaceHigh {
+		t.Fatalf("expected Code close chip SurfaceHigh bg, got %v", bg)
 	}
 	txtAll := screenText(sim)
 	for _, legacy := range []string{"[✕]", "[+]", "[← Back]"} {
@@ -1166,6 +1188,7 @@ func TestRenderSidebarPinnedElapsedBroadcastAndNotificationsModal(t *testing.T) 
 	// 1. Focused in HERD -> PINNED (1) section, compact elapsed times (4m, 2h) instead of status words, and Broadcast SYNC (2) & [SYNC].
 	st.Mode = state.ModeNavigate
 	st.NavigateSection = 1
+	st.SidebarActiveTab = 1
 	rows, _ := st.SidebarLowerRows()
 	for i, r := range rows {
 		if r.Kind == state.SidebarRowEntry && r.Entry.TerminalAddr == "t1" {
@@ -1256,7 +1279,7 @@ func TestRenderUpdateStatusIndicatorAndModal(t *testing.T) {
 		t.Fatalf("expected non-empty StatusUpdateRect when update is available")
 	}
 	txt := screenText(sim)
-	if !strings.Contains(txt, "ship 0.1.2 ↑0.1.3 · hc 0.1.22") {
+	if !strings.Contains(txt, "ship 0.1.2 ↑0.1.3  hc 0.1.22") {
 		t.Fatalf("expected status bar update indicator:\n%s", txt)
 	}
 
@@ -1342,15 +1365,19 @@ func TestRenderGitContextBadgesDesktopNarrowMobileAndSidebar(t *testing.T) {
 
 	// 1. Wide desktop (145x34): tab bar shows git badge + cwd, Code button shows ±3 fallback, sidebar shows workspace hints.
 	sim.SetSize(145, 34)
+	st.SidebarPanelMode = "split"
 	geom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txt := screenText(sim)
 	lines := strings.Split(txt, "\n")
 	tabLine := lines[geom.TabBarRect.Y]
 
-	for _, want := range []string{"⎇ feat/pillar5", "±3", "↑2", "↓1", "/srv/api", "Code ±3"} {
+	for _, want := range []string{"feat/pillar5", "±3", "↑2", "↓1", "/srv/api"} {
 		if !strings.Contains(tabLine, want) {
 			t.Errorf("desktop tab bar missing %q:\n%s", want, tabLine)
 		}
+	}
+	if geom.CodeRailRect.Empty() {
+		t.Errorf("expected desktop collapsed Code rail on right edge")
 	}
 
 	// Verify SPACES rows preserve workspace names and suffixes while displaying git hints.
@@ -1392,22 +1419,24 @@ func TestRenderGitContextBadgesDesktopNarrowMobileAndSidebar(t *testing.T) {
 	sim.SetSize(92, 30)
 	geomTight := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	tightTabLine := strings.Split(screenText(sim), "\n")[geomTight.TabBarRect.Y]
-	if !strings.Contains(tightTabLine, "⎇ feat/pillar5") || !strings.Contains(tightTabLine, "±3") {
+	if !strings.Contains(tightTabLine, "feat/pillar5") || !strings.Contains(tightTabLine, "±3") {
 		t.Errorf("tight desktop tab bar should keep git badge when cwd is too long:\n%s", tightTabLine)
 	}
 	if strings.Contains(tightTabLine, "/srv/very/deeply/nested") {
 		t.Errorf("tight desktop tab bar should drop overly long cwd:\n%s", tightTabLine)
 	}
 
-	// 4. Mobile viewport (45x30): keeps mobile tab bar clean (no desktop git badge or cwd, compact Code ±3 button).
+	// 4. Mobile viewport (45x30): keeps mobile tab bar clean (no desktop git badge or cwd) and surfaces ±3 on M3 Bottom Nav Code destination.
 	sim.SetSize(45, 30)
 	geomMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	mobTabLine := strings.Split(screenText(sim), "\n")[geomMob.TabBarRect.Y]
+	mobLines := strings.Split(screenText(sim), "\n")
+	mobTabLine := mobLines[geomMob.TabBarRect.Y]
 	if strings.Contains(mobTabLine, "⎇") || strings.Contains(mobTabLine, "feat/pillar5") {
 		t.Errorf("mobile tab bar should omit desktop git badge:\n%s", mobTabLine)
 	}
-	if !strings.Contains(mobTabLine, "±3") {
-		t.Errorf("mobile code toggle should still show compact dirty count ±3:\n%s", mobTabLine)
+	mobNavLine := mobLines[geomMob.MobileNavRect.Y]
+	if !strings.Contains(mobNavLine, "±3") {
+		t.Errorf("mobile M3 Bottom Nav Code destination should show dirty count ±3:\n%s", mobNavLine)
 	}
 }
 
@@ -1443,8 +1472,8 @@ func TestRowDensitySpacingInSidebarAndDrawer(t *testing.T) {
 	sim.SetSize(130, 34)
 
 	cfg := config.Default()
-	if cfg.RowDensity != "compact" || cfg.ListRowStep() != 1 {
-		t.Fatalf("expected default RowDensity=compact (step=1), got %q (step=%d)", cfg.RowDensity, cfg.ListRowStep())
+	if cfg.RowDensity != "comfortable" || cfg.ListRowStep() != 2 {
+		t.Fatalf("expected default RowDensity=comfortable (step=2), got %q (step=%d)", cfg.RowDensity, cfg.ListRowStep())
 	}
 	pal := config.PaletteForConfig(cfg)
 	if pal.AltRowBg == tcell.ColorDefault {
@@ -1452,8 +1481,11 @@ func TestRowDensitySpacingInSidebarAndDrawer(t *testing.T) {
 	}
 	km, _ := config.BuildKeymap(cfg.Keys)
 
-	// 1. Default compact density: 1-line rows, subtle alternating AltRowBg on odd rows,
+	// 1. Explicit compact density in split mode: 1-line rows, subtle alternating AltRowBg on odd rows,
 	//    and a 1-line blank gap before subsequent HERD group headers (AGENTS -> gap -> TERMINALS).
+	st.SidebarPanelMode = "split"
+	st.Drawer.PanelMode = "split"
+	cfg.RowDensity = "compact"
 	geomComp := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if len(geomComp.WorkspaceRows) < 3 {
 		t.Fatalf("expected >=3 compact WorkspaceRows, got %d", len(geomComp.WorkspaceRows))
@@ -1527,6 +1559,7 @@ func TestRowDensitySpacingInSidebarAndDrawer(t *testing.T) {
 
 	st.MobileInboxOpen = true
 	st.SidebarPanelMode = "split"
+	st.MobileSidebarPanelMode = "split"
 	geomMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if !geomMob.MobileInboxOpen {
 		t.Fatalf("expected MobileInboxOpen on 46x34 viewport")
@@ -1547,6 +1580,7 @@ func TestRowDensitySpacingInSidebarAndDrawer(t *testing.T) {
 	st.MobileInboxOpen = false
 	st.Drawer.Open = true
 	st.Drawer.PanelMode = "split"
+	st.MobileDrawerPanelMode = "split"
 	geomMobDrw := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if !geomMobDrw.DrawerOpen || geomMobDrw.DrawerRect != geomMobDrw.TerminalArea {
 		t.Fatalf("expected mobile DrawerRect to cover TerminalArea, got drawer=%+v term=%+v", geomMobDrw.DrawerRect, geomMobDrw.TerminalArea)
@@ -1583,7 +1617,8 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 	pal := config.PaletteForConfig(cfg)
 	km, _ := config.BuildKeymap(cfg.Keys)
 
-	// 1. Collapsed by default -> 2 workspace rows, with chevron toggle hitboxes + HERD pin hitboxes.
+	// 1. Collapsed by default -> 2 workspace rows, with chevron toggle hitboxes + HERD pin hitboxes (in split mode).
+	st.SidebarPanelMode = "split"
 	gCollapsed := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if len(gCollapsed.SidebarSpaceRows) != 2 {
 		t.Fatalf("expected 2 collapsed SidebarSpaceRows, got %d", len(gCollapsed.SidebarSpaceRows))
@@ -1609,20 +1644,20 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 		t.Fatalf("expected accordion tree connectors and nested tab name in SPACES:\n%s", txt)
 	}
 
-	// 3. Mobile Ship menu renders all 8 requested items and StatusModeRect is clickable.
+	// 3. Mobile Ship Quick Sheet (hamburger ≡) renders the 4 M3 mockup items + drag handle + Close Sheet.
 	sim.SetSize(46, 32)
 	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship"}
 	gMenu := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if gMenu.StatusModeRect.Empty() {
-		t.Fatalf("expected StatusModeRect to be populated on mobile status bar")
+		t.Fatalf("expected StatusModeRect (≡ hamburger) to be populated on mobile top bar")
 	}
-	if len(gMenu.Modal.Rows) != 9 {
-		t.Fatalf("expected 9 clickable rows in Ship menu, got %d", len(gMenu.Modal.Rows))
+	if len(gMenu.Modal.Rows) != 4 {
+		t.Fatalf("expected 4 clickable rows in mobile Ship Quick Sheet, got %d", len(gMenu.Modal.Rows))
 	}
 	menuTxt := screenText(sim)
-	for _, want := range []string{"Back to Tab", "Spaces", "Herd", "Files", "Changes", "New Tab / Launch Agent", "New Space", "Run Command", "Check Updates"} {
+	for _, want := range []string{"━━━━━━━━", "Ship Quick Sheet", "New Tab / Launch Agent", "Command Palette", "Alert Inbox", "Check Updates", "✕ Close Sheet"} {
 		if !strings.Contains(menuTxt, want) {
-			t.Errorf("Ship menu missing item %q:\n%s", want, menuTxt)
+			t.Errorf("mobile Ship Quick Sheet missing %q:\n%s", want, menuTxt)
 		}
 	}
 }
@@ -1646,6 +1681,7 @@ func TestSidebarWorkspaceRowAlignmentBeyondNine(t *testing.T) {
 	sim.SetSize(120, 34)
 
 	cfg := config.Default()
+	cfg.RowDensity = "compact"
 	pal := config.PaletteForConfig(cfg)
 	km, _ := config.BuildKeymap(cfg.Keys)
 	geom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
@@ -1749,6 +1785,7 @@ func TestSidebarHerdGroupIndentAndCollapsedTotalCount(t *testing.T) {
 
 	// 1. Grouped by type: entries are indented by 2 cols (status dot at offset 3, matching header text),
 	// pin hitbox starts at offset 3, and HERD header shows (3).
+	st.SidebarPanelMode = "split"
 	geom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if geom.HerdTotalCount != 3 {
 		t.Fatalf("expected HerdTotalCount=3, got %d", geom.HerdTotalCount)
@@ -1789,8 +1826,8 @@ func TestSidebarHerdGroupIndentAndCollapsedTotalCount(t *testing.T) {
 	st.SidebarActiveTab = 1
 	st.SidebarWidth = 44
 	geomTabbed := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	if geomTabbed.HerdTotalCount != 3 || !strings.Contains(screenText(sim), "HERD(3)") {
-		t.Fatalf("expected tabbed HERD(3) while collapsed (count=%d):\n%s", geomTabbed.HerdTotalCount, screenText(sim))
+	if geomTabbed.HerdTotalCount != 3 || !strings.Contains(screenText(sim), "HERD (3)") {
+		t.Fatalf("expected tabbed HERD (3) while collapsed (count=%d):\n%s", geomTabbed.HerdTotalCount, screenText(sim))
 	}
 
 	// 3. Ungrouped ("none") renders entries without the 2-col group indent (status dot at offset 1).
@@ -1919,6 +1956,7 @@ func TestPinnedRowOmitsRedundantStarUnderPinnedGroupHeader(t *testing.T) {
 	}
 
 	// 1. Grouped by type: header shows `★ PINNED (1)`, while the pinned row underneath omits redundant `★`!
+	st.SidebarPanelMode = "split"
 	geom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	var headerLine, pinnedLine, agentLine string
 	for _, h := range geom.SidebarVisibleRows {
@@ -1931,8 +1969,8 @@ func TestPinnedRowOmitsRedundantStarUnderPinnedGroupHeader(t *testing.T) {
 			agentLine = rowText(h.Rect)
 		}
 	}
-	if !strings.Contains(headerLine, "★ PINNED (1)") {
-		t.Fatalf("expected ★ PINNED (1) header, got %q", headerLine)
+	if !strings.Contains(headerLine, "PINNED (1)") || strings.Contains(headerLine, "★") {
+		t.Fatalf("expected clean PINNED (1) header without ★, got %q", headerLine)
 	}
 	if strings.Contains(pinnedLine, "★") {
 		t.Fatalf("pinned row under PINNED header must omit redundant ★, got %q", pinnedLine)
@@ -1954,5 +1992,144 @@ func TestPinnedRowOmitsRedundantStarUnderPinnedGroupHeader(t *testing.T) {
 	}
 	if !strings.Contains(pinnedFlat, "★") {
 		t.Fatalf("pinned row in ungrouped flat list must retain ★, got %q", pinnedFlat)
+	}
+}
+
+func TestM3DesignSystemDesktopRailMobileNavTilesAndSheets(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim init: %v", err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteByName("catppuccin")
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1", State: "live", Cwd: "/srv/app",
+		Status: &hc.Status{State: "blocked", App: "claude", Message: "Approve bash: go test?"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Cwd: "/srv/api", Argv: []string{"bash"}}
+	st.AddWorkspace("app", "/srv/app", "", "t1")
+	st.SplitFocusedPane(layout.SplitVertical, "t2")
+	st.AddWorkspace("api", "/srv/api", "", "t2")
+	st.SwitchWorkspace(0)
+	st.WorkspaceGit = map[string]workspace.GitSummary{
+		st.Workspaces[0].ID: {IsRepo: true, Branch: "feat/m3", DirtyCount: 4, Ahead: 1},
+	}
+
+	// 1. Desktop collapsed left & right rails (120x36) -> symmetric 6-col rails with top expand buttons (both hidden in ZenMode).
+	sim.SetSize(120, 36)
+	st.SidebarVisible = false
+	st.Drawer.Open = false
+	gRail := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gRail.NavRailRect.Empty() || gRail.NavRailRect.W != 6 {
+		t.Fatalf("expected 6-col desktop left M3 Navigation Rail when sidebar collapsed, got %+v", gRail.NavRailRect)
+	}
+	if gRail.CodeRailRect.Empty() || gRail.CodeRailRect.W != 6 {
+		t.Fatalf("expected 6-col desktop right M3 Code Rail when Code collapsed, got %+v", gRail.CodeRailRect)
+	}
+	railIDs := map[string]ModalButtonHit{}
+	for _, b := range gRail.NavRailButtons {
+		railIDs[b.ID] = b
+	}
+	for _, want := range []string{"rail:expand", "rail:new", "rail:spaces", "rail:herd"} {
+		if _, ok := railIDs[want]; !ok {
+			t.Errorf("desktop left Navigation Rail missing %q (got %+v)", want, gRail.NavRailButtons)
+		}
+	}
+	if railIDs["rail:expand"].Rect.Y != 0 {
+		t.Errorf("expected left rail expand button at top (Y=0), got %+v", railIDs["rail:expand"].Rect)
+	}
+	for _, unwanted := range []string{"rail:code", "rail:alerts"} {
+		if _, ok := railIDs[unwanted]; ok {
+			t.Errorf("desktop left Navigation Rail should not include %q for consistency", unwanted)
+		}
+	}
+	codeRailIDs := map[string]ModalButtonHit{}
+	for _, b := range gRail.CodeRailButtons {
+		codeRailIDs[b.ID] = b
+	}
+	for _, want := range []string{"coderail:expand", "coderail:files", "coderail:changes"} {
+		if _, ok := codeRailIDs[want]; !ok {
+			t.Errorf("desktop right Code Rail missing %q (got %+v)", want, gRail.CodeRailButtons)
+		}
+	}
+	if codeRailIDs["coderail:expand"].Rect.Y != 0 {
+		t.Errorf("expected right Code rail expand button at top (Y=0), got %+v", codeRailIDs["coderail:expand"].Rect)
+	}
+	if gRail.StatusKeysRect.Empty() {
+		t.Errorf("expected clickable KEYS chip beside SHIP in desktop status bar")
+	}
+	st.ZenMode = true
+	gZen := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if !gZen.NavRailRect.Empty() || !gZen.CodeRailRect.Empty() {
+		t.Fatalf("Zen mode must hide both left and right desktop rails, got left=%+v right=%+v", gZen.NavRailRect, gZen.CodeRailRect)
+	}
+	st.ZenMode = false
+
+	// 2. Mobile Terminal (46x30): 2-row M3 Bottom Navigation Bar (Ship / Spaces / Herd / Code), NO Approve/Deny bar!
+	sim.SetSize(46, 30)
+	gMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	mobTxt := screenText(sim)
+	if gMob.MobileNavRect.Empty() || gMob.MobileNavRect.H != 2 {
+		t.Fatalf("expected 2-row mobile M3 Bottom Navigation Bar, got %+v", gMob.MobileNavRect)
+	}
+	if !gMob.MobileActionBarRect.Empty() {
+		t.Fatalf("mobile Terminal must NOT show a docked Approve/Deny toolbar, got %+v", gMob.MobileActionBarRect)
+	}
+	for _, want := range []string{"Ship", "Spaces", "Herd", "Code"} {
+		if !strings.Contains(mobTxt, want) {
+			t.Errorf("mobile Bottom Navigation Bar missing %q\n%s", want, mobTxt)
+		}
+	}
+	if strings.Contains(mobTxt, "Let's Ship") {
+		t.Errorf("mobile lower-left destination should be 'Ship' only, not 'Let's Ship'")
+	}
+
+	// 3. Mobile HERD: 2-line list tiles with OSC 7501 subtitle + trailing ★/☆ & ⋮ buttons, NO Approve/Deny bar!
+	st.MobileInboxOpen = true
+	st.Mode = state.ModeNavigate
+	st.SidebarActiveTab = 1
+	st.NavigateSection = 1
+	gHerd := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	herdTxt := screenText(sim)
+	if !gHerd.MobileActionBarRect.Empty() {
+		t.Fatalf("mobile HERD must NOT show a docked Approve/Deny toolbar, got %+v", gHerd.MobileActionBarRect)
+	}
+	if len(gHerd.SidebarAgentPinRects) == 0 || len(gHerd.SidebarAgentMenuRects) == 0 {
+		t.Fatalf("expected trailing ★/☆ and ⋮ hitboxes on mobile HERD rows, got pin=%+v menu=%+v",
+			gHerd.SidebarAgentPinRects, gHerd.SidebarAgentMenuRects)
+	}
+	if gHerd.SidebarAgentPinRects[0].Rect.H != 2 || gHerd.SidebarAgentMenuRects[0].Rect.H != 2 {
+		t.Fatalf("expected 2-row-tall trailing button hitboxes on mobile HERD, got pin=%+v menu=%+v",
+			gHerd.SidebarAgentPinRects[0], gHerd.SidebarAgentMenuRects[0])
+	}
+	if !strings.Contains(herdTxt, "Approve bash: go test?") || !strings.Contains(herdTxt, "⋮") {
+		t.Errorf("expected 2-line HERD tile subtitle and trailing ⋮:\n%s", herdTxt)
+	}
+
+	// 4. Per-Agent Row Action Bottom Sheet (ModalRowActions) renders drag handle + Cancel + Scrim.
+	st.Modal = &state.ModalState{
+		Kind:            state.ModalRowActions,
+		Title:           "claude",
+		Prompt:          "blocked · app",
+		TargetAddr:      "t1",
+		RowActionKind:   "agent",
+		RowActionPinned: true,
+	}
+	gSheet := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	sheetTxt := screenText(sim)
+	if gSheet.Modal.Box.W != 46 || len(gSheet.Modal.Rows) != 6 {
+		t.Fatalf("expected full-width mobile Row Action Sheet with 6 items, got box=%+v rows=%d",
+			gSheet.Modal.Box, len(gSheet.Modal.Rows))
+	}
+	for _, want := range []string{"━━━", "Open Terminal", "Unpin Agent", "Send Reply Line", "✕ Close Sheet"} {
+		if !strings.Contains(sheetTxt, want) {
+			t.Errorf("mobile Row Action Sheet missing %q\n%s", want, sheetTxt)
+		}
 	}
 }

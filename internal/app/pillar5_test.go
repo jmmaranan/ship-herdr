@@ -436,7 +436,7 @@ func TestPillar5LiveGitContextRecipesPaletteAndCLIEndToEnd(t *testing.T) {
 			g, has := a.state.WorkspaceGit[ws.ID]
 			txt := simText(sim)
 			if has && g.IsRepo && g.Branch == "main" && g.DirtyCount == 1 &&
-				strings.Contains(txt, "⎇ main") && strings.Contains(txt, "±1") {
+				strings.Contains(txt, "main ±1") {
 				ok.Store(true)
 			}
 		})

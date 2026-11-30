@@ -868,13 +868,13 @@ func drawFileTreeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palet
 	entry := vm.TreeEntries[idx]
 	isSelected := idx == vm.FileSelected
 
-	rowBg := pal.SidebarBg
+	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	rowFg := pal.Subtext0
 	if isSelected {
 		if vm.PanelFocused && vm.Focus == DrawerFocusList {
-			rowBg = pal.SelectionBg
+			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
 		} else {
-			rowBg = pal.ActiveRowBg
+			rowBg = m3SurfaceBg(pal, pal.ActiveRowBg, pal.SurfaceHigh)
 		}
 		rowFg = pal.Text
 	} else {
@@ -892,11 +892,9 @@ func drawFileTreeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palet
 	endCol := colStart + width
 
 	if isSelected {
-		barCol := pal.Overlay1
+		barCol := pal.Accent
 		if vm.PanelFocused && vm.Focus == DrawerFocusList {
 			barCol = pal.Focus
-		} else if vm.PanelFocused {
-			barCol = pal.Accent
 		}
 		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(barCol))
 	}
@@ -910,7 +908,7 @@ func drawFileTreeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palet
 	}
 	col += indent
 
-	// Dir chevron (▾/▸) + single-cell icon.
+	// Dir chevron (▾/▸) only — clean typography without decorative folder/file icons.
 	if entry.IsDir {
 		chev := '▸'
 		if entry.Expanded {
@@ -920,16 +918,8 @@ func drawFileTreeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palet
 			lb.setRune(col, chev, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
 			col += 2
 		}
-		if col+1 < endCol {
-			lb.setRune(col, '⊞', tcell.StyleDefault.Background(rowBg).Foreground(pal.Blue))
-			col += 2
-		}
-	} else {
-		icon, iconCol := fileEntryIcon(entry.Name, pal)
-		if col+1 < endCol {
-			lb.setRune(col, icon, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
-			col += 2
-		}
+	} else if col+1 < endCol {
+		col += 2
 	}
 
 	// Right-aligned colorized GitStatus badge.
@@ -963,14 +953,10 @@ func drawChangeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palette
 	f := vm.Repo.Files[idx]
 	isSelected := idx == vm.ChangeSelected
 
-	rowBg := pal.SidebarBg
+	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	rowFg := pal.Subtext0
 	if isSelected {
-		if vm.PanelFocused && vm.Focus == DrawerFocusList {
-			rowBg = pal.SelectionBg
-		} else {
-			rowBg = pal.ActiveRowBg
-		}
+		rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
 		rowFg = pal.Text
 	} else if vm.effectiveRowStep() == 1 && idx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
 		rowBg = pal.AltRowBg
@@ -982,11 +968,9 @@ func drawChangeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palette
 	endCol := colStart + width
 
 	if isSelected {
-		barCol := pal.Overlay1
+		barCol := pal.Accent
 		if vm.PanelFocused && vm.Focus == DrawerFocusList {
 			barCol = pal.Focus
-		} else if vm.PanelFocused {
-			barCol = pal.Accent
 		}
 		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(barCol))
 	}
@@ -1061,7 +1045,11 @@ func drawChangeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palette
 	avail := endCol - col - rightUsed - 1
 	if avail > 0 {
 		displayPath := f.Path
-		if f.OrigPath != "" && avail >= runewidth.StringWidth(f.Path)+6 {
+		if vm.effectiveRowStep() > 1 {
+			if slash := strings.LastIndexByte(f.Path, '/'); slash >= 0 && slash+1 < len(f.Path) {
+				displayPath = f.Path[slash+1:]
+			}
+		} else if f.OrigPath != "" && avail >= runewidth.StringWidth(f.Path)+6 {
 			displayPath = f.OrigPath + " → " + f.Path
 		}
 		nameStyle := rowStyle

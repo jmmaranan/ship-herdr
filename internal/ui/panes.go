@@ -41,6 +41,7 @@ type cachedPaneSurface struct {
 	pvt       *vt.PaneVT
 	renderGen uint64
 	w, h      int
+	bg        tcell.Color
 	cells     []cachedPaneCell
 	lastFrame uint64
 }
@@ -192,7 +193,11 @@ func renderEmptyState(screen tcell.Screen, area layout.Rect, pal config.Palette)
 	if area.Empty() {
 		return
 	}
-	fillRect(screen, area, ' ', tcell.StyleDefault.Background(tcell.ColorDefault))
+	paneBg := pal.SurfaceLowest
+	if pal.Name == "terminal" {
+		paneBg = tcell.ColorDefault
+	}
+	fillRect(screen, area, ' ', tcell.StyleDefault.Background(paneBg))
 	lines := []string{
 		"ship-herdr",
 		"",
@@ -205,9 +210,9 @@ func renderEmptyState(screen tcell.Screen, area layout.Rect, pal config.Palette)
 		if y < area.Y || y >= area.Y+area.H {
 			continue
 		}
-		style := tcell.StyleDefault.Foreground(pal.Subtext0)
+		style := tcell.StyleDefault.Background(paneBg).Foreground(pal.Subtext0)
 		if i == 0 {
-			style = tcell.StyleDefault.Foreground(pal.Accent).Bold(true)
+			style = tcell.StyleDefault.Background(paneBg).Foreground(pal.Accent).Bold(true)
 		}
 		x := area.X + (area.W-runewidth.StringWidth(line))/2
 		if x < area.X {
@@ -246,8 +251,14 @@ func renderSinglePane(
 		return
 	}
 
+	paneBg := pal.SurfaceLowest
+	if pal.Name == "terminal" {
+		paneBg = tcell.ColorDefault
+	}
+	defaultCellStyle := tcell.StyleDefault.Background(paneBg)
+
 	if pvt == nil {
-		fillRect(screen, content, ' ', tcell.StyleDefault)
+		fillRect(screen, content, ' ', defaultCellStyle)
 		msg := "connecting to terminal..."
 		if pane != nil && pane.TerminalAddr != "" {
 			if t := st.Terminals[pane.TerminalAddr]; t != nil && t.State == "finished" {
@@ -256,7 +267,7 @@ func renderSinglePane(
 				msg = fmt.Sprintf("[%s lost — waiting for recovery]", pane.TerminalAddr)
 			}
 		}
-		drawText(screen, content.X+1, content.Y+content.H/2, content.W-2, msg, tcell.StyleDefault.Foreground(pal.Overlay1))
+		drawText(screen, content.X+1, content.Y+content.H/2, content.W-2, msg, defaultCellStyle.Foreground(pal.Overlay1))
 		return
 	}
 
@@ -300,6 +311,7 @@ func renderSinglePane(
 			entry.renderGen == pvt.RenderGen() &&
 			entry.w == content.W &&
 			entry.h == content.H &&
+			entry.bg == paneBg &&
 			len(entry.cells) == content.W*content.H {
 			entry.lastFrame = cache.frame
 			for vy := 0; vy < content.H; vy++ {
@@ -370,16 +382,16 @@ func renderSinglePane(
 			for vx := 0; vx < vtWidth; vx++ {
 				cell := view.CellAt(vx, vy)
 				str := " "
-				cellStyle := tcell.StyleDefault
+				cellStyle := defaultCellStyle
 				width := 1
 
 				if cell != nil {
 					if cell.Width == 0 {
 						// Normal continuation columns of wide glyphs are skipped via vx += width-1 below,
 						// so any cell.Width == 0 reached here is orphaned — clear it cleanly.
-						screen.Put(content.X+vx, screenY, " ", tcell.StyleDefault)
+						screen.Put(content.X+vx, screenY, " ", defaultCellStyle)
 						if cacheCells != nil {
-							cacheCells[rowOff+vx] = cachedPaneCell{str: " ", style: tcell.StyleDefault, width: 1}
+							cacheCells[rowOff+vx] = cachedPaneCell{str: " ", style: defaultCellStyle, width: 1}
 						}
 						continue
 					}
@@ -393,6 +405,14 @@ func renderSinglePane(
 					} else {
 						lastUVStyle = cell.Style
 						lastTcellStyle = ConvertStyle(cell.Style)
+						if paneBg != tcell.ColorDefault {
+							if cell.Style.Bg == nil {
+								lastTcellStyle = lastTcellStyle.Background(paneBg)
+							}
+							if cell.Style.Fg == nil && pal.Text != tcell.ColorDefault {
+								lastTcellStyle = lastTcellStyle.Foreground(pal.Text)
+							}
+						}
 						haveCachedStyle = true
 						cellStyle = lastTcellStyle
 					}
@@ -446,6 +466,7 @@ func renderSinglePane(
 			cacheEntry.renderGen = view.RenderGen
 			cacheEntry.w = content.W
 			cacheEntry.h = content.H
+			cacheEntry.bg = paneBg
 			cacheEntry.lastFrame = cache.frame
 		}
 	})
@@ -523,15 +544,16 @@ func renderPaneHeader(
 ) {
 	broadcasting := tab.Broadcast && !tab.Zoomed && len(geom.Panes) > 1
 	paneFocused := pr.IsFocused && st.Mode != state.ModeNavigate && st.Mode != state.ModeDrawer
-	bg := pal.SurfaceDim
+	bg := m3SurfaceBg(pal, pal.SurfaceDim, pal.SurfaceLow)
 	fg := pal.Subtext0
 	if paneFocused {
-		bg = pal.ActiveRowBg
+		bg = m3SurfaceBg(pal, pal.ActiveRowBg, pal.SurfaceHigh)
 		fg = pal.Text
 	} else if broadcasting {
-		bg = pal.ActiveRowBg
+		bg = m3SurfaceBg(pal, pal.ActiveRowBg, pal.Surface)
 		fg = pal.Text
 	} else if pr.IsFocused {
+		bg = m3SurfaceBg(pal, pal.SurfaceDim, pal.Surface)
 		fg = pal.Text
 	}
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(fg)
@@ -551,7 +573,7 @@ func renderPaneHeader(
 	cycleW := 0
 	cycleBadge := ""
 	if pr.IsFocused && !geom.PaneCycleRect.Empty() && geom.PaneCycleRect.Y == pr.Rect.Y {
-		cycleBadge = paneCycleBadgeText(geom.PaneIndex, geom.PaneCount, pr.Rect.W)
+		cycleBadge = paneCycleBadgeText(geom.PaneIndex, geom.PaneCount, pr.Rect.W, geom.IsMobile)
 		cycleW = geom.PaneCycleRect.W
 		if cycleW > 0 && cycleW < maxCol {
 			maxCol -= cycleW
@@ -702,7 +724,12 @@ func drawSplitBorders(screen tcell.Screen, borders []layout.SplitBorder, pal con
 	if len(borders) == 0 {
 		return
 	}
-	style := tcell.StyleDefault.Foreground(pal.Surface1)
+	paneBg := pal.SurfaceLowest
+	if pal.Name == "terminal" {
+		paneBg = tcell.ColorDefault
+	}
+	borderFg := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
+	style := tcell.StyleDefault.Background(paneBg).Foreground(borderFg)
 	// Fast zero-allocation path for a single divider (no junctions possible).
 	if len(borders) == 1 {
 		b := borders[0]

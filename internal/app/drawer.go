@@ -66,6 +66,17 @@ func (a *App) drawerExecutor(machine string) workspace.Executor {
 }
 
 func (a *App) toggleSidebarPanelMode(ctx context.Context) {
+	if a.geom.IsMobile {
+		if ui.EffectiveSidebarPanelMode(a.state, true) == "tabbed" {
+			a.state.MobileSidebarPanelMode = "split"
+		} else {
+			a.state.MobileSidebarPanelMode = "tabbed"
+			a.state.SidebarActiveTab = a.state.NavigateSection
+		}
+		a.recomputeAndSync(ctx)
+		a.state.SetToast("Spaces panel (mobile): "+a.state.MobileSidebarPanelMode, false, 1500*time.Millisecond)
+		return
+	}
 	if a.state.SidebarPanelMode == "tabbed" {
 		a.state.SidebarPanelMode = "split"
 	} else {
@@ -137,6 +148,16 @@ func (a *App) toggleDrawerPanel(ctx context.Context) {
 }
 
 func (a *App) toggleDrawerPanelMode(ctx context.Context) {
+	if a.geom.IsMobile {
+		if ui.EffectiveDrawerPanelMode(a.state, true) == "tabbed" {
+			a.state.MobileDrawerPanelMode = "split"
+		} else {
+			a.state.MobileDrawerPanelMode = "tabbed"
+		}
+		a.recomputeAndSync(ctx)
+		a.state.SetToast("Code panel (mobile): "+a.state.MobileDrawerPanelMode, false, 1500*time.Millisecond)
+		return
+	}
 	if a.state.Drawer.PanelMode == "tabbed" {
 		a.state.Drawer.PanelMode = "split"
 	} else {
@@ -425,7 +446,7 @@ func (a *App) clampDrawerSelections() {
 
 func (a *App) ensureDrawerListVisible() {
 	d := &a.state.Drawer
-	rowStep := a.cfg.ListRowStep()
+	rowStep := ui.EffectiveListRowStep(a.cfg, a.geom.IsMobile)
 	if d.Tab == int(ui.DrawerTabFiles) {
 		listH := a.geom.Drawer.FilesListRect.H
 		if listH <= 0 {
@@ -1689,7 +1710,7 @@ func (a *App) handleDrawerWheel(x, y int, up bool) bool {
 	if up {
 		step = -3
 	}
-	rowStep := a.cfg.ListRowStep()
+	rowStep := ui.EffectiveListRowStep(a.cfg, a.geom.IsMobile)
 	listStep := 3
 	if rowStep > 1 {
 		listStep = 2

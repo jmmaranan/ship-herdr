@@ -28,6 +28,13 @@ func RenderModal(
 	if m == nil || m.Kind == state.ModalNone {
 		return 0, 0, false, ModalGeometry{}
 	}
+	// Apply Material 3 scrim dimming over underlying terminal cells before drawing dialog or sheet.
+	dimScreenScrim(screen, full, pal)
+	layoutMode := cfg.LayoutMode
+	if st != nil && st.LayoutMode != "" {
+		layoutMode = st.LayoutMode
+	}
+	isMobile := IsMobileViewport(full.W, full.H, layoutMode)
 	switch m.Kind {
 	case state.ModalNavigator:
 		return renderNavigatorModal(screen, full, st, m, cfg, pal)
@@ -58,27 +65,29 @@ func RenderModal(
 		mg = renderUpdateModal(screen, full, st, pal)
 		return 0, 0, false, mg
 	case state.ModalShipMenu:
-		mg = renderShipMenuModal(screen, full, st, pal)
+		mg = renderShipMenuModal(screen, full, st, isMobile, pal)
+		return 0, 0, false, mg
+	case state.ModalRowActions:
+		mg = renderRowActionsModal(screen, full, m, isMobile, pal)
 		return 0, 0, false, mg
 	}
 	return 0, 0, false, ModalGeometry{}
 }
 
 func centeredRect(full layout.Rect, maxW, maxH int) layout.Rect {
+	isMobile := full.W > 0 && full.W < 80
 	hMargin := 6
-	if full.W <= 36 {
+	if isMobile {
 		hMargin = 0
-	} else if full.W <= 68 {
-		hMargin = 2
 	}
 	vMargin := 4
-	if full.H <= 14 {
+	if full.H <= 16 {
 		vMargin = 0
-	} else if full.H <= 24 {
+	} else if isMobile || full.H <= 24 {
 		vMargin = 2
 	}
 	w := full.W - hMargin
-	if w > maxW {
+	if !isMobile && w > maxW {
 		w = maxW
 	}
 	if w < 24 {
@@ -108,8 +117,9 @@ func modalFooter(boxW int, wide, compact string) string {
 
 func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal config.Palette) (layout.Rect, ModalGeometry) {
 	mg := ModalGeometry{Box: r}
-	bg := pal.PanelBg
-	borderStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Accent)
+	bg := m3SurfaceBg(pal, pal.PanelBg, pal.SurfaceHigh)
+	borderCol := m3SurfaceBg(pal, pal.Accent, pal.OutlineVariant)
+	borderStyle := tcell.StyleDefault.Background(bg).Foreground(borderCol)
 	fillStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
 	fillRect(screen, r, ' ', fillStyle)
 
@@ -143,10 +153,8 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 			drawText(screen, x0+2, y0, maxTitleW, t, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
 		}
 	}
-	if footer != "" {
-		f := " " + footer + " "
-		drawText(screen, x0+2, y1, r.W-4, f, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
-	}
+	// Keep dialog frames clean: single top-right ✕ close chip only (no duplicate bottom Close chip or keybind footer).
+	_ = footer
 	return layout.Rect{X: x0 + 1, Y: y0 + 1, W: r.W - 2, H: r.H - 2}, mg
 }
 
@@ -359,15 +367,23 @@ func renderNavigatorModal(
 	if sel < 0 {
 		sel = 0
 	}
+	step := 1
+	if full.W < 80 && listH >= 6 {
+		step = 2
+	}
+	slots := VisibleRowSlots(listH, step)
+	if slots < 1 {
+		slots = 1
+	}
 	top := m.Scroll
 	if sel < top {
 		top = sel
 	}
-	if sel >= top+listH {
-		top = sel - listH + 1
+	if sel >= top+slots {
+		top = sel - slots + 1
 	}
-	if top > len(items)-listH {
-		top = len(items) - listH
+	if top > len(items)-slots {
+		top = len(items) - slots
 	}
 	if top < 0 {
 		top = 0
@@ -379,17 +395,21 @@ func renderNavigatorModal(
 		return curX, curY, true, mg
 	}
 
-	for row := 0; row < listH && top+row < len(items); row++ {
-		idx := top + row
+	listBottom := listY + listH
+	for slot := 0; slot < slots && top+slot < len(items); slot++ {
+		idx := top + slot
 		it := items[idx]
-		y := listY + row
+		y := listY + slot*step
 		rowBg := bg
 		if idx == sel {
-			rowBg = pal.SelectionBg
+			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHighest)
 		}
-		rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}
-		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: rowRect})
-		fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg))
+		hitH := minInt(step, listBottom-y)
+		if hitH < 1 {
+			hitH = 1
+		}
+		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}})
+		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}, ' ', tcell.StyleDefault.Background(rowBg))
 		x := inner.X + 1
 
 		dot, dotCol := StatusDotForWordStyled(it.Status, false, cfg.StatusIndicators, pal)
@@ -1227,33 +1247,45 @@ func renderLauncherModal(
 	if sel < 0 {
 		sel = 0
 	}
+	step := 1
+	if full.W < 80 && listH >= 6 {
+		step = 2
+	}
+	slots := VisibleRowSlots(listH, step)
+	if slots < 1 {
+		slots = 1
+	}
 	top := m.Scroll
 	if sel < top {
 		top = sel
 	}
-	if sel >= top+listH {
-		top = sel - listH + 1
+	if sel >= top+slots {
+		top = sel - slots + 1
 	}
-	if top > len(items)-listH {
-		top = len(items) - listH
+	if top > len(items)-slots {
+		top = len(items) - slots
 	}
 	if top < 0 {
 		top = 0
 	}
 	m.Scroll = top
 
+	listBottom := listY + listH
 	iconStyle := programs.IconStyle(cfg.IconStyle)
-	for row := 0; row < listH && top+row < len(items); row++ {
-		idx := top + row
+	for slot := 0; slot < slots && top+slot < len(items); slot++ {
+		idx := top + slot
 		it := items[idx]
-		y := listY + row
+		y := listY + slot*step
 		rowBg := bg
 		if idx == sel {
-			rowBg = pal.SelectionBg
+			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHighest)
 		}
-		rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}
-		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: rowRect})
-		fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg))
+		hitH := minInt(step, listBottom-y)
+		if hitH < 1 {
+			hitH = 1
+		}
+		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}})
+		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}, ' ', tcell.StyleDefault.Background(rowBg))
 		x := inner.X + 1
 		maxX := inner.X + inner.W - 1
 
@@ -1381,32 +1413,44 @@ func renderPaletteModal(
 	if sel < 0 {
 		sel = 0
 	}
+	step := 1
+	if full.W < 80 && listH >= 6 {
+		step = 2
+	}
+	slots := VisibleRowSlots(listH, step)
+	if slots < 1 {
+		slots = 1
+	}
 	top := m.Scroll
 	if sel < top {
 		top = sel
 	}
-	if sel >= top+listH {
-		top = sel - listH + 1
+	if sel >= top+slots {
+		top = sel - slots + 1
 	}
-	if top > len(items)-listH {
-		top = len(items) - listH
+	if top > len(items)-slots {
+		top = len(items) - slots
 	}
 	if top < 0 {
 		top = 0
 	}
 	m.Scroll = top
 
-	for row := 0; row < listH && top+row < len(items); row++ {
-		idx := top + row
+	listBottom := listY + listH
+	for slot := 0; slot < slots && top+slot < len(items); slot++ {
+		idx := top + slot
 		it := items[idx]
-		y := listY + row
+		y := listY + slot*step
 		rowBg := bg
 		if idx == sel {
-			rowBg = pal.SelectionBg
+			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHighest)
 		}
-		rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}
-		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: rowRect})
-		fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg))
+		hitH := minInt(step, listBottom-y)
+		if hitH < 1 {
+			hitH = 1
+		}
+		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}})
+		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}, ' ', tcell.StyleDefault.Background(rowBg))
 		if idx == sel {
 			screen.SetContent(inner.X, y, '▎', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
 		}
@@ -1568,28 +1612,41 @@ func renderNotificationsModal(
 		}
 		drawText(screen, inner.X+2, listY, inner.W-4, msg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 	} else {
-		scroll := 0
-		if sel >= listH {
-			scroll = sel - listH + 1
+		step := 1
+		if full.W < 80 && listH >= 6 {
+			step = 2
 		}
+		slots := VisibleRowSlots(listH, step)
+		if slots < 1 {
+			slots = 1
+		}
+		scroll := 0
+		if sel >= slots {
+			scroll = sel - slots + 1
+		}
+		listBottom := listY + listH
 		now := time.Now()
 		iconStyle := programs.IconStyle(cfg.IconStyle)
-		for row := 0; row < listH && scroll+row < len(items); row++ {
-			idx := scroll + row
+		for slot := 0; slot < slots && scroll+slot < len(items); slot++ {
+			idx := scroll + slot
 			n := items[idx]
-			y := listY + row
+			y := listY + slot*step
 			rowBg := bg
 			rowFg := pal.Subtext0
 			if idx == sel {
-				rowBg = pal.SelectionBg
+				rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHighest)
 				rowFg = pal.Text
 			} else if !n.Read {
 				rowFg = pal.Text
 			}
-			fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(rowBg).Foreground(rowFg))
+			hitH := minInt(step, listBottom-y)
+			if hitH < 1 {
+				hitH = 1
+			}
+			fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}, ' ', tcell.StyleDefault.Background(rowBg).Foreground(rowFg))
 			mg.Rows = append(mg.Rows, HitRow{
 				Index: idx,
-				Rect:  layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1},
+				Rect:  layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH},
 			})
 
 			rx := inner.X
@@ -1881,22 +1938,64 @@ func renderUpdateModal(
 	return mg
 }
 
-// ShipMenuItem defines one selectable entry in the Ship quick-navigation menu modal.
+// ShipMenuItem defines one selectable entry in the Ship quick-navigation menu modal
+// (or the mobile M3 Ship Quick Sheet opened from the top-left ≡ hamburger button).
 type ShipMenuItem struct {
-	ID      string
-	Section string // "NAVIGATE" or "ACTIONS"
-	Icon    string
-	Label   string
-	Badge   string
-	Hotkey  rune
+	ID          string
+	Section     string // "NAVIGATE" or "ACTIONS" (desktop)
+	Icon        string
+	Label       string
+	Sublabel    string
+	Badge       string
+	BadgeDanger bool
+	Hotkey      rune
 }
 
-// BuildShipMenuItems returns the ordered entries shown when tapping the lower-left SHIP pill.
+// BuildShipMenuItems returns the desktop Ship quick-menu entries.
 func BuildShipMenuItems(st *state.AppState) []ShipMenuItem {
+	return BuildShipMenuItemsForViewport(st, false)
+}
+
+// BuildShipMenuItemsForViewport returns the Ship menu items tailored to the viewport:
+//   - Mobile (< 80 cols): M3 Ship Quick Sheet (New Tab / Launch Agent, Command Palette, Alert Inbox, Check Updates)
+//     since Ship / Spaces / Herd / Code live in the Bottom Navigation Bar.
+//   - Desktop: full navigation + action menu.
+func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenuItem {
 	updBadge := ""
+	updSub := "Check for newer ship releases"
 	if st != nil && st.Update != nil && st.Update.HasUpdate && !st.Update.Skipped {
 		updBadge = "↑v" + st.Update.LatestVersion
+		updSub = "Update available: v" + st.Update.LatestVersion
+	} else if st != nil && st.ShipVersion != "" {
+		updBadge = "v" + st.ShipVersion
+		updSub = "Up to date · check releases"
 	}
+
+	if isMobile {
+		attnCount := 0
+		if st != nil {
+			attnCount, _ = st.AttentionSummary()
+		}
+		alertSub := "Live agent notifications & triage"
+		alertBadge := "›"
+		alertDanger := false
+		if attnCount == 1 {
+			alertSub = "1 agent waiting for attention"
+			alertBadge = "1"
+			alertDanger = true
+		} else if attnCount > 1 {
+			alertSub = fmt.Sprintf("%d agents waiting for attention", attnCount)
+			alertBadge = fmt.Sprintf("%d", attnCount)
+			alertDanger = true
+		}
+		return []ShipMenuItem{
+			{ID: "menu:new_tab", Label: "New Tab / Launch Agent", Sublabel: "Claude · Codex · Gemini · Shell", Badge: "›", Hotkey: '1'},
+			{ID: "menu:palette", Label: "Command Palette", Sublabel: "Layouts · Themes · Recipes · Settings", Badge: "›", Hotkey: '2'},
+			{ID: "menu:alerts", Label: "Alert Inbox", Sublabel: alertSub, Badge: alertBadge, BadgeDanger: alertDanger, Hotkey: '3'},
+			{ID: "menu:check_updates", Label: "Check Updates", Sublabel: updSub, Badge: updBadge, Hotkey: '4'},
+		}
+	}
+
 	tabBadge := ""
 	if st != nil {
 		if tab := st.CurrentTab(); tab != nil {
@@ -1920,9 +2019,10 @@ func renderShipMenuModal(
 	screen tcell.Screen,
 	full layout.Rect,
 	st *state.AppState,
+	isMobile bool,
 	pal config.Palette,
 ) ModalGeometry {
-	items := BuildShipMenuItems(st)
+	items := BuildShipMenuItemsForViewport(st, isMobile)
 	m := st.Modal
 	sel := 0
 	if m != nil {
@@ -1935,10 +2035,15 @@ func renderShipMenuModal(
 		sel = len(items) - 1
 	}
 
-	// Count visual rows: items + 2 section headers + 1 blank separator between sections.
-	contentRows := len(items) + 3
-	boxH := contentRows + 4 // borders + breathing padding + footer
-	maxH := full.H - 2
+	if isMobile {
+		return renderMobileShipQuickSheet(screen, full, st, items, sel, pal)
+	}
+
+	rowStep := 1
+	contentRows := len(items)*rowStep + 3
+	boxH := contentRows + 3
+	bottomDockH := 1
+	maxH := full.H - bottomDockH
 	if maxH < 7 {
 		maxH = full.H
 	}
@@ -1949,12 +2054,11 @@ func renderShipMenuModal(
 	if full.W-2 < boxW {
 		boxW = maxInt(22, full.W-2)
 	}
-	// Anchor cleanly just above the bottom-left SHIP status pill for easy thumb reach on phone.
 	boxX := full.X + 1
 	if boxX+boxW > full.X+full.W {
 		boxX = full.X
 	}
-	boxY := full.Y + full.H - 1 - boxH
+	boxY := full.Y + full.H - bottomDockH - boxH
 	if boxY < full.Y {
 		boxY = full.Y
 	}
@@ -1969,7 +2073,7 @@ func renderShipMenuModal(
 		return mg
 	}
 
-	bg := pal.PanelBg
+	bg := m3SurfaceBg(pal, pal.PanelBg, pal.SurfaceHigh)
 	y := inner.Y
 	maxY := inner.Y + inner.H
 	lastSection := ""
@@ -1979,7 +2083,7 @@ func renderShipMenuModal(
 		}
 		if it.Section != lastSection {
 			if lastSection != "" && y < maxY {
-				y++ // 1-line breathing gap between NAVIGATE and ACTIONS
+				y++
 			}
 			if y < maxY {
 				drawText(screen, inner.X+1, y, inner.W-2, it.Section, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
@@ -1994,13 +2098,12 @@ func renderShipMenuModal(
 		rowBg := bg
 		rowFg := pal.Text
 		if isSel {
-			rowBg = pal.SelectionBg
+			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHighest)
 		} else if i%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
 			rowBg = pal.AltRowBg
 		}
-		rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}
-		fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg).Foreground(rowFg))
-		mg.Rows = append(mg.Rows, HitRow{Index: i, Rect: rowRect})
+		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(rowBg).Foreground(rowFg))
+		mg.Rows = append(mg.Rows, HitRow{Index: i, Rect: layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}})
 
 		col := inner.X
 		if isSel {
@@ -2046,47 +2149,177 @@ func renderShipMenuModal(
 	return mg
 }
 
-// RenderToast draws a floating toast banner in the top-right of the terminal area.
-func RenderToast(screen tcell.Screen, area layout.Rect, toast *state.Toast, pal config.Palette) {
-	if toast == nil || area.Empty() {
-		return
+// renderMobileShipQuickSheet draws the mobile M3 Modal Bottom Sheet opened from the top-left ≡ hamburger button:
+// drag handle ━━━━━━━━, "Ship Quick Sheet" header, 4 two-line Material List Tiles, and [ ✕ Close Sheet ].
+func renderMobileShipQuickSheet(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	items []ShipMenuItem,
+	sel int,
+	pal config.Palette,
+) ModalGeometry {
+	rowStep := 2
+	// Top border(1) + drag handle(1) + header(1) + gap(1) + items*2 + gap(1) + close button(1) + pad(1)
+	sheetH := 6 + len(items)*rowStep + 1
+	if sheetH > full.H-2 {
+		rowStep = 1
+		sheetH = 6 + len(items)
 	}
-	msg := " ● " + toast.Message + " "
-	w := runewidth.StringWidth(msg) + 2
-	if w > area.W {
-		w = area.W
+	if sheetH > full.H {
+		sheetH = full.H
 	}
-	if w < 6 || area.H < 3 {
-		return
+	box := layout.Rect{X: full.X, Y: full.Y + full.H - sheetH, W: full.W, H: sheetH}
+	mg := ModalGeometry{Box: box}
+
+	bg := m3SurfaceBg(pal, pal.PanelBg, pal.SurfaceHigh)
+	borderFg := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
+	fillRect(screen, box, ' ', tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+
+	// Top hairline border
+	var lb lineBuf
+	lb.reset(box.W, "─", tcell.StyleDefault.Background(bg).Foreground(borderFg))
+	lb.flush(screen, box.X, box.Y)
+
+	// Drag handle ━━━━━━━━
+	y := box.Y + 1
+	if y < box.Y+box.H {
+		handle := "━━━━━━━━"
+		hx := box.X + (box.W-runewidth.StringWidth(handle))/2
+		if hx < box.X {
+			hx = box.X
+		}
+		drawText(screen, hx, y, box.W, handle, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0).Bold(true))
+		y++
 	}
-	r := layout.Rect{
-		X: area.X + area.W - w,
-		Y: area.Y,
-		W: w,
-		H: 3,
+
+	// Header: "Ship Quick Sheet" on left, "vX.Y.Z · hc ●N" on right
+	if y < box.Y+box.H {
+		meta := ""
+		if st != nil {
+			if st.ShipVersion != "" {
+				meta = "v" + st.ShipVersion
+			}
+			liveCount := 0
+			for _, t := range st.Terminals {
+				if t != nil && t.State == "live" {
+					liveCount++
+				}
+			}
+			if st.CoreConnected {
+				if meta != "" {
+					meta += " · "
+				}
+				meta += fmt.Sprintf("hc ●%d", liveCount)
+			}
+		}
+		rightLimit := box.X + box.W - 2
+		if meta != "" {
+			mw := runewidth.StringWidth(meta)
+			if rightLimit-mw > box.X+16 {
+				drawText(screen, rightLimit-mw, y, mw, meta, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+				rightLimit -= mw + 2
+			}
+		}
+		drawText(screen, box.X+2, y, maxInt(1, rightLimit-(box.X+2)), "Ship Quick Sheet", tcell.StyleDefault.Background(bg).Foreground(pal.Text).Bold(true))
+		y += 2 // 1-line breathing space below header
 	}
-	if area.W >= 52 && r.X > area.X {
-		r.X--
+
+	closeRowY := box.Y + box.H - 2
+	if closeRowY < y {
+		closeRowY = box.Y + box.H - 1
 	}
-	if r.X < area.X {
-		r.X = area.X
+
+	// 4 Material 2-Line List Tiles
+	for i, it := range items {
+		if y >= closeRowY {
+			break
+		}
+		isSel := i == sel
+		rowBg := bg
+		if isSel {
+			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHighest)
+		}
+		hitH := minInt(rowStep, closeRowY-y)
+		if hitH < 1 {
+			hitH = 1
+		}
+		rowRect := layout.Rect{X: box.X + 1, Y: y, W: maxInt(1, box.W-2), H: hitH}
+		fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg).Foreground(pal.Text))
+		mg.Rows = append(mg.Rows, HitRow{Index: i, Rect: rowRect})
+
+		if isSel {
+			for dy := 0; dy < hitH; dy++ {
+				screen.SetContent(rowRect.X, y+dy, '▎', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+			}
+		}
+
+		col := rowRect.X + 2
+		if it.Icon != "" {
+			iconCol := pal.Accent
+			if it.BadgeDanger {
+				iconCol = pal.Red
+			} else if it.ID == "menu:check_updates" && strings.HasPrefix(it.Badge, "↑") {
+				iconCol = pal.Yellow
+			}
+			drawText(screen, col, y, 2, it.Icon, tcell.StyleDefault.Background(rowBg).Foreground(iconCol).Bold(true))
+			col += 2
+		}
+
+		rightEnd := rowRect.X + rowRect.W - 1
+		if it.Badge != "" {
+			if it.BadgeDanger {
+				pill := " " + it.Badge + " "
+				pw := runewidth.StringWidth(pill)
+				if rightEnd-pw > col+4 {
+					drawText(screen, rightEnd-pw, y, pw, pill, tcell.StyleDefault.Background(pal.Red).Foreground(pal.AccentFg).Bold(true))
+					rightEnd -= pw + 1
+				}
+			} else {
+				bw := runewidth.StringWidth(it.Badge)
+				if rightEnd-bw > col+4 {
+					bCol := pal.Overlay1
+					if it.ID == "menu:check_updates" {
+						bCol = pal.Green
+						if strings.HasPrefix(it.Badge, "↑") {
+							bCol = pal.Yellow
+						}
+					}
+					drawText(screen, rightEnd-bw, y, bw, it.Badge, tcell.StyleDefault.Background(rowBg).Foreground(bCol).Bold(it.ID == "menu:check_updates"))
+					rightEnd -= bw + 1
+				}
+			}
+		}
+		if avail := rightEnd - col; avail > 0 {
+			lblStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text).Bold(true)
+			drawText(screen, col, y, avail, it.Label, lblStyle)
+		}
+		if hitH >= 2 && it.Sublabel != "" {
+			subAvail := rowRect.X + rowRect.W - (rowRect.X + 4) - 1
+			if subAvail > 0 {
+				subCol := pal.Overlay1
+				if it.BadgeDanger {
+					subCol = pal.Red
+				}
+				drawText(screen, rowRect.X+4, y+1, subAvail, it.Sublabel, tcell.StyleDefault.Background(rowBg).Foreground(subCol))
+			}
+		}
+		y += hitH
 	}
-	borderCol := pal.Green
-	if toast.IsError {
-		borderCol = pal.Red
+
+	// Bottom full-width centered [ ✕ Close Sheet ] button
+	if closeRowY < box.Y+box.H {
+		btnRect := layout.Rect{X: box.X + 2, Y: closeRowY, W: maxInt(1, box.W-4), H: 1}
+		btnBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceHighest)
+		fillRect(screen, btnRect, ' ', tcell.StyleDefault.Background(btnBg).Foreground(pal.Text).Bold(true))
+		lbl := "✕ Close Sheet"
+		lx := btnRect.X + (btnRect.W-runewidth.StringWidth(lbl))/2
+		if lx < btnRect.X {
+			lx = btnRect.X
+		}
+		drawText(screen, lx, closeRowY, btnRect.W, lbl, tcell.StyleDefault.Background(btnBg).Foreground(pal.Text).Bold(true))
+		mg.Buttons = append(mg.Buttons, ModalButtonHit{ID: "close", Rect: btnRect})
 	}
-	bg := pal.PanelBg
-	bStyle := tcell.StyleDefault.Background(bg).Foreground(borderCol)
-	fillRect(screen, r, ' ', tcell.StyleDefault.Background(bg).Foreground(pal.Text))
-	screen.SetContent(r.X, r.Y, '╭', nil, bStyle)
-	screen.SetContent(r.X+r.W-1, r.Y, '╮', nil, bStyle)
-	screen.SetContent(r.X, r.Y+2, '╰', nil, bStyle)
-	screen.SetContent(r.X+r.W-1, r.Y+2, '╯', nil, bStyle)
-	for x := r.X + 1; x < r.X+r.W-1; x++ {
-		screen.SetContent(x, r.Y, '─', nil, bStyle)
-		screen.SetContent(x, r.Y+2, '─', nil, bStyle)
-	}
-	screen.SetContent(r.X, r.Y+1, '│', nil, bStyle)
-	screen.SetContent(r.X+r.W-1, r.Y+1, '│', nil, bStyle)
-	drawText(screen, r.X+1, r.Y+1, r.W-2, msg, tcell.StyleDefault.Background(bg).Foreground(pal.Text).Bold(true))
+
+	return mg
 }

@@ -12,6 +12,16 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 )
 
+func drawerCloseGlyph(vm DrawerViewModel) string {
+	if vm.Mobile {
+		return "✕"
+	}
+	if vm.Dock == DockLeft {
+		return "«"
+	}
+	return "»"
+}
+
 func insetListTopPad(r layout.Rect) layout.Rect {
 	if r.H >= 4 {
 		r.Y++
@@ -69,10 +79,10 @@ func renderMirroredDrawer(
 		}
 	}
 
-	bg := pal.SidebarBg
-	headerBg := pal.PanelBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	headerBg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
-	borderCol := pal.Surface1
+	borderCol := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
 	if vm.PanelFocused {
 		borderCol = pal.Focus
 	}
@@ -105,15 +115,19 @@ func renderMirroredDrawer(
 
 	colOff := inner.X - rect.X
 	flushRow := func(y int, bStyle tcell.Style) {
+		edgeRune := ' '
+		if vm.PanelFocused || pal.Name == "terminal" {
+			edgeRune = '│'
+		}
 		if dock == DockRight && rect.W >= 2 {
-			lb.setRune(0, '│', bStyle)
+			lb.setRune(0, edgeRune, bStyle)
 		} else if dock == DockLeft && rect.W >= 2 {
-			lb.setRune(rect.W-1, '│', bStyle)
+			lb.setRune(rect.W-1, edgeRune, bStyle)
 		}
 		lb.flush(screen, rect.X, y)
 	}
 
-	hasFooter := inner.H >= 4
+	hasFooter := inner.H >= 4 && !vm.Mobile
 	bodyH := inner.H
 	if hasFooter {
 		bodyH = inner.H - 1
@@ -122,7 +136,11 @@ func renderMirroredDrawer(
 	// --- Case 1: Drill-in Detail View (narrow docked panel or mobile) ---
 	if vm.ShowDetail && (vm.Mobile || inner.W < 72) {
 		geom.DetailRect = layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: bodyH}
-		ds := prepareDetailState(vm, maxInt(0, bodyH-1))
+		detailHeaderRows := 1
+		if vm.Mobile && bodyH >= 5 {
+			detailHeaderRows = 2
+		}
+		ds := prepareDetailState(vm, maxInt(0, bodyH-detailHeaderRows))
 
 		for r := 0; r < bodyH; r++ {
 			y := inner.Y + r
@@ -141,14 +159,23 @@ func renderMirroredDrawer(
 					}
 				}
 				drawDetailActionBarInto(&lb, colOff, barW, inner.X, y, inner, pal, vm, &geom)
+				if detailHeaderRows == 2 {
+					for i := range geom.Buttons {
+						if geom.Buttons[i].Rect.Y == y {
+							geom.Buttons[i].Rect.H = 2
+						}
+					}
+				}
 				flushRow(y, headerBorderStyle)
+			} else if r < detailHeaderRows {
+				flushRow(y, borderStyle)
 			} else {
-				drawDetailBodyRowInto(&lb, colOff, inner.W, inner.X, y, r-1, ds, pal, vm, &geom)
+				drawDetailBodyRowInto(&lb, colOff, inner.W, inner.X, y, r-detailHeaderRows, ds, pal, vm, &geom)
 				flushRow(y, borderStyle)
 			}
 		}
 		if hasFooter {
-			renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, pal, vm, true)
+			renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, inner.Y+inner.H-1, inner, pal, vm, &geom, true)
 			flushRow(inner.Y+inner.H-1, headerBorderStyle)
 		}
 		return 0, 0, false, geom
@@ -245,7 +272,7 @@ func renderMirroredDrawer(
 		}
 
 		if hasFooter {
-			renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, pal, vm, false)
+			renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, inner.Y+inner.H-1, inner, pal, vm, &geom, false)
 			flushRow(inner.Y+inner.H-1, headerBorderStyle)
 		}
 		return curX, curY, curVisible, geom
@@ -254,7 +281,12 @@ func renderMirroredDrawer(
 	// --- Case 3: Tabbed List Only (!ShowDetail && PanelMode == "tabbed") ---
 	if vm.PanelMode == "tabbed" {
 		bodyBounds := layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: bodyH}
-		listRect := insetListTopPad(layout.Rect{X: inner.X, Y: inner.Y + 2, W: inner.W, H: maxInt(0, bodyH-2)})
+		deskHeader := !vm.Mobile && bodyH >= 8
+		hdrRows := 2
+		if deskHeader {
+			hdrRows = 3
+		}
+		listRect := insetListTopPad(layout.Rect{X: inner.X, Y: inner.Y + hdrRows, W: inner.W, H: maxInt(0, bodyH-hdrRows)})
 		geom.ListRect = listRect
 		if vm.Tab == DrawerTabFiles {
 			geom.FilesListRect = listRect
@@ -267,11 +299,26 @@ func renderMirroredDrawer(
 		for r := 0; r < bodyH; r++ {
 			y := inner.Y + r
 			lb.reset(rect.W, " ", baseStyle)
-			if r == 0 {
-				drawTabbedHeaderInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom, true)
-				flushRow(y, headerBorderStyle)
-			} else if r == 1 {
+			if deskHeader && r == 0 {
+				drawCodeDrawerTopBarInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom)
+				flushRow(y, borderStyle)
+			} else if (deskHeader && r == 1) || (!deskHeader && r == 0) {
+				if deskHeader {
+					drawCodeConnectedTabsInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom)
+					flushRow(y, borderStyle)
+				} else {
+					drawTabbedHeaderInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom, true)
+					flushRow(y, headerBorderStyle)
+				}
+			} else if (deskHeader && r == 2) || (!deskHeader && r == 1) {
 				cx, cy, cv := drawTabbedContextInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom)
+				if vm.Mobile && listRect.Y >= inner.Y+3 {
+					for i := range geom.Buttons {
+						if geom.Buttons[i].Rect.Y == y {
+							geom.Buttons[i].Rect.H = 2
+						}
+					}
+				}
 				if cv {
 					curX, curY, curVisible = cx, cy, true
 				}
@@ -282,7 +329,7 @@ func renderMirroredDrawer(
 			}
 		}
 		if hasFooter {
-			renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, pal, vm, false)
+			renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, inner.Y+inner.H-1, inner, pal, vm, &geom, false)
 			flushRow(inner.Y+inner.H-1, headerBorderStyle)
 		}
 		return curX, curY, curVisible, geom
@@ -360,7 +407,7 @@ func renderMirroredDrawer(
 		}
 
 		if hasFooter {
-			renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, pal, vm, false)
+			renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, inner.Y+inner.H-1, inner, pal, vm, &geom, false)
 			flushRow(inner.Y+inner.H-1, headerBorderStyle)
 		}
 		return curX, curY, curVisible, geom
@@ -387,7 +434,7 @@ func renderMirroredDrawer(
 	}
 
 	if hasFooter {
-		renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, pal, vm, false)
+		renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, inner.Y+inner.H-1, inner, pal, vm, &geom, false)
 		flushRow(inner.Y+inner.H-1, headerBorderStyle)
 	}
 	return curX, curY, curVisible, geom
@@ -499,12 +546,12 @@ func drawSplitFilesHeaderInto(
 	geom *DrawerGeometry,
 	includePanelControls bool,
 ) {
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
 
 	if includePanelControls {
-		closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
+		closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
 		if cw := closeChip.Width(); rightLimit-colStart >= cw {
 			cx := rightLimit - cw
 			if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
@@ -636,12 +683,12 @@ func drawSplitChangesHeaderInto(
 	geom *DrawerGeometry,
 	includePanelControls bool,
 ) {
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
 
 	if includePanelControls {
-		closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
+		closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
 		if cw := closeChip.Width(); rightLimit-colStart >= cw {
 			cx := rightLimit - cw
 			if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
@@ -709,7 +756,7 @@ func drawSplitChangesHeaderInto(
 	}
 	lbl := fmt.Sprintf("CHANGES (%d)", len(vm.Repo.Files))
 	if vm.Repo.IsRepo && vm.Repo.Branch != "" {
-		cand := fmt.Sprintf("CHANGES (%d) · ⎇ %s", len(vm.Repo.Files), vm.Repo.Branch)
+		cand := fmt.Sprintf("CHANGES (%d) · %s", len(vm.Repo.Files), vm.Repo.Branch)
 		if runewidth.StringWidth(cand) < rightLimit-colStart-1 {
 			lbl = cand
 		}
@@ -728,14 +775,14 @@ func drawFilesFilterBarInto(
 	geom *DrawerGeometry,
 	includeHiddenChip bool,
 ) (int, int, bool) {
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
 
 	if includeHiddenChip {
 		dotTone := ChipIdle
 		if vm.IncludeHidden {
-			dotTone = ChipActive
+			dotTone = ChipSecondary
 		}
 		dotChip := HotkeyChip{Label: ".dot", HotkeyIdx: 0, Tone: dotTone, Compact: width < 30}
 		if dw := dotChip.Width(); rightLimit-colStart >= dw+4 {
@@ -751,21 +798,21 @@ func drawFilesFilterBarInto(
 	if filterW <= 0 {
 		return 0, 0, false
 	}
-	filterBg := pal.Surface0
+	filterBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceHighest)
 	slashCol := pal.Accent
 	if vm.PanelFocused && vm.Focus == DrawerFocusFilter {
-		filterBg = pal.SelectionBg
+		filterBg = m3SurfaceBg(pal, pal.SelectionBg, pal.PrimaryContainer)
 		slashCol = pal.Focus
 	}
 	_ = addDrawerButton(geom, "filter", rectX+colStart+1, y, filterW, bounds)
 	lb.fillRange(colStart+1, filterW, " ", tcell.StyleDefault.Background(filterBg).Foreground(pal.Text))
-	lb.drawText(colStart+1, minInt(2, filterW), "/ ", tcell.StyleDefault.Background(filterBg).Foreground(slashCol).Bold(true))
-	textStart := colStart + 3
-	textAvail := filterW - 2
+	lb.drawText(colStart+1, minInt(3, filterW), " / ", tcell.StyleDefault.Background(filterBg).Foreground(slashCol).Bold(true))
+	textStart := colStart + 4
+	textAvail := filterW - 3
 	if textAvail > 0 {
 		if vm.Filter == "" {
 			if vm.Focus != DrawerFocusFilter {
-				lb.drawText(textStart, textAvail, "filter files", tcell.StyleDefault.Background(filterBg).Foreground(pal.Overlay0))
+				lb.drawText(textStart, textAvail, "filter files…", tcell.StyleDefault.Background(filterBg).Foreground(pal.Overlay0))
 			}
 		} else {
 			shown := tailToWidth(vm.Filter, textAvail)
@@ -773,7 +820,7 @@ func drawFilesFilterBarInto(
 		}
 	}
 	if vm.Focus == DrawerFocusFilter {
-		cursorOff := 2
+		cursorOff := 3
 		if textAvail > 0 && vm.Filter != "" {
 			cursorOff += runewidth.StringWidth(tailToWidth(vm.Filter, textAvail))
 		}
@@ -785,6 +832,119 @@ func drawFilesFilterBarInto(
 	return 0, 0, false
 }
 
+func drawCodeDrawerTopBarInto(
+	lb *lineBuf,
+	colStart, width, rectX, y int,
+	bounds layout.Rect,
+	pal config.Palette,
+	vm DrawerViewModel,
+	geom *DrawerGeometry,
+) {
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+	rightLimit := colStart + width
+
+	closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
+	if cw := closeChip.Width(); rightLimit-colStart >= cw {
+		cx := rightLimit - cw
+		if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
+			drawHotkeyChipInto(lb, cx, closeChip, pal)
+			rightLimit = cx - 1
+		}
+	}
+	modeKeyIdx := -1
+	if vm.PanelFocused {
+		modeKeyIdx = 0
+	}
+	modeChip := HotkeyChip{Label: "◫", HotkeyIdx: modeKeyIdx, Tone: ChipIdle}
+	if mw := modeChip.Width(); rightLimit-colStart >= mw {
+		mx := rightLimit - mw
+		if addDrawerButton(geom, "mode:toggle", rectX+mx, y, mw, bounds) {
+			drawHotkeyChipInto(lb, mx, modeChip, pal)
+			rightLimit = mx - 1
+		}
+	}
+	refChip := HotkeyChip{Label: "↻", HotkeyIdx: -1, Tone: ChipIdle}
+	if vm.Loading {
+		refChip = HotkeyChip{Label: "↻", HotkeyIdx: 0, Tone: ChipWarn}
+	}
+	if rw := refChip.Width(); rightLimit-colStart >= rw {
+		rx := rightLimit - rw
+		if addDrawerButton(geom, "refresh", rectX+rx, y, rw, bounds) {
+			drawHotkeyChipInto(lb, rx, refChip, pal)
+			rightLimit = rx - 1
+		}
+	}
+	brandCol := pal.Accent
+	if vm.PanelFocused {
+		brandCol = pal.Focus
+	}
+	if avail := rightLimit - (colStart + 1); avail > 0 {
+		lb.drawText(colStart+1, avail, "CODE", tcell.StyleDefault.Background(bg).Foreground(brandCol).Bold(true))
+	}
+}
+
+func drawCodeConnectedTabsInto(
+	lb *lineBuf,
+	colStart, width, rectX, y int,
+	bounds layout.Rect,
+	pal config.Palette,
+	vm DrawerViewModel,
+	geom *DrawerGeometry,
+) {
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	segBg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
+	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+
+	activeBg := m3SurfaceBg(pal, pal.Surface1, pal.SecondaryContainer)
+	activeFg := pal.OnSecondaryContainer
+	if activeFg == tcell.ColorDefault {
+		activeFg = pal.Text
+	}
+	activeStyle := tcell.StyleDefault.Background(activeBg).Foreground(activeFg).Bold(true)
+	if vm.PanelFocused {
+		activeStyle = tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
+	}
+	inactiveStyle := tcell.StyleDefault.Background(segBg).Foreground(pal.Subtext0)
+
+	segX := colStart + 1
+	segAvail := width - 2
+	if segAvail < 6 {
+		return
+	}
+	half := (segAvail - 1) / 2
+	fw := half
+	cw := segAvail - 1 - half
+
+	drawSeg := func(id string, x, w int, active bool, label, badge string) {
+		if w <= 0 || !addDrawerButton(geom, id, rectX+x, y, w, bounds) {
+			return
+		}
+		st := inactiveStyle
+		if active {
+			st = activeStyle
+		}
+		lb.fillRange(x, w, " ", st)
+		txt := label + badge
+		if runewidth.StringWidth(txt) > w {
+			txt = label
+		}
+		startX := x + maxInt(0, (w-runewidth.StringWidth(txt))/2)
+		lb.drawText(startX, w-(startX-x), txt, st)
+	}
+
+	chgBadge := ""
+	if n := len(vm.Repo.Files); n > 0 {
+		chgBadge = fmt.Sprintf(" (%d)", n)
+	}
+	chgLabel := "CHANGES"
+	if cw < runewidth.StringWidth("CHANGES"+chgBadge) {
+		chgLabel = "CHG"
+	}
+	drawSeg("tab:files", segX, fw, vm.Tab == DrawerTabFiles, "FILES", "")
+	drawSeg("tab:changes", segX+fw+1, cw, vm.Tab == DrawerTabChanges, chgLabel, chgBadge)
+}
+
 func drawTabbedHeaderInto(
 	lb *lineBuf,
 	colStart, width, rectX, y int,
@@ -794,12 +954,12 @@ func drawTabbedHeaderInto(
 	geom *DrawerGeometry,
 	includeClose bool,
 ) {
-	bg := pal.PanelBg
+	bg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
 
 	if includeClose {
-		closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
+		closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
 		if cw := closeChip.Width(); rightLimit-colStart >= cw {
 			cx := rightLimit - cw
 			if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
@@ -833,16 +993,25 @@ func drawTabbedHeaderInto(
 	}
 
 	filesLbl := " FILES "
-	changesLbl := fmt.Sprintf(" CHANGES(%d) ", len(vm.Repo.Files))
+	changesLbl := fmt.Sprintf(" CHANGES (%d) ", len(vm.Repo.Files))
+	if rightLimit-colStart < runewidth.StringWidth(filesLbl)+runewidth.StringWidth(changesLbl)+2 {
+		filesLbl = " FILES "
+		changesLbl = fmt.Sprintf(" CHG(%d) ", len(vm.Repo.Files))
+	}
 	if rightLimit-colStart < runewidth.StringWidth(filesLbl)+runewidth.StringWidth(changesLbl)+2 {
 		filesLbl = " FLS "
 		changesLbl = fmt.Sprintf(" CHG(%d) ", len(vm.Repo.Files))
 	}
-	activeStyle := tcell.StyleDefault.Background(pal.Surface1).Foreground(pal.Text).Bold(true)
+	activeBg := m3SurfaceBg(pal, pal.Surface1, pal.SecondaryContainer)
+	activeFg := pal.OnSecondaryContainer
+	if activeFg == tcell.ColorDefault {
+		activeFg = pal.Text
+	}
+	activeStyle := tcell.StyleDefault.Background(activeBg).Foreground(activeFg).Bold(true)
 	if vm.PanelFocused {
 		activeStyle = tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
 	}
-	inactiveStyle := tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Subtext0)
+	inactiveStyle := tcell.StyleDefault.Background(m3SurfaceBg(pal, pal.Surface0, pal.SurfaceLow)).Foreground(pal.Subtext0)
 
 	tx := colStart + 1
 	fw := runewidth.StringWidth(filesLbl)
@@ -877,7 +1046,7 @@ func drawTabbedContextInto(
 	if vm.Tab == DrawerTabFiles {
 		return drawFilesFilterBarInto(lb, colStart, width, rectX, y, bounds, pal, vm, geom, true)
 	}
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
 	if vm.Repo.IsRepo {
@@ -890,9 +1059,9 @@ func drawTabbedContextInto(
 		stgChip := HotkeyChip{Label: stgLbl, HotkeyIdx: 0, Tone: ChipIdle}
 		ustgChip := HotkeyChip{Label: ustgLbl, HotkeyIdx: 0, Tone: ChipIdle}
 		if vm.ShowStaged {
-			stgChip.Tone = ChipPrimary
+			stgChip.Tone = ChipSecondary
 		} else {
-			ustgChip.Tone = ChipPrimary
+			ustgChip.Tone = ChipSecondary
 		}
 		if sw := stgChip.Width(); rightLimit-colStart >= sw {
 			sx := rightLimit - sw
@@ -914,7 +1083,7 @@ func drawTabbedContextInto(
 		} else if branch == "" {
 			branch = "HEAD"
 		}
-		text := "⎇ " + branch
+		text := branch
 		if vm.Repo.Ahead > 0 {
 			text += fmt.Sprintf(" +%d", vm.Repo.Ahead)
 		}
@@ -966,7 +1135,7 @@ func drawFilesRowAtY(
 	if rowIdx < 0 || rowIdx >= geom.FilesListRect.H {
 		return
 	}
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	contentW := width
 	if (ls.hasAbove || ls.hasBelow) && width >= 4 {
 		contentW = width - 1
@@ -992,6 +1161,44 @@ func drawFilesRowAtY(
 		return
 	}
 	if ls.step > 1 && rowIdx%ls.step != 0 {
+		// M3 2-line File List Tile matching left sidebar style: elevated SurfaceHigh card + ▎ bar + subtitle.
+		slot := rowIdx / ls.step
+		idx := ls.scroll + slot
+		if idx >= 0 && idx < ls.count && idx < len(vm.TreeEntries) {
+			entry := vm.TreeEntries[idx]
+			isSel := vm.Tab == DrawerTabFiles && idx == vm.FileSelected
+			rowBg := bg
+			if isSel {
+				rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
+			}
+			lb.fillRange(colStart, contentW, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+			if isSel && contentW > 0 {
+				barCol := pal.Accent
+				if vm.PanelFocused && vm.Focus == DrawerFocusList {
+					barCol = pal.Focus
+				}
+				lb.setRune(colStart, '▎', tcell.StyleDefault.Background(rowBg).Foreground(barCol))
+			}
+			sub := ""
+			if entry.IsDir {
+				if entry.RelPath != "" && entry.RelPath != entry.Name {
+					sub = entry.RelPath + "/"
+				} else {
+					sub = "folder"
+				}
+			} else if slash := strings.LastIndexByte(entry.RelPath, '/'); slash > 0 {
+				sub = entry.RelPath[:slash+1]
+			} else {
+				sub = "./"
+			}
+			if entry.GitStatus != "" {
+				sub += " · " + entry.GitStatus
+			}
+			indent := minInt(entry.Depth*2, maxInt(0, contentW-10)) + 3
+			if avail := contentW - indent - 1; avail > 2 && sub != "" {
+				lb.drawText(colStart+indent, avail, sub, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+			}
+		}
 		return
 	}
 	slot := rowIdx
@@ -1002,7 +1209,14 @@ func drawFilesRowAtY(
 	if idx < 0 || idx >= ls.count {
 		return
 	}
-	hit := HitRow{Index: idx, Rect: layout.Rect{X: geom.FilesListRect.X, Y: y, W: geom.FilesListRect.W, H: 1}}
+	hitH := 1
+	if ls.step > 1 {
+		hitH = minInt(ls.step, (geom.FilesListRect.Y+geom.FilesListRect.H)-y)
+		if hitH < 1 {
+			hitH = 1
+		}
+	}
+	hit := HitRow{Index: idx, Rect: layout.Rect{X: geom.FilesListRect.X, Y: y, W: geom.FilesListRect.W, H: hitH}}
 	geom.FilesRows = append(geom.FilesRows, hit)
 	if vm.Tab == DrawerTabFiles {
 		geom.ListRows = append(geom.ListRows, hit)
@@ -1054,6 +1268,29 @@ func drawChangesRowAtY(
 		return
 	}
 	if ls.step > 1 && rowIdx%ls.step != 0 {
+		// M3 2-line Change List Tile: show relative directory path on Line 2.
+		slot := rowIdx / ls.step
+		idx := ls.scroll + slot
+		if idx >= 0 && idx < ls.count && idx < len(vm.Repo.Files) {
+			f := vm.Repo.Files[idx]
+			rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+			isSel := vm.Tab == DrawerTabChanges && idx == vm.ChangeSelected
+			if isSel {
+				rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
+			}
+			lb.fillRange(colStart, contentW, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+			if isSel && contentW > 0 {
+				barCol := pal.Accent
+				if vm.PanelFocused {
+					barCol = pal.Focus
+				}
+				lb.setRune(colStart, '▎', tcell.StyleDefault.Background(rowBg).Foreground(barCol))
+			}
+			if slash := strings.LastIndexByte(f.Path, '/'); slash > 0 && contentW > 5 {
+				dir := f.Path[:slash+1]
+				lb.drawText(colStart+4, contentW-5, dir, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+			}
+		}
 		return
 	}
 	slot := rowIdx
@@ -1064,7 +1301,14 @@ func drawChangesRowAtY(
 	if idx < 0 || idx >= ls.count {
 		return
 	}
-	hit := HitRow{Index: idx, Rect: layout.Rect{X: geom.ChangesListRect.X, Y: y, W: geom.ChangesListRect.W, H: 1}}
+	hitH := 1
+	if ls.step > 1 {
+		hitH = minInt(ls.step, (geom.ChangesListRect.Y+geom.ChangesListRect.H)-y)
+		if hitH < 1 {
+			hitH = 1
+		}
+	}
+	hit := HitRow{Index: idx, Rect: layout.Rect{X: geom.ChangesListRect.X, Y: y, W: geom.ChangesListRect.W, H: hitH}}
 	geom.ChangesRows = append(geom.ChangesRows, hit)
 	if vm.Tab == DrawerTabChanges {
 		geom.ListRows = append(geom.ListRows, hit)
@@ -1079,44 +1323,56 @@ func drawChangesRowAtY(
 func renderMirroredDrawerFooter(
 	lb *lineBuf,
 	rect layout.Rect,
-	colStart, width int,
+	colStart, width, y int,
+	bounds layout.Rect,
 	pal config.Palette,
 	vm DrawerViewModel,
+	geom *DrawerGeometry,
 	inDrillIn bool,
 ) {
-	bg := pal.PanelBg
+	bg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
 	lb.reset(rect.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 	if width <= 2 {
 		return
 	}
-	var hint string
-	switch {
-	case vm.Focus == DrawerFocusFilter:
-		hint = "type to filter · enter list · esc clear"
-	case inDrillIn && vm.Tab == DrawerTabChanges:
-		if width < 44 {
-			hint = "↑↓ · [/] · s · @ · e · esc"
-		} else {
-			hint = "↑↓ scroll · [/] hunk · s stage · @ ref · e edit · esc back"
-		}
-	case inDrillIn:
-		if width < 44 {
-			hint = "↑↓ · @ ref · e edit · esc"
-		} else {
-			hint = "↑↓ scroll · @ insert ref · e $EDITOR · esc back"
-		}
-	case vm.Tab == DrawerTabChanges:
-		if width < 44 {
-			hint = "enter diff · s · tab · m · q"
-		} else {
-			hint = "enter diff · s stage · tab section · m split/tab · @ ref · q close"
-		}
-	default:
-		if width < 44 {
-			hint = "enter open · / · tab · m · q"
-		} else {
-			hint = "enter open · / filter · tab section · m split/tab · @ ref · q close"
-		}
+	if vm.Focus == DrawerFocusFilter {
+		lb.drawText(colStart+1, width-2, "type to filter · enter list · esc clear", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+		return
 	}
-	lb.drawText(colStart+1, width-2, hint, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+	// M3 Supporting Pane bottom action chips matching the mockup: [Stage] [@Ref] [Edit]
+	type footerChip struct {
+		id   string
+		chip HotkeyChip
+	}
+	var chips []footerChip
+	if vm.Tab == DrawerTabChanges && vm.Repo.IsRepo {
+		stageLbl := "Stage"
+		if vm.ShowStaged {
+			stageLbl = "Unstage"
+		}
+		chips = append(chips,
+			footerChip{id: "stage", chip: HotkeyChip{Label: stageLbl, HotkeyIdx: -1, Tone: ChipPrimaryTonal}},
+			footerChip{id: "ref", chip: HotkeyChip{Label: "@Ref", HotkeyIdx: -1, Tone: ChipIdle}},
+			footerChip{id: "edit", chip: HotkeyChip{Label: "Edit", HotkeyIdx: -1, Tone: ChipIdle}},
+		)
+	} else {
+		chips = append(chips,
+			footerChip{id: "filter", chip: HotkeyChip{Label: "/ Filter", HotkeyIdx: -1, Tone: ChipPrimaryTonal}},
+			footerChip{id: "ref", chip: HotkeyChip{Label: "@Ref", HotkeyIdx: -1, Tone: ChipIdle}},
+			footerChip{id: "edit", chip: HotkeyChip{Label: "Edit", HotkeyIdx: -1, Tone: ChipIdle}},
+		)
+	}
+	cx := colStart + 1
+	endCol := colStart + width - 1
+	for _, fc := range chips {
+		cw := fc.chip.Width()
+		if cx+cw > endCol {
+			break
+		}
+		if addDrawerButton(geom, fc.id, rect.X+cx, y, cw, bounds) {
+			drawHotkeyChipInto(lb, cx, fc.chip, pal)
+		}
+		cx += cw + 1
+	}
+	_ = inDrillIn
 }

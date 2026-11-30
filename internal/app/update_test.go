@@ -289,25 +289,78 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 		})
 	})
 
-	// 1. Tap lower-left SHIP status pill -> opens Ship menu modal.
+	// 1. Tap top-left ≡ hamburger chip -> opens mobile M3 Ship Quick Sheet with 4 items
+	//    (New Tab / Launch Agent, Command Palette, Alert Inbox, Check Updates).
 	posCh := make(chan [2]int, 1)
 	a.post(func() { posCh <- [2]int{a.geom.StatusModeRect.X + 1, a.geom.StatusModeRect.Y} })
 	pos := <-posCh
 	clickAt(pos[0], pos[1])
-	waitFor("Ship menu modal opened", func() bool {
+	waitFor("mobile Ship Quick Sheet opened with 4 items", func() bool {
 		return readState(func() bool {
-			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) == 9
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) == 4
 		})
 	})
 
-	// 2. Tap "Files" (index 3) in Ship menu -> opens mobile Files overlay.
+	// 1b. Tap "Command Palette" (index 1) -> opens Command Palette; Esc closes it.
 	a.post(func() {
-		r := a.geom.Modal.Rows[3].Rect
+		r := a.geom.Modal.Rows[1].Rect
 		posCh <- [2]int{r.X + 2, r.Y}
 	})
 	pos = <-posCh
 	clickAt(pos[0], pos[1])
-	waitFor("Files overlay opened from Ship menu", func() bool {
+	waitFor("Command Palette opened from mobile Ship Quick Sheet", func() bool {
+		return readState(func() bool {
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalPalette
+		})
+	})
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	waitFor("Command Palette closed on Esc", func() bool {
+		return readState(func() bool { return a.state.Modal == nil })
+	})
+
+	// 1c. Reopen ≡ hamburger -> tap "Alert Inbox" (index 2) -> opens Alert Inbox; Esc closes it.
+	a.post(func() { posCh <- [2]int{a.geom.StatusModeRect.X + 1, a.geom.StatusModeRect.Y} })
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("mobile Ship Quick Sheet reopened", func() bool {
+		return readState(func() bool {
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) == 4
+		})
+	})
+	a.post(func() {
+		r := a.geom.Modal.Rows[2].Rect
+		posCh <- [2]int{r.X + 2, r.Y}
+	})
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("Alert Inbox opened from mobile Ship Quick Sheet", func() bool {
+		return readState(func() bool {
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalNotifications
+		})
+	})
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	waitFor("Alert Inbox closed on Esc", func() bool {
+		return readState(func() bool { return a.state.Modal == nil })
+	})
+
+	tapMobileNav := func(id string) {
+		waitFor("mobile nav "+id+" ready", func() bool {
+			return readState(func() bool {
+				for _, b := range a.geom.MobileNavButtons {
+					if b.ID == id {
+						pos = [2]int{b.Rect.X + 1, b.Rect.Y}
+						return true
+					}
+				}
+				return false
+			})
+		})
+		clickAt(pos[0], pos[1])
+	}
+
+	// 2. Tap "Code" in Bottom Navigation Bar -> opens mobile Files overlay.
+	tapMobileNav("nav:code")
+	waitFor("Files overlay opened from Bottom Nav", func() bool {
 		return readState(func() bool {
 			return a.state.Modal == nil && a.state.Drawer.Open && a.geom.DrawerOpen && a.state.Drawer.Tab == 0
 		})
@@ -327,22 +380,9 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 		})
 	})
 
-	// 4. Open Ship menu again -> tap "Spaces" (index 1) -> expand accordion chevron -> tap nested Tab 1!
-	a.post(func() { posCh <- [2]int{a.geom.StatusModeRect.X + 1, a.geom.StatusModeRect.Y} })
-	pos = <-posCh
-	clickAt(pos[0], pos[1])
-	waitFor("Ship menu reopened", func() bool {
-		return readState(func() bool {
-			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) > 1
-		})
-	})
-	a.post(func() {
-		r := a.geom.Modal.Rows[1].Rect
-		posCh <- [2]int{r.X + 2, r.Y}
-	})
-	pos = <-posCh
-	clickAt(pos[0], pos[1])
-	waitFor("mobile Spaces opened from Ship menu", func() bool {
+	// 4. Tap "Spaces" in Bottom Navigation Bar -> expand accordion chevron -> tap nested Tab 1!
+	tapMobileNav("nav:spaces")
+	waitFor("mobile Spaces opened from Bottom Nav", func() bool {
 		return readState(func() bool {
 			return a.state.MobileInboxOpen && len(a.geom.WorkspaceToggleRects) > 0
 		})
@@ -375,21 +415,8 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 		})
 	})
 
-	// 5. Open Ship menu -> tap "Herd" (index 2) -> tap icon on first HERD entry to pin, tap again to unpin!
-	a.post(func() { posCh <- [2]int{a.geom.StatusModeRect.X + 1, a.geom.StatusModeRect.Y} })
-	pos = <-posCh
-	clickAt(pos[0], pos[1])
-	waitFor("Ship menu reopened for Herd", func() bool {
-		return readState(func() bool {
-			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) > 2
-		})
-	})
-	a.post(func() {
-		r := a.geom.Modal.Rows[2].Rect
-		posCh <- [2]int{r.X + 2, r.Y}
-	})
-	pos = <-posCh
-	clickAt(pos[0], pos[1])
+	// 5. Tap "Herd" in Bottom Navigation Bar -> tap ★/☆ pin button on first HERD entry to pin, tap again to unpin!
+	tapMobileNav("nav:herd")
 	waitFor("mobile Herd opened with clickable pin icons", func() bool {
 		return readState(func() bool {
 			return a.state.MobileInboxOpen && a.state.NavigateSection == 1 && len(a.geom.SidebarAgentPinRects) > 0
@@ -428,22 +455,9 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 		})
 	})
 
-	// 6. From HERD overlay, open Ship menu -> tap "Back to Tab" (index 0) -> returns straight to active tab!
-	a.post(func() { posCh <- [2]int{a.geom.StatusModeRect.X + 1, a.geom.StatusModeRect.Y} })
-	pos = <-posCh
-	clickAt(pos[0], pos[1])
-	waitFor("Ship menu opened from Herd", func() bool {
-		return readState(func() bool {
-			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) > 0
-		})
-	})
-	a.post(func() {
-		r := a.geom.Modal.Rows[0].Rect
-		posCh <- [2]int{r.X + 2, r.Y}
-	})
-	pos = <-posCh
-	clickAt(pos[0], pos[1])
-	waitFor("Back to Tab closed Herd overlay and returned to active tab", func() bool {
+	// 6. From HERD overlay, tap "Ship" in Bottom Navigation Bar -> returns straight to active tab!
+	tapMobileNav("nav:ship")
+	waitFor("Ship bottom nav closed Herd overlay and returned to active tab", func() bool {
 		return readState(func() bool {
 			return !a.state.MobileInboxOpen && !a.state.Drawer.Open && a.state.Mode == state.ModeNormal
 		})
