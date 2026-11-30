@@ -20,6 +20,7 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/programs"
 	"github.com/jmmaranan/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/update"
 )
 
 //go:embed skill.md
@@ -32,16 +33,19 @@ func SkillText() string {
 
 // GlobalOptions carries session/socket targeting and output preferences from main or tests.
 type GlobalOptions struct {
-	Session        string
-	Socket         string
-	ControlSocket  string
-	HCBinary       string
-	ConfigPath     string
-	ExtraEnv       []string
-	JSON           bool
-	ForceText      bool
-	CallerTerminal string
-	StdoutIsTTY    bool
+	Version         string
+	Session         string
+	Socket          string
+	ControlSocket   string
+	HCBinary        string
+	ConfigPath      string
+	ExtraEnv        []string
+	JSON            bool
+	ForceText       bool
+	CallerTerminal  string
+	StdoutIsTTY     bool
+	UpdateCheckOpts *update.CheckOptions
+	RunUpdateCmd    func(ctx context.Context, cmd string, stdout, stderr io.Writer) error
 }
 
 // IsSubcommand reports whether arg is a recognized ship CLI subcommand.
@@ -50,7 +54,7 @@ func IsSubcommand(arg string) bool {
 	case "ls", "status", "tab", "split", "pane", "ws", "workspace",
 		"focus", "rename", "close", "zoom", "broadcast", "sidebar", "layout",
 		"files", "changes", "diff", "drawer", "panels", "recipe",
-		"toast", "pin", "unread", "do", "commands", "completion", "help":
+		"toast", "pin", "unread", "do", "commands", "completion", "update", "help":
 		return true
 	default:
 		return false
@@ -128,6 +132,8 @@ func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr 
 		return 0
 	case "completion":
 		return runCompletion(rest, opts, stdout, stderr)
+	case "update":
+		return runUpdate(ctx, rest, opts, stdout, stderr)
 	case "ls":
 		return runLS(ctx, rest, opts, stdout, stderr)
 	case "status":
@@ -2117,6 +2123,7 @@ Usage:
   ship do <command> [--arg val ... | '{json}'] Run any ship control command
   ship commands [--json]                       List all 'ship do' commands (works offline)
   ship completion <bash|zsh|fish>              Generate shell completion scripts
+  ship update [--check|--dry-run|--version vX] Check for or install ship updates
   ship --skill                                 Print the agent skill guide (ship + hc)
   ship --version                               Print version
 

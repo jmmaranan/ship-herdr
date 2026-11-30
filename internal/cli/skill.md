@@ -77,6 +77,7 @@ ship pin t7                  # pin agent (--off to unpin)
 ship unread t7               # mark agent unread (--off / --read to mark read, --toggle to toggle)
 ship close pane --keep       # close pane/tab/ws (--keep leaves terminal alive in hc)
 ship completion zsh          # generate bash | zsh | fish shell completions
+ship update [--check]        # check for or install ship-herdr updates
 ```
 
 ## Multi-agent delegation & review loops (`ship` + `hc`)

@@ -88,6 +88,7 @@ func main() {
 	defer cancel()
 
 	globalOpts := cli.GlobalOptions{
+		Version:       version,
 		Session:       *sessionFlag,
 		Socket:        *socketFlag,
 		ControlSocket: *controlSockFlag,

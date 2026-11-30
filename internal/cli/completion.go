@@ -112,8 +112,8 @@ _ship_completions() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
   fi
 
-  local global_flags="--session --socket --control-socket --hc --config --theme --layout --json --text --nested --skill --version --help"
-  local subcommands="ls status tab split ws workspace focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread do commands completion help"
+  local global_flags="--session --socket --control-socket --hc --config --theme --layout --json --text --nested --takeover --skill --version --help"
+  local subcommands="ls status tab split ws workspace focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread do commands completion update help"
   local agents="claude codex gemini opencode pi agy cursor copilot amp aider"
   local themes="%s"
 
@@ -384,6 +384,9 @@ _ship_completions() {
         COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") )
       fi
       ;;
+    update)
+      COMPREPLY=( $(compgen -W "--check --dry-run --version -v --force -f --json --text --help" -- "$cur") )
+      ;;
   esac
 }
 
@@ -476,6 +479,7 @@ _ship() {
     'do:Execute any ship control command'
     'commands:List all ship do commands offline'
     'completion:Generate shell completion scripts (bash, zsh, fish)'
+    'update:Check for or install ship-herdr updates'
     'help:Show CLI usage and help'
   )
 
@@ -712,6 +716,16 @@ _ship() {
         completion)
           _arguments '(-h --help)'{-h,--help}'[Show help]' '1:shell:(bash zsh fish)'
           ;;
+        update)
+          _arguments \
+            '--check[Check for updates without installing]' \
+            '--dry-run[Print the upgrade command without running it]' \
+            '(-v --version)'{-v,--version}'[Install a specific release tag]:tag:' \
+            '(-f --force)'{-f,--force}'[Re-run upgrade even if already up to date]' \
+            '--json[Force JSON output]' \
+            '--text[Force human-readable output]' \
+            '(-h --help)'{-h,--help}'[Show help]'
+          ;;
       esac
       ;;
   esac
@@ -746,7 +760,7 @@ function __ship_targets
   '
 end
 
-set -l __ship_subcmds ls status tab split ws workspace focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread do commands completion help
+set -l __ship_subcmds ls status tab split ws workspace focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread do commands completion update help
 set -l __ship_agents claude codex gemini opencode pi agy cursor copilot amp aider
 
 complete -c ship -f
@@ -793,6 +807,7 @@ complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a unread 
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a do -d 'Run any ship control command'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a commands -d 'List all ship do commands offline'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a completion -d 'Generate shell completions (bash, zsh, fish)'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a update -d 'Check for or install ship updates'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a help -d 'Show help'
 
 # tab & split
@@ -883,5 +898,9 @@ complete -c ship -n '__fish_seen_subcommand_from unread' -l off -d 'Mark read'
 complete -c ship -n '__fish_seen_subcommand_from unread' -l read -d 'Mark read'
 complete -c ship -n '__fish_seen_subcommand_from unread' -l toggle -d 'Toggle unread state'
 %scomplete -c ship -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish' -d 'Target shell'
+complete -c ship -n '__fish_seen_subcommand_from update' -l check -d 'Check for updates without installing'
+complete -c ship -n '__fish_seen_subcommand_from update' -l dry-run -d 'Print upgrade command without running it'
+complete -c ship -n '__fish_seen_subcommand_from update' -s v -l version -r -d 'Install a specific release tag'
+complete -c ship -n '__fish_seen_subcommand_from update' -s f -l force -d 'Re-run upgrade even if up to date'
 `, themes, doLines.String())
 }

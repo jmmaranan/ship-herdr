@@ -523,6 +523,25 @@ func DetectInstallMethod(execPath, latestTag, repo string, envPtr *DetectEnv) In
 	}
 }
 
+// WithPinnedTag returns a copy of info whose upgrade command pins tag when the
+// install method supports an explicit release version (such as install.sh).
+func WithPinnedTag(info InstallInfo, tag string) InstallInfo {
+	if !IsValidReleaseTag(tag) {
+		return info
+	}
+	if info.Method == MethodInstallScript {
+		const pipeSh = " | sh"
+		const pipeDir = " | SHIP_INSTALL_DIR="
+		switch {
+		case strings.Contains(info.Command, pipeDir):
+			info.Command = strings.Replace(info.Command, pipeDir, " | SHIP_VERSION="+shellSingleQuote(tag)+" SHIP_INSTALL_DIR=", 1)
+		case strings.HasSuffix(info.Command, pipeSh):
+			info.Command = strings.TrimSuffix(info.Command, pipeSh) + " | SHIP_VERSION=" + shellSingleQuote(tag) + " sh"
+		}
+	}
+	return info
+}
+
 func shortenHomeDir(p, home string) string {
 	if p == "" || home == "" {
 		return p
