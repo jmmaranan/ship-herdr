@@ -2280,16 +2280,41 @@ func TestM3BorderlessDialogStackedRailsAndLightThemeHerdHeaders(t *testing.T) {
 			}
 		}
 	}
-	r0, _, st0, _ := sim.GetContent(box.X, box.Y)
+	// Outer 1-row top / 2-col left padding around the dialog header and body.
+	rPad, _, stPad, _ := sim.GetContent(box.X, box.Y)
+	_, bgPad, _ := stPad.Decompose()
+	if rPad != ' ' || bgPad != pal.Surface {
+		t.Errorf("expected outer modal card padding (' ' on Surface) at top-left (%d,%d), got rune=%q bg=%v want=%v", box.X, box.Y, rPad, bgPad, pal.Surface)
+	}
+	r0, _, st0, _ := sim.GetContent(box.X+2, box.Y+1)
 	_, bg0, _ := st0.Decompose()
 	if r0 != ' ' || bg0 != pal.Focus {
-		t.Errorf("expected zero-overhang cell-background accent bar (' ' on Focus), got rune=%q bg=%v want=%v", r0, bg0, pal.Focus)
+		t.Errorf("expected zero-overhang cell-background accent bar (' ' on Focus) at inset header (%d,%d), got rune=%q bg=%v want=%v", box.X+2, box.Y+1, r0, bg0, pal.Focus)
 	}
 	if strings.Contains(txt, "▎") {
 		t.Errorf("expected no overhanging U+258E '▎' glyphs anywhere on screen")
 	}
-	if len(g.Modal.Rows) == 0 || g.Modal.Rows[0].Rect.Y != box.Y+2 || g.Modal.Rows[0].Rect.X != box.X+1 {
-		t.Errorf("expected consistent 1-cell top/left margin inside modal (box=%+v), got first row=%+v", box, g.Modal.Rows)
+	// Settings modal has 1-row top pad + header + 1-row gap + search bar + rule = box.Y+5 for first row.
+	if len(g.Modal.Rows) == 0 || g.Modal.Rows[0].Rect.Y != box.Y+5 || g.Modal.Rows[0].Rect.X != box.X+2 {
+		t.Errorf("expected consistent outer padding + search header inside Settings modal (box=%+v), got first row=%+v", box, g.Modal.Rows)
+	}
+	if !strings.Contains(txt, "search settings…") {
+		t.Errorf("expected Settings modal search placeholder:\n%s", txt)
+	}
+	// Filtering Settings narrows rendered rows and displays the match badge.
+	st.Modal.Query = "focus"
+	gFiltered := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(gFiltered.Modal.Rows) != 1 {
+		t.Errorf("expected Settings search %q to narrow to 1 row (Focus color), got %d", st.Modal.Query, len(gFiltered.Modal.Rows))
+	}
+	txtFiltered := screenText(sim)
+	if !strings.Contains(txtFiltered, "Focus color") || !strings.Contains(txtFiltered, "1/") {
+		t.Errorf("expected filtered Settings modal to show Focus color and match badge:\n%s", txtFiltered)
+	}
+	st.Modal.Query = "zzzz-no-match"
+	gEmpty := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(gEmpty.Modal.Rows) != 0 || !strings.Contains(screenText(sim), "No matching settings") {
+		t.Errorf("expected empty Settings search state, got rows=%d:\n%s", len(gEmpty.Modal.Rows), screenText(sim))
 	}
 	if len(g.NavRailButtons) != 4 || g.NavRailButtons[0].Rect.Y != 0 || g.NavRailButtons[1].Rect.Y != 3 || g.NavRailButtons[2].Rect.Y != 6 || g.NavRailButtons[3].Rect.Y != 9 {
 		t.Errorf("expected stacked 6x3 Periodic-table left rail tiles at Y=0,3,6,9, got %+v", g.NavRailButtons)

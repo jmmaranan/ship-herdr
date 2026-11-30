@@ -403,6 +403,7 @@ type DrawerState struct {
 	DiffStaged     bool
 	Diff           *workspace.FileDiff
 	DiffScroll     int
+	DiffColScroll  int // horizontal scroll column offset when soft-wrap is off
 	DiffCursor     int // 0-based index into Diff.Lines (-1 = none)
 }
 

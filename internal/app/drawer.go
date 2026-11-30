@@ -302,6 +302,7 @@ func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
 		d.DiffPath = ""
 		d.Diff = nil
 		d.DiffScroll = 0
+		d.DiffColScroll = 0
 		d.DiffCursor = -1
 		d.ShowDetail = false
 	} else {
@@ -745,6 +746,7 @@ func (a *App) loadDrawerDiff(ctx context.Context, cf workspace.ChangedFile, stag
 			cur.DiffPath = cf.Path
 			cur.DiffStaged = staged
 			cur.DiffScroll = 0
+			cur.DiffColScroll = 0
 			if len(diff.Hunks) > 0 {
 				cur.DiffCursor = diff.Hunks[0].LineIdx
 			} else if len(diff.Lines) > 0 {
@@ -752,6 +754,7 @@ func (a *App) loadDrawerDiff(ctx context.Context, cf workspace.ChangedFile, stag
 			} else {
 				cur.DiffCursor = -1
 			}
+			a.ensureDrawerDetailCursorVisible()
 			a.markDirty()
 		})
 	}()
@@ -833,7 +836,9 @@ func (a *App) jumpDrawerHunk(delta int) {
 		}
 	}
 	d.DiffCursor = targetIdx
-	d.DiffScroll = targetIdx
+	detailW, viewH := a.drawerDetailBodySize()
+	visRow, _, _, _ := ui.DiffCursorMetrics(d.Diff.Lines, detailW, viewH, targetIdx, d.EffectivePreviewWrap(a.geom.IsMobile))
+	d.DiffScroll = visRow
 	a.clampDrawerDetailScroll()
 }
 
@@ -857,6 +862,7 @@ func (a *App) toggleDrawerPreviewWrap() {
 	d.PreviewWrap = next
 	d.PreviewWrapSet = true
 	d.PreviewColScroll = 0
+	d.DiffColScroll = 0
 	a.ensureDrawerDetailCursorVisible()
 	if next {
 		a.state.SetToast("Soft wrap: on", false, 1500*time.Millisecond)
@@ -867,24 +873,42 @@ func (a *App) toggleDrawerPreviewWrap() {
 
 func (a *App) scrollDrawerPreviewHorizontal(delta int) {
 	d := &a.state.Drawer
-	if d.Tab != int(ui.DrawerTabFiles) || d.Preview == nil || d.Preview.Binary || d.Preview.Image != nil {
-		return
-	}
 	if d.EffectivePreviewWrap(a.geom.IsMobile) {
 		return
 	}
 	detailW, bodyH := a.drawerDetailBodySize()
-	_, _, _, maxCol := ui.PreviewCursorMetrics(d.Preview.Lines, d.Preview.TotalLines, detailW, bodyH, d.PreviewCursor, false)
-	if maxCol <= 0 {
-		d.PreviewColScroll = 0
+	if d.Tab == int(ui.DrawerTabFiles) {
+		if d.Preview == nil || d.Preview.Binary || d.Preview.Image != nil {
+			return
+		}
+		_, _, _, maxCol := ui.PreviewCursorMetrics(d.Preview.Lines, d.Preview.TotalLines, detailW, bodyH, d.PreviewCursor, false)
+		if maxCol <= 0 {
+			d.PreviewColScroll = 0
+			return
+		}
+		d.PreviewColScroll += delta
+		if d.PreviewColScroll < 0 {
+			d.PreviewColScroll = 0
+		}
+		if d.PreviewColScroll > maxCol {
+			d.PreviewColScroll = maxCol
+		}
 		return
 	}
-	d.PreviewColScroll += delta
-	if d.PreviewColScroll < 0 {
-		d.PreviewColScroll = 0
+	if d.Diff == nil || d.Diff.Binary {
+		return
 	}
-	if d.PreviewColScroll > maxCol {
-		d.PreviewColScroll = maxCol
+	_, _, _, maxCol := ui.DiffCursorMetrics(d.Diff.Lines, detailW, bodyH, d.DiffCursor, false)
+	if maxCol <= 0 {
+		d.DiffColScroll = 0
+		return
+	}
+	d.DiffColScroll += delta
+	if d.DiffColScroll < 0 {
+		d.DiffColScroll = 0
+	}
+	if d.DiffColScroll > maxCol {
+		d.DiffColScroll = maxCol
 	}
 }
 
@@ -894,9 +918,16 @@ func (a *App) scrubDrawerPreviewHorizontal(x int) {
 	if dg.HScrollRect.Empty() || dg.HScrollMax <= 0 {
 		return
 	}
+	setCol := func(v int) {
+		if d.Tab == int(ui.DrawerTabChanges) {
+			d.DiffColScroll = v
+		} else {
+			d.PreviewColScroll = v
+		}
+	}
 	maxOff := dg.HScrollRect.W - dg.HScrollThumbW
 	if maxOff <= 0 {
-		d.PreviewColScroll = 0
+		setCol(0)
 		return
 	}
 	// Center thumb around pointer X.
@@ -907,13 +938,14 @@ func (a *App) scrubDrawerPreviewHorizontal(x int) {
 	if pos > maxOff {
 		pos = maxOff
 	}
-	d.PreviewColScroll = (pos * dg.HScrollMax) / maxOff
-	if d.PreviewColScroll < 0 {
-		d.PreviewColScroll = 0
+	val := (pos * dg.HScrollMax) / maxOff
+	if val < 0 {
+		val = 0
 	}
-	if d.PreviewColScroll > dg.HScrollMax {
-		d.PreviewColScroll = dg.HScrollMax
+	if val > dg.HScrollMax {
+		val = dg.HScrollMax
 	}
+	setCol(val)
 }
 
 func (a *App) clampDrawerDetailScroll() {
@@ -964,12 +996,14 @@ func (a *App) clampDrawerDetailScroll() {
 	} else {
 		if d.Diff == nil {
 			d.DiffScroll = 0
+			d.DiffColScroll = 0
 			d.DiffCursor = -1
 			return
 		}
 		n := len(d.Diff.Lines)
 		if n == 0 {
 			d.DiffScroll = 0
+			d.DiffColScroll = 0
 			d.DiffCursor = -1
 			return
 		}
@@ -979,7 +1013,9 @@ func (a *App) clampDrawerDetailScroll() {
 		if d.DiffCursor >= n {
 			d.DiffCursor = n - 1
 		}
-		maxScroll := n - viewH
+		wrap := d.EffectivePreviewWrap(a.geom.IsMobile)
+		_, totalRows, bodyRows, maxCol := ui.DiffCursorMetrics(d.Diff.Lines, detailW, viewH, d.DiffCursor, wrap)
+		maxScroll := totalRows - bodyRows
 		if maxScroll < 0 {
 			maxScroll = 0
 		}
@@ -988,6 +1024,16 @@ func (a *App) clampDrawerDetailScroll() {
 		}
 		if d.DiffScroll > maxScroll {
 			d.DiffScroll = maxScroll
+		}
+		if wrap || maxCol <= 0 {
+			d.DiffColScroll = 0
+		} else {
+			if d.DiffColScroll < 0 {
+				d.DiffColScroll = 0
+			}
+			if d.DiffColScroll > maxCol {
+				d.DiffColScroll = maxCol
+			}
 		}
 	}
 }
@@ -1005,12 +1051,13 @@ func (a *App) ensureDrawerDetailCursorVisible() {
 			d.PreviewScroll = row - bodyRows + 1
 		}
 	} else if d.Tab == int(ui.DrawerTabChanges) && d.Diff != nil && d.DiffCursor >= 0 {
-		row := d.DiffCursor
+		wrap := d.EffectivePreviewWrap(a.geom.IsMobile)
+		row, _, bodyRows, _ := ui.DiffCursorMetrics(d.Diff.Lines, detailW, viewH, d.DiffCursor, wrap)
 		if row < d.DiffScroll {
 			d.DiffScroll = row
 		}
-		if row >= d.DiffScroll+viewH {
-			d.DiffScroll = row - viewH + 1
+		if row >= d.DiffScroll+bodyRows {
+			d.DiffScroll = row - bodyRows + 1
 		}
 	}
 	a.clampDrawerDetailScroll()
@@ -1430,13 +1477,17 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 	case tcell.KeyRight:
 		if d.Focus == int(ui.DrawerFocusList) {
 			a.activateDrawerListItem(ctx, false)
-		} else if d.Focus == int(ui.DrawerFocusDetail) && d.Tab == int(ui.DrawerTabFiles) && !d.EffectivePreviewWrap(a.geom.IsMobile) {
+		} else if d.Focus == int(ui.DrawerFocusDetail) && !d.EffectivePreviewWrap(a.geom.IsMobile) {
 			a.scrollDrawerPreviewHorizontal(4)
 		}
 		return
 	case tcell.KeyLeft:
 		if d.Focus == int(ui.DrawerFocusDetail) {
-			if d.Tab == int(ui.DrawerTabFiles) && !d.EffectivePreviewWrap(a.geom.IsMobile) && d.PreviewColScroll > 0 {
+			curCol := d.PreviewColScroll
+			if d.Tab == int(ui.DrawerTabChanges) {
+				curCol = d.DiffColScroll
+			}
+			if !d.EffectivePreviewWrap(a.geom.IsMobile) && curCol > 0 {
 				a.scrollDrawerPreviewHorizontal(-4)
 				return
 			}
@@ -1494,12 +1545,16 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 	case 'l', ' ':
 		if d.Focus == int(ui.DrawerFocusList) {
 			a.activateDrawerListItem(ctx, false)
-		} else if ev.Rune() == 'l' && d.Focus == int(ui.DrawerFocusDetail) && d.Tab == int(ui.DrawerTabFiles) && !d.EffectivePreviewWrap(a.geom.IsMobile) {
+		} else if ev.Rune() == 'l' && d.Focus == int(ui.DrawerFocusDetail) && !d.EffectivePreviewWrap(a.geom.IsMobile) {
 			a.scrollDrawerPreviewHorizontal(4)
 		}
 	case 'h':
 		if d.Focus == int(ui.DrawerFocusDetail) {
-			if d.Tab == int(ui.DrawerTabFiles) && !d.EffectivePreviewWrap(a.geom.IsMobile) && d.PreviewColScroll > 0 {
+			curCol := d.PreviewColScroll
+			if d.Tab == int(ui.DrawerTabChanges) {
+				curCol = d.DiffColScroll
+			}
+			if !d.EffectivePreviewWrap(a.geom.IsMobile) && curCol > 0 {
 				a.scrollDrawerPreviewHorizontal(-4)
 				return
 			}
@@ -1515,15 +1570,20 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 			}
 		}
 	case '0', '^':
-		if d.Focus == int(ui.DrawerFocusDetail) && d.Tab == int(ui.DrawerTabFiles) && !d.EffectivePreviewWrap(a.geom.IsMobile) {
-			d.PreviewColScroll = 0
+		if d.Focus == int(ui.DrawerFocusDetail) && !d.EffectivePreviewWrap(a.geom.IsMobile) {
+			if d.Tab == int(ui.DrawerTabChanges) {
+				d.DiffColScroll = 0
+			} else {
+				d.PreviewColScroll = 0
+			}
 		}
 	case '$':
-		if d.Focus == int(ui.DrawerFocusDetail) && d.Tab == int(ui.DrawerTabFiles) && !d.EffectivePreviewWrap(a.geom.IsMobile) {
+		if d.Focus == int(ui.DrawerFocusDetail) && !d.EffectivePreviewWrap(a.geom.IsMobile) {
 			a.scrollDrawerPreviewHorizontal(1000000)
 		}
 	case 'w':
-		if d.Tab == int(ui.DrawerTabFiles) && d.ShowDetail && d.Preview != nil && !d.Preview.Binary && d.Preview.Image == nil {
+		if d.ShowDetail && ((d.Tab == int(ui.DrawerTabFiles) && d.Preview != nil && !d.Preview.Binary && d.Preview.Image == nil) ||
+			(d.Tab == int(ui.DrawerTabChanges) && d.Diff != nil && !d.Diff.Binary)) {
 			a.toggleDrawerPreviewWrap()
 		}
 	case '/':
@@ -1834,7 +1894,7 @@ func (a *App) handleDrawerWheelHorizontal(x, y int, left bool) bool {
 	}
 	dg := a.geom.Drawer
 	d := &a.state.Drawer
-	if d.Tab != int(ui.DrawerTabFiles) || dg.DetailRect.Empty() || !dg.DetailRect.Contains(x, y) {
+	if dg.DetailRect.Empty() || !dg.DetailRect.Contains(x, y) {
 		return false
 	}
 	if d.EffectivePreviewWrap(a.geom.IsMobile) {

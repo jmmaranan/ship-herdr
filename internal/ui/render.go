@@ -2134,6 +2134,7 @@ func buildDrawerViewModel(st *state.AppState, cfg config.Config, mobile bool, do
 		ShowStaged:     d.ShowStaged,
 		Diff:           d.Diff,
 		DiffScroll:     d.DiffScroll,
+		DiffColScroll:  d.DiffColScroll,
 		DiffCursor:     d.DiffCursor,
 	}
 }

@@ -967,7 +967,7 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			_, entries := ui.BuildHelpDisplay(a.keymap, m.Query)
 			maxIdx = len(entries) - 1
 		case state.ModalSettings:
-			maxIdx = len(ui.BuildSettingsRows(a.cfg)) - 1
+			maxIdx = len(ui.FilterSettingsRows(a.cfg, m.Query)) - 1
 		case state.ModalMachines:
 			maxIdx = len(a.state.Machines)
 		case state.ModalTemplates:

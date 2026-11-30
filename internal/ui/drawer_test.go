@@ -656,3 +656,98 @@ func TestDrawerPreviewSoftWrapAndHorizontalScrollbar(t *testing.T) {
 		t.Errorf("expected first wrapped segment %q at maxW=11, got segs=%+v", "hello world", segs)
 	}
 }
+
+func TestDrawerChangesDiffSoftWrapAndHScroll(t *testing.T) {
+	pal := config.PaletteByName("catppuccin_mocha")
+	longAdded := `return formatMessage("alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo")`
+	diff := &workspace.FileDiff{
+		Path: "internal/ui/drawer.go",
+		Lines: []workspace.DiffLine{
+			{Kind: workspace.DiffHunkHeader, Text: "@@ -10,2 +10,3 @@ func renderDiff()"},
+			{Kind: workspace.DiffContext, OldLine: 10, NewLine: 10, Text: "func renderDiff() string {"},
+			{Kind: workspace.DiffAdd, NewLine: 11, Text: longAdded},
+			{Kind: workspace.DiffContext, OldLine: 11, NewLine: 12, Text: "}"},
+		},
+		Hunks: []workspace.DiffHunk{{LineIdx: 0, OldStart: 10, NewStart: 10}},
+	}
+
+	// 1. Unwrapped diff (PreviewWrap=false): renders Wrap chip after Edit + horizontal scrollbar.
+	sim := newDrawerSimScreen(t, 56, 16)
+	rect := layout.Rect{X: 0, Y: 0, W: 56, H: 16}
+	vm := DrawerViewModel{
+		PanelMode:    "tabbed",
+		PanelFocused: true,
+		Dock:         DockRight,
+		Tab:          DrawerTabChanges,
+		Focus:        DrawerFocusDetail,
+		ShowDetail:   true,
+		Repo:         workspace.GitRepoInfo{IsRepo: true, Branch: "main"},
+		Diff:         diff,
+		DiffCursor:   2,
+		PreviewWrap:  false,
+	}
+	_, _, _, gUnwrap := RenderDrawer(sim, rect, pal, vm)
+	sim.Show()
+	assertButtonsValid(t, gUnwrap)
+
+	editBtn, okEdit := findButton(gUnwrap, "edit")
+	wrapBtn, okWrap := findButton(gUnwrap, "wrap")
+	if !okEdit || !okWrap {
+		t.Fatalf("expected both edit (%v) and wrap (%v) chips in diff detail bar; buttons=%+v", okEdit, okWrap, gUnwrap.Buttons)
+	}
+	if wrapBtn.Rect.X <= editBtn.Rect.X {
+		t.Errorf("expected Wrap chip after Edit chip (edit=%+v wrap=%+v)", editBtn.Rect, wrapBtn.Rect)
+	}
+	if gUnwrap.HScrollRect.Empty() || gUnwrap.HScrollMax <= 0 {
+		t.Fatalf("expected horizontal scrollbar for overflowing unwrapped diff line, got rect=%+v max=%d", gUnwrap.HScrollRect, gUnwrap.HScrollMax)
+	}
+	if _, ok := findButton(gUnwrap, "hscroll:left"); !ok {
+		t.Errorf("expected clickable hscroll:left arrow button in diff")
+	}
+	if _, ok := findButton(gUnwrap, "hscroll:right"); !ok {
+		t.Errorf("expected clickable hscroll:right arrow button in diff")
+	}
+
+	// Scroll right and confirm tail of longAdded becomes visible.
+	vm.DiffColScroll = gUnwrap.HScrollMax
+	_, _, _, gScrolled := RenderDrawer(sim, rect, pal, vm)
+	sim.Show()
+	if gScrolled.HScrollOffset != gUnwrap.HScrollMax {
+		t.Errorf("expected clamped diff HScrollOffset=%d, got %d", gUnwrap.HScrollMax, gScrolled.HScrollOffset)
+	}
+	if !strings.Contains(screenText(sim), "kilo\")") {
+		t.Errorf("expected tail of long diff line visible after horizontal scroll:\n%s", screenText(sim))
+	}
+
+	// 2. Soft-wrapped diff (PreviewWrap=true): hides horizontal scrollbar, wraps longAdded onto >=2 rows,
+	//    and maps every wrapped row back to logical diff line index 2.
+	vm.PreviewWrap = true
+	vm.DiffColScroll = 0
+	_, _, _, gWrap := RenderDrawer(sim, rect, pal, vm)
+	sim.Show()
+	assertButtonsValid(t, gWrap)
+	if !gWrap.HScrollRect.Empty() || gWrap.HScrollMax != 0 {
+		t.Errorf("expected no horizontal scrollbar when diff soft-wrap is enabled, got rect=%+v max=%d", gWrap.HScrollRect, gWrap.HScrollMax)
+	}
+	wrappedHits := 0
+	for _, hr := range gWrap.DetailRows {
+		if hr.Index == 2 {
+			wrappedHits++
+		}
+	}
+	if wrappedHits < 2 {
+		t.Errorf("expected long diff line (index 2) to wrap onto >=2 visual rows, got %d hits (%+v)", wrappedHits, gWrap.DetailRows)
+	}
+	txtWrap := screenText(sim)
+	for _, want := range []string{"alpha", "foxtrot", "kilo\")"} {
+		if !strings.Contains(txtWrap, want) {
+			t.Errorf("expected full wrapped diff text %q visible when soft-wrap=true:\n%s", want, txtWrap)
+		}
+	}
+
+	// 3. DiffCursorMetrics agrees with wrapped visual row count & cursor mapping.
+	curRow, totalRows, _, maxCol := DiffCursorMetrics(diff.Lines, gWrap.DetailRect.W, gWrap.DetailRect.H-DrawerDetailHeaderRows(gWrap.DetailRect.H), 3, true)
+	if maxCol != 0 || totalRows <= len(diff.Lines) || curRow <= 2 {
+		t.Errorf("expected wrapped DiffCursorMetrics for line 3 to reflect extra wrapped rows, got curRow=%d totalRows=%d maxCol=%d", curRow, totalRows, maxCol)
+	}
+}

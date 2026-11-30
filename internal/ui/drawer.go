@@ -66,6 +66,7 @@ type DrawerViewModel struct {
 	ShowStaged       bool
 	Diff             *workspace.FileDiff
 	DiffScroll       int
+	DiffColScroll    int
 	DiffCursor       int // 0-based index into Diff.Lines, -1=none
 }
 
@@ -1372,6 +1373,144 @@ func PreviewCursorMetrics(lines []string, totalLines, detailW, bodyH, cursorLine
 	return cursorVisRow, totalRows, bodyRows, maxColScroll
 }
 
+func diffGutterWidth(lines []workspace.DiffLine) int {
+	maxLine := 0
+	for _, ln := range lines {
+		if ln.OldLine > maxLine {
+			maxLine = ln.OldLine
+		}
+		if ln.NewLine > maxLine {
+			maxLine = ln.NewLine
+		}
+	}
+	digits := digitWidth(maxLine)
+	if digits < 3 {
+		digits = 3
+	}
+	return digits
+}
+
+func diffTextAvailWidth(detailW, gutterW int, hasVScroll, isHeader bool) int {
+	contentW := detailW
+	if hasVScroll && detailW >= 4 {
+		contentW = detailW - 1
+	}
+	leadW := 1
+	if contentW >= 8 {
+		leadW = 2
+	}
+	if isHeader {
+		avail := contentW - leadW
+		if avail < 1 {
+			return 1
+		}
+		return avail
+	}
+	used := leadW
+	gLen := 0
+	if detailW >= 54 {
+		gLen = 2*gutterW + 2
+	} else if detailW >= gutterW+6 {
+		gLen = gutterW + 1
+	}
+	if gLen > 0 && used+gLen < contentW {
+		used += gLen
+	}
+	if used < contentW {
+		used++ // diff sign column ('+', '-', ' ')
+	}
+	avail := contentW - used
+	if avail < 1 {
+		return 1
+	}
+	return avail
+}
+
+func buildDiffVisualLines(lines []workspace.DiffLine, codeAvail, hdrAvail int) []previewVisualLine {
+	vis := make([]previewVisualLine, 0, len(lines))
+	for i, dl := range lines {
+		avail := codeAvail
+		if dl.Kind == workspace.DiffMeta || dl.Kind == workspace.DiffHunkHeader {
+			avail = hdrAvail
+		}
+		runes := []rune(expandTabs(dl.Text, 4))
+		segs := wrapExpandedRunes(runes, avail)
+		for si, seg := range segs {
+			vis = append(vis, previewVisualLine{
+				lineIdx:   i,
+				segIdx:    si,
+				startRune: seg[0],
+				endRune:   seg[1],
+			})
+		}
+	}
+	return vis
+}
+
+func diffMaxOverflow(lines []workspace.DiffLine, detailW, gutterW int, hasVScroll bool) (maxOverflow, codeAvail int) {
+	codeAvail = diffTextAvailWidth(detailW, gutterW, hasVScroll, false)
+	hdrAvail := diffTextAvailWidth(detailW, gutterW, hasVScroll, true)
+	for _, dl := range lines {
+		avail := codeAvail
+		if dl.Kind == workspace.DiffMeta || dl.Kind == workspace.DiffHunkHeader {
+			avail = hdrAvail
+		}
+		if ov := runewidth.StringWidth(expandTabs(dl.Text, 4)) - avail; ov > maxOverflow {
+			maxOverflow = ov
+		}
+	}
+	return maxOverflow, codeAvail
+}
+
+// DiffCursorMetrics computes the visual row index for cursorIdx (0-based), total visual rows,
+// usable body rows (excluding any bottom horizontal scrollbar), and max horizontal scroll offset.
+func DiffCursorMetrics(lines []workspace.DiffLine, detailW, bodyH, cursorIdx int, wrap bool) (cursorVisRow, totalRows, bodyRows, maxColScroll int) {
+	if bodyH <= 0 || len(lines) == 0 {
+		return 0, 0, maxInt(0, bodyH), 0
+	}
+	gutterW := diffGutterWidth(lines)
+	targetIdx := cursorIdx
+	if targetIdx < 0 {
+		targetIdx = 0
+	}
+	if targetIdx >= len(lines) {
+		targetIdx = len(lines) - 1
+	}
+	if wrap {
+		codeAvail := diffTextAvailWidth(detailW, gutterW, false, false)
+		hdrAvail := diffTextAvailWidth(detailW, gutterW, false, true)
+		vis := buildDiffVisualLines(lines, codeAvail, hdrAvail)
+		if len(vis) > bodyH && detailW >= 4 {
+			codeAvail = diffTextAvailWidth(detailW, gutterW, true, false)
+			hdrAvail = diffTextAvailWidth(detailW, gutterW, true, true)
+			vis = buildDiffVisualLines(lines, codeAvail, hdrAvail)
+		}
+		totalRows = len(vis)
+		bodyRows = bodyH
+		for idx, vl := range vis {
+			if vl.lineIdx == targetIdx {
+				cursorVisRow = idx
+				break
+			}
+		}
+		return cursorVisRow, totalRows, bodyRows, 0
+	}
+
+	count := len(lines)
+	hasV := count > bodyH
+	maxOv, _ := diffMaxOverflow(lines, detailW, gutterW, hasV)
+	bodyRows = bodyH
+	if maxOv > 0 && bodyH >= 2 {
+		bodyRows = bodyH - 1
+		hasV = count > bodyRows
+		maxOv, _ = diffMaxOverflow(lines, detailW, gutterW, hasV)
+		if maxOv > 0 {
+			maxColScroll = maxOv
+		}
+	}
+	return targetIdx, count, bodyRows, maxColScroll
+}
+
 func prepareDetailState(vm DrawerViewModel, detailW, bodyH int) drawerDetailState {
 	if bodyH <= 0 {
 		return drawerDetailState{}
@@ -1453,29 +1592,69 @@ func prepareDetailState(vm DrawerViewModel, detailW, bodyH int) drawerDetailStat
 	if vm.Diff == nil || vm.Diff.Binary {
 		return drawerDetailState{bodyH: bodyH, bodyRows: bodyH}
 	}
-	count := len(vm.Diff.Lines)
-	scroll := clampScroll(vm.DiffScroll, count, bodyH)
-	maxLine := 0
-	for _, ln := range vm.Diff.Lines {
-		if ln.OldLine > maxLine {
-			maxLine = ln.OldLine
+	lines := vm.Diff.Lines
+	digits := diffGutterWidth(lines)
+	if vm.PreviewWrap {
+		codeAvail := diffTextAvailWidth(detailW, digits, false, false)
+		hdrAvail := diffTextAvailWidth(detailW, digits, false, true)
+		vis := buildDiffVisualLines(lines, codeAvail, hdrAvail)
+		if len(vis) > bodyH && detailW >= 4 {
+			codeAvail = diffTextAvailWidth(detailW, digits, true, false)
+			hdrAvail = diffTextAvailWidth(detailW, digits, true, true)
+			vis = buildDiffVisualLines(lines, codeAvail, hdrAvail)
 		}
-		if ln.NewLine > maxLine {
-			maxLine = ln.NewLine
+		count := len(vis)
+		scroll := clampScroll(vm.DiffScroll, count, bodyH)
+		return drawerDetailState{
+			count:     count,
+			scroll:    scroll,
+			bodyH:     bodyH,
+			bodyRows:  bodyH,
+			hasAbove:  scroll > 0,
+			hasBelow:  scroll+bodyH < count,
+			gutterW:   digits,
+			wrap:      true,
+			visLines:  vis,
+			textAvail: codeAvail,
 		}
 	}
-	digits := digitWidth(maxLine)
-	if digits < 3 {
-		digits = 3
+
+	count := len(lines)
+	hasV := count > bodyH
+	maxOv, codeAvail := diffMaxOverflow(lines, detailW, digits, hasV)
+	bodyRows := bodyH
+	hasHScroll := false
+	hScrollMax := 0
+	if maxOv > 0 && bodyH >= 2 {
+		bodyRows = bodyH - 1
+		hasV = count > bodyRows
+		maxOv, codeAvail = diffMaxOverflow(lines, detailW, digits, hasV)
+		if maxOv > 0 {
+			hasHScroll = true
+			hScrollMax = maxOv
+		}
 	}
+	hScrollOff := vm.DiffColScroll
+	if hScrollOff < 0 {
+		hScrollOff = 0
+	}
+	if hScrollOff > hScrollMax {
+		hScrollOff = hScrollMax
+	}
+	scroll := clampScroll(vm.DiffScroll, count, bodyRows)
 	return drawerDetailState{
-		count:    count,
-		scroll:   scroll,
-		bodyH:    bodyH,
-		bodyRows: bodyH,
-		hasAbove: scroll > 0,
-		hasBelow: scroll+bodyH < count,
-		gutterW:  digits,
+		count:      count,
+		scroll:     scroll,
+		bodyH:      bodyH,
+		bodyRows:   bodyRows,
+		hasAbove:   scroll > 0,
+		hasBelow:   scroll+bodyRows < count,
+		gutterW:    digits,
+		hasHScroll: hasHScroll,
+		hScrollMax: hScrollMax,
+		hScrollOff: hScrollOff,
+		maxLineW:   codeAvail + hScrollMax,
+		textAvail:  codeAvail,
 	}
 }
 
@@ -1772,7 +1951,7 @@ func drawDetailActionBarInto(
 		prevChip.Label = "↑"
 		nextChip.Label = "↓"
 	}
-	if width < 42 {
+	if width < 48 {
 		if isStaged {
 			stageChip.Label = "-Stg"
 		} else {
@@ -1786,6 +1965,20 @@ func drawDetailActionBarInto(
 		{id: "hunk:next", chip: nextChip},
 		{id: "ref", chip: refChip},
 		{id: "edit", chip: editChip},
+	}
+	if !vm.Diff.Binary {
+		wrapTone := ChipIdle
+		if vm.PreviewWrap {
+			wrapTone = ChipSecondary
+		}
+		wrapLbl := "Wrap"
+		if width < 46 {
+			wrapLbl = "Wrp"
+		}
+		ordered = append(ordered, actionChipSpec{
+			id:   "wrap",
+			chip: HotkeyChip{Label: wrapLbl, HotkeyIdx: 0, Tone: wrapTone},
+		})
 	}
 
 	// Choose maximal subset that fits within (rightLimit - leftCol), preferring Stage/Ref/Edit/Hunks.
@@ -1853,7 +2046,7 @@ func selectFittingChips(ordered []actionChipSpec, avail int) []actionChipSpec {
 		return ordered
 	}
 	// Progressively drop lowest-priority IDs until remaining set fits.
-	dropOrder := []string{"hunk:next", "hunk:prev", "edit", "ref"}
+	dropOrder := []string{"wrap", "hunk:next", "hunk:prev", "edit", "ref"}
 	keep := make(map[string]bool, len(ordered))
 	for _, c := range ordered {
 		keep[c.id] = true
@@ -2222,17 +2415,39 @@ func drawDiffBodyRowInto(
 		return
 	}
 
+	effBodyRows := ds.bodyRows
+	if effBodyRows <= 0 {
+		effBodyRows = bodyH
+	}
+	if !ds.wrap && ds.hasHScroll && bodyRow == effBodyRows {
+		drawPreviewHScrollBarInto(lb, colStart, width, screenX, screenY, ds, pal, vm, geom)
+		return
+	}
+	if bodyRow >= effBodyRows {
+		return
+	}
+
 	contentW := width
 	if (ds.hasAbove || ds.hasBelow) && width >= 4 {
 		contentW = width - 1
 		if bodyRow == 0 && ds.hasAbove {
 			lb.setRune(colStart+width-1, '▲', tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
-		} else if bodyRow == bodyH-1 && ds.hasBelow {
+		} else if bodyRow == effBodyRows-1 && ds.hasBelow {
 			lb.setRune(colStart+width-1, '▼', tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
 		}
 	}
 
-	lineIdx := ds.scroll + bodyRow
+	visIdx := ds.scroll + bodyRow
+	var lineIdx, segIdx, startRune, endRune int
+	if ds.wrap {
+		if visIdx < 0 || visIdx >= len(ds.visLines) {
+			return
+		}
+		vl := ds.visLines[visIdx]
+		lineIdx, segIdx, startRune, endRune = vl.lineIdx, vl.segIdx, vl.startRune, vl.endRune
+	} else {
+		lineIdx = visIdx
+	}
 	if lineIdx < 0 || lineIdx >= len(vm.Diff.Lines) {
 		return
 	}
@@ -2259,7 +2474,11 @@ func drawDiffBodyRowInto(
 	lb.fillRange(colStart, contentW, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Text))
 	col := colStart
 	if isCursor {
-		drawActiveBarInto(lb, col, pal.Accent)
+		barCol := pal.Accent
+		if vm.PanelFocused {
+			barCol = pal.Focus
+		}
+		drawActiveBarInto(lb, col, barCol)
 	}
 	if contentW >= 8 {
 		col += 2
@@ -2267,39 +2486,64 @@ func drawDiffBodyRowInto(
 		col++
 	}
 
+	expanded := expandTabs(dl.Text, 4)
+
 	// Meta and hunk headers span the row without line-number columns.
 	if dl.Kind == workspace.DiffMeta || dl.Kind == workspace.DiffHunkHeader {
 		st := tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1)
 		if dl.Kind == workspace.DiffHunkHeader {
 			st = tcell.StyleDefault.Background(rowBg).Foreground(pal.Blue).Bold(true)
 		}
-		lb.drawText(col, colStart+contentW-col, expandTabs(dl.Text, 4), st)
+		avail := colStart + contentW - col
+		if avail > 0 {
+			if ds.wrap {
+				runes := []rune(expanded)
+				if startRune < len(runes) {
+					if endRune > len(runes) {
+						endRune = len(runes)
+					}
+					lb.drawText(col, avail, string(runes[startRune:endRune]), st)
+				}
+			} else {
+				drawPlainTextScrolled(lb, col, avail, expanded, ds.hScrollOff, ds.hasHScroll, st, rowBg, pal)
+			}
+		}
 		return
 	}
 
 	// Adaptive line-number gutter: dual (old/new) when wide (>= 54), compact single col when narrow.
 	gutterStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0)
-	if isCursor {
+	if isCursor && (!ds.wrap || segIdx == 0) {
 		gutterStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true)
 	}
 
 	gw := ds.gutterW
-	if contentW >= 54 {
-		oldStr := formatOptionalLineNo(dl.OldLine, gw)
-		newStr := formatOptionalLineNo(dl.NewLine, gw)
-		gutter := oldStr + " " + newStr + " "
-		gLen := runewidth.StringWidth(gutter)
+	if width >= 54 {
+		gLen := 2*gw + 2
+		var gutter string
+		if ds.wrap && segIdx > 0 {
+			gutter = strings.Repeat(" ", maxInt(0, gLen-2)) + "· "
+		} else {
+			oldStr := formatOptionalLineNo(dl.OldLine, gw)
+			newStr := formatOptionalLineNo(dl.NewLine, gw)
+			gutter = oldStr + " " + newStr + " "
+		}
 		if col+gLen < colStart+contentW {
 			lb.drawText(col, gLen, gutter, gutterStyle)
 			col += gLen
 		}
-	} else if contentW >= gw+5 {
-		n := dl.NewLine
-		if n <= 0 {
-			n = dl.OldLine
+	} else if width >= gw+6 {
+		gLen := gw + 1
+		var gutter string
+		if ds.wrap && segIdx > 0 {
+			gutter = strings.Repeat(" ", maxInt(0, gLen-2)) + "· "
+		} else {
+			n := dl.NewLine
+			if n <= 0 {
+				n = dl.OldLine
+			}
+			gutter = formatOptionalLineNo(n, gw) + " "
 		}
-		gutter := formatOptionalLineNo(n, gw) + " "
-		gLen := runewidth.StringWidth(gutter)
 		if col+gLen < colStart+contentW {
 			lb.drawText(col, gLen, gutter, gutterStyle)
 			col += gLen
@@ -2322,12 +2566,26 @@ func drawDiffBodyRowInto(
 	}
 	textStyle := tcell.StyleDefault.Background(rowBg).Foreground(fg)
 	if col < colStart+contentW {
-		lb.setRune(col, sign, textStyle.Bold(sign != ' '))
+		drawSign := sign
+		if ds.wrap && segIdx > 0 {
+			drawSign = ' '
+		}
+		lb.setRune(col, drawSign, textStyle.Bold(drawSign != ' '))
 		col++
 	}
 	textAvail := colStart + contentW - col
 	if textAvail > 0 {
-		lb.drawText(col, textAvail, expandTabs(dl.Text, 4), textStyle)
+		if ds.wrap {
+			runes := []rune(expanded)
+			if startRune < len(runes) {
+				if endRune > len(runes) {
+					endRune = len(runes)
+				}
+				lb.drawText(col, textAvail, string(runes[startRune:endRune]), textStyle)
+			}
+		} else {
+			drawPlainTextScrolled(lb, col, textAvail, expanded, ds.hScrollOff, ds.hasHScroll, textStyle, rowBg, pal)
+		}
 	}
 }
 
@@ -2585,6 +2843,60 @@ func drawSyntaxTintedScrolled(lb *lineBuf, colStart, maxW int, line string, colS
 
 func drawSyntaxTintedLine(lb *lineBuf, colStart, maxW int, line, ext string, rowBg tcell.Color, pal config.Palette) {
 	drawSyntaxTintedScrolled(lb, colStart, maxW, line, 0, false, ext, rowBg, pal)
+}
+
+func drawPlainTextScrolled(lb *lineBuf, colStart, maxW int, line string, colScroll int, hasHScroll bool, style tcell.Style, rowBg tcell.Color, pal config.Palette) {
+	if maxW <= 0 || line == "" {
+		return
+	}
+	if colScroll < 0 {
+		colScroll = 0
+	}
+	curCol := 0
+	off := 0
+	lastW := 0
+	lastStartOff := 0
+	clippedRight := false
+	for _, r := range line {
+		rw := runewidth.RuneWidth(r)
+		if rw == 0 {
+			continue
+		}
+		nextCol := curCol + rw
+		if nextCol <= colScroll {
+			curCol = nextCol
+			continue
+		}
+		if curCol < colScroll {
+			pad := nextCol - colScroll
+			for p := 0; p < pad && off < maxW; p++ {
+				lb.setRune(colStart+off, ' ', style)
+				lastStartOff = off
+				lastW = 1
+				off++
+			}
+			curCol = nextCol
+			continue
+		}
+		if off+rw > maxW {
+			clippedRight = true
+			break
+		}
+		lb.setRune(colStart+off, r, style)
+		lastStartOff = off
+		lastW = rw
+		off += rw
+		curCol = nextCol
+	}
+	if clippedRight && !hasHScroll && maxW >= 1 {
+		ellStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1)
+		if off == maxW && lastW > 1 {
+			for c := lastStartOff; c < maxW-1; c++ {
+				lb.setRune(colStart+c, ' ', ellStyle)
+			}
+		}
+		lb.setRune(colStart+maxW-1, '…', ellStyle)
+	}
 }
 
 func isIdentStart(r rune) bool {

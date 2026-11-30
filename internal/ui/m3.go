@@ -263,6 +263,13 @@ func renderMobileActionBar(screen tcell.Screen, st *state.AppState, geom *ViewGe
 				{id: "mob:drawer_hunk_next", label: "↓", shortLabel: "↓", tone: ChipIdle},
 				{id: "mob:drawer_ref", label: "@Ref", shortLabel: "@", tone: ChipIdle},
 			}
+			if d.Diff == nil || !d.Diff.Binary {
+				wrapTone := ChipIdle
+				if d.EffectivePreviewWrap(geom.IsMobile) {
+					wrapTone = ChipSecondary
+				}
+				btns = append(btns, mobBtn{id: "mob:drawer_wrap", label: "Wrap", shortLabel: "Wrp", tone: wrapTone})
+			}
 		} else {
 			btns = []mobBtn{
 				{id: "mob:drawer_back", label: "← Back", shortLabel: "←", tone: ChipIdle},
@@ -592,14 +599,14 @@ func renderRowActionsModal(
 	subMeta := strings.TrimSpace(m.Prompt)
 
 	rowStep := 2
-	boxH := 3 + len(items)*rowStep
+	boxH := 4 + len(items)*rowStep
 	maxBoxH := full.H - 2
 	if !isMobile {
 		maxBoxH = full.H - 4
 	}
 	if boxH > maxBoxH {
 		rowStep = 1
-		boxH = minInt(full.H, 3+len(items))
+		boxH = minInt(full.H, 4+len(items))
 	}
 	if boxH > full.H {
 		boxH = full.H
@@ -612,7 +619,7 @@ func renderRowActionsModal(
 			boxW = full.W - 2
 		}
 	} else {
-		boxW = minInt(46, maxInt(30, full.W-4))
+		boxW = minInt(48, maxInt(32, full.W-4))
 	}
 	box := layout.Rect{
 		X: full.X + (full.W-boxW)/2,

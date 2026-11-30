@@ -135,37 +135,56 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 	if r.W < 2 || r.H < 2 {
 		return r, mg
 	}
-	x0, y0 := r.X, r.Y
+	padX := 0
+	padTop := 0
+	if r.W >= 16 && r.H >= 8 {
+		padX = 2
+		padTop = 1
+	} else if r.W >= 6 && r.H >= 6 {
+		padX = 1
+	}
+
+	hdrX := r.X + padX
+	hdrY := r.Y + padTop
+	hdrW := r.W - 2*padX
+	if hdrW < 2 {
+		hdrX = r.X
+		hdrW = r.W
+	}
+
 	// Top bar matches focused pane header style: solid SurfaceHigh strip, leading accent bar,
-	// bold Text title, and clean top-right ✕ close button — no outer box borders.
+	// bold Text title, and clean top-right ✕ close button — inset with balanced card padding.
 	headerStyle := tcell.StyleDefault.Background(headerBg).Foreground(pal.Text)
-	fillRect(screen, layout.Rect{X: x0, Y: y0, W: r.W, H: 1}, ' ', headerStyle)
-	putActiveBar(screen, x0, y0, pal.Focus)
+	fillRect(screen, layout.Rect{X: hdrX, Y: hdrY, W: hdrW, H: 1}, ' ', headerStyle)
+	putActiveBar(screen, hdrX, hdrY, pal.Focus)
 
 	closeReserve := 0
-	if r.W >= 12 {
+	if hdrW >= 12 {
 		cw := 3
-		cx := x0 + r.W - cw
-		drawText(screen, cx, y0, cw, " ✕ ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0).Bold(true))
+		cx := hdrX + hdrW - cw
+		drawText(screen, cx, hdrY, cw, " ✕ ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0).Bold(true))
 		mg.Buttons = append(mg.Buttons, ModalButtonHit{
 			ID:   "close",
-			Rect: layout.Rect{X: cx, Y: y0, W: cw, H: 1},
+			Rect: layout.Rect{X: cx, Y: hdrY, W: cw, H: 1},
 		})
 		closeReserve = cw + 1
 	}
 	if title != "" {
-		maxTitleW := r.W - 2 - closeReserve
+		maxTitleW := hdrW - 2 - closeReserve
 		if maxTitleW > 0 {
-			drawText(screen, x0+2, y0, maxTitleW, title, tcell.StyleDefault.Background(headerBg).Foreground(pal.Text).Bold(true))
+			drawText(screen, hdrX+2, hdrY, maxTitleW, title, tcell.StyleDefault.Background(headerBg).Foreground(pal.Text).Bold(true))
 		}
 	}
-	// Consistent 1-cell breathing margin on all sides (top below header, left, right, bottom)
-	// when the dialog has room, so inner controls never sit cramped against edges.
+	// Consistent breathing margin around all 4 sides (top above header, 1-row gap below header,
+	// left, right, and bottom) so popup content never sits squished against card edges.
 	_ = footer
-	if r.W >= 6 && r.H >= 6 {
-		return layout.Rect{X: x0 + 1, Y: y0 + 2, W: r.W - 2, H: r.H - 3}, mg
+	if padTop > 0 {
+		return layout.Rect{X: r.X + padX, Y: hdrY + 2, W: r.W - 2*padX, H: r.H - padTop - 3}, mg
 	}
-	return layout.Rect{X: x0, Y: y0 + 1, W: r.W, H: maxInt(0, r.H-2)}, mg
+	if padX > 0 {
+		return layout.Rect{X: r.X + padX, Y: hdrY + 2, W: r.W - 2*padX, H: r.H - 3}, mg
+	}
+	return layout.Rect{X: r.X, Y: hdrY + 1, W: r.W, H: maxInt(0, r.H-2)}, mg
 }
 
 func renderPaneTransferModal(
@@ -754,6 +773,32 @@ func BuildSettingsRows(cfg config.Config) []SettingsRow {
 	}
 }
 
+// FilterSettingsRows returns Settings rows matching all whitespace-separated query tokens
+// across label, key, and formatted current value (case-insensitive).
+func FilterSettingsRows(cfg config.Config, query string) []SettingsRow {
+	all := BuildSettingsRows(cfg)
+	q := strings.TrimSpace(strings.ToLower(query))
+	if q == "" {
+		return all
+	}
+	tokens := strings.Fields(q)
+	out := make([]SettingsRow, 0, len(all))
+	for _, r := range all {
+		hay := strings.ToLower(r.Label + " " + r.Key + " " + r.Value)
+		matched := true
+		for _, tok := range tokens {
+			if !strings.Contains(hay, tok) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func renderSettingsModal(
 	screen tcell.Screen,
 	full layout.Rect,
@@ -761,13 +806,78 @@ func renderSettingsModal(
 	cfg config.Config,
 	pal config.Palette,
 ) (int, int, bool, ModalGeometry) {
-	box := centeredRect(full, 68, 29)
-	inner, mg := drawBox(screen, box, "Settings", modalFooter(box.W, "↑↓ select  ←→/enter/tap change  esc close", "↑↓ · tap/enter · esc"), pal)
+	box := centeredRect(full, 68, 30)
+	inner, mg := drawBox(screen, box, "Settings", modalFooter(box.W, "type to search  ↑↓ select  ←→/enter/tap change  esc close", "/ search · ↑↓ · tap · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false, mg
 	}
 	bg := modalBodyBg(pal)
-	rows := BuildSettingsRows(cfg)
+
+	// --- Row 0: Live search field ---
+	fieldBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceHighest)
+	fillRect(screen, layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(fieldBg).Foreground(pal.Text))
+	drawText(screen, inner.X, inner.Y, 3, " / ", tcell.StyleDefault.Background(fieldBg).Foreground(pal.Focus).Bold(true))
+
+	allRows := BuildSettingsRows(cfg)
+	rows := FilterSettingsRows(cfg, m.Query)
+
+	badgeTxt := ""
+	badgeFg := pal.Overlay1
+	if strings.TrimSpace(m.Query) != "" && inner.W >= 24 {
+		if len(rows) == 0 {
+			badgeTxt = " 0 matches "
+			badgeFg = pal.Red
+		} else {
+			badgeTxt = fmt.Sprintf(" %d/%d ", len(rows), len(allRows))
+			badgeFg = pal.Accent
+		}
+	}
+	badgeW := runewidth.StringWidth(badgeTxt)
+	if badgeW > 0 {
+		drawText(screen, inner.X+inner.W-badgeW, inner.Y, badgeW, badgeTxt, tcell.StyleDefault.Background(fieldBg).Foreground(badgeFg).Bold(true))
+	}
+
+	textX := inner.X + 3
+	textAvail := inner.W - 3 - badgeW - 1
+	if textAvail < 1 {
+		textAvail = maxInt(0, inner.W-3)
+	}
+	curX := textX
+	if m.Query == "" {
+		if textAvail > 0 {
+			drawText(screen, textX, inner.Y, textAvail, "search settings…", tcell.StyleDefault.Background(fieldBg).Foreground(pal.Overlay0))
+		}
+	} else if textAvail > 0 {
+		shown := tailToWidth(m.Query, textAvail)
+		drawText(screen, textX, inner.Y, textAvail, shown, tcell.StyleDefault.Background(fieldBg).Foreground(pal.Text))
+		curX = textX + runewidth.StringWidth(shown)
+		if curX >= textX+textAvail {
+			curX = textX + textAvail - 1
+		}
+		if curX < textX {
+			curX = textX
+		}
+	}
+
+	// --- Row 1: Subtle divider rule ---
+	if inner.H > 1 {
+		for x := inner.X; x < inner.X+inner.W; x++ {
+			screen.SetContent(x, inner.Y+1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+		}
+	}
+
+	listY := inner.Y + 2
+	listH := inner.H - 2
+	if listH <= 0 {
+		return curX, inner.Y, true, mg
+	}
+	if len(rows) == 0 {
+		m.Selected = 0
+		m.Scroll = 0
+		drawText(screen, inner.X+2, listY, maxInt(1, inner.W-4), "No matching settings — press Esc to clear search", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+		return curX, inner.Y, true, mg
+	}
+
 	sel := m.Selected
 	if sel < 0 {
 		sel = 0
@@ -775,25 +885,28 @@ func renderSettingsModal(
 	if sel >= len(rows) {
 		sel = len(rows) - 1
 	}
+	m.Selected = sel
 	top := m.Scroll
 	if sel < top {
 		top = sel
 	}
-	if sel >= top+inner.H {
-		top = sel - inner.H + 1
+	if sel >= top+listH {
+		top = sel - listH + 1
 	}
-	if top > len(rows)-inner.H {
-		top = len(rows) - inner.H
+	if top > len(rows)-listH {
+		top = len(rows) - listH
 	}
 	if top < 0 {
 		top = 0
 	}
 	m.Scroll = top
 
-	for row := 0; row < inner.H && top+row < len(rows); row++ {
+	hasAbove := top > 0
+	hasBelow := top+listH < len(rows)
+	for row := 0; row < listH && top+row < len(rows); row++ {
 		i := top + row
 		r := rows[i]
-		y := inner.Y + row
+		y := listY + row
 		rowBg := bg
 		if i == sel {
 			rowBg = pal.SelectionBg
@@ -805,6 +918,16 @@ func renderSettingsModal(
 		if i == sel {
 			lblStyle = lblStyle.Bold(true)
 			putActiveBar(screen, inner.X, y, pal.Accent)
+		}
+
+		rightPad := 1
+		if hasAbove || hasBelow {
+			rightPad = 2
+			if row == 0 && hasAbove {
+				screen.SetContent(inner.X+inner.W-1, y, '▲', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+			} else if row == listH-1 && hasBelow {
+				screen.SetContent(inner.X+inner.W-1, y, '▼', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+			}
 		}
 
 		valText := r.Value
@@ -819,17 +942,17 @@ func renderSettingsModal(
 		}
 		maxValW := maxInt(8, inner.W*45/100)
 		vw := minInt(runewidth.StringWidth(valText), maxValW)
-		lblW := maxInt(6, inner.W-vw-4)
+		lblW := maxInt(6, inner.W-vw-3-rightPad)
 		drawText(screen, inner.X+2, y, lblW, r.Label, lblStyle)
-		vx := inner.X + inner.W - vw - 1
+		vx := inner.X + inner.W - vw - rightPad
 		if vx < inner.X+2+lblW+1 {
 			vx = inner.X + 2 + lblW + 1
 		}
-		if availVal := inner.X + inner.W - vx - 1; availVal > 0 {
+		if availVal := inner.X + inner.W - vx - rightPad; availVal > 0 {
 			drawText(screen, vx, y, availVal, valText, valStyle)
 		}
 	}
-	return 0, 0, false, mg
+	return curX, inner.Y, true, mg
 }
 
 func renderInputModal(
@@ -838,35 +961,35 @@ func renderInputModal(
 	m *state.ModalState,
 	pal config.Palette,
 ) (int, int, bool, ModalGeometry) {
-	box := centeredRect(full, 66, 9)
+	box := centeredRect(full, 68, 10)
 	inner, mg := drawBox(screen, box, m.Title, modalFooter(box.W, "enter confirm  esc cancel", "enter ok · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false, mg
 	}
 	bg := modalBodyBg(pal)
 	if m.Prompt != "" {
-		drawText(screen, inner.X+1, inner.Y, inner.W-2, m.Prompt, tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+		drawText(screen, inner.X, inner.Y, inner.W, m.Prompt, tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	}
 	fieldY := inner.Y + 2
 	if fieldY >= inner.Y+inner.H {
 		fieldY = inner.Y
 	}
-	fillRect(screen, layout.Rect{X: inner.X + 1, Y: fieldY, W: inner.W - 2, H: 1}, ' ', tcell.StyleDefault.Background(pal.Surface0))
-	drawText(screen, inner.X+2, fieldY, inner.W-4, m.Query, tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Text))
-	curX := inner.X + 2 + runewidth.StringWidth(m.Query)
-	if curX >= inner.X+inner.W-1 {
-		curX = inner.X + inner.W - 2
+	fillRect(screen, layout.Rect{X: inner.X, Y: fieldY, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(pal.Surface0))
+	drawText(screen, inner.X+1, fieldY, maxInt(1, inner.W-2), m.Query, tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Text))
+	curX := inner.X + 1 + runewidth.StringWidth(m.Query)
+	if curX >= inner.X+inner.W {
+		curX = inner.X + inner.W - 1
 	}
 	if inner.H >= 5 {
 		btnY := inner.Y + inner.H - 1
 		okChip := HotkeyChip{Label: "OK", HotkeyIdx: 0, Tone: ChipPrimary}
 		cancelChip := HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle}
 		bx := inner.X + inner.W - cancelChip.Width() - okChip.Width() - 2
-		if bx < inner.X+1 {
-			bx = inner.X + 1
+		if bx < inner.X {
+			bx = inner.X
 		}
 		bx += drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, okChip, pal, "ok", &mg)
-		bx++
+		bx += 2
 		drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, cancelChip, pal, "cancel", &mg)
 	}
 	return curX, fieldY, true, mg
@@ -878,7 +1001,7 @@ func renderNewWorkspaceModal(
 	m *state.ModalState,
 	pal config.Palette,
 ) (int, int, bool, ModalGeometry) {
-	box := centeredRect(full, 74, 22)
+	box := centeredRect(full, 76, 23)
 	title := m.Title
 	if title == "" {
 		title = "New Workspace"
@@ -891,12 +1014,8 @@ func renderNewWorkspaceModal(
 
 	// --- Row 0: Path input box with live validation / match status badge ---
 	fieldY := inner.Y
-	fieldX := inner.X + 1
-	fieldW := inner.W - 2
-	if fieldW < 4 {
-		fieldX = inner.X
-		fieldW = inner.W
-	}
+	fieldX := inner.X
+	fieldW := inner.W
 	fieldBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceHighest)
 	fillRect(screen, layout.Rect{X: fieldX, Y: fieldY, W: fieldW, H: 1}, ' ', tcell.StyleDefault.Background(fieldBg).Foreground(pal.Text))
 
@@ -959,14 +1078,16 @@ func renderNewWorkspaceModal(
 		maxX := fieldX + fieldW
 		upLbl := "↑ Up"
 		homeLbl := "~ Home"
+		chipGap := 2
 		if fieldW < 34 {
 			upLbl = "↑"
 			homeLbl = "~"
+			chipGap = 1
 		}
 		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: upLbl, HotkeyIdx: -1, Tone: ChipIdle}, pal, "nw:up", &mg)
-		bx++
+		bx += chipGap
 		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: homeLbl, HotkeyIdx: -1, Tone: ChipIdle}, pal, "nw:home", &mg)
-		bx++
+		bx += chipGap
 		dotTone := ChipIdle
 		if m.DirShowHidden {
 			dotTone = ChipSecondary
@@ -1151,12 +1272,16 @@ func renderNewWorkspaceModal(
 		}
 		cancelChip := HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}
 		openChip := HotkeyChip{Label: openLbl, HotkeyIdx: -1, Tone: ChipPrimary}
-		bx := inner.X + inner.W - cancelChip.Width() - openChip.Width() - 2
-		if bx < inner.X+1 {
-			bx = inner.X + 1
+		btnGap := 2
+		if inner.W < cancelChip.Width()+openChip.Width()+2 {
+			btnGap = 1
+		}
+		bx := inner.X + inner.W - cancelChip.Width() - openChip.Width() - btnGap
+		if bx < inner.X {
+			bx = inner.X
 		}
 		bx += drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, cancelChip, pal, "cancel", &mg)
-		bx++
+		bx += btnGap
 		drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, openChip, pal, "nw:create", &mg)
 	}
 
@@ -1164,31 +1289,24 @@ func renderNewWorkspaceModal(
 }
 
 func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalState, pal config.Palette) ModalGeometry {
-	box := centeredRect(full, 62, 9)
+	box := centeredRect(full, 64, 10)
 	inner, mg := drawBox(screen, box, m.Title, modalFooter(box.W, "y confirm  n/esc cancel  tab/←→ select", "y · n/esc"), pal)
 	if inner.Empty() {
 		return mg
 	}
 	bg := modalBodyBg(pal)
-	avail := inner.W - 4
-	if avail < 8 {
-		avail = inner.W - 2
-	}
+	avail := inner.W
 	msgRows := maxInt(1, inner.H-2)
 	lines := wrapTextLines(m.ConfirmMessage, avail, msgRows)
 	startY := inner.Y
 	if len(lines) == 1 && msgRows >= 3 {
 		startY = inner.Y + 1
 	}
-	x := inner.X + 2
-	if inner.W < 24 {
-		x = inner.X + 1
-	}
 	for i, line := range lines {
 		if startY+i >= inner.Y+msgRows {
 			break
 		}
-		drawText(screen, x, startY+i, inner.X+inner.W-x-1, line, tcell.StyleDefault.Background(bg).Foreground(pal.Text).Bold(true))
+		drawText(screen, inner.X, startY+i, inner.W, line, tcell.StyleDefault.Background(bg).Foreground(pal.Text).Bold(true))
 	}
 	if inner.H >= 3 {
 		btnY := inner.Y + inner.H - 1
@@ -1202,11 +1320,11 @@ func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalSta
 		cancelChip := HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: cancelTone}
 		confirmChip := HotkeyChip{Label: "Confirm", HotkeyIdx: 0, Tone: confirmTone}
 		bx := inner.X + inner.W - cancelChip.Width() - confirmChip.Width() - 2
-		if bx < inner.X+1 {
-			bx = inner.X + 1
+		if bx < inner.X {
+			bx = inner.X
 		}
 		bx += drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, cancelChip, pal, "cancel", &mg)
-		bx++
+		bx += 2
 		drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, confirmChip, pal, "confirm", &mg)
 	}
 	return mg
@@ -2353,7 +2471,7 @@ func renderShipMenuModal(
 
 	rowStep := 1
 	contentRows := len(items)*rowStep + 3
-	boxH := contentRows + 3
+	boxH := contentRows + 4
 	bottomDockH := 1
 	maxH := full.H - bottomDockH
 	if maxH < 7 {
@@ -2362,7 +2480,7 @@ func renderShipMenuModal(
 	if boxH > maxH {
 		boxH = maxH
 	}
-	boxW := 36
+	boxW := 38
 	if full.W-2 < boxW {
 		boxW = maxInt(22, full.W-2)
 	}
@@ -2466,11 +2584,11 @@ func renderMobileShipQuickSheet(
 	pal config.Palette,
 ) ModalGeometry {
 	rowStep := 2
-	// Header(1) + top pad(1) + items*2 + bottom pad(1)
-	boxH := 3 + len(items)*rowStep
+	// Top pad(1) + header(1) + gap(1) + items*2 + bottom pad(1)
+	boxH := 4 + len(items)*rowStep
 	if boxH > full.H-2 {
 		rowStep = 1
-		boxH = 3 + len(items)
+		boxH = 4 + len(items)
 	}
 	if boxH > full.H {
 		boxH = full.H

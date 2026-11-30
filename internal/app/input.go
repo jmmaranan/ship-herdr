@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
 
@@ -1937,7 +1938,7 @@ func (a *App) handleHelpModalKey(m *state.ModalState, ev *tcell.EventKey) {
 }
 
 func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta int) {
-	rows := ui.BuildSettingsRows(a.cfg)
+	rows := ui.FilterSettingsRows(a.cfg, m.Query)
 	if m.Selected < 0 || m.Selected >= len(rows) {
 		return
 	}
@@ -2128,10 +2129,12 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		a.recomputeAndSync(ctx)
 	case "mouse":
 		a.cfg.Mouse = !a.cfg.Mouse
-		if a.cfg.Mouse {
-			a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
-		} else {
-			a.screen.DisableMouse()
+		if a.screen != nil {
+			if a.cfg.Mouse {
+				a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
+			} else {
+				a.screen.DisableMouse()
+			}
 		}
 	case "confirm_close":
 		a.cfg.ConfirmClose = !a.cfg.ConfirmClose
@@ -2159,18 +2162,32 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 			a.state.SetToast("Saved config.toml", false, 2*time.Second)
 		}
 	}
+	if a.state.Modal == m && m.Kind == state.ModalSettings {
+		after := ui.FilterSettingsRows(a.cfg, m.Query)
+		if len(after) == 0 {
+			m.Selected = 0
+		} else if m.Selected >= len(after) {
+			m.Selected = len(after) - 1
+		}
+	}
 }
 
 func (a *App) handleSettingsModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
-	rows := ui.BuildSettingsRows(a.cfg)
+	rows := ui.FilterSettingsRows(a.cfg, m.Query)
 	switch ev.Key() {
 	case tcell.KeyEscape:
-		a.state.Modal = nil
-	case tcell.KeyUp:
+		if m.Query != "" {
+			m.Query = ""
+			m.Selected = 0
+			m.Scroll = 0
+		} else {
+			a.state.Modal = nil
+		}
+	case tcell.KeyUp, tcell.KeyCtrlP:
 		if m.Selected > 0 {
 			m.Selected--
 		}
-	case tcell.KeyDown:
+	case tcell.KeyDown, tcell.KeyCtrlN:
 		if m.Selected+1 < len(rows) {
 			m.Selected++
 		}
@@ -2184,22 +2201,44 @@ func (a *App) handleSettingsModalKey(ctx context.Context, m *state.ModalState, e
 		a.adjustSettingRow(ctx, m, -1)
 	case tcell.KeyRight, tcell.KeyEnter:
 		a.adjustSettingRow(ctx, m, +1)
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		if len(m.Query) > 0 {
+			_, sz := utf8.DecodeLastRuneInString(m.Query)
+			m.Query = m.Query[:len(m.Query)-sz]
+			m.Selected = 0
+			m.Scroll = 0
+		}
+	case tcell.KeyCtrlU:
+		if m.Query != "" {
+			m.Query = ""
+			m.Selected = 0
+			m.Scroll = 0
+		}
+	case tcell.KeyCtrlW:
+		if m.Query != "" {
+			trimmed := strings.TrimRight(m.Query, " ")
+			if idx := strings.LastIndexByte(trimmed, ' '); idx >= 0 {
+				m.Query = trimmed[:idx+1]
+			} else {
+				m.Query = ""
+			}
+			m.Selected = 0
+			m.Scroll = 0
+		}
 	case tcell.KeyRune:
-		switch ev.Rune() {
-		case 'q':
-			a.state.Modal = nil
-		case 'j':
-			if m.Selected+1 < len(rows) {
-				m.Selected++
-			}
-		case 'k':
-			if m.Selected > 0 {
-				m.Selected--
-			}
-		case 'h':
-			a.adjustSettingRow(ctx, m, -1)
-		case 'l', ' ':
-			a.adjustSettingRow(ctx, m, +1)
+		r := ev.Rune()
+		if r >= 32 {
+			m.Query += string(r)
+			m.Selected = 0
+			m.Scroll = 0
+		}
+	}
+	if a.state.Modal == m && m.Kind == state.ModalSettings {
+		after := ui.FilterSettingsRows(a.cfg, m.Query)
+		if len(after) == 0 {
+			m.Selected = 0
+		} else if m.Selected >= len(after) {
+			m.Selected = len(after) - 1
 		}
 	}
 }

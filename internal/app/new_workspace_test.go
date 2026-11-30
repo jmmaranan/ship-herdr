@@ -173,3 +173,36 @@ func TestNewWorkspaceFolderTreeAndAutocomplete(t *testing.T) {
 		t.Fatalf("expected Tab to complete shared prefix 'ship-' in %q despite substring match my-ship, got browse=%q filter=%q query=%q", root, m.DirBrowsePath, m.DirFilter, m.Query)
 	}
 }
+
+func TestSettingsModalSearchFilterAdjustAndEscape(t *testing.T) {
+	ctx := context.Background()
+	a := &App{
+		cfg:   config.Default(),
+		state: state.NewAppState(),
+	}
+	m := &state.ModalState{Kind: state.ModalSettings, Title: "Settings"}
+	a.state.Modal = m
+
+	// 1. Type "mouse" -> narrows filtered list to Mouse support.
+	for _, r := range "mouse" {
+		a.handleSettingsModalKey(ctx, m, tcell.NewEventKey(tcell.KeyRune, r, 0))
+	}
+	if m.Query != "mouse" {
+		t.Fatalf("expected Settings query 'mouse', got %q", m.Query)
+	}
+	beforeMouse := a.cfg.Mouse
+	// 2. Press Enter -> toggles Mouse support on the filtered row!
+	a.handleSettingsModalKey(ctx, m, tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+	if a.cfg.Mouse == beforeMouse {
+		t.Fatalf("expected Enter on filtered 'mouse' setting to toggle Mouse support (remained %v)", a.cfg.Mouse)
+	}
+	// 3. First Esc clears query while keeping Settings modal open; second Esc closes modal.
+	a.handleSettingsModalKey(ctx, m, tcell.NewEventKey(tcell.KeyEscape, 0, 0))
+	if a.state.Modal == nil || m.Query != "" {
+		t.Fatalf("expected first Esc to clear search query and keep modal open, got modal=%v query=%q", a.state.Modal, m.Query)
+	}
+	a.handleSettingsModalKey(ctx, m, tcell.NewEventKey(tcell.KeyEscape, 0, 0))
+	if a.state.Modal != nil {
+		t.Fatalf("expected second Esc to close Settings modal")
+	}
+}
