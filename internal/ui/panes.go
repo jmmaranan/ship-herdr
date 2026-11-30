@@ -185,8 +185,15 @@ func RenderPanesAt(
 		cache.evictOldestIfNeeded()
 	}
 
-	// Draw split dividers on top of boundaries.
-	drawSplitBorders(screen, geom.SplitBorders, pal)
+	// Draw split dividers on top of boundaries (clean 1-cell gutter when panes have box borders).
+	boxedPanes := false
+	for _, pr := range geom.Panes {
+		if b, _ := paneBoxInsets(pr.Rect); b {
+			boxedPanes = true
+			break
+		}
+	}
+	drawSplitBorders(screen, geom.SplitBorders, pal, boxedPanes)
 }
 
 func renderEmptyState(screen tcell.Screen, area layout.Rect, pal config.Palette) {
@@ -241,10 +248,15 @@ func renderSinglePane(
 	}
 	content := pr.Inner
 
-	// Draw compact pane header bar when multi-pane, zoomed, in copy mode, or scrolled back.
-	showHeader := pr.Inner.Y > pr.Rect.Y
-	if showHeader {
-		renderPaneHeader(screen, st, tab, pane, pr, pvt, geom, cfg, pal, now)
+	boxed, padX := paneBoxInsets(pr.Rect)
+	if boxed {
+		renderPaneBoxFrame(screen, st, tab, pane, pr, pvt, geom, multiPane, padX, cfg, pal, now)
+	} else {
+		// Compact fallback header bar when pane is too small for a 4-sided box border.
+		showHeader := pr.Inner.Y > pr.Rect.Y
+		if showHeader {
+			renderPaneHeader(screen, st, tab, pane, pr, pvt, geom, cfg, pal, now)
+		}
 	}
 
 	if content.Empty() {
@@ -532,6 +544,200 @@ func renderSinglePane(
 	_ = multiPane
 }
 
+func renderPaneBoxFrame(
+	screen tcell.Screen,
+	st *state.AppState,
+	tab *state.Tab,
+	pane *state.Pane,
+	pr layout.PaneRect,
+	pvt *vt.PaneVT,
+	geom ViewGeometry,
+	multiPane bool,
+	padX int,
+	cfg config.Config,
+	pal config.Palette,
+	now time.Time,
+) {
+	r := pr.Rect
+	if r.W < 2 || r.H < 2 {
+		return
+	}
+	paneBg := pal.SurfaceLowest
+	if pal.Name == "terminal" {
+		paneBg = tcell.ColorDefault
+	}
+	broadcasting := tab.Broadcast && !tab.Zoomed && len(geom.Panes) > 1
+	paneFocused := pr.IsFocused && st.Mode != state.ModeNavigate && st.Mode != state.ModeDrawer
+
+	borderFg := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
+	borderStyle := tcell.StyleDefault.Background(paneBg).Foreground(borderFg)
+	if paneFocused {
+		borderStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Focus).Bold(true)
+	} else if broadcasting {
+		borderStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Yellow)
+	} else if pr.IsFocused && multiPane {
+		borderStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Overlay1)
+	}
+	padStyle := tcell.StyleDefault.Background(paneBg)
+
+	// --- Top border with embedded pane title/status when multi-pane, zoomed, or copy mode ---
+	var topLB lineBuf
+	topLB.reset(r.W, "─", borderStyle)
+	topLB.setRune(0, '╭', borderStyle)
+	topLB.setRune(r.W-1, '╮', borderStyle)
+
+	effectiveZoom := tab.Zoomed || (geom.IsMobile && geom.PaneCount > 1)
+	showTitle := (multiPane || effectiveZoom || st.Mode == state.ModeCopy) && pane != nil
+	if showTitle && r.W >= 8 {
+		word, _, msg, progress := st.TerminalStatus(pane.TerminalAddr)
+		dot, dotColor := StatusDotForWordAt(word, false, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
+
+		col := 2 // leave "╭─" before title
+		maxCol := r.W - 2
+
+		// Reserve clickable [1/N] pane-cycle badge before "─╮".
+		cycleW := 0
+		cycleBadge := ""
+		if pr.IsFocused && !geom.PaneCycleRect.Empty() && geom.PaneCycleRect.Y == r.Y {
+			cycleBadge = paneCycleBadgeText(geom.PaneIndex, geom.PaneCount, r.W-2, geom.IsMobile)
+			cycleW = geom.PaneCycleRect.W
+			if cycleW > 0 && col+cycleW+2 < maxCol {
+				cx := geom.PaneCycleRect.X - r.X
+				if cx >= col && cx+cycleW <= r.W-1 {
+					drawHotkeyChipInto(&topLB, cx, HotkeyChip{Label: strings.TrimSpace(cycleBadge), HotkeyIdx: -1, Tone: ChipActive}, pal)
+					maxCol = cx - 1
+				}
+			}
+		}
+
+		// Right-aligned address + status label inside top border.
+		var rightParts []string
+		if !geom.IsMobile || maxCol >= 36 {
+			rightParts = append(rightParts, pane.TerminalAddr)
+		}
+		if word != "" {
+			stText := word
+			if progress != nil {
+				stText = fmt.Sprintf("%s %d%%", word, *progress)
+			}
+			if msg != "" && maxCol >= 46 {
+				maxMsg := maxCol / 3
+				if maxMsg > 28 {
+					maxMsg = 28
+				}
+				if maxMsg >= 8 {
+					stText += " — " + truncateRunewidth(msg, maxMsg)
+				}
+			}
+			rightParts = append(rightParts, stText)
+		}
+		rightText := ""
+		if len(rightParts) > 0 {
+			rightText = " " + strings.Join(rightParts, " · ") + " "
+		}
+		rw := runewidth.StringWidth(rightText)
+
+		// Build left title: " ● ✦ Name "
+		t := st.Terminals[pane.TerminalAddr]
+		prog := programs.Resolve(t)
+		name := state.TerminalCustomName(t, pane)
+		if name == "" {
+			if prog.Name != "" {
+				name = prog.Name
+			} else if t != nil {
+				name = t.DisplayName()
+			}
+		}
+		if name == "" {
+			name = pane.TerminalAddr
+		}
+		title := name
+		if t != nil {
+			if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok && live != name {
+				title += " · " + live
+			}
+		}
+		if t != nil && t.Keep && !geom.IsMobile {
+			title += " [keep]"
+		}
+		if tab.Zoomed && pr.IsFocused {
+			if geom.IsMobile {
+				title += " [Z]"
+			} else {
+				title += " [ZOOM]"
+			}
+		}
+		if broadcasting {
+			title += " [SYNC]"
+		}
+
+		titleLimit := maxCol
+		showRight := rw > 0 && maxCol-rw > col+8
+		if showRight {
+			titleLimit = maxCol - rw - 1
+		}
+
+		if col+3 < titleLimit {
+			topLB.setRune(col, ' ', padStyle)
+			col++
+			topLB.setRune(col, dot, tcell.StyleDefault.Background(paneBg).Foreground(dotColor))
+			col++
+			topLB.setRune(col, ' ', padStyle)
+			col++
+			if icon := prog.Icon(programs.IconStyle(cfg.IconStyle)); icon != 0 && col+3 < titleLimit {
+				iconCol := prog.Color
+				if iconCol == tcell.ColorDefault {
+					iconCol = pal.Overlay1
+				}
+				topLB.setRune(col, icon, tcell.StyleDefault.Background(paneBg).Foreground(iconCol))
+				col++
+				topLB.setRune(col, ' ', padStyle)
+				col++
+			}
+			availName := titleLimit - col - 1 // leave 1 trailing space before "─"
+			if availName > 0 {
+				shown := title
+				if runewidth.StringWidth(shown) > availName {
+					shown = truncateRunewidth(shown, availName)
+				}
+				nameStyle := tcell.StyleDefault.Background(paneBg).Foreground(pal.Subtext0)
+				if paneFocused && pal.Focus != tcell.ColorDefault {
+					nameStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Focus).Bold(true)
+				} else if pr.IsFocused {
+					nameStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Text).Bold(true)
+				}
+				topLB.drawText(col, availName, shown, nameStyle)
+				col += runewidth.StringWidth(shown)
+				if col < titleLimit {
+					topLB.setRune(col, ' ', padStyle)
+				}
+			}
+		}
+		if showRight {
+			topLB.drawText(maxCol-rw, rw, rightText, tcell.StyleDefault.Background(paneBg).Foreground(pal.Overlay1))
+		}
+	}
+	topLB.flush(screen, r.X, r.Y)
+
+	// --- Side borders + optional 1-col inner horizontal padding ---
+	for y := r.Y + 1; y < r.Y+r.H-1; y++ {
+		screen.Put(r.X, y, "│", borderStyle)
+		if padX > 0 {
+			screen.Put(r.X+1, y, " ", padStyle)
+			screen.Put(r.X+r.W-2, y, " ", padStyle)
+		}
+		screen.Put(r.X+r.W-1, y, "│", borderStyle)
+	}
+
+	// --- Bottom border ---
+	var botLB lineBuf
+	botLB.reset(r.W, "─", borderStyle)
+	botLB.setRune(0, '╰', borderStyle)
+	botLB.setRune(r.W-1, '╯', borderStyle)
+	botLB.flush(screen, r.X, r.Y+r.H-1)
+	_ = pvt
+}
+
 func renderPaneHeader(
 	screen tcell.Screen,
 	st *state.AppState,
@@ -724,13 +930,26 @@ func renderScrollbar(screen tcell.Screen, x, y, h, sbLen, scrollOff int, pal con
 	}
 }
 
-func drawSplitBorders(screen tcell.Screen, borders []layout.SplitBorder, pal config.Palette) {
+func drawSplitBorders(screen tcell.Screen, borders []layout.SplitBorder, pal config.Palette, boxedPanes bool) {
 	if len(borders) == 0 {
 		return
 	}
 	paneBg := pal.SurfaceLowest
 	if pal.Name == "terminal" {
 		paneBg = tcell.ColorDefault
+	}
+	if boxedPanes {
+		// Boxed top/bottom splits stack flush (hGap=0) so SplitHorizontal borders lie on the
+		// top pane's own ╰───╯ row and must not be erased; clear only the 1-col SplitVertical gutter.
+		gapStyle := tcell.StyleDefault.Background(paneBg)
+		for _, b := range borders {
+			if b.Dir == layout.SplitVertical {
+				for y := b.Area.Y; y < b.Area.Y+b.Area.H; y++ {
+					screen.Put(b.Pos, y, " ", gapStyle)
+				}
+			}
+		}
+		return
 	}
 	borderFg := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
 	style := tcell.StyleDefault.Background(paneBg).Foreground(borderFg)

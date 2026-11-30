@@ -61,6 +61,8 @@ type ViewGeometry struct {
 	MobileInboxOpen        bool
 	SidebarDock            PanelDockEdge
 	SidebarRect            layout.Rect
+	SidebarWSBoxRect       layout.Rect // full 4-sided box for SPACES in split mode (empty when not split-boxed)
+	SidebarAgentBoxRect    layout.Rect // full 4-sided box for HERD in split mode (empty when not split-boxed)
 	SidebarWSRect          layout.Rect
 	SidebarDividerRect     layout.Rect
 	SidebarDividerVertical bool
@@ -418,11 +420,6 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 		g.TabBarRect = layout.Rect{X: mainX, Y: mainY, W: mainW, H: 1}
 		termY = mainY + 1
 		termH = mainH - 1
-		// Keep a 1-row separator below the tab bar (horizontal hairline on desktop, touch gap on mobile).
-		if mainH >= 6 {
-			termY++
-			termH--
-		}
 	}
 	g.TerminalArea = layout.Rect{X: mainX, Y: termY, W: mainW, H: termH}
 	if !g.TabBarRect.Empty() {
@@ -454,38 +451,91 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 			g.PaneIndex = 1
 		}
 		effectiveZoom := tab.Zoomed || (g.IsMobile && g.PaneCount > 1)
-		rawPanes := tab.Layout.ComputePanes(g.TerminalArea, effectiveZoom)
+		// Boxed panes draw their own 4-sided rounded borders: stack top/bottom splits flush (hGap=0)
+		// matching FILES/CHANGES and SPACES/HERD drawer panes, while keeping a crisp 1-col gutter for left/right splits.
+		hGap := 1
+		if boxedArea, _ := paneBoxInsets(g.TerminalArea); boxedArea {
+			hGap = 0
+		}
+		rawPanes := tab.Layout.ComputePanesWithGap(g.TerminalArea, effectiveZoom, 1, hGap)
 		multi := len(rawPanes) > 1
 		for i := range rawPanes {
-			showHeader := (multi || effectiveZoom || st.Mode == state.ModeCopy) && rawPanes[i].Rect.H >= 3
-			if showHeader {
+			r := rawPanes[i].Rect
+			boxed, padX := paneBoxInsets(r)
+			if boxed {
 				rawPanes[i].Inner = layout.Rect{
-					X: rawPanes[i].Rect.X,
-					Y: rawPanes[i].Rect.Y + 1,
-					W: rawPanes[i].Rect.W,
-					H: rawPanes[i].Rect.H - 1,
+					X: r.X + 1 + padX,
+					Y: r.Y + 1,
+					W: r.W - 2 - 2*padX,
+					H: r.H - 2,
 				}
 				if rawPanes[i].IsFocused && g.PaneCount > 1 && (g.IsMobile || tab.Zoomed) {
-					badge := paneCycleBadgeText(g.PaneIndex, g.PaneCount, rawPanes[i].Rect.W, g.IsMobile)
+					badge := paneCycleBadgeText(g.PaneIndex, g.PaneCount, r.W-2, g.IsMobile)
 					bw := runewidth.StringWidth(badge)
-					if bw > 0 && bw < rawPanes[i].Rect.W-4 {
+					if bw > 0 && bw < r.W-6 {
 						g.PaneCycleRect = layout.Rect{
-							X: rawPanes[i].Rect.X + rawPanes[i].Rect.W - bw,
-							Y: rawPanes[i].Rect.Y,
+							X: r.X + r.W - 2 - bw,
+							Y: r.Y,
 							W: bw,
 							H: 1,
 						}
 					}
 				}
 			} else {
-				rawPanes[i].Inner = rawPanes[i].Rect
+				showHeader := (multi || effectiveZoom || st.Mode == state.ModeCopy) && r.H >= 3
+				if showHeader {
+					rawPanes[i].Inner = layout.Rect{
+						X: r.X,
+						Y: r.Y + 1,
+						W: r.W,
+						H: r.H - 1,
+					}
+					if rawPanes[i].IsFocused && g.PaneCount > 1 && (g.IsMobile || tab.Zoomed) {
+						badge := paneCycleBadgeText(g.PaneIndex, g.PaneCount, r.W, g.IsMobile)
+						bw := runewidth.StringWidth(badge)
+						if bw > 0 && bw < r.W-4 {
+							g.PaneCycleRect = layout.Rect{
+								X: r.X + r.W - bw,
+								Y: r.Y,
+								W: bw,
+								H: 1,
+							}
+						}
+					}
+				} else {
+					rawPanes[i].Inner = r
+				}
 			}
 		}
 		g.Panes = rawPanes
-		g.SplitBorders = tab.Layout.Splits(g.TerminalArea, effectiveZoom)
+		g.SplitBorders = tab.Layout.SplitsWithGap(g.TerminalArea, effectiveZoom, 1, hGap)
 	}
 
 	return g
+}
+
+// paneBoxInsets returns whether a terminal pane rect has enough room for a 1-cell rounded box
+// border on all 4 sides, plus optional 1-cell horizontal inner padding inside the side borders.
+func paneBoxInsets(r layout.Rect) (boxed bool, padX int) {
+	if r.W < 4 || r.H < 4 {
+		return false, 0
+	}
+	if r.W >= 14 {
+		return true, 1
+	}
+	return true, 0
+}
+
+// panelBoxInsets returns whether a sidebar/drawer panel rect has enough room for a 1-cell rounded
+// box border on all 4 sides, plus optional 1-cell horizontal inner padding inside the side borders.
+func panelBoxInsets(r layout.Rect) (boxed bool, padX int) {
+	if r.W < 6 || r.H < 4 {
+		return false, 0
+	}
+	if r.W >= 22 {
+		return true, 1
+	}
+	return true, 0
 }
 
 func paneCycleBadgeText(idx, total, width int, isMobile bool) string {
@@ -753,18 +803,33 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 	switch dock {
 	case DockLeft:
 		g.SidebarResizeX = area.X + area.W - 1
-		content.W--
 	case DockRight:
 		g.SidebarResizeX = area.X
-		content.X++
-		content.W--
 	case DockTop:
 		g.SidebarResizeY = area.Y + area.H - 1
-		content.H--
 	case DockBottom:
 		g.SidebarResizeY = area.Y
-		content.Y++
-		content.H--
+	}
+	if boxed, padX := panelBoxInsets(area); boxed {
+		content = layout.Rect{
+			X: area.X + 1 + padX,
+			Y: area.Y + 1,
+			W: area.W - 2 - 2*padX,
+			H: area.H - 2,
+		}
+	} else {
+		switch dock {
+		case DockLeft:
+			content.W--
+		case DockRight:
+			content.X++
+			content.W--
+		case DockTop:
+			content.H--
+		case DockBottom:
+			content.Y++
+			content.H--
+		}
 	}
 	if content.W <= 0 || content.H <= 0 {
 		return
@@ -1109,8 +1174,45 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		return
 	}
 
+	if isHorizontalBand && area.W >= 44 && area.H >= 4 {
+		// Vertical-monitor Top/Bottom split band: complete SPACES box Left + complete HERD box Right.
+		g.SidebarDividerVertical = true
+		wsBoxW := int(math.Round(float64(area.W) * st.SidebarSplitRatio))
+		if wsBoxW < 18 {
+			wsBoxW = 18
+		}
+		if wsBoxW > area.W-22 {
+			wsBoxW = area.W - 22
+		}
+		wsBox := layout.Rect{X: area.X, Y: area.Y, W: wsBoxW, H: area.H}
+		agBox := layout.Rect{X: area.X + wsBoxW, Y: area.Y, W: area.W - wsBoxW, H: area.H}
+		g.SidebarWSBoxRect = wsBox
+		g.SidebarAgentBoxRect = agBox
+		g.SidebarDividerRect = layout.Rect{X: wsBox.X + wsBox.W - 1, Y: area.Y, W: 2, H: area.H}
+
+		_, wsPadX := panelBoxInsets(wsBox)
+		_, agPadX := panelBoxInsets(agBox)
+		wsInner := layout.Rect{X: wsBox.X + 1 + wsPadX, Y: wsBox.Y + 1, W: wsBox.W - 2 - 2*wsPadX, H: wsBox.H - 2}
+		agInner := layout.Rect{X: agBox.X + 1 + agPadX, Y: agBox.Y + 1, W: agBox.W - 2 - 2*agPadX, H: agBox.H - 2}
+
+		g.SidebarWSRect = wsInner
+		if wsInner.W >= 5 {
+			g.NewWSRect = layout.Rect{X: wsInner.X + wsInner.W - 3, Y: wsInner.Y, W: 3, H: 1}
+		}
+		g.SidebarAgentHeaderRect = layout.Rect{X: agInner.X, Y: agInner.Y, W: agInner.W, H: 1}
+		g.SidebarAgentRect = layout.Rect{X: agInner.X, Y: agInner.Y + 1, W: agInner.W, H: maxInt(0, agInner.H-1)}
+
+		rightX := placeRightPanelControls(agInner.X, agInner.Y, agInner.W)
+		pad := (agInner.X + agInner.W) - rightX
+		placeHerdBadges(agInner.X, agInner.Y, agInner.W, pad)
+
+		populateWSRows(g.SidebarWSRect)
+		populateAgentRows(g.SidebarAgentRect)
+		return
+	}
+
 	if isHorizontalBand && content.W >= 40 {
-		// Vertical-monitor Top/Bottom split band: SPACES on Left | HERD on Right!
+		// Compact fallback for very short horizontal bands (< 4 rows tall).
 		g.SidebarDividerVertical = true
 		wsW := int(math.Round(float64(content.W) * st.SidebarSplitRatio))
 		if wsW < 18 {
@@ -1137,7 +1239,41 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		return
 	}
 
-	// Classic vertical split (Left, Right, or Mobile): SPACES top, draggable horizontal divider, HERD bottom.
+	// Classic vertical split (Left, Right, or Mobile):
+	// Two complete, independent 4-sided rounded boxes: SPACES top box + HERD bottom box.
+	if boxed, padX := panelBoxInsets(area); boxed && area.H >= 8 {
+		wsBoxH := int(math.Round(float64(area.H) * st.SidebarSplitRatio))
+		if wsBoxH < 4 {
+			wsBoxH = 4
+		}
+		if wsBoxH > area.H-4 {
+			wsBoxH = area.H - 4
+		}
+		wsBox := layout.Rect{X: area.X, Y: area.Y, W: area.W, H: wsBoxH}
+		agBox := layout.Rect{X: area.X, Y: area.Y + wsBoxH, W: area.W, H: area.H - wsBoxH}
+		g.SidebarWSBoxRect = wsBox
+		g.SidebarAgentBoxRect = agBox
+
+		wsInner := layout.Rect{X: wsBox.X + 1 + padX, Y: wsBox.Y + 1, W: wsBox.W - 2 - 2*padX, H: wsBox.H - 2}
+		agInner := layout.Rect{X: agBox.X + 1 + padX, Y: agBox.Y + 1, W: agBox.W - 2 - 2*padX, H: agBox.H - 2}
+
+		g.SidebarWSRect = wsInner
+		rightX := placeRightPanelControls(wsInner.X, wsInner.Y, wsInner.W)
+		if rightX-3 >= wsInner.X+1 {
+			rightX -= 3
+			g.NewWSRect = layout.Rect{X: rightX, Y: wsInner.Y, W: 3, H: 1}
+		}
+		g.SidebarDividerRect = layout.Rect{X: agInner.X, Y: agInner.Y, W: agInner.W, H: 1}
+		g.SidebarAgentHeaderRect = g.SidebarDividerRect
+		g.SidebarAgentRect = layout.Rect{X: agInner.X, Y: agInner.Y + 1, W: agInner.W, H: maxInt(0, agInner.H-1)}
+
+		populateWSRows(g.SidebarWSRect)
+		placeHerdBadges(g.SidebarDividerRect.X, g.SidebarDividerRect.Y, g.SidebarDividerRect.W, 0)
+		populateAgentRows(g.SidebarAgentRect)
+		return
+	}
+
+	// Ultra-compact fallback when vertical split height < 8 rows.
 	baseY := content.Y
 	wsH := int(math.Round(float64(content.H) * st.SidebarSplitRatio))
 	if content.H < 6 {
@@ -1411,10 +1547,7 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) 
 		ws.TabScroll = ws.ActiveTab
 	}
 
-	tabGap := 2
-	if g.IsMobile {
-		tabGap = 1
-	}
+	tabGap := 1
 
 	visibleEnd := func(start int) int {
 		avail := baseAvail
@@ -1523,12 +1656,7 @@ func Render(
 		}
 		gapBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
 		var lb lineBuf
-		if geom.IsMobile {
-			lb.reset(geom.MainRect.W, " ", tcell.StyleDefault.Background(gapBg).Foreground(pal.Text))
-		} else {
-			ruleCol := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
-			lb.reset(geom.MainRect.W, "─", tcell.StyleDefault.Background(gapBg).Foreground(ruleCol))
-		}
+		lb.reset(geom.MainRect.W, " ", tcell.StyleDefault.Background(gapBg).Foreground(pal.Text))
 		for y := geom.TabBarRect.Y + 1; y < geom.TerminalArea.Y; y++ {
 			lb.flush(screen, geom.MainRect.X, y)
 		}
@@ -1985,10 +2113,12 @@ func buildDrawerViewModel(st *state.AppState, cfg config.Config, mobile bool, do
 		TreeEntries:    d.TreeEntries,
 		FileSelected:   d.FileSelected,
 		FileScroll:     d.FileScroll,
-		Preview:        d.Preview,
-		PreviewScroll:  d.PreviewScroll,
-		PreviewCursor:  d.PreviewCursor,
-		Repo:           d.Repo,
+		Preview:          d.Preview,
+		PreviewScroll:    d.PreviewScroll,
+		PreviewCursor:    d.PreviewCursor,
+		PreviewWrap:      d.EffectivePreviewWrap(mobile),
+		PreviewColScroll: d.PreviewColScroll,
+		Repo:             d.Repo,
 		ChangeSelected: d.ChangeSelected,
 		ChangeScroll:   d.ChangeScroll,
 		ShowStaged:     d.ShowStaged,

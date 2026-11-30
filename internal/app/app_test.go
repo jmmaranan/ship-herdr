@@ -2401,25 +2401,6 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 		sim.InjectMouse(x, y, tcell.Button1, tcell.ModNone)
 		sim.InjectMouse(x, y, tcell.ButtonNone, tcell.ModNone)
 	}
-	clickDrawerBtn := func(id string) {
-		t.Helper()
-		var pt [2]int
-		waitFor("drawer button "+id, func() bool {
-			ch := make(chan bool, 1)
-			a.post(func() {
-				for _, b := range a.geom.Drawer.Buttons {
-					if b.ID == id && !b.Rect.Empty() {
-						pt = [2]int{b.Rect.X + 1, b.Rect.Y}
-						ch <- true
-						return
-					}
-				}
-				ch <- false
-			})
-			return <-ch
-		})
-		click(pt[0], pt[1])
-	}
 
 	waitFor("initial workspace mounted", func() bool {
 		return readState(func(st *state.AppState) bool {
@@ -2718,7 +2699,23 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 	waitFor("mobile detail view opened", func() bool {
 		return readState(func(st *state.AppState) bool { return st.Drawer.ShowDetail })
 	})
-	clickDrawerBtn("back")
+	// Tap [← Back] in the mobile contextual thumb bar (not duplicated in the detail title bar).
+	var mobBackPt [2]int
+	waitFor("mobile contextual back button", func() bool {
+		ch := make(chan bool, 1)
+		a.post(func() {
+			for _, b := range a.geom.MobileActionButtons {
+				if b.ID == "mob:drawer_back" {
+					mobBackPt = [2]int{b.Rect.X + b.Rect.W/2, b.Rect.Y}
+					ch <- true
+					return
+				}
+			}
+			ch <- false
+		})
+		return <-ch
+	})
+	click(mobBackPt[0], mobBackPt[1])
 	waitFor("mobile back button returned to list", func() bool {
 		return readState(func(st *state.AppState) bool { return !st.Drawer.ShowDetail })
 	})

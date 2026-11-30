@@ -118,51 +118,98 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
 
-	panelFocused := st.Mode == state.ModeNavigate
+	panelFocused := st.Mode == state.ModeNavigate || geom.MobileInboxOpen
 	borderCol := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
-	borderStyle := tcell.StyleDefault.Background(bg).Foreground(borderCol)
+	mutedBorderStyle := tcell.StyleDefault.Background(bg).Foreground(borderCol)
+	focusBorderStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Focus).Bold(true)
+	borderStyle := mutedBorderStyle
 	if panelFocused {
-		borderStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Focus)
+		borderStyle = focusBorderStyle
 	}
 	scrollCueStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
 
 	dock := geom.SidebarDock
+	boxed, padX := panelBoxInsets(area)
 	contentX := area.X
 	contentY := area.Y
 	contentW := area.W
 	contentH := area.H
-	switch dock {
-	case DockLeft:
-		contentW--
-	case DockRight:
-		contentX++
-		contentW--
-	case DockTop:
-		contentH--
-	case DockBottom:
-		contentY++
-		contentH--
+	if boxed {
+		contentX = area.X + 1 + padX
+		contentY = area.Y + 1
+		contentW = area.W - 2 - 2*padX
+		contentH = area.H - 2
+	} else {
+		switch dock {
+		case DockLeft:
+			contentW--
+		case DockRight:
+			contentX++
+			contentW--
+		case DockTop:
+			contentH--
+		case DockBottom:
+			contentY++
+			contentH--
+		}
 	}
 
 	var lb lineBuf
+	isTabbed := EffectiveSidebarPanelMode(st, geom.IsMobile) == "tabbed"
+	splitBoxes := !isTabbed && !geom.SidebarWSBoxRect.Empty() && !geom.SidebarAgentBoxRect.Empty()
+	isHorizSplit := !isTabbed && geom.SidebarDividerVertical && !geom.SidebarDividerRect.Empty()
 
-	// Draw outer horizontal border when docked Top or Bottom (vertical monitor).
-	if dock == DockTop && area.H >= 1 {
-		lb.reset(area.W, "─", borderStyle)
-		if geom.SidebarDividerVertical && !geom.SidebarDividerRect.Empty() {
-			lb.setRune(geom.SidebarDividerRect.X-area.X, '┴', borderStyle)
+	wsBorderStyle := mutedBorderStyle
+	agBorderStyle := mutedBorderStyle
+	if panelFocused {
+		if st.NavigateSection == 1 {
+			agBorderStyle = focusBorderStyle
+		} else {
+			wsBorderStyle = focusBorderStyle
 		}
-		lb.flush(screen, area.X, area.Y+area.H-1)
-	} else if dock == DockBottom && area.H >= 1 {
-		lb.reset(area.W, "─", borderStyle)
-		if geom.SidebarDividerVertical && !geom.SidebarDividerRect.Empty() {
-			lb.setRune(geom.SidebarDividerRect.X-area.X, '┬', borderStyle)
+	}
+
+	drawBoxTopBot := func(r layout.Rect, st tcell.Style) {
+		if r.W < 2 || r.H < 2 {
+			return
 		}
-		lb.flush(screen, area.X, area.Y)
+		lb.reset(r.W, "─", st)
+		lb.setRune(0, '╭', st)
+		lb.setRune(r.W-1, '╮', st)
+		lb.flush(screen, r.X, r.Y)
+
+		lb.reset(r.W, "─", st)
+		lb.setRune(0, '╰', st)
+		lb.setRune(r.W-1, '╯', st)
+		lb.flush(screen, r.X, r.Y+r.H-1)
+	}
+
+	if splitBoxes {
+		// Two complete, independent 4-sided rounded boxes: SPACES + HERD.
+		drawBoxTopBot(geom.SidebarWSBoxRect, wsBorderStyle)
+		drawBoxTopBot(geom.SidebarAgentBoxRect, agBorderStyle)
+	} else if boxed {
+		// Single rounded box (tabbed SPACES/HERD or compact fallback).
+		drawBoxTopBot(area, borderStyle)
+	} else {
+		// Draw outer horizontal border when docked Top or Bottom on tiny viewports.
+		if dock == DockTop && area.H >= 1 {
+			lb.reset(area.W, "─", borderStyle)
+			if geom.SidebarDividerVertical && !geom.SidebarDividerRect.Empty() {
+				lb.setRune(geom.SidebarDividerRect.X-area.X, '┴', borderStyle)
+			}
+			lb.flush(screen, area.X, area.Y+area.H-1)
+		} else if dock == DockBottom && area.H >= 1 {
+			lb.reset(area.W, "─", borderStyle)
+			if geom.SidebarDividerVertical && !geom.SidebarDividerRect.Empty() {
+				lb.setRune(geom.SidebarDividerRect.X-area.X, '┬', borderStyle)
+			}
+			lb.flush(screen, area.X, area.Y)
+		}
 	}
 
 	if contentW <= 0 || contentH <= 0 {
-		if dock == DockLeft || dock == DockRight {
+		if !boxed && (dock == DockLeft || dock == DockRight) {
 			bx := area.X + area.W - 1
 			if dock == DockRight {
 				bx = area.X
@@ -181,36 +228,72 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	agFirstRowY := agRect.Y + SidebarAgentTopPad(agRect.H)
 	agLastRowY := agRect.Y + agRect.H - 1 - SidebarAgentBottomPad(agRect.H)
 
+	scrollCueForY := func(y int, fallback rune, fallbackStyle tcell.Style) (rune, tcell.Style) {
+		switch {
+		case geom.SidebarWSHasAbove && y == wsFirstRowY && wsRect.H >= 2:
+			return '▲', scrollCueStyle
+		case geom.SidebarWSHasBelow && y == wsLastRowY && wsRect.H >= 2:
+			return '▼', scrollCueStyle
+		case geom.SidebarAgentHasAbove && y == agFirstRowY && agRect.H >= 1:
+			return '▲', scrollCueStyle
+		case geom.SidebarAgentHasBelow && y == agLastRowY && agRect.H >= 1:
+			return '▼', scrollCueStyle
+		}
+		return fallback, fallbackStyle
+	}
+
 	flushSidebarRow := func(y int) {
+		if splitBoxes && isHorizSplit {
+			// Two side-by-side complete rounded boxes: SPACES left + HERD right.
+			wsBox := geom.SidebarWSBoxRect
+			agBox := geom.SidebarAgentBoxRect
+			wsRight := (wsBox.X + wsBox.W - 1) - area.X
+			agLeft := agBox.X - area.X
+			lb.setRune(0, '│', wsBorderStyle)
+			wsCh, wsSt := '│', wsBorderStyle
+			if geom.SidebarWSHasAbove && y == wsFirstRowY && wsRect.H >= 2 {
+				wsCh, wsSt = '▲', scrollCueStyle
+			} else if geom.SidebarWSHasBelow && y == wsLastRowY && wsRect.H >= 2 {
+				wsCh, wsSt = '▼', scrollCueStyle
+			}
+			if wsRight > 0 && wsRight < area.W {
+				lb.setRune(wsRight, wsCh, wsSt)
+			}
+			if agLeft >= 0 && agLeft < area.W {
+				lb.setRune(agLeft, '│', agBorderStyle)
+			}
+			agCh, agSt := '│', agBorderStyle
+			if geom.SidebarAgentHasAbove && y == agFirstRowY && agRect.H >= 1 {
+				agCh, agSt = '▲', scrollCueStyle
+			} else if geom.SidebarAgentHasBelow && y == agLastRowY && agRect.H >= 1 {
+				agCh, agSt = '▼', scrollCueStyle
+			}
+			lb.setRune(area.W-1, agCh, agSt)
+			lb.flush(screen, area.X, y)
+			return
+		}
+		if boxed {
+			rowSt := borderStyle
+			if splitBoxes {
+				if y < geom.SidebarAgentBoxRect.Y {
+					rowSt = wsBorderStyle
+				} else {
+					rowSt = agBorderStyle
+				}
+			}
+			lb.setRune(0, '│', rowSt)
+			rch, rst := scrollCueForY(y, '│', rowSt)
+			lb.setRune(area.W-1, rch, rst)
+			lb.flush(screen, area.X, y)
+			return
+		}
 		edgeRune := '│'
 		switch dock {
 		case DockLeft:
-			ch := edgeRune
-			stBorder := borderStyle
-			switch {
-			case geom.SidebarWSHasAbove && y == wsFirstRowY && wsRect.H >= 2:
-				ch, stBorder = '▲', scrollCueStyle
-			case geom.SidebarWSHasBelow && y == wsLastRowY && wsRect.H >= 2:
-				ch, stBorder = '▼', scrollCueStyle
-			case geom.SidebarAgentHasAbove && y == agFirstRowY && agRect.H >= 1:
-				ch, stBorder = '▲', scrollCueStyle
-			case geom.SidebarAgentHasBelow && y == agLastRowY && agRect.H >= 1:
-				ch, stBorder = '▼', scrollCueStyle
-			}
+			ch, stBorder := scrollCueForY(y, edgeRune, borderStyle)
 			lb.setRune(area.W-1, ch, stBorder)
 		case DockRight:
-			ch := edgeRune
-			stBorder := borderStyle
-			switch {
-			case geom.SidebarWSHasAbove && y == wsFirstRowY && wsRect.H >= 2:
-				ch, stBorder = '▲', scrollCueStyle
-			case geom.SidebarWSHasBelow && y == wsLastRowY && wsRect.H >= 2:
-				ch, stBorder = '▼', scrollCueStyle
-			case geom.SidebarAgentHasAbove && y == agFirstRowY && agRect.H >= 1:
-				ch, stBorder = '▲', scrollCueStyle
-			case geom.SidebarAgentHasBelow && y == agLastRowY && agRect.H >= 1:
-				ch, stBorder = '▼', scrollCueStyle
-			}
+			ch, stBorder := scrollCueForY(y, edgeRune, borderStyle)
 			lb.setRune(0, ch, stBorder)
 		}
 		lb.flush(screen, area.X, y)
@@ -329,15 +412,18 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 				}
 			}
 
-			// Vertical split divider with scroll cues.
-			ch := '│'
-			stDiv := borderStyle
-			if row == 1 && geom.SidebarWSHasAbove {
-				ch, stDiv = '▲', scrollCueStyle
-			} else if row == contentH-1 && geom.SidebarWSHasBelow {
-				ch, stDiv = '▼', scrollCueStyle
+			// Vertical split divider with scroll cues (only in non-boxed compact fallback;
+			// splitBoxes draws complete independent borders in flushSidebarRow).
+			if !splitBoxes {
+				ch := '│'
+				stDiv := borderStyle
+				if row == 1 && geom.SidebarWSHasAbove {
+					ch, stDiv = '▲', scrollCueStyle
+				} else if row == contentH-1 && geom.SidebarWSHasBelow {
+					ch, stDiv = '▼', scrollCueStyle
+				}
+				lb.setRune(divCol, ch, stDiv)
 			}
-			lb.setRune(divCol, ch, stDiv)
 			flushSidebarRow(y)
 		}
 		return
@@ -523,12 +609,17 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		return
 	}
 
-	// --- Case 3: Classic vertical split (Left, Right, or Mobile): SPACES top, divider, HERD bottom ---
+	// --- Case 3: Classic vertical split (Left, Right, or Mobile): SPACES top box + HERD bottom box ---
 	drawnRows := make([]bool, contentH)
 	markRow := func(y int) {
 		if idx := y - contentY; idx >= 0 && idx < len(drawnRows) {
 			drawnRows[idx] = true
 		}
+	}
+	if splitBoxes {
+		// Preserve the complete bottom border of SPACES (╰───╯) and top border of HERD (╭───╮).
+		markRow(geom.SidebarWSBoxRect.Y + geom.SidebarWSBoxRect.H - 1)
+		markRow(geom.SidebarAgentBoxRect.Y)
 	}
 
 	// Workspaces header

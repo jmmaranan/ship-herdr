@@ -519,3 +519,102 @@ func TestDrawerImagePreviewShowsMetadataAndSystemOpenHint(t *testing.T) {
 		}
 	}
 }
+
+func TestDrawerPreviewSoftWrapAndHorizontalScrollbar(t *testing.T) {
+	pal := config.PaletteByName("tokyo_night")
+	longLine := "const veryLongIdentifier = \"alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo\""
+	preview := &workspace.FilePreview{
+		RelPath:    "internal/app/sample.go",
+		Lines:      []string{"package app", longLine, "func end() {}"},
+		TotalLines: 3,
+		SizeBytes:  int64(len(longLine) + 32),
+	}
+
+	// 1. Desktop unwrapped (PreviewWrap=false): renders horizontal scrollbar + Wrap chip right after Edit.
+	sim := newDrawerSimScreen(t, 48, 16)
+	rect := layout.Rect{X: 0, Y: 0, W: 48, H: 16}
+	vm := DrawerViewModel{
+		PanelMode:    "tabbed",
+		PanelFocused: true,
+		Dock:         DockRight,
+		Tab:          DrawerTabFiles,
+		Focus:        DrawerFocusDetail,
+		ShowDetail:   true,
+		Preview:      preview,
+		PreviewWrap:  false,
+	}
+	_, _, _, gUnwrap := RenderDrawer(sim, rect, pal, vm)
+	sim.Show()
+	assertButtonsValid(t, gUnwrap)
+
+	editBtn, okEdit := findButton(gUnwrap, "edit")
+	wrapBtn, okWrap := findButton(gUnwrap, "wrap")
+	if !okEdit || !okWrap {
+		t.Fatalf("expected both edit (%v) and wrap (%v) chips in file detail bar; buttons=%+v", okEdit, okWrap, gUnwrap.Buttons)
+	}
+	if wrapBtn.Rect.X <= editBtn.Rect.X {
+		t.Errorf("expected Wrap chip after Edit chip (edit=%+v wrap=%+v)", editBtn.Rect, wrapBtn.Rect)
+	}
+	editCount, wrapCount := 0, 0
+	for _, b := range gUnwrap.Buttons {
+		if b.ID == "edit" {
+			editCount++
+		}
+		if b.ID == "wrap" {
+			wrapCount++
+		}
+	}
+	if editCount != 1 || wrapCount != 1 {
+		t.Errorf("expected single Edit (%d) and Wrap (%d) control without duplicates; buttons=%+v", editCount, wrapCount, gUnwrap.Buttons)
+	}
+	if gUnwrap.HScrollRect.Empty() || gUnwrap.HScrollMax <= 0 {
+		t.Fatalf("expected horizontal scrollbar for overflowing unwrapped line, got rect=%+v max=%d", gUnwrap.HScrollRect, gUnwrap.HScrollMax)
+	}
+	if _, ok := findButton(gUnwrap, "hscroll:left"); !ok {
+		t.Errorf("expected clickable hscroll:left arrow button")
+	}
+	if _, ok := findButton(gUnwrap, "hscroll:right"); !ok {
+		t.Errorf("expected clickable hscroll:right arrow button")
+	}
+	txtUnwrap := screenText(sim)
+	if !strings.Contains(txtUnwrap, "◀") || !strings.Contains(txtUnwrap, "▶") || !strings.Contains(txtUnwrap, "━") {
+		t.Errorf("expected horizontal scrollbar glyphs ◀ ━ ▶:\n%s", txtUnwrap)
+	}
+
+	// Scroll right and confirm tail of longLine becomes visible.
+	vm.PreviewColScroll = gUnwrap.HScrollMax
+	_, _, _, gScrolled := RenderDrawer(sim, rect, pal, vm)
+	sim.Show()
+	if gScrolled.HScrollOffset != gUnwrap.HScrollMax {
+		t.Errorf("expected clamped HScrollOffset=%d, got %d", gUnwrap.HScrollMax, gScrolled.HScrollOffset)
+	}
+	if !strings.Contains(screenText(sim), "kilo\"") {
+		t.Errorf("expected tail of long line visible after horizontal scroll:\n%s", screenText(sim))
+	}
+
+	// 2. Soft-wrap enabled (PreviewWrap=true): hides horizontal scrollbar, wraps longLine across multiple rows
+	//    with continuation gutter and maps all wrapped rows back to logical line index 1.
+	vm.PreviewWrap = true
+	vm.PreviewColScroll = 0
+	_, _, _, gWrap := RenderDrawer(sim, rect, pal, vm)
+	sim.Show()
+	assertButtonsValid(t, gWrap)
+	if !gWrap.HScrollRect.Empty() || gWrap.HScrollMax != 0 {
+		t.Errorf("expected no horizontal scrollbar when soft-wrap is enabled, got rect=%+v max=%d", gWrap.HScrollRect, gWrap.HScrollMax)
+	}
+	wrappedHitsForLine1 := 0
+	for _, hr := range gWrap.DetailRows {
+		if hr.Index == 1 {
+			wrappedHitsForLine1++
+		}
+	}
+	if wrappedHitsForLine1 < 2 {
+		t.Errorf("expected long line (index 1) to wrap onto >=2 visual rows, got %d hits (%+v)", wrappedHitsForLine1, gWrap.DetailRows)
+	}
+	txtWrap := screenText(sim)
+	for _, want := range []string{"alpha", "foxtrot", "kilo\""} {
+		if !strings.Contains(txtWrap, want) {
+			t.Errorf("expected full wrapped content %q visible when soft-wrap=true:\n%s", want, txtWrap)
+		}
+	}
+}

@@ -369,10 +369,13 @@ type DrawerState struct {
 	TreeEntries    []workspace.TreeEntry
 	FileSelected   int
 	FileScroll     int
-	PreviewPath    string
-	Preview        *workspace.FilePreview
-	PreviewScroll  int
-	PreviewCursor  int // 1-based line number (0 = none)
+	PreviewPath      string
+	Preview          *workspace.FilePreview
+	PreviewScroll    int
+	PreviewCursor    int  // 1-based line number (0 = none)
+	PreviewWrap      bool // soft-wrap long lines in file preview
+	PreviewWrapSet   bool // true after explicit user toggle; defaults to true on mobile, false on desktop
+	PreviewColScroll int  // horizontal scroll column offset when soft-wrap is off
 
 	// Changes tab state
 	Repo           workspace.GitRepoInfo
@@ -384,6 +387,15 @@ type DrawerState struct {
 	Diff           *workspace.FileDiff
 	DiffScroll     int
 	DiffCursor     int // 0-based index into Diff.Lines (-1 = none)
+}
+
+// EffectivePreviewWrap reports whether file previews soft-wrap for the current viewport.
+// Defaults to true on mobile and false on desktop until explicitly toggled by the user.
+func (d DrawerState) EffectivePreviewWrap(mobile bool) bool {
+	if d.PreviewWrapSet {
+		return d.PreviewWrap
+	}
+	return mobile
 }
 
 // UpdateNotice holds the latest GitHub Releases check outcome and install-method-specific upgrade command.

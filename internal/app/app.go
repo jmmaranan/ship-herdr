@@ -183,6 +183,7 @@ const (
 	dragDrawerWidth
 	dragDrawerHeight
 	dragDrawerDivider
+	dragDrawerHScroll
 	dragSplitBorder
 	dragPaneSelect
 )

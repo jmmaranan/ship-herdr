@@ -336,9 +336,15 @@ func (l *TileLayout) CyclePrev() PaneID {
 	return l.Focus
 }
 
-// ComputePanes calculates geometry for every visible pane in area.
+// ComputePanes calculates geometry for every visible pane in area (1-cell divider gaps).
 // When zoomed is true, only the focused pane is returned filling the whole area.
 func (l *TileLayout) ComputePanes(area Rect, zoomed bool) []PaneRect {
+	return l.ComputePanesWithGap(area, zoomed, 1, 1)
+}
+
+// ComputePanesWithGap calculates geometry for every visible pane in area using vGap columns
+// between SplitVertical (left/right) panes and hGap rows between SplitHorizontal (top/bottom) panes.
+func (l *TileLayout) ComputePanesWithGap(area Rect, zoomed bool, vGap, hGap int) []PaneRect {
 	if l == nil || l.Root == nil || area.Empty() {
 		return nil
 	}
@@ -351,13 +357,28 @@ func (l *TileLayout) ComputePanes(area Rect, zoomed bool) []PaneRect {
 		}}
 	}
 	var out []PaneRect
-	collectPanes(l.Root, area, l.Focus, &out)
+	collectPanes(l.Root, area, l.Focus, vGap, hGap, &out)
 	return out
 }
 
-func splitRect(area Rect, dir SplitDir, ratio float64) (first, second Rect, dividerPos int) {
+func splitRectWithGap(area Rect, dir SplitDir, ratio float64, vGap, hGap int) (first, second Rect, dividerPos int) {
 	r := clampRatio(ratio)
 	if dir == SplitVertical {
+		if vGap <= 0 {
+			if area.W <= 1 {
+				return area, Rect{area.X + area.W, area.Y, 0, area.H}, area.X
+			}
+			w1 := int(math.Round(float64(area.W) * r))
+			if w1 < 1 {
+				w1 = 1
+			}
+			if w1 > area.W-1 {
+				w1 = area.W - 1
+			}
+			return Rect{area.X, area.Y, w1, area.H},
+				Rect{area.X + w1, area.Y, area.W - w1, area.H},
+				area.X + w1 - 1
+		}
 		// Reserve 1 column for the vertical divider when space permits.
 		if area.W <= 2 {
 			half := area.W / 2
@@ -379,7 +400,22 @@ func splitRect(area Rect, dir SplitDir, ratio float64) (first, second Rect, divi
 			Rect{divX + 1, area.Y, w2, area.H},
 			divX
 	}
-	// SplitHorizontal: top / bottom with 1-row divider.
+	// SplitHorizontal: top / bottom.
+	if hGap <= 0 {
+		if area.H <= 1 {
+			return area, Rect{area.X, area.Y + area.H, area.W, 0}, area.Y
+		}
+		h1 := int(math.Round(float64(area.H) * r))
+		if h1 < 1 {
+			h1 = 1
+		}
+		if h1 > area.H-1 {
+			h1 = area.H - 1
+		}
+		return Rect{area.X, area.Y, area.W, h1},
+			Rect{area.X, area.Y + h1, area.W, area.H - h1},
+			area.Y + h1 - 1
+	}
 	if area.H <= 2 {
 		half := area.H / 2
 		return Rect{area.X, area.Y, area.W, half},
@@ -401,7 +437,7 @@ func splitRect(area Rect, dir SplitDir, ratio float64) (first, second Rect, divi
 		divY
 }
 
-func collectPanes(n *Node, area Rect, focus PaneID, out *[]PaneRect) {
+func collectPanes(n *Node, area Rect, focus PaneID, vGap, hGap int, out *[]PaneRect) {
 	if n == nil || area.Empty() {
 		return
 	}
@@ -414,26 +450,31 @@ func collectPanes(n *Node, area Rect, focus PaneID, out *[]PaneRect) {
 		})
 		return
 	}
-	first, second, _ := splitRect(area, n.Dir, n.Ratio)
-	collectPanes(n.First, first, focus, out)
-	collectPanes(n.Second, second, focus, out)
+	first, second, _ := splitRectWithGap(area, n.Dir, n.Ratio, vGap, hGap)
+	collectPanes(n.First, first, focus, vGap, hGap, out)
+	collectPanes(n.Second, second, focus, vGap, hGap, out)
 }
 
-// Splits returns every split divider line in area for drawing and mouse drag resize.
+// Splits returns every split divider line in area for drawing and mouse drag resize (1-cell gaps).
 func (l *TileLayout) Splits(area Rect, zoomed bool) []SplitBorder {
+	return l.SplitsWithGap(area, zoomed, 1, 1)
+}
+
+// SplitsWithGap returns split divider lines matching ComputePanesWithGap(area, zoomed, vGap, hGap).
+func (l *TileLayout) SplitsWithGap(area Rect, zoomed bool, vGap, hGap int) []SplitBorder {
 	if l == nil || l.Root == nil || zoomed || area.Empty() {
 		return nil
 	}
 	var out []SplitBorder
-	collectSplits(l.Root, area, nil, &out)
+	collectSplits(l.Root, area, vGap, hGap, nil, &out)
 	return out
 }
 
-func collectSplits(n *Node, area Rect, path []bool, out *[]SplitBorder) {
+func collectSplits(n *Node, area Rect, vGap, hGap int, path []bool, out *[]SplitBorder) {
 	if n == nil || n.IsLeaf() || area.Empty() {
 		return
 	}
-	first, second, pos := splitRect(area, n.Dir, n.Ratio)
+	first, second, pos := splitRectWithGap(area, n.Dir, n.Ratio, vGap, hGap)
 	p := make([]bool, len(path))
 	copy(p, path)
 	*out = append(*out, SplitBorder{
@@ -443,8 +484,8 @@ func collectSplits(n *Node, area Rect, path []bool, out *[]SplitBorder) {
 		Area:  area,
 		Path:  p,
 	})
-	collectSplits(n.First, first, append(p, false), out)
-	collectSplits(n.Second, second, append(p, true), out)
+	collectSplits(n.First, first, vGap, hGap, append(p, false), out)
+	collectSplits(n.Second, second, vGap, hGap, append(p, true), out)
 }
 
 // SetSplitRatio updates the ratio of the split node addressed by path (from Splits()).

@@ -128,6 +128,8 @@ func (a *App) handleMobileActionButton(ctx context.Context, id string) {
 		a.insertDrawerAgentRef(ctx)
 	case "mob:drawer_edit":
 		a.openDrawerInEditor(ctx)
+	case "mob:drawer_wrap":
+		a.toggleDrawerPreviewWrap()
 	case "mob:copy_up":
 		a.handleCopyModeKey(ctx, tcell.NewEventKey(tcell.KeyCtrlU, 0, tcell.ModCtrl))
 	case "mob:copy_down":

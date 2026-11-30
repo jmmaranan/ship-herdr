@@ -261,8 +261,15 @@ func renderMobileActionBar(screen tcell.Screen, st *state.AppState, geom *ViewGe
 				{id: "mob:drawer_back", label: "← Back", shortLabel: "←", tone: ChipIdle},
 				{id: "mob:drawer_ref", label: "@Ref", shortLabel: "@", tone: ChipPrimary},
 				{id: "mob:drawer_edit", label: "Edit", shortLabel: "Ed", tone: ChipIdle},
-				{id: "mob:close_panel", label: "✕ Close", shortLabel: "✕", tone: ChipIdle},
 			}
+			if d.Preview == nil || (!d.Preview.Binary && d.Preview.Image == nil) {
+				wrapTone := ChipIdle
+				if d.EffectivePreviewWrap(geom.IsMobile) {
+					wrapTone = ChipSecondary
+				}
+				btns = append(btns, mobBtn{id: "mob:drawer_wrap", label: "Wrap", shortLabel: "Wrp", tone: wrapTone})
+			}
+			btns = append(btns, mobBtn{id: "mob:close_panel", label: "✕ Close", shortLabel: "✕", tone: ChipIdle})
 		}
 	}
 
@@ -311,9 +318,94 @@ func renderMobileActionBar(screen tcell.Screen, st *state.AppState, geom *ViewGe
 	lb.flush(screen, area.X, area.Y)
 }
 
-// renderDesktopNavRail draws the collapsed Material 3 Navigation Rail (8 cols: 7 content cols +
-// 1-col │ border) when the desktop sidebar drawer is collapsed outside Zen mode.
-// Every button shares the same 7-col pill width with dead-center alignment.
+// drawPeriodicRailTile draws a 6x3 rounded square Periodic-table-style rail tile
+// (╭────╮ / │ Sp │ / ╰────╯) centered horizontally inside area at row y, returning its clickable rect.
+// All 3 rows share the clean paneBg interior (no background band behind the letters); active tiles
+// highlight via a bold pal.Accent rounded border and matching bold symbol.
+// When height is too tight for 3-row tiles (tileH == 1), it falls back to a 1-row tile.
+func drawPeriodicRailTile(
+	screen tcell.Screen,
+	area layout.Rect,
+	y, tileH int,
+	symbol string,
+	badge bool,
+	badgeCol tcell.Color,
+	active bool,
+	pal config.Palette,
+) layout.Rect {
+	paneBg := pal.SurfaceLowest
+	if pal.Name == "terminal" {
+		paneBg = tcell.ColorDefault
+	}
+	borderFg := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
+	symFg := pal.Subtext0
+	if active {
+		borderFg = pal.Accent
+		symFg = pal.Accent
+	}
+	borderStyle := tcell.StyleDefault.Background(paneBg).Foreground(borderFg)
+	if active {
+		borderStyle = borderStyle.Bold(true)
+	}
+	symStyle := tcell.StyleDefault.Background(paneBg).Foreground(symFg).Bold(true)
+
+	tileW := 6
+	if area.W < tileW {
+		tileW = area.W
+	}
+	tileX := area.X + maxInt(0, (area.W-tileW)/2)
+	rect := layout.Rect{X: tileX, Y: y, W: tileW, H: tileH}
+
+	if tileH < 3 || tileW < 4 {
+		var lb lineBuf
+		lb.reset(tileW, " ", symStyle)
+		sw := runewidth.StringWidth(symbol)
+		sx := maxInt(0, (tileW-sw)/2)
+		lb.drawText(sx, tileW-sx, symbol, symStyle)
+		if badge && tileW >= 3 {
+			lb.setRune(tileW-1, '•', tcell.StyleDefault.Background(paneBg).Foreground(badgeCol).Bold(true))
+		}
+		lb.flush(screen, tileX, y)
+		return rect
+	}
+
+	// Row 0: ╭────╮ (with optional alert/dirty dot in top-right corner like an atomic badge)
+	var topLB lineBuf
+	topLB.reset(tileW, "─", borderStyle)
+	topLB.setRune(0, '╭', borderStyle)
+	topLB.setRune(tileW-1, '╮', borderStyle)
+	if badge && tileW >= 5 {
+		topLB.setRune(tileW-2, '•', tcell.StyleDefault.Background(paneBg).Foreground(badgeCol).Bold(true))
+	}
+	topLB.flush(screen, tileX, y)
+
+	// Row 1: │ Sp │
+	var midLB lineBuf
+	midLB.reset(tileW, " ", symStyle)
+	midLB.setRune(0, '│', borderStyle)
+	midLB.setRune(tileW-1, '│', borderStyle)
+	innerW := tileW - 2
+	sw := runewidth.StringWidth(symbol)
+	if sw > innerW {
+		symbol = truncateRunewidth(symbol, innerW)
+		sw = runewidth.StringWidth(symbol)
+	}
+	sx := 1 + maxInt(0, (innerW-sw)/2)
+	midLB.drawText(sx, innerW-(sx-1), symbol, symStyle)
+	midLB.flush(screen, tileX, y+1)
+
+	// Row 2: ╰────╯
+	var botLB lineBuf
+	botLB.reset(tileW, "─", borderStyle)
+	botLB.setRune(0, '╰', borderStyle)
+	botLB.setRune(tileW-1, '╯', borderStyle)
+	botLB.flush(screen, tileX, y+2)
+
+	return rect
+}
+
+// renderDesktopNavRail draws the collapsed desktop Navigation Rail as stacked Periodic-table
+// square tiles (6x3 rounded blocks: [>>], [＋], [Sp], [He]) outside Zen mode.
 func renderDesktopNavRail(screen tcell.Screen, st *state.AppState, geom *ViewGeometry, cfg config.Config, pal config.Palette) {
 	area := geom.NavRailRect
 	geom.NavRailButtons = nil
@@ -321,140 +413,54 @@ func renderDesktopNavRail(screen tcell.Screen, st *state.AppState, geom *ViewGeo
 		return
 	}
 
-	railBg := m3SurfaceBg(pal, pal.PanelBg, pal.SurfaceLow)
 	paneBg := pal.SurfaceLowest
 	if pal.Name == "terminal" {
 		paneBg = tcell.ColorDefault
 	}
-	borderFg := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
-	borderStyle := tcell.StyleDefault.Background(paneBg).Foreground(borderFg)
-	baseStyle := tcell.StyleDefault.Background(railBg).Foreground(pal.Subtext0)
+	fillRect(screen, area, ' ', tcell.StyleDefault.Background(paneBg))
 	_ = cfg
 
-	// 1-col │ separator on the terminal-facing edge matching split pane borders.
-	contentX := area.X
-	contentW := area.W
-	borderX := -1
-	if area.W >= 3 {
-		if geom.PanelSwapped {
-			borderX = area.X
-			contentX = area.X + 1
-		} else {
-			borderX = area.X + area.W - 1
-		}
-		contentW = area.W - 1
-	}
-
-	fillRect(screen, layout.Rect{X: contentX, Y: area.Y, W: contentW, H: area.H}, ' ', baseStyle)
-	if borderX >= 0 {
-		for ry := area.Y; ry < area.Y+area.H; ry++ {
-			screen.Put(borderX, ry, "│", borderStyle)
-		}
-	}
-
 	attnCount, attnStatus := st.AttentionSummary()
-
-	drawRailRow := func(y int, text string, badge string, badgeCol tcell.Color, active bool) {
-		if y < area.Y || y >= area.Y+area.H || contentW <= 0 {
-			return
-		}
-		rowBg := railBg
-		rowFg := pal.Subtext0
-		if active {
-			rowBg = m3SurfaceBg(pal, pal.ActiveRowBg, pal.Surface)
-			rowFg = pal.Text
-		}
-		stRow := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
-		if active {
-			stRow = stRow.Bold(true)
-		}
-		var lb lineBuf
-		lb.reset(contentW, " ", stRow)
-		if active {
-			lb.setRune(0, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
-		}
-		// Center label within cols 1..contentW-1 so the leading ▎ bar never collides with text.
-		innerStart := 1
-		innerW := contentW - 1
-		if innerW <= 0 {
-			innerStart = 0
-			innerW = contentW
-		}
-		fullW := runewidth.StringWidth(text) + runewidth.StringWidth(badge)
-		if fullW > innerW {
-			badge = ""
-			text = truncateRunewidth(text, innerW)
-			fullW = runewidth.StringWidth(text)
-		}
-		gx := innerStart + maxInt(0, (innerW-fullW)/2)
-		lw := runewidth.StringWidth(text)
-		lb.drawText(gx, lw, text, stRow)
-		if badge != "" && gx+lw < contentW {
-			lb.drawText(gx+lw, contentW-(gx+lw), badge, stRow.Foreground(badgeCol).Bold(true))
-		}
-		lb.flush(screen, contentX, y)
-	}
-
-	// Stacked rail rows styled like SPACES rows: idle SurfaceLow + Subtext0, active Surface + ▎ Accent bar + bold Text.
-	y := area.Y
-	if y < area.Y+area.H {
-		expGlyph := "»"
-		if geom.PanelSwapped {
-			expGlyph = "«"
-		}
-		drawRailRow(y, expGlyph, "", pal.Subtext0, false)
-		geom.NavRailButtons = append(geom.NavRailButtons, ModalButtonHit{
-			ID:   "rail:expand",
-			Rect: layout.Rect{X: contentX, Y: y, W: contentW, H: 1},
-		})
-		y++
-	}
-
-	if y < area.Y+area.H {
-		drawRailRow(y, "+", "", pal.Subtext0, false)
-		geom.NavRailButtons = append(geom.NavRailButtons, ModalButtonHit{
-			ID:   "rail:new",
-			Rect: layout.Rect{X: contentX, Y: y, W: contentW, H: 1},
-		})
-		y++
-	}
-
-	type railItem struct {
-		id       string
-		label    string
-		active   bool
-		badgeCol tcell.Color
-		hasBadge bool
-	}
 	herdCol := pal.Yellow
 	if attnStatus == "blocked" || attnStatus == "error" {
 		herdCol = pal.Red
 	}
-	items := []railItem{
-		{id: "rail:spaces", label: "Spc", active: st.SidebarActiveTab == 0},
-		{id: "rail:herd", label: "Herd", active: st.SidebarActiveTab == 1, hasBadge: attnCount > 0, badgeCol: herdCol},
+	expGlyph := ">>"
+	if geom.PanelSwapped {
+		expGlyph = "<<"
 	}
 
-	for _, it := range items {
-		if y >= area.Y+area.H {
+	type railTile struct {
+		id       string
+		symbol   string
+		active   bool
+		hasBadge bool
+		badgeCol tcell.Color
+	}
+	tiles := []railTile{
+		{id: "rail:expand", symbol: expGlyph},
+		{id: "rail:new", symbol: "＋"},
+		{id: "rail:spaces", symbol: "Sp", active: st.SidebarActiveTab == 0},
+		{id: "rail:herd", symbol: "He", active: st.SidebarActiveTab == 1, hasBadge: attnCount > 0, badgeCol: herdCol},
+	}
+
+	tileH := 3
+	if area.H < len(tiles)*3 {
+		tileH = 1
+	}
+	y := area.Y
+	for _, tl := range tiles {
+		if y+tileH > area.Y+area.H {
 			break
 		}
-		badge := ""
-		if it.hasBadge {
-			badge = "•"
-		}
-		drawRailRow(y, it.label, badge, it.badgeCol, it.active)
-		geom.NavRailButtons = append(geom.NavRailButtons, ModalButtonHit{
-			ID:   it.id,
-			Rect: layout.Rect{X: contentX, Y: y, W: contentW, H: 1},
-		})
-		y++
+		r := drawPeriodicRailTile(screen, area, y, tileH, tl.symbol, tl.hasBadge, tl.badgeCol, tl.active, pal)
+		geom.NavRailButtons = append(geom.NavRailButtons, ModalButtonHit{ID: tl.id, Rect: r})
+		y += tileH
 	}
 }
 
-// renderDesktopCodeRail draws the collapsed Material 3 Navigation Rail (8 cols: 1-col │ border +
-// 7 content cols) for the Code supporting pane (Files / Changes) outside Zen mode.
-// Every button shares the same 7-col pill width with dead-center alignment.
+// renderDesktopCodeRail draws the collapsed desktop Code Rail as stacked Periodic-table
+// square tiles (6x3 rounded blocks: [<<], [Fi], [Ch]) outside Zen mode.
 func renderDesktopCodeRail(screen tcell.Screen, st *state.AppState, geom *ViewGeometry, cfg config.Config, pal config.Palette) {
 	area := geom.CodeRailRect
 	geom.CodeRailButtons = nil
@@ -462,120 +468,44 @@ func renderDesktopCodeRail(screen tcell.Screen, st *state.AppState, geom *ViewGe
 		return
 	}
 
-	railBg := m3SurfaceBg(pal, pal.PanelBg, pal.SurfaceLow)
 	paneBg := pal.SurfaceLowest
 	if pal.Name == "terminal" {
 		paneBg = tcell.ColorDefault
 	}
-	borderFg := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
-	borderStyle := tcell.StyleDefault.Background(paneBg).Foreground(borderFg)
-	baseStyle := tcell.StyleDefault.Background(railBg).Foreground(pal.Subtext0)
+	fillRect(screen, area, ' ', tcell.StyleDefault.Background(paneBg))
 	_ = cfg
 
-	// 1-col │ separator on the terminal-facing edge matching split pane borders.
-	contentX := area.X
-	contentW := area.W
-	borderX := -1
-	if area.W >= 3 {
-		if geom.PanelSwapped {
-			borderX = area.X + area.W - 1
-		} else {
-			borderX = area.X
-			contentX = area.X + 1
-		}
-		contentW = area.W - 1
-	}
-
-	fillRect(screen, layout.Rect{X: contentX, Y: area.Y, W: contentW, H: area.H}, ' ', baseStyle)
-	if borderX >= 0 {
-		for ry := area.Y; ry < area.Y+area.H; ry++ {
-			screen.Put(borderX, ry, "│", borderStyle)
-		}
-	}
-
 	_, dirtyCount := codeToggleButtonParts(st, true, false)
-
-	drawRailRow := func(y int, text string, badge string, badgeCol tcell.Color, active bool) {
-		if y < area.Y || y >= area.Y+area.H || contentW <= 0 {
-			return
-		}
-		rowBg := railBg
-		rowFg := pal.Subtext0
-		if active {
-			rowBg = m3SurfaceBg(pal, pal.ActiveRowBg, pal.Surface)
-			rowFg = pal.Text
-		}
-		stRow := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
-		if active {
-			stRow = stRow.Bold(true)
-		}
-		var lb lineBuf
-		lb.reset(contentW, " ", stRow)
-		if active {
-			lb.setRune(0, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
-		}
-		innerStart := 1
-		innerW := contentW - 1
-		if innerW <= 0 {
-			innerStart = 0
-			innerW = contentW
-		}
-		fullW := runewidth.StringWidth(text) + runewidth.StringWidth(badge)
-		if fullW > innerW {
-			badge = ""
-			text = truncateRunewidth(text, innerW)
-			fullW = runewidth.StringWidth(text)
-		}
-		gx := innerStart + maxInt(0, (innerW-fullW)/2)
-		lw := runewidth.StringWidth(text)
-		lb.drawText(gx, lw, text, stRow)
-		if badge != "" && gx+lw < contentW {
-			lb.drawText(gx+lw, contentW-(gx+lw), badge, stRow.Foreground(badgeCol).Bold(true))
-		}
-		lb.flush(screen, contentX, y)
+	expGlyph := "<<"
+	if geom.PanelSwapped {
+		expGlyph = ">>"
 	}
 
-	// Stacked rail rows styled like SPACES rows: idle SurfaceLow + Subtext0, active Surface + ▎ Accent bar + bold Text.
-	y := area.Y
-	if y < area.Y+area.H {
-		expGlyph := "«"
-		if geom.PanelSwapped {
-			expGlyph = "»"
-		}
-		drawRailRow(y, expGlyph, "", pal.Subtext0, false)
-		geom.CodeRailButtons = append(geom.CodeRailButtons, ModalButtonHit{
-			ID:   "coderail:expand",
-			Rect: layout.Rect{X: contentX, Y: y, W: contentW, H: 1},
-		})
-		y++
-	}
-
-	type railItem struct {
+	type railTile struct {
 		id       string
-		label    string
+		symbol   string
 		active   bool
-		badgeCol tcell.Color
 		hasBadge bool
+		badgeCol tcell.Color
 	}
-	items := []railItem{
-		{id: "coderail:files", label: "Files", active: st.Drawer.Tab == int(DrawerTabFiles)},
-		{id: "coderail:changes", label: "Chg", active: st.Drawer.Tab == int(DrawerTabChanges), hasBadge: dirtyCount > 0, badgeCol: pal.Yellow},
+	tiles := []railTile{
+		{id: "coderail:expand", symbol: expGlyph},
+		{id: "coderail:files", symbol: "Fi", active: st.Drawer.Tab == int(DrawerTabFiles)},
+		{id: "coderail:changes", symbol: "Ch", active: st.Drawer.Tab == int(DrawerTabChanges), hasBadge: dirtyCount > 0, badgeCol: pal.Yellow},
 	}
 
-	for _, it := range items {
-		if y >= area.Y+area.H {
+	tileH := 3
+	if area.H < len(tiles)*3 {
+		tileH = 1
+	}
+	y := area.Y
+	for _, tl := range tiles {
+		if y+tileH > area.Y+area.H {
 			break
 		}
-		badge := ""
-		if it.hasBadge {
-			badge = "•"
-		}
-		drawRailRow(y, it.label, badge, it.badgeCol, it.active)
-		geom.CodeRailButtons = append(geom.CodeRailButtons, ModalButtonHit{
-			ID:   it.id,
-			Rect: layout.Rect{X: contentX, Y: y, W: contentW, H: 1},
-		})
-		y++
+		r := drawPeriodicRailTile(screen, area, y, tileH, tl.symbol, tl.hasBadge, tl.badgeCol, tl.active, pal)
+		geom.CodeRailButtons = append(geom.CodeRailButtons, ModalButtonHit{ID: tl.id, Rect: r})
+		y += tileH
 	}
 }
 

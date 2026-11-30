@@ -24,9 +24,16 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	x, y := ev.Position()
 	btn := ev.Buttons()
 
-	// Mouse wheel: scroll scrollback (or pass SGR wheel to alt-screen program).
+	// Mouse wheel: horizontal scroll (WheelLeft/WheelRight or Shift+Wheel) or vertical scrollback.
+	if btn&(tcell.WheelLeft|tcell.WheelRight) != 0 {
+		a.handleDrawerWheelHorizontal(x, y, btn&tcell.WheelLeft != 0)
+		return
+	}
 	if btn&tcell.WheelUp != 0 || btn&tcell.WheelDown != 0 {
 		up := btn&tcell.WheelUp != 0
+		if ev.Modifiers()&tcell.ModShift != 0 && a.handleDrawerWheelHorizontal(x, y, up) {
+			return
+		}
 		a.handleMouseWheel(x, y, up)
 		return
 	}
@@ -224,7 +231,14 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	}
 
 	// 2b. Sidebar divider drag (resize workspaces / agents split) also focuses HERD.
-	if a.geom.SidebarDividerRect.Contains(x, y) {
+	// Allow dragging either the HERD header row or the rounded border seam between SPACES and HERD boxes.
+	hitSidebarDivider := a.geom.SidebarDividerRect.Contains(x, y)
+	if !hitSidebarDivider && !a.geom.SidebarDividerVertical && !a.geom.SidebarAgentBoxRect.Empty() &&
+		x >= a.geom.SidebarAgentBoxRect.X && x < a.geom.SidebarAgentBoxRect.X+a.geom.SidebarAgentBoxRect.W &&
+		(y == a.geom.SidebarAgentBoxRect.Y || y == a.geom.SidebarAgentBoxRect.Y-1) {
+		hitSidebarDivider = true
+	}
+	if hitSidebarDivider {
 		focusSidebar(1)
 		a.drag = mouseDragState{kind: dragSidebarDivider}
 		return
@@ -725,6 +739,8 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 			a.cfg.DrawerSplitRatio = ratio
 			a.recomputeAndSync(ctx)
 		}
+	case dragDrawerHScroll:
+		a.scrubDrawerPreviewHorizontal(x)
 	case dragSplitBorder:
 		tab := a.state.CurrentTab()
 		if tab == nil || tab.Layout == nil {

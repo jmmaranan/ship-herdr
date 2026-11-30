@@ -53,55 +53,88 @@ func renderMirroredDrawer(
 		dock = DockRight
 	}
 
+	boxed, padX := panelBoxInsets(rect)
 	inner := rect
 	switch dock {
 	case DockRight:
 		if rect.W >= 2 {
 			geom.ResizeX = rect.X
-			inner.X++
-			inner.W--
 		}
 	case DockLeft:
 		if rect.W >= 2 {
 			geom.ResizeX = rect.X + rect.W - 1
-			inner.W--
 		}
 	case DockTop:
 		if rect.H >= 2 {
 			geom.ResizeY = rect.Y + rect.H - 1
-			inner.H--
 		}
 	case DockBottom:
 		if rect.H >= 2 {
 			geom.ResizeY = rect.Y
-			inner.Y++
-			inner.H--
+		}
+	}
+	if boxed {
+		inner = layout.Rect{
+			X: rect.X + 1 + padX,
+			Y: rect.Y + 1,
+			W: rect.W - 2 - 2*padX,
+			H: rect.H - 2,
+		}
+	} else {
+		switch dock {
+		case DockRight:
+			if rect.W >= 2 {
+				inner.X++
+				inner.W--
+			}
+		case DockLeft:
+			if rect.W >= 2 {
+				inner.W--
+			}
+		case DockTop:
+			if rect.H >= 2 {
+				inner.H--
+			}
+		case DockBottom:
+			if rect.H >= 2 {
+				inner.Y++
+				inner.H--
+			}
 		}
 	}
 
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	headerBg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
-	borderCol := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
+	mutedCol := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
+	mutedBorderStyle := tcell.StyleDefault.Background(bg).Foreground(mutedCol)
+	focusBorderStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Focus).Bold(true)
+	borderCol := mutedCol
+	borderStyle := mutedBorderStyle
 	if vm.PanelFocused {
 		borderCol = pal.Focus
+		borderStyle = focusBorderStyle
 	}
-	borderStyle := tcell.StyleDefault.Background(bg).Foreground(borderCol)
 	headerBorderStyle := tcell.StyleDefault.Background(headerBg).Foreground(borderCol)
+	if boxed {
+		headerBorderStyle = borderStyle
+	}
 
 	var lb lineBuf
 
-	// Draw horizontal outer dock border for Top / Bottom (vertical monitor).
-	if dock == DockTop && rect.H >= 2 {
-		lb.reset(rect.W, "─", borderStyle)
-		lb.flush(screen, rect.X, rect.Y+rect.H-1)
-	} else if dock == DockBottom && rect.H >= 2 {
-		lb.reset(rect.W, "─", borderStyle)
-		lb.flush(screen, rect.X, rect.Y)
+	// Draw horizontal outer dock border for Top / Bottom on tiny non-boxed viewports.
+	if !boxed {
+		if dock == DockTop && rect.H >= 2 {
+			lb.reset(rect.W, "─", borderStyle)
+			lb.flush(screen, rect.X, rect.Y+rect.H-1)
+		} else if dock == DockBottom && rect.H >= 2 {
+			lb.reset(rect.W, "─", borderStyle)
+			lb.flush(screen, rect.X, rect.Y)
+		}
 	}
 
 	if inner.W <= 0 || inner.H <= 0 {
-		if dock == DockLeft || dock == DockRight {
+		if !boxed && (dock == DockLeft || dock == DockRight) {
 			bx := rect.X
 			if dock == DockLeft {
 				bx = rect.X + rect.W - 1
@@ -113,14 +146,53 @@ func renderMirroredDrawer(
 		return 0, 0, false, geom
 	}
 
+	drawBoxTopBottom := func(topSt, botSt tcell.Style) {
+		if !boxed {
+			return
+		}
+		lb.reset(rect.W, "─", topSt)
+		lb.setRune(0, '╭', topSt)
+		lb.setRune(rect.W-1, '╮', topSt)
+		lb.flush(screen, rect.X, rect.Y)
+
+		lb.reset(rect.W, "─", botSt)
+		lb.setRune(0, '╰', botSt)
+		lb.setRune(rect.W-1, '╯', botSt)
+		lb.flush(screen, rect.X, rect.Y+rect.H-1)
+	}
+
+	drawRectBoxTopBottom := func(r layout.Rect, st tcell.Style) {
+		if r.W < 2 || r.H < 2 {
+			return
+		}
+		lb.reset(r.W, "─", st)
+		lb.setRune(0, '╭', st)
+		lb.setRune(r.W-1, '╮', st)
+		lb.flush(screen, r.X, r.Y)
+
+		lb.reset(r.W, "─", st)
+		lb.setRune(0, '╰', st)
+		lb.setRune(r.W-1, '╯', st)
+		lb.flush(screen, r.X, r.Y+r.H-1)
+	}
+
 	colOff := inner.X - rect.X
-	flushRow := func(y int, bStyle tcell.Style) {
+	flushRowSides := func(y int, leftSt, rightSt tcell.Style) {
+		if boxed {
+			lb.setRune(0, '│', leftSt)
+			lb.setRune(rect.W-1, '│', rightSt)
+			lb.flush(screen, rect.X, y)
+			return
+		}
 		if dock == DockRight && rect.W >= 2 {
-			lb.setRune(0, '│', bStyle)
+			lb.setRune(0, '│', leftSt)
 		} else if dock == DockLeft && rect.W >= 2 {
-			lb.setRune(rect.W-1, '│', bStyle)
+			lb.setRune(rect.W-1, '│', rightSt)
 		}
 		lb.flush(screen, rect.X, y)
+	}
+	flushRow := func(y int, bStyle tcell.Style) {
+		flushRowSides(y, bStyle, bStyle)
 	}
 
 	hasFooter := inner.H >= 4 && !vm.Mobile
@@ -130,37 +202,38 @@ func renderMirroredDrawer(
 	}
 
 	// --- Case 1: Drill-in Detail View (narrow docked panel or mobile) ---
+	// Desktop keeps action chips in the top bar (no duplicate footer); mobile uses the bottom
+	// thumb action bar (MobileActionBarRect) so the top bar stays a clean title/metadata header.
 	if vm.ShowDetail && (vm.Mobile || inner.W < 72) {
-		geom.DetailRect = layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: bodyH}
+		drawBoxTopBottom(borderStyle, borderStyle)
+		detailH := inner.H
+		geom.DetailRect = layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: detailH}
 		detailHeaderRows := 1
-		if vm.Mobile && bodyH >= 5 {
+		if vm.Mobile && detailH >= 5 {
 			detailHeaderRows = 2
 		}
-		ds := prepareDetailState(vm, maxInt(0, bodyH-detailHeaderRows))
+		ds := prepareDetailState(vm, inner.W, maxInt(0, detailH-detailHeaderRows))
 
-		for r := 0; r < bodyH; r++ {
+		for r := 0; r < detailH; r++ {
 			y := inner.Y + r
 			lb.reset(rect.W, " ", baseStyle)
 			if r == 0 {
-				// Reserve right-aligned close chip, draw detail action bar in remaining width.
-				barW := inner.W
-				closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
-				cw := closeChip.Width()
-				if barW >= cw+6 {
-					cx := colOff + inner.W - cw
-					if addDrawerButton(&geom, "close", rect.X+cx, y, cw, inner) {
-						lb.fillRange(colOff, inner.W, " ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0))
-						drawHotkeyChipInto(&lb, cx, closeChip, pal)
-						barW = inner.W - cw - 1
-					}
-				}
-				drawDetailActionBarInto(&lb, colOff, barW, inner.X, y, inner, pal, vm, &geom)
-				if detailHeaderRows == 2 {
-					for i := range geom.Buttons {
-						if geom.Buttons[i].Rect.Y == y {
-							geom.Buttons[i].Rect.H = 2
+				if vm.Mobile {
+					drawMobileDetailTitleBarInto(&lb, colOff, inner.W, inner.X, y, inner, pal, vm, &geom)
+				} else {
+					// Desktop narrow drill-in: single action bar at top (← Back · file · @Ref · Edit · Wrap · ✕).
+					barW := inner.W
+					closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
+					cw := closeChip.Width()
+					if barW >= cw+6 {
+						cx := colOff + inner.W - cw
+						if addDrawerButton(&geom, "close", rect.X+cx, y, cw, inner) {
+							lb.fillRange(colOff, inner.W, " ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0))
+							drawHotkeyChipInto(&lb, cx, closeChip, pal)
+							barW = inner.W - cw - 1
 						}
 					}
+					drawDetailActionBarInto(&lb, colOff, barW, inner.X, y, inner, pal, vm, &geom)
 				}
 				flushRow(y, headerBorderStyle)
 			} else if r < detailHeaderRows {
@@ -170,28 +243,29 @@ func renderMirroredDrawer(
 				flushRow(y, borderStyle)
 			}
 		}
-		if hasFooter {
-			renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, inner.Y+inner.H-1, inner, pal, vm, &geom, true)
-			flushRow(inner.Y+inner.H-1, headerBorderStyle)
-		}
 		return 0, 0, false, geom
 	}
 
 	// --- Case 2: Wide Side-by-Side (Detail open on wide desktop or wide vertical band >= 72 cols) ---
 	if vm.ShowDetail && !vm.Mobile && inner.W >= 72 {
-		listW := int(math.Round(float64(inner.W) * 0.38))
-		if listW < 26 {
-			listW = 26
+		leftBoxW := int(math.Round(float64(rect.W) * 0.38))
+		if leftBoxW < 30 {
+			leftBoxW = 30
 		}
-		if maxListW := inner.W - 26; listW > maxListW {
-			listW = maxListW
+		if maxLeftW := rect.W - 30; leftBoxW > maxLeftW {
+			leftBoxW = maxLeftW
 		}
-		detailW := inner.W - listW - 1
+		leftBox := layout.Rect{X: rect.X, Y: rect.Y, W: leftBoxW, H: rect.H}
+		rightBox := layout.Rect{X: rect.X + leftBoxW, Y: rect.Y, W: rect.W - leftBoxW, H: rect.H}
+		_, lPadX := panelBoxInsets(leftBox)
+		_, rPadX := panelBoxInsets(rightBox)
+		leftInner := layout.Rect{X: leftBox.X + 1 + lPadX, Y: leftBox.Y + 1, W: leftBox.W - 2 - 2*lPadX, H: leftBox.H - 2}
+		rightInner := layout.Rect{X: rightBox.X + 1 + rPadX, Y: rightBox.Y + 1, W: rightBox.W - 2 - 2*rPadX, H: rightBox.H - 2}
 
-		// Row 0: Unified panel header on left + detail action bar (plus [✕]) on right.
-		// Render left region (listW) and right region (detailW) row by row.
-		listBounds := layout.Rect{X: inner.X, Y: inner.Y, W: listW, H: bodyH}
-		detailBounds := layout.Rect{X: inner.X + listW + 1, Y: inner.Y, W: detailW, H: bodyH}
+		leftBodyH := leftInner.H
+		rightBodyH := rightInner.H
+		listBounds := layout.Rect{X: leftInner.X, Y: leftInner.Y, W: leftInner.W, H: leftBodyH}
+		detailBounds := layout.Rect{X: rightInner.X, Y: rightInner.Y, W: rightInner.W, H: rightBodyH}
 		geom.DetailRect = detailBounds
 
 		if vm.PanelMode == "tabbed" {
@@ -207,75 +281,79 @@ func renderMirroredDrawer(
 
 		fState := prepareFilesListState(vm, geom.FilesListRect.H)
 		cState := prepareChangesListState(vm, geom.ChangesListRect.H)
-		dState := prepareDetailState(vm, maxInt(0, detailBounds.H-1))
+		dState := prepareDetailState(vm, detailBounds.W, maxInt(0, detailBounds.H-1))
 
-		splitCol := colOff + listW
-		detailStart := splitCol + 1
+		leftSt, rightSt := mutedBorderStyle, mutedBorderStyle
+		if vm.PanelFocused {
+			if vm.Focus == DrawerFocusDetail {
+				rightSt = focusBorderStyle
+			} else {
+				leftSt = focusBorderStyle
+			}
+		}
+		drawRectBoxTopBottom(leftBox, leftSt)
+		drawRectBoxTopBottom(rightBox, rightSt)
 
-		for r := 0; r < bodyH; r++ {
-			y := inner.Y + r
+		leftCol := leftInner.X - rect.X
+		leftRightBorder := (leftBox.X + leftBox.W - 1) - rect.X
+		rightLeftBorder := rightBox.X - rect.X
+		detailStart := rightInner.X - rect.X
+
+		flushSideBoxes := func(y int) {
+			lb.setRune(0, '│', leftSt)
+			lb.setRune(leftRightBorder, '│', leftSt)
+			lb.setRune(rightLeftBorder, '│', rightSt)
+			lb.setRune(rect.W-1, '│', rightSt)
+			lb.flush(screen, rect.X, y)
+		}
+
+		for r := 0; r < leftBodyH; r++ {
+			y := leftInner.Y + r
 			lb.reset(rect.W, " ", baseStyle)
 
-			// Left side: split or tabbed list row.
 			if vm.PanelMode == "tabbed" {
 				if r == 0 {
-					drawTabbedHeaderInto(&lb, colOff, listW, rect.X, y, listBounds, pal, vm, &geom, false)
+					drawTabbedHeaderInto(&lb, leftCol, leftInner.W, rect.X, y, listBounds, pal, vm, &geom, false)
 				} else if r == 1 {
-					cx, cy, cv := drawTabbedContextInto(&lb, colOff, listW, rect.X, y, listBounds, pal, vm, &geom)
+					cx, cy, cv := drawTabbedContextInto(&lb, leftCol, leftInner.W, rect.X, y, listBounds, pal, vm, &geom)
 					if cv {
 						curX, curY, curVisible = cx, cy, true
 					}
 				} else {
-					drawMirroredListRowAtY(&lb, colOff, listW, y, fState, cState, pal, vm, &geom)
+					drawMirroredListRowAtY(&lb, leftCol, leftInner.W, y, fState, cState, pal, vm, &geom)
 				}
 			} else {
-				cx, cy, cv := drawSplitColumnRowAtY(&lb, colOff, listW, rect.X, y, listBounds, fState, cState, pal, vm, &geom, false)
+				cx, cy, cv := drawSplitColumnRowAtY(&lb, leftCol, leftInner.W, rect.X, y, listBounds, fState, cState, pal, vm, &geom, false)
 				if cv {
 					curX, curY, curVisible = cx, cy, true
 				}
 			}
 
-			// Center vertical divider.
-			divStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
-			if vm.PanelFocused && vm.Focus == DrawerFocusDetail {
-				divStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Focus)
-			}
-			lb.setRune(splitCol, '│', divStyle)
-
-			// Right side: detail action bar (row 0) + detail body (row >= 1).
 			if r == 0 {
-				barW := detailW
+				barW := detailBounds.W
 				closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
 				cw := closeChip.Width()
 				if barW >= cw+6 {
-					cx := detailStart + detailW - cw
+					cx := detailStart + detailBounds.W - cw
 					if addDrawerButton(&geom, "close", rect.X+cx, y, cw, detailBounds) {
-						lb.fillRange(detailStart, detailW, " ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0))
+						lb.fillRange(detailStart, detailBounds.W, " ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0))
 						drawHotkeyChipInto(&lb, cx, closeChip, pal)
-						barW = detailW - cw - 1
+						barW = detailBounds.W - cw - 1
 					}
 				}
 				drawDetailActionBarInto(&lb, detailStart, barW, detailBounds.X, y, detailBounds, pal, vm, &geom)
 			} else {
-				drawDetailBodyRowInto(&lb, detailStart, detailW, detailBounds.X, y, r-1, dState, pal, vm, &geom)
+				drawDetailBodyRowInto(&lb, detailStart, detailBounds.W, detailBounds.X, y, r-1, dState, pal, vm, &geom)
 			}
 
-			rowBorder := borderStyle
-			if r == 0 {
-				rowBorder = headerBorderStyle
-			}
-			flushRow(y, rowBorder)
-		}
-
-		if hasFooter {
-			renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, inner.Y+inner.H-1, inner, pal, vm, &geom, false)
-			flushRow(inner.Y+inner.H-1, headerBorderStyle)
+			flushSideBoxes(y)
 		}
 		return curX, curY, curVisible, geom
 	}
 
 	// --- Case 3: Tabbed List Only (!ShowDetail && PanelMode == "tabbed") ---
 	if vm.PanelMode == "tabbed" {
+		drawBoxTopBottom(borderStyle, borderStyle)
 		bodyBounds := layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: bodyH}
 		deskHeader := !vm.Mobile && bodyH >= 8
 		tabRow := 0
@@ -347,24 +425,38 @@ func renderMirroredDrawer(
 	// --- Case 4: Mirrored Split List (FILES + CHANGES) ---
 	bodyBounds := layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: bodyH}
 
-	// 4a. Vertical-monitor horizontal split band (FILES Left | CHANGES Right).
-	if (dock == DockTop || dock == DockBottom) && inner.W >= 44 && bodyH >= 3 {
+	// 4a. Vertical-monitor horizontal split band: complete FILES box Left + complete CHANGES box Right.
+	if (dock == DockTop || dock == DockBottom) && rect.W >= 44 && rect.H >= 4 {
 		ratio := vm.SplitRatio
 		if ratio < 0.2 || ratio > 0.8 {
 			ratio = 0.50
 		}
-		filesW := int(math.Round(float64(inner.W) * ratio))
-		if filesW < 20 {
-			filesW = 20
+		filesBoxW := int(math.Round(float64(rect.W) * ratio))
+		if filesBoxW < 20 {
+			filesBoxW = 20
 		}
-		if filesW > inner.W-22 {
-			filesW = inner.W - 22
+		if filesBoxW > rect.W-22 {
+			filesBoxW = rect.W - 22
 		}
-		changesW := inner.W - filesW - 1
+		filesBox := layout.Rect{X: rect.X, Y: rect.Y, W: filesBoxW, H: rect.H}
+		changesBox := layout.Rect{X: rect.X + filesBoxW, Y: rect.Y, W: rect.W - filesBoxW, H: rect.H}
+		_, fPadX := panelBoxInsets(filesBox)
+		_, cPadX := panelBoxInsets(changesBox)
+		fInner := layout.Rect{X: filesBox.X + 1 + fPadX, Y: filesBox.Y + 1, W: filesBox.W - 2 - 2*fPadX, H: filesBox.H - 2}
+		cInner := layout.Rect{X: changesBox.X + 1 + cPadX, Y: changesBox.Y + 1, W: changesBox.W - 2 - 2*cPadX, H: changesBox.H - 2}
+
+		fBodyH := fInner.H
+		cBodyH := cInner.H
+		bandFooter := !vm.Mobile && fInner.H >= 4 && cInner.H >= 4
+		if bandFooter {
+			fBodyH--
+			cBodyH--
+		}
+
 		geom.DividerVertical = true
-		geom.DividerRect = layout.Rect{X: inner.X + filesW, Y: inner.Y, W: 1, H: bodyH}
-		geom.FilesListRect = insetListTopPad(layout.Rect{X: inner.X, Y: inner.Y + 2, W: filesW, H: maxInt(0, bodyH-2)})
-		geom.ChangesListRect = insetListTopPad(layout.Rect{X: inner.X + filesW + 1, Y: inner.Y + 1, W: changesW, H: maxInt(0, bodyH-1)})
+		geom.DividerRect = layout.Rect{X: filesBox.X + filesBox.W - 1, Y: rect.Y, W: 2, H: rect.H}
+		geom.FilesListRect = insetListTopPad(layout.Rect{X: fInner.X, Y: fInner.Y + 2, W: fInner.W, H: maxInt(0, fBodyH-2)})
+		geom.ChangesListRect = insetListTopPad(layout.Rect{X: cInner.X, Y: cInner.Y + 1, W: cInner.W, H: maxInt(0, cBodyH-1)})
 		if vm.Tab == DrawerTabFiles {
 			geom.ListRect = geom.FilesListRect
 		} else {
@@ -373,60 +465,180 @@ func renderMirroredDrawer(
 
 		fState := prepareFilesListState(vm, geom.FilesListRect.H)
 		cState := prepareChangesListState(vm, geom.ChangesListRect.H)
-		filesBounds := layout.Rect{X: inner.X, Y: inner.Y, W: filesW, H: bodyH}
-		changesBounds := layout.Rect{X: inner.X + filesW + 1, Y: inner.Y, W: changesW, H: bodyH}
-		divCol := colOff + filesW
-		chgCol := divCol + 1
+		filesBounds := layout.Rect{X: fInner.X, Y: fInner.Y, W: fInner.W, H: fBodyH}
+		changesBounds := layout.Rect{X: cInner.X, Y: cInner.Y, W: cInner.W, H: cBodyH}
+		fCol := fInner.X - rect.X
+		fRightBorder := (filesBox.X + filesBox.W - 1) - rect.X
+		cLeftBorder := changesBox.X - rect.X
+		cCol := cInner.X - rect.X
 		scrollCueStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
 
-		for r := 0; r < bodyH; r++ {
-			y := inner.Y + r
+		leftSt, rightSt := mutedBorderStyle, mutedBorderStyle
+		if vm.PanelFocused {
+			if vm.Tab == DrawerTabFiles {
+				leftSt = focusBorderStyle
+			} else {
+				rightSt = focusBorderStyle
+			}
+		}
+		drawRectBoxTopBottom(filesBox, leftSt)
+		drawRectBoxTopBottom(changesBox, rightSt)
+
+		for r := 0; r < fBodyH; r++ {
+			y := fInner.Y + r
 			lb.reset(rect.W, " ", baseStyle)
 
-			// Left: FILES header (r==0), filter bar (r==1), file tree (r>=2).
 			if r == 0 {
-				drawSplitFilesHeaderInto(&lb, colOff, filesW, rect.X, y, filesBounds, pal, vm, &geom, false)
+				drawSplitFilesHeaderInto(&lb, fCol, fInner.W, rect.X, y, filesBounds, pal, vm, &geom, false)
 			} else if r == 1 {
-				cx, cy, cv := drawFilesFilterBarInto(&lb, colOff, filesW, rect.X, y, filesBounds, pal, vm, &geom, false)
+				cx, cy, cv := drawFilesFilterBarInto(&lb, fCol, fInner.W, rect.X, y, filesBounds, pal, vm, &geom, false)
 				if cv {
 					curX, curY, curVisible = cx, cy, true
 				}
 			} else {
-				drawFilesRowAtY(&lb, colOff, filesW, y, fState, pal, vm, &geom)
+				drawFilesRowAtY(&lb, fCol, fInner.W, y, fState, pal, vm, &geom)
 			}
 
-			// Vertical divider between FILES and CHANGES.
-			ch := '│'
-			stDiv := borderStyle
-			if r == 2 && fState.hasAbove {
-				ch, stDiv = '▲', scrollCueStyle
-			} else if r == bodyH-1 && fState.hasBelow {
-				ch, stDiv = '▼', scrollCueStyle
-			}
-			lb.setRune(divCol, ch, stDiv)
-
-			// Right: CHANGES header (r==0) + controls, changed files list (r>=1).
 			if r == 0 {
-				drawSplitChangesHeaderInto(&lb, chgCol, changesW, rect.X, y, changesBounds, pal, vm, &geom, true)
+				drawSplitChangesHeaderInto(&lb, cCol, cInner.W, rect.X, y, changesBounds, pal, vm, &geom, true)
 			} else {
-				drawChangesRowAtY(&lb, chgCol, changesW, y, cState, pal, vm, &geom)
+				drawChangesRowAtY(&lb, cCol, cInner.W, y, cState, pal, vm, &geom)
 			}
 
-			flushRow(y, borderStyle)
+			lb.setRune(0, '│', leftSt)
+			fCh, fSt := '│', leftSt
+			if r == 2 && fState.hasAbove {
+				fCh, fSt = '▲', scrollCueStyle
+			} else if r == fBodyH-1 && fState.hasBelow {
+				fCh, fSt = '▼', scrollCueStyle
+			}
+			lb.setRune(fRightBorder, fCh, fSt)
+			lb.setRune(cLeftBorder, '│', rightSt)
+			lb.setRune(rect.W-1, '│', rightSt)
+			lb.flush(screen, rect.X, y)
 		}
 
-		if hasFooter {
-			renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, inner.Y+inner.H-1, inner, pal, vm, &geom, false)
-			flushRow(inner.Y+inner.H-1, headerBorderStyle)
+		if bandFooter {
+			fy := fInner.Y + fInner.H - 1
+			lb.reset(rect.W, " ", baseStyle)
+			if vm.Tab == DrawerTabChanges {
+				renderMirroredDrawerFooter(&lb, rect, cCol, cInner.W, fy, cInner, pal, vm, &geom, false)
+			} else {
+				renderMirroredDrawerFooter(&lb, rect, fCol, fInner.W, fy, fInner, pal, vm, &geom, false)
+			}
+			lb.setRune(0, '│', leftSt)
+			lb.setRune(fRightBorder, '│', leftSt)
+			lb.setRune(cLeftBorder, '│', rightSt)
+			lb.setRune(rect.W-1, '│', rightSt)
+			lb.flush(screen, rect.X, fy)
 		}
 		return curX, curY, curVisible, geom
 	}
 
-	// 4b. Vertical column split (Left, Right, or Mobile): FILES top, draggable divider, CHANGES bottom.
-	// Exact mirror of SPACES + HERD!
+	// 4b. Vertical column split (Left, Right, or Mobile):
+	// Two complete, independent 4-sided rounded boxes: FILES top box + CHANGES bottom box.
+	if boxed && rect.H >= 8 {
+		ratio := vm.SplitRatio
+		if ratio < 0.15 || ratio > 0.85 {
+			ratio = 0.55
+		}
+		filesBoxH := int(math.Round(float64(rect.H) * ratio))
+		if filesBoxH < 4 {
+			filesBoxH = 4
+		}
+		if filesBoxH > rect.H-4 {
+			filesBoxH = rect.H - 4
+		}
+		filesBox := layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: filesBoxH}
+		changesBox := layout.Rect{X: rect.X, Y: rect.Y + filesBoxH, W: rect.W, H: rect.H - filesBoxH}
+
+		fInner := layout.Rect{X: filesBox.X + 1 + padX, Y: filesBox.Y + 1, W: filesBox.W - 2 - 2*padX, H: filesBox.H - 2}
+		cInner := layout.Rect{X: changesBox.X + 1 + padX, Y: changesBox.Y + 1, W: changesBox.W - 2 - 2*padX, H: changesBox.H - 2}
+
+		filesListH := maxInt(0, fInner.H-2)
+		if fInner.H < 3 {
+			geom.FilesListRect = layout.Rect{X: fInner.X, Y: fInner.Y + 1, W: fInner.W, H: maxInt(0, fInner.H-1)}
+		} else {
+			geom.FilesListRect = insetListTopPad(layout.Rect{X: fInner.X, Y: fInner.Y + 2, W: fInner.W, H: filesListH})
+		}
+
+		cFooter := !vm.Mobile && cInner.H >= 4
+		cBodyH := cInner.H
+		if cFooter {
+			cBodyH--
+		}
+		geom.DividerRect = layout.Rect{X: cInner.X, Y: cInner.Y, W: cInner.W, H: 1}
+		geom.ChangesListRect = insetListTopPad(layout.Rect{X: cInner.X, Y: cInner.Y + 1, W: cInner.W, H: maxInt(0, cBodyH-1)})
+		if vm.Tab == DrawerTabChanges {
+			geom.ListRect = geom.ChangesListRect
+		} else {
+			geom.ListRect = geom.FilesListRect
+		}
+
+		fState := prepareFilesListState(vm, geom.FilesListRect.H)
+		cState := prepareChangesListState(vm, geom.ChangesListRect.H)
+
+		filesSt, changesSt := mutedBorderStyle, mutedBorderStyle
+		if vm.PanelFocused {
+			if vm.Tab == DrawerTabChanges {
+				changesSt = focusBorderStyle
+			} else {
+				filesSt = focusBorderStyle
+			}
+		}
+
+		// Draw FILES complete 4-sided box (╭───╮ top, │ ... │ sides, ╰───╯ bottom).
+		drawRectBoxTopBottom(filesBox, filesSt)
+		for r := 0; r < fInner.H; r++ {
+			y := fInner.Y + r
+			lb.reset(rect.W, " ", baseStyle)
+			if r == 0 {
+				drawSplitFilesHeaderInto(&lb, colOff, fInner.W, rect.X, y, fInner, pal, vm, &geom, true)
+			} else if r == 1 && fInner.H >= 3 {
+				cx, cy, cv := drawFilesFilterBarInto(&lb, colOff, fInner.W, rect.X, y, fInner, pal, vm, &geom, false)
+				if cv {
+					curX, curY, curVisible = cx, cy, true
+				}
+			} else {
+				drawFilesRowAtY(&lb, colOff, fInner.W, y, fState, pal, vm, &geom)
+			}
+			flushRow(y, filesSt)
+		}
+
+		// Draw CHANGES complete 4-sided box (╭───╮ top, │ ... │ sides, ╰───╯ bottom).
+		drawRectBoxTopBottom(changesBox, changesSt)
+		for r := 0; r < cBodyH; r++ {
+			y := cInner.Y + r
+			lb.reset(rect.W, " ", baseStyle)
+			if r == 0 {
+				drawSplitChangesHeaderInto(&lb, colOff, cInner.W, rect.X, y, cInner, pal, vm, &geom, false)
+			} else {
+				drawChangesRowAtY(&lb, colOff, cInner.W, y, cState, pal, vm, &geom)
+			}
+			flushRow(y, changesSt)
+		}
+		if cFooter {
+			fy := cInner.Y + cInner.H - 1
+			renderMirroredDrawerFooter(&lb, rect, colOff, cInner.W, fy, cInner, pal, vm, &geom, false)
+			flushRow(fy, changesSt)
+		}
+		return curX, curY, curVisible, geom
+	}
+
+	// Compact fallback when vertical split height < 8 rows.
 	computeSplitColumnRects(bodyBounds, vm, &geom)
 	fState := prepareFilesListState(vm, geom.FilesListRect.H)
 	cState := prepareChangesListState(vm, geom.ChangesListRect.H)
+
+	topSt, botSt := mutedBorderStyle, mutedBorderStyle
+	if vm.PanelFocused {
+		if vm.Tab == DrawerTabChanges {
+			botSt = focusBorderStyle
+		} else {
+			topSt = focusBorderStyle
+		}
+	}
+	drawBoxTopBottom(topSt, botSt)
 
 	for r := 0; r < bodyH; r++ {
 		y := inner.Y + r
@@ -634,7 +846,11 @@ func drawSplitChangesDividerInto(
 	geom *DrawerGeometry,
 ) {
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
-	divStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
+	divCol := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
+	if vm.PanelFocused {
+		divCol = pal.Focus
+	}
+	divStyle := tcell.StyleDefault.Background(bg).Foreground(divCol)
 	lb.fillRange(colStart, width, "─", divStyle)
 
 	rightLimit := colStart + width
@@ -1333,11 +1549,13 @@ func renderMirroredDrawerFooter(
 	geom *DrawerGeometry,
 	inDrillIn bool,
 ) {
+	panelBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	bg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
-	lb.reset(rect.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+	lb.reset(rect.W, " ", tcell.StyleDefault.Background(panelBg).Foreground(pal.Overlay1))
 	if width <= 2 {
 		return
 	}
+	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 	if vm.Focus == DrawerFocusFilter {
 		lb.drawText(colStart+1, width-2, "type to filter · enter list · esc clear", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 		return
