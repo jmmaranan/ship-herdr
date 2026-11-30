@@ -832,15 +832,11 @@ func (a *App) handleMouseWheel(x, y int, up bool) {
 	// 1. Sidebar Workspaces section scroll.
 	if !a.geom.SidebarWSRect.Empty() && a.geom.SidebarWSRect.Contains(x, y) {
 		wsH := a.geom.SidebarWSRect.H - ui.SidebarWSHeaderRows(a.geom.SidebarWSRect.H) - ui.SidebarWSBottomPad(a.geom.SidebarWSRect.H)
-		wsSlots := ui.VisibleRowSlots(wsH, rowStep)
-		totalSpaceRows := len(a.geom.SidebarSpaceRows)
-		if totalSpaceRows == 0 {
-			totalSpaceRows = len(a.state.Workspaces)
+		rows := a.geom.SidebarSpaceRows
+		if len(rows) == 0 {
+			rows = a.state.SidebarSpaceRows()
 		}
-		maxScroll := totalSpaceRows - wsSlots
-		if maxScroll < 0 {
-			maxScroll = 0
-		}
+		maxScroll := ui.SidebarSpaceMaxScroll(rows, wsH, rowStep)
 		if up {
 			a.state.SidebarWSScroll -= wheelStep
 		} else {

@@ -831,15 +831,14 @@ func (a *App) ensureSelectedSpaceRowVisible() {
 
 func (a *App) ensureSpaceRowIndexVisible(rowIdx int) {
 	wsH := a.geom.SidebarWSRect.H - ui.SidebarWSHeaderRows(a.geom.SidebarWSRect.H) - ui.SidebarWSBottomPad(a.geom.SidebarWSRect.H)
-	wsSlots := ui.VisibleRowSlots(wsH, ui.EffectiveListRowStep(a.cfg, a.geom.IsMobile))
-	if wsSlots <= 0 || rowIdx < 0 {
+	if wsH <= 0 || rowIdx < 0 {
 		return
 	}
-	if rowIdx < a.state.SidebarWSScroll {
-		a.state.SidebarWSScroll = rowIdx
-	} else if rowIdx >= a.state.SidebarWSScroll+wsSlots {
-		a.state.SidebarWSScroll = rowIdx - wsSlots + 1
+	rows := a.geom.SidebarSpaceRows
+	if len(rows) == 0 {
+		rows = a.state.SidebarSpaceRows()
 	}
+	a.state.SidebarWSScroll = ui.EnsureSidebarSpaceScroll(rows, a.state.SidebarWSScroll, rowIdx, wsH, ui.EffectiveListRowStep(a.cfg, a.geom.IsMobile))
 }
 
 func (a *App) ensureAgentRowVisibleInSidebar(rowIdx int) {

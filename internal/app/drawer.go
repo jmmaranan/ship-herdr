@@ -455,7 +455,7 @@ func (a *App) ensureDrawerListVisible() {
 		if listH <= 0 {
 			listH = 10
 		}
-		slots := ui.VisibleRowSlots(listH, rowStep)
+		slots := ui.VisibleRowSlots(listH, 1)
 		if slots < 1 {
 			slots = 1
 		}
@@ -1720,7 +1720,7 @@ func (a *App) handleDrawerWheel(x, y int, up bool) bool {
 	}
 	if !dg.FilesListRect.Empty() && dg.FilesListRect.Contains(x, y) {
 		d.FileScroll += listStep
-		maxScroll := len(d.TreeEntries) - ui.VisibleRowSlots(dg.FilesListRect.H, rowStep)
+		maxScroll := len(d.TreeEntries) - ui.VisibleRowSlots(dg.FilesListRect.H, 1)
 		if maxScroll < 0 {
 			maxScroll = 0
 		}

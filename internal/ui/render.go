@@ -546,6 +546,101 @@ func VisibleRowSlots(height, step int) int {
 	return (height + step - 1) / step
 }
 
+// sidebarSpaceRowHeight returns the vertical height in terminal rows occupied by space row idx:
+// nested tab rows are always 1 row tall (no blank spacing between sibling tabs),
+// while workspace rows occupy step rows (2 in comfortable mode, 1 in compact mode).
+func sidebarSpaceRowHeight(rows []state.SidebarSpaceRow, idx, step int) int {
+	if step <= 1 || idx < 0 || idx >= len(rows) {
+		return 1
+	}
+	if rows[idx].Kind == state.SidebarSpaceRowTab {
+		return 1
+	}
+	return step
+}
+
+// sidebarSpaceRowAdvance returns the vertical row delta from row (idx-1) to row idx in SPACES.
+// Nested tabs stack tightly with zero blank rows between siblings, and a 1-row breathing gap
+// separates the last tab of an expanded workspace from the next workspace (mirroring HERD).
+func sidebarSpaceRowAdvance(rows []state.SidebarSpaceRow, idx, step int) int {
+	if idx <= 0 || idx >= len(rows) {
+		return 1
+	}
+	prevH := sidebarSpaceRowHeight(rows, idx-1, step)
+	if rows[idx].Kind == state.SidebarSpaceRowWorkspace && rows[idx-1].Kind == state.SidebarSpaceRowTab {
+		return prevH + 1
+	}
+	return prevH
+}
+
+// SidebarSpaceVisibleEnd returns the exclusive end index into spaceRows that fits within height.
+func SidebarSpaceVisibleEnd(rows []state.SidebarSpaceRow, scroll, height, step int) int {
+	if height <= 0 || len(rows) == 0 {
+		return scroll
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	if scroll >= len(rows) {
+		return len(rows)
+	}
+	y := 0
+	end := scroll
+	for idx := scroll; idx < len(rows); idx++ {
+		if idx > scroll {
+			y += sidebarSpaceRowAdvance(rows, idx, step)
+		}
+		if y >= height {
+			break
+		}
+		end = idx + 1
+	}
+	return end
+}
+
+// SidebarSpaceMaxScroll returns the maximum valid scroll offset for spaceRows within height.
+func SidebarSpaceMaxScroll(rows []state.SidebarSpaceRow, height, step int) int {
+	if height <= 0 || len(rows) == 0 {
+		return 0
+	}
+	used := sidebarSpaceRowHeight(rows, len(rows)-1, step)
+	start := len(rows) - 1
+	for start > 0 {
+		adv := sidebarSpaceRowAdvance(rows, start, step)
+		if used+adv > height {
+			break
+		}
+		used += adv
+		start--
+	}
+	return start
+}
+
+// EnsureSidebarSpaceScroll adjusts scroll so targetIdx is visible within height.
+func EnsureSidebarSpaceScroll(rows []state.SidebarSpaceRow, scroll, targetIdx, height, step int) int {
+	if height <= 0 || targetIdx < 0 || len(rows) == 0 {
+		return 0
+	}
+	if targetIdx >= len(rows) {
+		targetIdx = len(rows) - 1
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	if targetIdx < scroll {
+		scroll = targetIdx
+	} else {
+		for targetIdx >= SidebarSpaceVisibleEnd(rows, scroll, height, step) && scroll < targetIdx {
+			scroll++
+		}
+	}
+	maxScroll := SidebarSpaceMaxScroll(rows, height, step)
+	if scroll > maxScroll {
+		scroll = maxScroll
+	}
+	return scroll
+}
+
 // sidebarLowerRowHeight returns the vertical height in terminal rows occupied by rowIdx:
 // HERD accordion headers are always 1 row tall (no wasted blank row underneath them),
 // while entry tiles occupy step rows (2 in comfortable mode, 1 in compact mode).
@@ -703,30 +798,30 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		if wsListH < 0 {
 			wsListH = 0
 		}
-		wsSlots := VisibleRowSlots(wsListH, rowStep)
-		maxWSScroll := len(spaceRows) - wsSlots
-		if maxWSScroll < 0 {
-			maxWSScroll = 0
-		}
+		maxWSScroll := SidebarSpaceMaxScroll(spaceRows, wsListH, rowStep)
 		if st.SidebarWSScroll > maxWSScroll {
 			st.SidebarWSScroll = maxWSScroll
 		}
 		if st.SidebarWSScroll < 0 {
 			st.SidebarWSScroll = 0
 		}
+		visEnd := SidebarSpaceVisibleEnd(spaceRows, st.SidebarWSScroll, wsListH, rowStep)
 		g.SidebarWSHasAbove = st.SidebarWSScroll > 0
-		g.SidebarWSHasBelow = st.SidebarWSScroll+wsSlots < len(spaceRows)
+		g.SidebarWSHasBelow = visEnd < len(spaceRows)
 		wsBottom := wsRect.Y + hdrRows + wsListH
-		for slot := 0; slot < wsSlots && st.SidebarWSScroll+slot < len(spaceRows); slot++ {
-			sIdx := st.SidebarWSScroll + slot
+		y := wsRect.Y + hdrRows
+		for sIdx := st.SidebarWSScroll; sIdx < visEnd; sIdx++ {
+			if sIdx > st.SidebarWSScroll {
+				y += sidebarSpaceRowAdvance(spaceRows, sIdx, rowStep)
+			}
+			if y >= wsBottom {
+				break
+			}
 			sr := spaceRows[sIdx]
-			y := wsRect.Y + hdrRows + slot*rowStep
-			hitH := 1
-			if rowStep > 1 {
-				hitH = minInt(rowStep, wsBottom-y)
-				if hitH < 1 {
-					hitH = 1
-				}
+			rowH := sidebarSpaceRowHeight(spaceRows, sIdx, rowStep)
+			hitH := minInt(rowH, wsBottom-y)
+			if hitH < 1 {
+				hitH = 1
 			}
 			rowRect := layout.Rect{X: wsRect.X, Y: y, W: wsRect.W, H: hitH}
 			g.SidebarSpaceVisibleRows = append(g.SidebarSpaceVisibleRows, HitRow{

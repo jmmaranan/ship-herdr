@@ -1556,8 +1556,13 @@ func TestRowDensitySpacingInSidebarAndDrawer(t *testing.T) {
 			t.Fatalf("expected comfortable intra-group HERD entry delta Y=2, got %d", dy)
 		}
 	}
-	if dy := geomComf.Drawer.FilesRows[1].Rect.Y - geomComf.Drawer.FilesRows[0].Rect.Y; dy != 2 {
-		t.Fatalf("expected comfortable FILES row delta Y=2, got %d", dy)
+	// FILES always uses compact 1-line tree-CLI rows (no verbose line-2 folder/path subtitles),
+	// while CHANGES keeps 2-line tiles so directory paths remain visible.
+	if dy := geomComf.Drawer.FilesRows[1].Rect.Y - geomComf.Drawer.FilesRows[0].Rect.Y; dy != 1 {
+		t.Fatalf("expected 1-line tree-CLI FILES row delta Y=1, got %d", dy)
+	}
+	if comfTxt := screenText(sim); !strings.Contains(comfTxt, "├─ a.go") || !strings.Contains(comfTxt, "└─ c.go") {
+		t.Fatalf("expected tree-CLI connectors (├─ / └─) in FILES drawer:\n%s", comfTxt)
 	}
 	if dy := geomComf.Drawer.ChangesRows[1].Rect.Y - geomComf.Drawer.ChangesRows[0].Rect.Y; dy != 2 {
 		t.Fatalf("expected comfortable CHANGES row delta Y=2, got %d", dy)
@@ -1657,22 +1662,23 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 		t.Fatalf("expected rows 1..2 to be nested tabs, got %+v", gExpanded.SidebarSpaceRows)
 	}
 	txt := screenText(sim)
-	if !strings.Contains(txt, "├─") || !strings.Contains(txt, "└─") || !strings.Contains(txt, "shell") {
-		t.Fatalf("expected accordion tree connectors and nested tab name in SPACES:\n%s", txt)
+	if strings.Contains(txt, "├─") || strings.Contains(txt, "└─") {
+		t.Fatalf("SPACES nested tabs should use clean indentation without tree connector lines:\n%s", txt)
 	}
-	// In comfortable 2-row mode, non-last tab rows must draw a continuing `│` stem on their sub-row
-	// aligned directly below `├`, while the last tab (`└─`) leaves its sub-row clear.
-	if len(gExpanded.SidebarSpaceVisibleRows) >= 3 && gExpanded.SidebarSpaceVisibleRows[1].Rect.H >= 2 {
+	if !strings.Contains(txt, "shell") {
+		t.Fatalf("expected nested tab name in SPACES:\n%s", txt)
+	}
+	// Nested tab rows stack tightly (1 row each, zero blank spacer between sibling tabs)
+	// with a 1-row bottom breathing gap before the next workspace row (matching HERD rhythm).
+	if len(gExpanded.SidebarSpaceVisibleRows) >= 4 {
 		tab1 := gExpanded.SidebarSpaceVisibleRows[1].Rect
 		tab2 := gExpanded.SidebarSpaceVisibleRows[2].Rect
-		treeX := tab1.X + 2
-		r1, _, _, _ := sim.GetContent(treeX, tab1.Y)
-		rSub1, _, _, _ := sim.GetContent(treeX, tab1.Y+1)
-		r2, _, _, _ := sim.GetContent(treeX, tab2.Y)
-		rSub2, _, _, _ := sim.GetContent(treeX, tab2.Y+1)
-		if r1 != '├' || rSub1 != '│' || r2 != '└' || rSub2 != ' ' {
-			t.Fatalf("expected continuous vertical tree connector (├ / │ / └ / space) at x=%d, got (%q / %q / %q / %q):\n%s",
-				treeX, r1, rSub1, r2, rSub2, txt)
+		wsNext := gExpanded.SidebarSpaceVisibleRows[3].Rect
+		if tab1.H != 1 || tab2.H != 1 || tab2.Y != tab1.Y+1 {
+			t.Fatalf("expected tightly stacked 1-row nested tabs in SPACES, got tab1=%+v tab2=%+v", tab1, tab2)
+		}
+		if wsNext.Y != tab2.Y+2 {
+			t.Fatalf("expected 1-row breathing gap after last nested tab before next workspace, got tab2=%+v wsNext=%+v", tab2, wsNext)
 		}
 	}
 
@@ -2421,5 +2427,34 @@ func TestRound1ReviewFixes(t *testing.T) {
 	gMob := ComputeGeometryWithConfig(46, 30, st, cfg)
 	if !gMob.MobileActionBarRect.Empty() {
 		t.Errorf("expected empty MobileActionBarRect when MobileInboxOpen=true, got %+v", gMob.MobileActionBarRect)
+	}
+
+	// 7. FILES multi-depth tree-CLI rendering: single root has no connector, nested dirs/files use │  / ├─ / └─ and zero "folder" subtitles.
+	entries := []workspace.TreeEntry{
+		{Name: "ship-herdr", RelPath: "ship-herdr", Depth: 0, IsDir: true, Expanded: true},
+		{Name: "internal", RelPath: "ship-herdr/internal", Depth: 1, IsDir: true, Expanded: true},
+		{Name: "app", RelPath: "ship-herdr/internal/app", Depth: 2, IsDir: true, Expanded: false},
+		{Name: "ui", RelPath: "ship-herdr/internal/ui", Depth: 2, IsDir: true, Expanded: false},
+		{Name: "go.mod", RelPath: "ship-herdr/go.mod", Depth: 1, IsDir: false},
+	}
+	wantPrefixes := []string{"", "├─ ", "│  ├─ ", "│  └─ ", "└─ "}
+	for i, want := range wantPrefixes {
+		if got := fileTreePrefix(entries, i); got != want {
+			t.Errorf("fileTreePrefix(entries, %d) = %q, want %q", i, got, want)
+		}
+	}
+	st.MobileInboxOpen = false
+	st.Drawer.ShowDetail = false
+	st.Drawer.Tab = int(DrawerTabFiles)
+	st.Drawer.TreeEntries = entries
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	filesTxt := screenText(sim)
+	if strings.Contains(filesTxt, "folder") {
+		t.Errorf("FILES drawer must not render verbose 'folder' subtitle:\n%s", filesTxt)
+	}
+	for _, want := range []string{"▾ ship-herdr", "├─ ▾ internal", "│  ├─ ▸ app", "│  └─ ▸ ui", "└─ go.mod"} {
+		if !strings.Contains(filesTxt, want) {
+			t.Errorf("FILES drawer missing tree-CLI row %q:\n%s", want, filesTxt)
+		}
 	}
 }

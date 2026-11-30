@@ -481,7 +481,8 @@ func computeSplitColumnRects(bounds layout.Rect, vm DrawerViewModel, geom *Drawe
 }
 
 func prepareFilesListState(vm DrawerViewModel, h int) drawerListState {
-	step := vm.effectiveRowStep()
+	// FILES always renders as a compact 1-line tree-CLI hierarchy (no verbose line-2 folder subtitles).
+	step := 1
 	count := len(vm.TreeEntries)
 	slots := VisibleRowSlots(h, step)
 	if slots <= 0 || count <= 0 {
@@ -1214,63 +1215,11 @@ func drawFilesRowAtY(
 		}
 		return
 	}
-	if ls.step > 1 && rowIdx%ls.step != 0 {
-		// M3 2-line File List Tile matching left sidebar style: elevated SurfaceHigh card + ▎ bar + subtitle.
-		slot := rowIdx / ls.step
-		idx := ls.scroll + slot
-		if idx >= 0 && idx < ls.count && idx < len(vm.TreeEntries) {
-			entry := vm.TreeEntries[idx]
-			isSel := vm.Tab == DrawerTabFiles && idx == vm.FileSelected
-			rowBg := bg
-			if isSel {
-				rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
-			}
-			lb.fillRange(colStart, contentW, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
-			if isSel && contentW > 0 {
-				barCol := pal.Accent
-				if vm.PanelFocused && vm.Focus == DrawerFocusList {
-					barCol = pal.Focus
-				}
-				lb.setRune(colStart, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(barCol).Bold(true))
-			}
-			sub := ""
-			if entry.IsDir {
-				if entry.RelPath != "" && entry.RelPath != entry.Name {
-					sub = entry.RelPath + "/"
-				} else {
-					sub = "folder"
-				}
-			} else if slash := strings.LastIndexByte(entry.RelPath, '/'); slash > 0 {
-				sub = entry.RelPath[:slash+1]
-			} else {
-				sub = "./"
-			}
-			if entry.GitStatus != "" {
-				sub += " · " + entry.GitStatus
-			}
-			indent := minInt(entry.Depth*2, maxInt(0, contentW-10)) + 3
-			if avail := contentW - indent - 1; avail > 2 && sub != "" {
-				lb.drawText(colStart+indent, avail, sub, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
-			}
-		}
-		return
-	}
-	slot := rowIdx
-	if ls.step > 1 {
-		slot = rowIdx / ls.step
-	}
-	idx := ls.scroll + slot
+	idx := ls.scroll + rowIdx
 	if idx < 0 || idx >= ls.count {
 		return
 	}
-	hitH := 1
-	if ls.step > 1 {
-		hitH = minInt(ls.step, (geom.FilesListRect.Y+geom.FilesListRect.H)-y)
-		if hitH < 1 {
-			hitH = 1
-		}
-	}
-	hit := HitRow{Index: idx, Rect: layout.Rect{X: geom.FilesListRect.X, Y: y, W: geom.FilesListRect.W, H: hitH}}
+	hit := HitRow{Index: idx, Rect: layout.Rect{X: geom.FilesListRect.X, Y: y, W: geom.FilesListRect.W, H: 1}}
 	geom.FilesRows = append(geom.FilesRows, hit)
 	if vm.Tab == DrawerTabFiles {
 		geom.ListRows = append(geom.ListRows, hit)

@@ -756,10 +756,11 @@ type drawerListState struct {
 }
 
 func prepareListState(vm DrawerViewModel, h int) drawerListState {
-	step := vm.effectiveRowStep()
+	step := 1
 	count := len(vm.TreeEntries)
 	scroll := vm.FileScroll
 	if vm.Tab == DrawerTabChanges {
+		step = vm.effectiveRowStep()
 		count = len(vm.Repo.Files)
 		scroll = vm.ChangeScroll
 	}
@@ -864,6 +865,63 @@ func listEmptyMessage(vm DrawerViewModel, pal config.Palette) (string, tcell.Col
 	return "Working tree clean", pal.Green
 }
 
+// fileTreePrefix builds a `tree`-CLI style box-drawing prefix (`│  `, `   `, `├─ `, `└─ `)
+// for entry idx in a depth-ordered slice of workspace.TreeEntry items.
+func fileTreePrefix(entries []workspace.TreeEntry, idx int) string {
+	if idx < 0 || idx >= len(entries) {
+		return ""
+	}
+	depth := entries[idx].Depth
+	if depth < 0 {
+		return ""
+	}
+	// Detect single root directory at depth 0 (e.g. "ship-herdr" wrapping all children)
+	// so the root prints cleanly without a leading connector and depth >= 1 branches beneath it.
+	depth0Count := 0
+	for _, e := range entries {
+		if e.Depth == 0 {
+			depth0Count++
+			if depth0Count > 1 {
+				break
+			}
+		}
+	}
+	startDepth := 0
+	if depth0Count == 1 && entries[0].Depth == 0 && entries[0].IsDir {
+		startDepth = 1
+	}
+	if depth < startDepth {
+		return ""
+	}
+
+	hasNextSibling := func(atDepth int) bool {
+		for j := idx + 1; j < len(entries); j++ {
+			if entries[j].Depth < atDepth {
+				return false
+			}
+			if entries[j].Depth == atDepth {
+				return true
+			}
+		}
+		return false
+	}
+
+	var sb strings.Builder
+	for d := startDepth; d < depth; d++ {
+		if hasNextSibling(d) {
+			sb.WriteString("│  ")
+		} else {
+			sb.WriteString("   ")
+		}
+	}
+	if hasNextSibling(depth) {
+		sb.WriteString("├─ ")
+	} else {
+		sb.WriteString("└─ ")
+	}
+	return sb.String()
+}
+
 func drawFileTreeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palette, vm DrawerViewModel) {
 	entry := vm.TreeEntries[idx]
 	isSelected := idx == vm.FileSelected
@@ -878,9 +936,6 @@ func drawFileTreeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palet
 		}
 		rowFg = pal.Text
 	} else {
-		if vm.effectiveRowStep() == 1 && idx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
-			rowBg = pal.AltRowBg
-		}
 		if entry.IsDir {
 			rowFg = pal.Text
 		}
@@ -900,15 +955,26 @@ func drawFileTreeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palet
 	}
 	col++
 
-	// Indent by Depth*2, capped so at least a few columns remain for name.
-	indent := entry.Depth * 2
-	maxIndent := maxInt(0, width-10)
-	if indent > maxIndent {
-		indent = maxIndent
+	// `tree`-CLI style hierarchy connectors (`│  `, `├─ `, `└─ `), capped so filenames stay readable.
+	prefix := fileTreePrefix(vm.TreeEntries, idx)
+	if prefix != "" {
+		maxPref := maxInt(0, width-10)
+		pw := runewidth.StringWidth(prefix)
+		if pw > maxPref && maxPref >= 3 {
+			// Keep the trailing `├─ ` / `└─ ` branch intact when deeply nested.
+			runes := []rune(prefix)
+			if len(runes) > maxPref {
+				prefix = string(runes[len(runes)-maxPref:])
+				pw = runewidth.StringWidth(prefix)
+			}
+		}
+		if pw > 0 && col+pw < endCol-2 {
+			lb.drawText(col, pw, prefix, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+			col += pw
+		}
 	}
-	col += indent
 
-	// Dir chevron (▾/▸) only — clean typography without decorative folder/file icons.
+	// Dir chevron (▾/▸) only for directories; files sit flush after `├─ ` / `└─ `.
 	if entry.IsDir {
 		chev := '▸'
 		if entry.Expanded {
@@ -918,8 +984,6 @@ func drawFileTreeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palet
 			lb.setRune(col, chev, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
 			col += 2
 		}
-	} else if col+1 < endCol {
-		col += 2
 	}
 
 	// Right-aligned colorized GitStatus badge.

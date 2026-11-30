@@ -673,14 +673,6 @@ func drawSidebarSpaceSubRow(
 	}
 	sr := geom.SidebarSpaceRows[spaceRowIdx]
 	baseBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
-	if sr.Kind == state.SidebarSpaceRowTab {
-		lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(baseBg).Foreground(pal.Subtext0))
-		// Continue the vertical tree stem (`│`) across the spacer line between sibling tabs.
-		if !sr.IsLastTab && width > 7 {
-			lb.setRune(startCol+2, '│', tcell.StyleDefault.Background(baseBg).Foreground(pal.Overlay0))
-		}
-		return
-	}
 	if sr.Kind != state.SidebarSpaceRowWorkspace || sr.WorkspaceIdx < 0 || sr.WorkspaceIdx >= len(st.Workspaces) {
 		lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(baseBg).Foreground(pal.Subtext0))
 		return
@@ -944,15 +936,9 @@ func drawSidebarTabRow(
 	}
 	col++
 
-	// Nested tree connector (` ├─ ` or ` └─ `).
-	branch := " ├─ "
-	if sr.IsLastTab {
-		branch = " └─ "
-	}
-	bw := runewidth.StringWidth(branch)
-	if col+bw < endCol-2 {
-		lb.drawText(col, bw, branch, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
-		col += bw
+	// Clean 3-col indentation matching HERD accordion children (no tree connector lines).
+	if col+3 < endCol-2 {
+		col += 3
 	}
 
 	tabStatus, unseen := st.TabStatus(tab)
