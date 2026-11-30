@@ -41,7 +41,7 @@ type cachedPaneSurface struct {
 	pvt       *vt.PaneVT
 	renderGen uint64
 	w, h      int
-	bg        tcell.Color
+	bg, fg    tcell.Color
 	cells     []cachedPaneCell
 	lastFrame uint64
 }
@@ -312,6 +312,7 @@ func renderSinglePane(
 			entry.w == content.W &&
 			entry.h == content.H &&
 			entry.bg == paneBg &&
+			entry.fg == pal.Text &&
 			len(entry.cells) == content.W*content.H {
 			entry.lastFrame = cache.frame
 			for vy := 0; vy < content.H; vy++ {
@@ -467,6 +468,7 @@ func renderSinglePane(
 			cacheEntry.w = content.W
 			cacheEntry.h = content.H
 			cacheEntry.bg = paneBg
+			cacheEntry.fg = pal.Text
 			cacheEntry.lastFrame = cache.frame
 		}
 	})

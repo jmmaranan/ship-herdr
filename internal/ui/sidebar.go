@@ -264,8 +264,12 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			}
 		}
 		agByY := make(map[int]int, len(geom.SidebarVisibleRows))
+		agSubByY := make(map[int]int, len(geom.SidebarVisibleRows))
 		for _, h := range geom.SidebarVisibleRows {
 			agByY[h.Rect.Y] = h.Index
+			if h.Rect.H >= 2 {
+				agSubByY[h.Rect.Y+1] = h.Index
+			}
 		}
 
 		divCol := geom.SidebarDividerRect.X - area.X
@@ -314,6 +318,8 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 				}
 				if rowIdx, ok := agByY[y]; ok {
 					drawSidebarLowerRow(&lb, agStart, agRect.W, rowIdx, geom, st, cfg, pal, now)
+				} else if rowIdx, ok := agSubByY[y]; ok {
+					drawSidebarLowerSubRow(&lb, agStart, agRect.W, rowIdx, geom, st, cfg, pal)
 				} else if y == agFirstRowY && len(geom.SidebarLowerRows) == 0 && agRect.W > 2 {
 					emptyMsg := "no live terminals"
 					if st.SidebarAttentionOnly {

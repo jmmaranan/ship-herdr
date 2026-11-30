@@ -145,7 +145,10 @@ func dimScreenScrim(screen tcell.Screen, full layout.Rect, pal config.Palette) {
 	}
 	for y := full.Y; y < full.Y+full.H; y++ {
 		for x := full.X; x < full.X+full.W; x++ {
-			str, style, _ := screen.Get(x, y)
+			str, style, width := screen.Get(x, y)
+			if width == 0 {
+				continue
+			}
 			fg, bg, attrs := style.Decompose()
 			if bg == tcell.ColorDefault {
 				bg = pal.SurfaceLowest
@@ -160,6 +163,9 @@ func dimScreenScrim(screen tcell.Screen, full layout.Rect, pal config.Palette) {
 				str = " "
 			}
 			screen.Put(x, y, str, newStyle)
+			if width > 1 {
+				x += width - 1
+			}
 		}
 	}
 }

@@ -753,3 +753,41 @@ func TestPeriodicUpdateCheckAndTypingSafeNotification(t *testing.T) {
 		t.Fatalf("App.Run did not exit on detach")
 	}
 }
+
+func TestRowActionsModalShortcutsAndOpenParent(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+
+	a := New(sim, nil, Options{})
+	a.state.AddWorkspace("ws1", "/tmp/ws1", "", "t1")
+	parentAddr := "t1"
+	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/tmp/ws1"}
+	a.state.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Cwd: "/tmp/ws1", Parent: &parentAddr}
+	a.detachingAddrs["t2"] = 1
+
+	// Medium #3: single-key shortcut 'r' on agent Row Actions modal opens Quick Reply modal.
+	m := &state.ModalState{
+		Kind:          state.ModalRowActions,
+		Title:         "helper",
+		TargetAddr:    "t2",
+		RowActionKind: "agent",
+	}
+	a.state.Modal = m
+	a.handleRowActionsModalKey(context.Background(), m, tcell.NewEventKey(tcell.KeyRune, 'r', tcell.ModNone))
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInput || a.state.Modal.InputAction != state.InputSendToTerminal {
+		t.Fatalf("expected 'r' shortcut in ModalRowActions to open Quick Reply modal, got %+v", a.state.Modal)
+	}
+
+	// Medium #5: row:agent_open on unmounted sub-agent mounts beside parent t1 and clears detachingAddrs.
+	a.state.Modal = m
+	a.executeRowAction(context.Background(), m, 0)
+	if a.detachingAddrs["t2"] != 0 {
+		t.Errorf("expected row:agent_open to clear detachingAddrs for t2")
+	}
+	if _, _, ok := a.state.FindPaneByTerminal("t2"); !ok {
+		t.Errorf("expected row:agent_open to mount unmounted sub-agent t2 beside parent t1")
+	}
+}

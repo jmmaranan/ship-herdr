@@ -3619,6 +3619,7 @@ func (a *App) checkOmarchyThemeReload() bool {
 	}
 	a.omarchyThemeSig = sig
 	a.palette = config.PaletteForConfig(a.cfg)
+	a.paneCache.Clear()
 	if a.palette.SourceName != "" {
 		a.state.SetToast("Omarchy theme: "+a.palette.SourceName, false, 2200*time.Millisecond)
 	}

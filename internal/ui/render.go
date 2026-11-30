@@ -240,7 +240,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 			g.MobileNavRect = layout.Rect{X: 0, Y: bodyH, W: w, H: 1}
 		}
 		// Reserve 1-row docked contextual toolbar ONLY for universal action modes (Code detail, Copy, Resize).
-		needCtxBar := st.Mode == state.ModeCopy || st.Mode == state.ModeResize || (st.Drawer.Open && st.Drawer.ShowDetail)
+		needCtxBar := st.Mode == state.ModeCopy || st.Mode == state.ModeResize || (!st.MobileInboxOpen && st.Drawer.Open && st.Drawer.ShowDetail)
 		if needCtxBar && bodyH >= 8 {
 			bodyH--
 			g.MobileActionBarRect = layout.Rect{X: 0, Y: bodyH, W: w, H: 1}

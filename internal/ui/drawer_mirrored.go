@@ -1400,12 +1400,14 @@ func renderMirroredDrawerFooter(
 	}
 	var chips []footerChip
 	if vm.Tab == DrawerTabChanges && vm.Repo.IsRepo {
+		stageID := "stage"
 		stageLbl := "Stage"
 		if vm.ShowStaged {
+			stageID = "unstage"
 			stageLbl = "Unstage"
 		}
 		chips = append(chips,
-			footerChip{id: "stage", chip: HotkeyChip{Label: stageLbl, HotkeyIdx: -1, Tone: ChipPrimaryTonal}},
+			footerChip{id: stageID, chip: HotkeyChip{Label: stageLbl, HotkeyIdx: -1, Tone: ChipPrimaryTonal}},
 			footerChip{id: "ref", chip: HotkeyChip{Label: "@Ref", HotkeyIdx: -1, Tone: ChipIdle}},
 			footerChip{id: "edit", chip: HotkeyChip{Label: "Edit", HotkeyIdx: -1, Tone: ChipIdle}},
 		)

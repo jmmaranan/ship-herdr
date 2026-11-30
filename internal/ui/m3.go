@@ -160,12 +160,14 @@ func renderMobileNavBar(screen tcell.Screen, st *state.AppState, geom *ViewGeome
 		if d.shortLabel != "" && runewidth.StringWidth(baseLbl+d.badge)+2 > sw {
 			baseLbl = d.shortLabel
 		}
+		showBadge := d.badge != "" && runewidth.StringWidth(baseLbl+d.badge)+2 <= sw
+		baseText := baseLbl
 		lbl := baseLbl
-		if d.badge != "" && runewidth.StringWidth(baseLbl+d.badge)+2 <= sw {
+		if showBadge {
 			lbl = baseLbl + d.badge
-		}
-		if runewidth.StringWidth(lbl)+2 > sw {
-			lbl = truncateRunewidth(baseLbl, maxInt(1, sw-2))
+		} else if runewidth.StringWidth(baseText)+2 > sw {
+			baseText = truncateRunewidth(baseLbl, maxInt(1, sw-2))
+			lbl = baseText
 		}
 		pillW := runewidth.StringWidth(lbl) + 2
 		px := sx + maxInt(0, (sw-pillW)/2)
@@ -178,14 +180,11 @@ func renderMobileNavBar(screen tcell.Screen, st *state.AppState, geom *ViewGeome
 			}
 			drawM3PillInto(&labelLB, px, lbl, pillBg, pillFg, barBg, true, nerdCaps)
 		} else {
-			lw := runewidth.StringWidth(baseLbl)
+			lw := runewidth.StringWidth(baseText)
 			fullW := runewidth.StringWidth(lbl)
 			lx := sx + maxInt(0, (sw-fullW)/2)
-			if fullW < lw {
-				lw = fullW
-			}
-			labelLB.drawText(lx, lw, lbl[:minInt(len(lbl), len(baseLbl))], tcell.StyleDefault.Background(barBg).Foreground(pal.Subtext0).Bold(true))
-			if d.badge != "" && lbl == baseLbl+d.badge && lx+lw < sx+sw {
+			labelLB.drawText(lx, lw, baseText, tcell.StyleDefault.Background(barBg).Foreground(pal.Subtext0).Bold(true))
+			if showBadge && lx+lw < sx+sw {
 				labelLB.drawText(lx+lw, (sx+sw)-(lx+lw), d.badge, tcell.StyleDefault.Background(barBg).Foreground(d.badgeColor).Bold(true))
 			}
 		}
@@ -593,10 +592,6 @@ func RenderToast(screen tcell.Screen, area layout.Rect, toast *state.Toast, pal 
 	dotCol := pal.Green
 	if toast.IsError {
 		dotCol = pal.Red
-	}
-	if pal.Name == "terminal" {
-		invBg = pal.PanelBg
-		invFg = pal.Text
 	}
 
 	prefix := " ● "

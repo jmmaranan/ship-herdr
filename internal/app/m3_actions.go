@@ -247,13 +247,22 @@ func (a *App) handleRowActionsModalKey(ctx context.Context, m *state.ModalState,
 	case tcell.KeyEnter:
 		a.executeRowAction(ctx, m, m.Selected)
 	case tcell.KeyRune:
-		switch ev.Rune() {
+		r := ev.Rune()
+		switch r {
 		case 'q':
 			a.state.Modal = nil
 		case 'k':
 			m.Selected = (m.Selected - 1 + len(items)) % len(items)
 		case 'j':
 			m.Selected = (m.Selected + 1) % len(items)
+		default:
+			for i, it := range items {
+				runes := []rune(it.Shortcut)
+				if len(runes) == 1 && runes[0] == r {
+					a.executeRowAction(ctx, m, i)
+					return
+				}
+			}
 		}
 	}
 }
@@ -277,8 +286,15 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 					PaneID:       m.TargetPane,
 					TerminalAddr: m.TargetAddr,
 				})
-			} else if _, ok := a.state.MountSubAgent("", m.TargetAddr); ok {
-				a.syncWhereLabels()
+			} else {
+				parent := ""
+				if t := a.state.Terminals[m.TargetAddr]; t != nil && t.Parent != nil {
+					parent = *t.Parent
+				}
+				if _, ok := a.state.MountSubAgent(parent, m.TargetAddr); ok {
+					a.clearDetachedFlag(m.TargetAddr)
+					a.syncWhereLabels()
+				}
 			}
 		}
 		a.state.Mode = state.ModeNormal

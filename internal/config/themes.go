@@ -218,7 +218,7 @@ func populateM3Tokens(pal *Palette) {
 		pal.SurfaceLow = tcell.ColorDefault
 		pal.Surface = tcell.ColorDarkGray
 		pal.SurfaceHigh = tcell.ColorDarkGray
-		pal.SurfaceHighest = tcell.ColorGray
+		pal.SurfaceHighest = tcell.ColorNavy
 		pal.PrimaryContainer = tcell.ColorBlue
 		pal.OnPrimaryContainer = tcell.ColorWhite
 		pal.SecondaryContainer = tcell.ColorNavy

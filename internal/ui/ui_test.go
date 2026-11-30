@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
 
@@ -2310,5 +2311,115 @@ func TestM3BorderlessDialogStackedRailsAndLightThemeHerdHeaders(t *testing.T) {
 	rightPad := (g3.SidebarRect.X + contentW) - (g3.SidebarFilterRect.X + g3.SidebarFilterRect.W)
 	if leftPad-rightPad > 1 || rightPad-leftPad > 1 {
 		t.Errorf("expected Group/Sort/Alert chips horizontally centered inside drawer (leftPad=%d rightPad=%d)", leftPad, rightPad)
+	}
+}
+
+func TestRound1ReviewFixes(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	pal := config.PaletteByName("catppuccin")
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	// 1. High #1: CHANGES footer chip emits "stage" when !ShowStaged and "unstage" when ShowStaged.
+	sim.SetSize(120, 36)
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1", State: "live", Cwd: "/srv/app", Argv: []string{"claude"},
+		Status: &hc.Status{State: "working", App: "claude", Message: "SUBROW-MSG-CHECK"},
+	}
+	st.AddWorkspace("app", "/srv/app", "", "t1")
+	st.Drawer.Open = true
+	st.Drawer.Tab = int(DrawerTabChanges)
+	st.Drawer.Repo = workspace.GitRepoInfo{
+		IsRepo: true,
+		Branch: "main",
+		Files:  []workspace.ChangedFile{{Path: "a.go", Staged: true, Unstaged: true}},
+	}
+	st.Drawer.ShowStaged = false
+	gUnstg := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	hasBtnID := func(d DrawerGeometry, id string) bool {
+		for _, b := range d.Buttons {
+			if b.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasBtnID(gUnstg.Drawer, "stage") {
+		t.Errorf("expected footer button id 'stage' when ShowStaged=false, got %+v", gUnstg.Drawer.Buttons)
+	}
+	st.Drawer.ShowStaged = true
+	gStg := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if !hasBtnID(gStg.Drawer, "unstage") {
+		t.Errorf("expected footer button id 'unstage' when ShowStaged=true, got %+v", gStg.Drawer.Buttons)
+	}
+	st.Drawer.Open = false
+
+	// 2. High #2: dimScreenScrim must preserve width-2 CJK/emoji cells without overwriting their trailing cell.
+	sim.Clear()
+	sim.Put(2, 2, "中", tcell.StyleDefault.Foreground(pal.Text).Background(pal.SurfaceLowest))
+	sim.Put(6, 2, "🚀", tcell.StyleDefault.Foreground(pal.Text).Background(pal.SurfaceLowest))
+	_, beforeContCJK, _ := sim.Get(3, 2)
+	_, beforeContEmoji, _ := sim.Get(7, 2)
+	dimScreenScrim(sim, layout.Rect{X: 0, Y: 0, W: 20, H: 6}, pal)
+	sCJK, stCJK, wCJK := sim.Get(2, 2)
+	_, afterContCJK, _ := sim.Get(3, 2)
+	sEmoji, stEmoji, wEmoji := sim.Get(6, 2)
+	_, afterContEmoji, _ := sim.Get(7, 2)
+	_, bgCJK, _ := stCJK.Decompose()
+	_, bgEmoji, _ := stEmoji.Decompose()
+	if sCJK != "中" || wCJK != 2 || bgCJK == pal.SurfaceLowest || afterContCJK != beforeContCJK {
+		t.Errorf("dimScreenScrim corrupted CJK cell: str=%q w=%d bg=%v contChanged=%v", sCJK, wCJK, bgCJK, afterContCJK != beforeContCJK)
+	}
+	if sEmoji != "🚀" || wEmoji != 2 || bgEmoji == pal.SurfaceLowest || afterContEmoji != beforeContEmoji {
+		t.Errorf("dimScreenScrim corrupted emoji cell: str=%q w=%d bg=%v contChanged=%v", sEmoji, wEmoji, bgEmoji, afterContEmoji != beforeContEmoji)
+	}
+
+	// 3. Medium #4: ultra-narrow mobile nav bar (20x20 -> sw=4) never slices mid-UTF-8.
+	sim.SetSize(20, 20)
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if narrowTxt := screenText(sim); !utf8.ValidString(narrowTxt) {
+		t.Errorf("narrow mobile nav bar produced invalid UTF-8: %q", narrowTxt)
+	}
+
+	// 4. Medium #6: terminal theme RenderToast uses opaque InverseSurface (not ColorDefault) and SurfaceHighest != ColorGray.
+	palTerm := config.PaletteByName("terminal")
+	if palTerm.SurfaceHighest != tcell.ColorNavy {
+		t.Errorf("terminal SurfaceHighest=%v, want ColorNavy", palTerm.SurfaceHighest)
+	}
+	sim.SetSize(60, 12)
+	sim.Clear()
+	RenderToast(sim, layout.Rect{X: 0, Y: 0, W: 60, H: 12}, &state.Toast{Message: "Saved"}, palTerm)
+	_, toastStyle, _ := sim.Get(30, 10)
+	toastFg, toastBg, _ := toastStyle.Decompose()
+	if toastBg == tcell.ColorDefault || toastFg == tcell.ColorDefault {
+		t.Errorf("terminal theme toast should use opaque InverseSurface/InverseOnSurface, got fg=%v bg=%v", toastFg, toastBg)
+	}
+
+	// 5. Medium #7: Horizontal split band (vertical monitor DockTop) renders HERD Line 2 OSC 7501 sub-row.
+	sim.SetSize(90, 50)
+	st.SidebarVisible = true
+	st.SidebarPanelMode = "split"
+	st.PanelOrientation = "vertical"
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if !strings.Contains(screenText(sim), "SUBROW-MSG-CHECK") {
+		t.Errorf("expected horizontal split band HERD to render Line 2 sub-row message")
+	}
+	st.PanelOrientation = "auto"
+
+	// 6. Low #8: MobileInboxOpen suppresses Drawer ShowDetail MobileActionBarRect.
+	sim.SetSize(46, 30)
+	st.MobileInboxOpen = true
+	st.Drawer.Open = true
+	st.Drawer.ShowDetail = true
+	gMob := ComputeGeometryWithConfig(46, 30, st, cfg)
+	if !gMob.MobileActionBarRect.Empty() {
+		t.Errorf("expected empty MobileActionBarRect when MobileInboxOpen=true, got %+v", gMob.MobileActionBarRect)
 	}
 }
