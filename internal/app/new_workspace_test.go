@@ -139,14 +139,37 @@ func TestNewWorkspaceFolderTreeAndAutocomplete(t *testing.T) {
 		t.Fatalf("expected Ctrl+W to delete last segment back to %q, got %q", root, m.DirBrowsePath)
 	}
 
-	// 6. Confirming a nonexistent path keeps modal open and sets an error toast.
+	// 6. Confirming a nonexistent path (via Enter OR [Open Here] preferBrowseDir=true)
+	//    keeps modal open and sets an error toast instead of silently falling back to parent dir.
 	m.Query = filepath.Join(root, "does-not-exist-xyz")
 	a.refreshNewWorkspaceModal(m, true)
 	a.handleNewWorkspaceModalKey(ctx, m, tcell.NewEventKey(tcell.KeyEnter, 0, 0))
 	if a.state.Modal == nil {
-		t.Fatalf("expected modal to remain open when confirming nonexistent directory")
+		t.Fatalf("expected modal to remain open when confirming nonexistent directory via Enter")
 	}
 	if a.state.Toast == nil || !a.state.Toast.IsError {
-		t.Fatalf("expected error toast for nonexistent directory, got %+v", a.state.Toast)
+		t.Fatalf("expected error toast for nonexistent directory via Enter, got %+v", a.state.Toast)
+	}
+	a.state.Toast = nil
+	a.confirmNewWorkspaceModal(ctx, m, true)
+	if a.state.Modal == nil {
+		t.Fatalf("expected modal to remain open when clicking Open Here on nonexistent filter path")
+	}
+	if a.state.Toast == nil || !a.state.Toast.IsError {
+		t.Fatalf("expected error toast when clicking Open Here on nonexistent filter path, got %+v", a.state.Toast)
+	}
+
+	// 7. Tab LCP completion prefers prefix matches so an unrelated substring match
+	//    (e.g. my-ship alongside ship-cli & ship-herdr) cannot collapse LCP to "".
+	for _, d := range []string{"ship-cli", "ship-herdr", "my-ship"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.Query = filepath.Join(root, "ship")
+	a.refreshNewWorkspaceModal(m, true)
+	a.handleNewWorkspaceModalKey(ctx, m, tcell.NewEventKey(tcell.KeyTab, 0, 0))
+	if m.DirFilter != "ship-" || m.DirBrowsePath != root {
+		t.Fatalf("expected Tab to complete shared prefix 'ship-' in %q despite substring match my-ship, got browse=%q filter=%q query=%q", root, m.DirBrowsePath, m.DirFilter, m.Query)
 	}
 }

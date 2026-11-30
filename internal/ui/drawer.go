@@ -1891,7 +1891,7 @@ func drawDetailBodyRowInto(
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	bodyH := ds.bodyH
 	if bodyH <= 0 {
-		bodyH = maxInt(0, geom.DetailRect.H-1)
+		bodyH = maxInt(0, geom.DetailRect.H-DrawerDetailHeaderRows(geom.DetailRect.H))
 	}
 
 	if vm.Tab == DrawerTabFiles {

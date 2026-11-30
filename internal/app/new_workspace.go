@@ -321,16 +321,29 @@ func (a *App) newWorkspaceTabComplete(m *state.ModalState) {
 		return
 	}
 	// When typing a partial folder name and multiple dirs share a longer common prefix,
-	// complete that common prefix first (shell-style Tab completion).
+	// complete that common prefix first (shell-style Tab completion). Prefer prefix-matching
+	// dirs so an unrelated substring match (e.g. "my-ship" alongside "ship-cli"/"ship-herdr")
+	// cannot collapse the shared prefix to "".
 	if m.DirFilter != "" {
-		var dirNames []string
+		lowerFilter := strings.ToLower(m.DirFilter)
+		var prefixNames, allNames []string
 		for _, e := range m.DirEntries {
-			if e.Kind == "dir" {
-				dirNames = append(dirNames, e.Name)
+			if e.Kind != "dir" {
+				continue
+			}
+			allNames = append(allNames, e.Name)
+			if strings.HasPrefix(strings.ToLower(e.Name), lowerFilter) {
+				prefixNames = append(prefixNames, e.Name)
 			}
 		}
-		if len(dirNames) > 1 {
-			if lcp := longestCommonPrefixFold(dirNames); utf8.RuneCountInString(lcp) > utf8.RuneCountInString(m.DirFilter) {
+		var candidates []string
+		if len(prefixNames) >= 2 {
+			candidates = prefixNames
+		} else if len(prefixNames) == 0 && len(allNames) >= 2 {
+			candidates = allNames
+		}
+		if len(candidates) >= 2 {
+			if lcp := longestCommonPrefixFold(candidates); utf8.RuneCountInString(lcp) > utf8.RuneCountInString(m.DirFilter) {
 				base := formatDirQuery(m.DirBrowsePath)
 				m.Query = base + lcp
 				a.refreshNewWorkspaceModal(m, true)
@@ -415,7 +428,7 @@ func (a *App) confirmNewWorkspaceModal(ctx context.Context, m *state.ModalState,
 		} else if filter != "" && len(m.DirEntries) > 0 && m.Selected >= 0 && m.Selected < len(m.DirEntries) && m.DirEntries[m.Selected].Kind == "dir" {
 			chosen = m.DirEntries[m.Selected].Path
 			exists = isExistingDir(chosen)
-		} else if isExistingDir(browseDir) {
+		} else if filter == "" && isExistingDir(browseDir) {
 			chosen = browseDir
 			exists = true
 		}
