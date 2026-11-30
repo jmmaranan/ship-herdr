@@ -567,7 +567,7 @@ func renderMirroredDrawer(
 		if cFooter {
 			cBodyH--
 		}
-		geom.DividerRect = layout.Rect{X: cInner.X, Y: cInner.Y, W: cInner.W, H: 1}
+		geom.DividerRect = layout.Rect{X: rect.X, Y: filesBox.Y + filesBox.H - 1, W: rect.W, H: 3}
 		geom.ChangesListRect = insetListTopPad(layout.Rect{X: cInner.X, Y: cInner.Y + 1, W: cInner.W, H: maxInt(0, cBodyH-1)})
 		if vm.Tab == DrawerTabChanges {
 			geom.ListRect = geom.ChangesListRect

@@ -185,11 +185,12 @@ func RenderPanesAt(
 		cache.evictOldestIfNeeded()
 	}
 
-	// Draw split dividers on top of boundaries (clean 1-cell gutter when panes have box borders).
-	boxedPanes := false
+	// Draw split dividers on top of boundaries (only treat as boxed when every child pane is boxed,
+	// matching ComputeGeometryWithConfig's hGap=0 condition).
+	boxedPanes := len(geom.Panes) > 0
 	for _, pr := range geom.Panes {
-		if b, _ := paneBoxInsets(pr.Rect); b {
-			boxedPanes = true
+		if b, _ := paneBoxInsets(pr.Rect); !b {
+			boxedPanes = false
 			break
 		}
 	}

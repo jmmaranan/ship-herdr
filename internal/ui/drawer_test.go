@@ -617,4 +617,42 @@ func TestDrawerPreviewSoftWrapAndHorizontalScrollbar(t *testing.T) {
 			t.Errorf("expected full wrapped content %q visible when soft-wrap=true:\n%s", want, txtWrap)
 		}
 	}
+
+	// 3. Round 1 High #1 regression: wide side-by-side split DividerRect stays strictly inside left column
+	//    and never overlaps DetailRect or FilesListRect.
+	simWide := newDrawerSimScreen(t, 100, 24)
+	vmWide := DrawerViewModel{
+		PanelMode:    "split",
+		PanelFocused: true,
+		Dock:         DockRight,
+		Tab:          DrawerTabFiles,
+		Focus:        DrawerFocusDetail,
+		ShowDetail:   true,
+		Preview:      preview,
+	}
+	_, _, _, gWide := RenderDrawer(simWide, layout.Rect{X: 0, Y: 0, W: 100, H: 24}, pal, vmWide)
+	if rectsOverlap(gWide.DividerRect, gWide.DetailRect) {
+		t.Errorf("wide side-by-side DividerRect %+v must not overlap DetailRect %+v", gWide.DividerRect, gWide.DetailRect)
+	}
+	if rectsOverlap(gWide.DividerRect, gWide.FilesListRect) {
+		t.Errorf("wide side-by-side DividerRect %+v must not overlap FilesListRect %+v", gWide.DividerRect, gWide.FilesListRect)
+	}
+
+	// 4. Round 1 Medium #3 regression: truncating with '…' when a wide rune ends flush at maxW
+	//    clears its leading cell so no corrupted wide glyph remains before '…'.
+	var lb lineBuf
+	lb.reset(10, " ", tcell.StyleDefault)
+	drawSyntaxTintedScrolled(&lb, 0, 4, "ab漢字", 0, false, ".txt", pal.SidebarBg, pal)
+	if lb.cells[2].str != " " || lb.cells[2].skip {
+		t.Errorf("expected cleared space at col 2 before ellipsis, got %+v", lb.cells[2])
+	}
+	if lb.cells[3].str != "…" || lb.cells[3].skip {
+		t.Errorf("expected ellipsis at col 3, got %+v", lb.cells[3])
+	}
+
+	// 5. Round 1 Low #4 regression: flush word boundary followed by space does not wrap early.
+	segs := wrapExpandedRunes([]rune("hello world next"), 11)
+	if len(segs) < 2 || string([]rune("hello world next")[segs[0][0]:segs[0][1]]) != "hello world" {
+		t.Errorf("expected first wrapped segment %q at maxW=11, got segs=%+v", "hello world", segs)
+	}
 }

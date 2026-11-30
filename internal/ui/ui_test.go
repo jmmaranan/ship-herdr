@@ -1632,17 +1632,22 @@ func TestRowDensitySpacingInSidebarAndDrawer(t *testing.T) {
 	if gap := geomMobDrw.Drawer.FilesListRect.Y - filterY; gap != 2 {
 		t.Fatalf("expected 1-line gap below FILES filter bar before FilesListRect, got filterY=%d filesY=%d", filterY, geomMobDrw.Drawer.FilesListRect.Y)
 	}
-	// Verify FILES has a complete bottom border (╰───╯) and CHANGES has a complete top border (╭───╮).
-	chgTopY := geomMobDrw.Drawer.DividerRect.Y - 1
-	filesBotY := chgTopY - 1
+	// Verify FILES has a complete bottom border (╰───╯) and CHANGES has a complete top border (╭───╮),
+	// with DividerRect covering the exact 3-row seam (filesBotY, chgTopY, chgHdrY).
+	if geomMobDrw.Drawer.DividerRect.H != 3 {
+		t.Fatalf("expected 3-row boxed split DividerRect, got %+v", geomMobDrw.Drawer.DividerRect)
+	}
+	filesBotY := geomMobDrw.Drawer.DividerRect.Y
+	chgTopY := geomMobDrw.Drawer.DividerRect.Y + 1
+	chgHdrY := geomMobDrw.Drawer.DividerRect.Y + 2
 	if rL, _, _, _ := sim.GetContent(geomMobDrw.DrawerRect.X, filesBotY); rL != '╰' {
 		t.Fatalf("expected complete FILES bottom-left corner '╰' at y=%d, got %q", filesBotY, rL)
 	}
 	if rL, _, _, _ := sim.GetContent(geomMobDrw.DrawerRect.X, chgTopY); rL != '╭' {
 		t.Fatalf("expected complete CHANGES top-left corner '╭' at y=%d, got %q", chgTopY, rL)
 	}
-	if gap := geomMobDrw.Drawer.ChangesListRect.Y - geomMobDrw.Drawer.DividerRect.Y; gap != 2 {
-		t.Fatalf("expected 1-line gap below CHANGES header before ChangesListRect, got divY=%d changesY=%d", geomMobDrw.Drawer.DividerRect.Y, geomMobDrw.Drawer.ChangesListRect.Y)
+	if gap := geomMobDrw.Drawer.ChangesListRect.Y - chgHdrY; gap != 2 {
+		t.Fatalf("expected 1-line gap below CHANGES header before ChangesListRect, got hdrY=%d changesY=%d", chgHdrY, geomMobDrw.Drawer.ChangesListRect.Y)
 	}
 }
 
@@ -2668,5 +2673,21 @@ func TestFocusedPaneBoxBordersPaddingAndMobileWrapAction(t *testing.T) {
 	}
 	if ch, _ := cellAt(botP.Rect.X, botP.Rect.Y); ch != '╭' {
 		t.Errorf("expected intact bottom pane top-left corner '╭', got %q", ch)
+	}
+
+	// 6. Round 1 High #2 regression: short terminal where a SplitHorizontal child pane is too small to be boxed
+	//    (H < 4) must fall back to hGap=1 so SplitBorder.Pos never lands inside a live PTY row.
+	for _, totalH := range []int{8, 9} { // TabBar(1) + StatusBar(1) -> TerminalArea.H == 6 or 7
+		sim.SetSize(100, totalH)
+		gShort := Render(sim, stV, mapVT{}, cfg, pal, km, time.Now())
+		if len(gShort.Panes) != 2 || len(gShort.SplitBorders) != 1 {
+			t.Fatalf("H=%d: expected 2 panes and 1 split border, got %d / %d", totalH, len(gShort.Panes), len(gShort.SplitBorders))
+		}
+		sb := gShort.SplitBorders[0]
+		for _, p := range gShort.Panes {
+			if sb.Pos >= p.Rect.Y && sb.Pos < p.Rect.Y+p.Rect.H {
+				t.Errorf("H=%d: non-boxed split border Pos=%d must not overlap pane rect %+v (inner=%+v)", totalH, sb.Pos, p.Rect, p.Inner)
+			}
+		}
 	}
 }

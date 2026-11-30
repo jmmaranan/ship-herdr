@@ -1261,8 +1261,9 @@ func wrapExpandedRunes(runes []rune, maxW int) [][2]int {
 		if end == start {
 			end = start + 1
 		}
-		// Prefer breaking after a space in the right half of the line when more text remains.
-		if end < n && lastSpaceEnd > start && lastSpaceEnd < end {
+		// Prefer breaking after a space in the right half of the line when the boundary cuts mid-word
+		// (if runes[end] == ' ', the word already fits flush at maxW).
+		if end < n && runes[end] != ' ' && lastSpaceEnd > start && lastSpaceEnd < end {
 			end = lastSpaceEnd
 		}
 		segs = append(segs, [2]int{start, end})
@@ -2491,6 +2492,8 @@ func drawSyntaxTintedScrolled(lb *lineBuf, colStart, maxW int, line string, colS
 	}
 	curCol := 0
 	off := 0
+	lastW := 0
+	lastStartOff := 0
 	clippedRight := false
 	for _, sr := range styled {
 		if sr.w == 0 {
@@ -2506,6 +2509,8 @@ func drawSyntaxTintedScrolled(lb *lineBuf, colStart, maxW int, line string, colS
 			pad := nextCol - colScroll
 			for p := 0; p < pad && off < maxW; p++ {
 				lb.setRune(colStart+off, ' ', sr.style)
+				lastStartOff = off
+				lastW = 1
 				off++
 			}
 			curCol = nextCol
@@ -2516,11 +2521,21 @@ func drawSyntaxTintedScrolled(lb *lineBuf, colStart, maxW int, line string, colS
 			break
 		}
 		lb.setRune(colStart+off, sr.r, sr.style)
+		lastStartOff = off
+		lastW = sr.w
 		off += sr.w
 		curCol = nextCol
 	}
 	if clippedRight && !hasHScroll && maxW >= 1 {
-		lb.setRune(colStart+maxW-1, '…', tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+		ellStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1)
+		// If a wide rune ended flush at maxW, clear its leading cell(s) before placing '…'
+		// so we never leave a half-overwritten wide glyph in the line buffer.
+		if off == maxW && lastW > 1 {
+			for c := lastStartOff; c < maxW-1; c++ {
+				lb.setRune(colStart+c, ' ', ellStyle)
+			}
+		}
+		lb.setRune(colStart+maxW-1, '…', ellStyle)
 	}
 }
 

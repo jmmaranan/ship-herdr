@@ -1734,14 +1734,8 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int) bool {
 		return true
 	}
 
-	// 2b. Draggable split divider between FILES and CHANGES (including the box border seam above CHANGES).
-	hitDrawerDivider := !dg.DividerRect.Empty() && dg.DividerRect.Contains(x, y)
-	if !hitDrawerDivider && !dg.DividerRect.Empty() && !dg.DividerVertical &&
-		x >= dg.Rect.X && x < dg.Rect.X+dg.Rect.W &&
-		(y == dg.DividerRect.Y-1 || y == dg.DividerRect.Y-2) {
-		hitDrawerDivider = true
-	}
-	if hitDrawerDivider {
+	// 2b. Draggable split divider between FILES and CHANGES (mirrors SPACES/HERD divider!).
+	if !dg.DividerRect.Empty() && dg.DividerRect.Contains(x, y) {
 		d.Tab = int(ui.DrawerTabChanges)
 		d.Focus = int(ui.DrawerFocusList)
 		a.drag = mouseDragState{kind: dragDrawerDivider}

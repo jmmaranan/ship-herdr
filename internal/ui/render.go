@@ -452,12 +452,22 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 		}
 		effectiveZoom := tab.Zoomed || (g.IsMobile && g.PaneCount > 1)
 		// Boxed panes draw their own 4-sided rounded borders: stack top/bottom splits flush (hGap=0)
-		// matching FILES/CHANGES and SPACES/HERD drawer panes, while keeping a crisp 1-col gutter for left/right splits.
+		// matching FILES/CHANGES and SPACES/HERD ONLY when every resulting child pane is boxed;
+		// otherwise fall back to hGap=1 so a SplitHorizontal divider never lands inside a live PTY row.
 		hGap := 1
-		if boxedArea, _ := paneBoxInsets(g.TerminalArea); boxedArea {
-			hGap = 0
+		rawPanes := tab.Layout.ComputePanesWithGap(g.TerminalArea, effectiveZoom, 1, 0)
+		allBoxed := len(rawPanes) > 0
+		for _, rp := range rawPanes {
+			if b, _ := paneBoxInsets(rp.Rect); !b {
+				allBoxed = false
+				break
+			}
 		}
-		rawPanes := tab.Layout.ComputePanesWithGap(g.TerminalArea, effectiveZoom, 1, hGap)
+		if allBoxed {
+			hGap = 0
+		} else {
+			rawPanes = tab.Layout.ComputePanesWithGap(g.TerminalArea, effectiveZoom, 1, 1)
+		}
 		multi := len(rawPanes) > 1
 		for i := range rawPanes {
 			r := rawPanes[i].Rect
