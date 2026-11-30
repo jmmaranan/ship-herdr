@@ -358,9 +358,21 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 		clickAt(pos[0], pos[1])
 	}
 
-	// 2. Tap "Code" in Bottom Navigation Bar -> opens mobile Files overlay.
-	tapMobileNav("nav:code")
+	// 2. Tap "Files" in Bottom Navigation Bar -> opens mobile Files overlay; tapping "Changes" switches directly to Changes tab.
+	tapMobileNav("nav:files")
 	waitFor("Files overlay opened from Bottom Nav", func() bool {
+		return readState(func() bool {
+			return a.state.Modal == nil && a.state.Drawer.Open && a.geom.DrawerOpen && a.state.Drawer.Tab == 0
+		})
+	})
+	tapMobileNav("nav:changes")
+	waitFor("Changes tab selected from Bottom Nav", func() bool {
+		return readState(func() bool {
+			return a.state.Modal == nil && a.state.Drawer.Open && a.geom.DrawerOpen && a.state.Drawer.Tab == 1
+		})
+	})
+	tapMobileNav("nav:files")
+	waitFor("Files tab re-selected from Bottom Nav", func() bool {
 		return readState(func() bool {
 			return a.state.Modal == nil && a.state.Drawer.Open && a.geom.DrawerOpen && a.state.Drawer.Tab == 0
 		})

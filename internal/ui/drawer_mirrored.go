@@ -115,14 +115,10 @@ func renderMirroredDrawer(
 
 	colOff := inner.X - rect.X
 	flushRow := func(y int, bStyle tcell.Style) {
-		edgeRune := ' '
-		if vm.PanelFocused || pal.Name == "terminal" {
-			edgeRune = '│'
-		}
 		if dock == DockRight && rect.W >= 2 {
-			lb.setRune(0, edgeRune, bStyle)
+			lb.setRune(0, '│', bStyle)
 		} else if dock == DockLeft && rect.W >= 2 {
-			lb.setRune(rect.W-1, edgeRune, bStyle)
+			lb.setRune(rect.W-1, '│', bStyle)
 		}
 		lb.flush(screen, rect.X, y)
 	}
@@ -282,10 +278,20 @@ func renderMirroredDrawer(
 	if vm.PanelMode == "tabbed" {
 		bodyBounds := layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: bodyH}
 		deskHeader := !vm.Mobile && bodyH >= 8
-		hdrRows := 2
+		tabRow := 0
+		ctxRow := 1
 		if deskHeader {
-			hdrRows = 3
+			if bodyH >= 11 {
+				tabRow = 2
+				ctxRow = 4
+			} else {
+				tabRow = 1
+				ctxRow = 2
+			}
+		} else if bodyH >= 10 {
+			ctxRow = 2
 		}
+		hdrRows := ctxRow + 1
 		listRect := insetListTopPad(layout.Rect{X: inner.X, Y: inner.Y + hdrRows, W: inner.W, H: maxInt(0, bodyH-hdrRows)})
 		geom.ListRect = listRect
 		if vm.Tab == DrawerTabFiles {
@@ -302,17 +308,17 @@ func renderMirroredDrawer(
 			if deskHeader && r == 0 {
 				drawCodeDrawerTopBarInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom)
 				flushRow(y, borderStyle)
-			} else if (deskHeader && r == 1) || (!deskHeader && r == 0) {
+			} else if r == tabRow {
 				if deskHeader {
 					drawCodeConnectedTabsInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom)
 					flushRow(y, borderStyle)
 				} else {
 					drawTabbedHeaderInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom, true)
-					flushRow(y, headerBorderStyle)
+					flushRow(y, borderStyle)
 				}
-			} else if (deskHeader && r == 2) || (!deskHeader && r == 1) {
+			} else if r == ctxRow {
 				cx, cy, cv := drawTabbedContextInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom)
-				if vm.Mobile && listRect.Y >= inner.Y+3 {
+				if vm.Mobile && listRect.Y > y+1 {
 					for i := range geom.Buttons {
 						if geom.Buttons[i].Rect.Y == y {
 							geom.Buttons[i].Rect.H = 2
@@ -322,6 +328,9 @@ func renderMirroredDrawer(
 				if cv {
 					curX, curY, curVisible = cx, cy, true
 				}
+				flushRow(y, borderStyle)
+			} else if r < hdrRows {
+				// Breathing gap row between header/tabs/context matching SPACES/HERD drawer rhythm.
 				flushRow(y, borderStyle)
 			} else {
 				drawMirroredListRowAtY(&lb, colOff, inner.W, y, fState, cState, pal, vm, &geom)
@@ -623,7 +632,7 @@ func drawSplitChangesDividerInto(
 	vm DrawerViewModel,
 	geom *DrawerGeometry,
 ) {
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	divStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
 	lb.fillRange(colStart, width, "─", divStyle)
 
@@ -912,9 +921,13 @@ func drawCodeConnectedTabsInto(
 	if segAvail < 6 {
 		return
 	}
-	half := (segAvail - 1) / 2
+	segGap := 2
+	if segAvail < 12 {
+		segGap = 1
+	}
+	half := (segAvail - segGap) / 2
 	fw := half
-	cw := segAvail - 1 - half
+	cw := segAvail - segGap - half
 
 	drawSeg := func(id string, x, w int, active bool, label, badge string) {
 		if w <= 0 || !addDrawerButton(geom, id, rectX+x, y, w, bounds) {
@@ -942,7 +955,7 @@ func drawCodeConnectedTabsInto(
 		chgLabel = "CHG"
 	}
 	drawSeg("tab:files", segX, fw, vm.Tab == DrawerTabFiles, "FILES", "")
-	drawSeg("tab:changes", segX+fw+1, cw, vm.Tab == DrawerTabChanges, chgLabel, chgBadge)
+	drawSeg("tab:changes", segX+fw+segGap, cw, vm.Tab == DrawerTabChanges, chgLabel, chgBadge)
 }
 
 func drawTabbedHeaderInto(
@@ -954,7 +967,8 @@ func drawTabbedHeaderInto(
 	geom *DrawerGeometry,
 	includeClose bool,
 ) {
-	bg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	segBg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
 
@@ -992,16 +1006,6 @@ func drawTabbedHeaderInto(
 		}
 	}
 
-	filesLbl := " FILES "
-	changesLbl := fmt.Sprintf(" CHANGES (%d) ", len(vm.Repo.Files))
-	if rightLimit-colStart < runewidth.StringWidth(filesLbl)+runewidth.StringWidth(changesLbl)+2 {
-		filesLbl = " FILES "
-		changesLbl = fmt.Sprintf(" CHG(%d) ", len(vm.Repo.Files))
-	}
-	if rightLimit-colStart < runewidth.StringWidth(filesLbl)+runewidth.StringWidth(changesLbl)+2 {
-		filesLbl = " FLS "
-		changesLbl = fmt.Sprintf(" CHG(%d) ", len(vm.Repo.Files))
-	}
 	activeBg := m3SurfaceBg(pal, pal.Surface1, pal.SecondaryContainer)
 	activeFg := pal.OnSecondaryContainer
 	if activeFg == tcell.ColorDefault {
@@ -1011,9 +1015,55 @@ func drawTabbedHeaderInto(
 	if vm.PanelFocused {
 		activeStyle = tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
 	}
-	inactiveStyle := tcell.StyleDefault.Background(m3SurfaceBg(pal, pal.Surface0, pal.SurfaceLow)).Foreground(pal.Subtext0)
+	inactiveStyle := tcell.StyleDefault.Background(segBg).Foreground(pal.Subtext0)
 
-	tx := colStart + 1
+	// Equal-width connected tabs [ FILES ]  [ CHANGES (N) ] matching mobile SPACES / HERD header.
+	segX := colStart + 1
+	segAvail := rightLimit - segX
+	if segAvail >= 8 {
+		segGap := 2
+		if segAvail < 12 {
+			segGap = 1
+		}
+		half := (segAvail - segGap) / 2
+		fw := half
+		cw := segAvail - segGap - half
+		drawSeg := func(id string, x, w int, active bool, label, badge string) {
+			if w <= 0 || !addDrawerButton(geom, id, rectX+x, y, w, bounds) {
+				return
+			}
+			st := inactiveStyle
+			if active {
+				st = activeStyle
+			}
+			lb.fillRange(x, w, " ", st)
+			txt := label + badge
+			if runewidth.StringWidth(txt) > w {
+				txt = label
+			}
+			startX := x + maxInt(0, (w-runewidth.StringWidth(txt))/2)
+			lb.drawText(startX, w-(startX-x), txt, st)
+		}
+		chgBadge := fmt.Sprintf(" (%d)", len(vm.Repo.Files))
+		chgLabel := "CHANGES"
+		if cw < runewidth.StringWidth("CHANGES"+chgBadge) {
+			chgLabel = "CHG"
+			if cw < runewidth.StringWidth("CHG"+chgBadge) {
+				chgBadge = fmt.Sprintf("(%d)", len(vm.Repo.Files))
+			}
+		}
+		filesLabel := "FILES"
+		if fw < 5 {
+			filesLabel = "FLS"
+		}
+		drawSeg("tab:files", segX, fw, vm.Tab == DrawerTabFiles, filesLabel, "")
+		drawSeg("tab:changes", segX+fw+segGap, cw, vm.Tab == DrawerTabChanges, chgLabel, chgBadge)
+		return
+	}
+
+	filesLbl := " FLS "
+	changesLbl := fmt.Sprintf(" CHG(%d) ", len(vm.Repo.Files))
+	tx := segX
 	fw := runewidth.StringWidth(filesLbl)
 	if tx+fw <= rightLimit && addDrawerButton(geom, "tab:files", rectX+tx, y, fw, bounds) {
 		st := inactiveStyle
@@ -1048,7 +1098,7 @@ func drawTabbedContextInto(
 	}
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
-	rightLimit := colStart + width
+	rightLimit := colStart + width - 1
 	if vm.Repo.IsRepo {
 		stgLbl := "Staged"
 		ustgLbl := "Unstaged"
@@ -1063,11 +1113,15 @@ func drawTabbedContextInto(
 		} else {
 			ustgChip.Tone = ChipSecondary
 		}
+		chipGap := 2
+		if width < 28 {
+			chipGap = 1
+		}
 		if sw := stgChip.Width(); rightLimit-colStart >= sw {
 			sx := rightLimit - sw
 			if addDrawerButton(geom, "diff:staged", rectX+sx, y, sw, bounds) {
 				drawHotkeyChipInto(lb, sx, stgChip, pal)
-				rightLimit = sx - 1
+				rightLimit = sx - chipGap
 			}
 		}
 		if uw := ustgChip.Width(); rightLimit-colStart >= uw {
@@ -1177,7 +1231,7 @@ func drawFilesRowAtY(
 				if vm.PanelFocused && vm.Focus == DrawerFocusList {
 					barCol = pal.Focus
 				}
-				lb.setRune(colStart, '▎', tcell.StyleDefault.Background(rowBg).Foreground(barCol))
+				lb.setRune(colStart, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(barCol).Bold(true))
 			}
 			sub := ""
 			if entry.IsDir {
@@ -1244,7 +1298,7 @@ func drawChangesRowAtY(
 	if rowIdx < 0 || rowIdx >= geom.ChangesListRect.H {
 		return
 	}
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	contentW := width
 	if (ls.hasAbove || ls.hasBelow) && width >= 4 {
 		contentW = width - 1
@@ -1284,7 +1338,7 @@ func drawChangesRowAtY(
 				if vm.PanelFocused {
 					barCol = pal.Focus
 				}
-				lb.setRune(colStart, '▎', tcell.StyleDefault.Background(rowBg).Foreground(barCol))
+				lb.setRune(colStart, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(barCol).Bold(true))
 			}
 			if slash := strings.LastIndexByte(f.Path, '/'); slash > 0 && contentW > 5 {
 				dir := f.Path[:slash+1]

@@ -140,13 +140,13 @@ func RenderDrawer(
 		leftCol = 1
 	}
 
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	borderCol := pal.Surface1
 	if vm.PanelFocused {
 		borderCol = pal.Focus
 	}
 	borderStyle := tcell.StyleDefault.Background(bg).Foreground(borderCol)
-	headerBg := pal.PanelBg
+	headerBg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
 	headerBorderStyle := tcell.StyleDefault.Background(headerBg).Foreground(borderCol)
 	innerBounds := layout.Rect{X: innerX, Y: rect.Y, W: innerW, H: rect.H}
 
@@ -307,7 +307,7 @@ func renderDrawerHeaderRow(
 	vm DrawerViewModel,
 	geom *DrawerGeometry,
 ) {
-	bg := pal.PanelBg
+	bg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0)
 	lb.reset(rect.W, " ", baseStyle)
 	if innerW <= 0 {
@@ -422,7 +422,7 @@ func renderDrawerContextRow(
 	vm DrawerViewModel,
 	geom *DrawerGeometry,
 ) (curX, curY int, curVisible bool) {
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0)
 	lb.reset(rect.W, " ", baseStyle)
 	if innerW <= 0 {
@@ -631,7 +631,7 @@ func renderDrawerSideBySide(
 		return
 	}
 
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
 
 	listState := prepareListState(vm, listRect.H)
@@ -695,7 +695,7 @@ func renderDrawerListSection(
 	if listRect.Empty() {
 		return
 	}
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
 	ls := prepareListState(vm, listRect.H)
 
@@ -722,7 +722,7 @@ func renderDrawerDetailSection(
 	if detailRect.Empty() {
 		return
 	}
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
 	ds := prepareDetailState(vm, maxInt(0, detailRect.H-1))
 
@@ -798,7 +798,7 @@ func drawListRowInto(
 	if width <= 0 {
 		return
 	}
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	contentW := width
 	if inlineScrollCue && (ls.hasAbove || ls.hasBelow) && width >= 4 {
 		contentW = width - 1
@@ -896,7 +896,7 @@ func drawFileTreeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palet
 		if vm.PanelFocused && vm.Focus == DrawerFocusList {
 			barCol = pal.Focus
 		}
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(barCol))
+		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(barCol).Bold(true))
 	}
 	col++
 
@@ -972,7 +972,7 @@ func drawChangeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palette
 		if vm.PanelFocused && vm.Focus == DrawerFocusList {
 			barCol = pal.Focus
 		}
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(barCol))
+		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(barCol).Bold(true))
 	}
 	col++
 
@@ -1208,7 +1208,7 @@ func drawDetailActionBarInto(
 	if width <= 0 {
 		return
 	}
-	bg := pal.PanelBg
+	bg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0)
 	lb.fillRange(colStart, width, " ", baseStyle)
 
@@ -1435,7 +1435,7 @@ func drawDetailBodyRowInto(
 	if width <= 0 {
 		return
 	}
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	bodyH := maxInt(0, geom.DetailRect.H-1)
 
 	if vm.Tab == DrawerTabFiles {
@@ -1453,7 +1453,7 @@ func drawPreviewBodyRowInto(
 	vm DrawerViewModel,
 	geom *DrawerGeometry,
 ) {
-	bg := pal.SidebarBg
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	if vm.Preview == nil {
 		if bodyRow == 0 {
 			msg := "Select a file to preview"
@@ -1532,7 +1532,7 @@ func drawPreviewBodyRowInto(
 
 	col := colStart
 	if isCursor {
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
 	}
 	col++
 
@@ -1662,7 +1662,7 @@ func drawDiffBodyRowInto(
 	lb.fillRange(colStart, contentW, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Text))
 	col := colStart
 	if isCursor {
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
 	}
 	col++
 
@@ -1744,7 +1744,7 @@ func renderDrawerFooterRow(
 	pal config.Palette,
 	vm DrawerViewModel,
 ) {
-	bg := pal.PanelBg
+	bg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
 	lb.reset(rect.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 	if innerW <= 0 {
 		return

@@ -647,7 +647,7 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 		t.Fatalf("mobile interactive rects missing: cycle=%+v menu=%+v plus=%+v nav=%+v",
 			mobGeom.PaneCycleRect, mobGeom.StatusModeRect, mobGeom.NewTabRect, mobGeom.MobileNavRect)
 	}
-	for _, want := range []string{"≡", "1/3", "PANE-ONE-BODY", "Ship", "Spaces", "Herd", "Code"} {
+	for _, want := range []string{"Menu", "1/3", "PANE-ONE-BODY", "Ship", "Spaces", "Herd", "Files"} {
 		if !strings.Contains(mobTxt, want) {
 			t.Errorf("mobile frame missing %q\nscreen:\n%s", want, mobTxt)
 		}
@@ -720,8 +720,8 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 	if mobUpdGeom.StatusUpdateRect.Empty() || mobUpdGeom.StatusUpdateRect.X != mobUpdGeom.StatusModeRect.W {
 		t.Fatalf("expected clickable ↑ update badge beside ☰ chip on mobile, got mode=%+v upd=%+v", mobUpdGeom.StatusModeRect, mobUpdGeom.StatusUpdateRect)
 	}
-	if updTxt := screenText(sim); !strings.Contains(updTxt, "≡ ↑") {
-		t.Errorf("expected ≡ ↑ chip on mobile top app bar:\n%s", updTxt)
+	if updTxt := screenText(sim); !strings.Contains(updTxt, "Menu ↑") {
+		t.Errorf("expected Menu ↑ chip on mobile top app bar:\n%s", updTxt)
 	}
 	st.Update = nil
 
@@ -997,15 +997,17 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 	if !gMob.IsMobile || !gMob.DrawerOpen || gMob.DrawerRect != gMob.TerminalArea {
 		t.Fatalf("expected mobile full-screen drawer overlay, got %+v", gMob)
 	}
-	hasMobCodeNav := false
+	hasMobFilesNav, hasMobChangesNav := false, false
 	for _, b := range gMob.MobileNavButtons {
-		if b.ID == "nav:code" {
-			hasMobCodeNav = true
-			break
+		if b.ID == "nav:files" {
+			hasMobFilesNav = true
+		}
+		if b.ID == "nav:changes" {
+			hasMobChangesNav = true
 		}
 	}
-	if !hasMobCodeNav {
-		t.Fatalf("expected nav:code destination in mobile M3 Bottom Navigation Bar, got %+v", gMob.MobileNavButtons)
+	if !hasMobFilesNav || !hasMobChangesNav {
+		t.Fatalf("expected nav:files and nav:changes destinations in mobile M3 Bottom Navigation Bar, got %+v", gMob.MobileNavButtons)
 	}
 
 	// Verify dedicated panel focus color (pal.Focus distinct from pal.Accent) follows focus across Spaces, Code, and Terminal!
@@ -1040,14 +1042,19 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 		t.Fatalf("unfocused Code border fg=%v, want OutlineVariant (%v)", fg, palCoral.OutlineVariant)
 	}
 
-	// 3. Center terminal focused (ModeNormal): active tab pill uses M3 PrimaryContainer; both side borders stay OutlineVariant.
+	// 3. Center terminal focused (ModeNormal): active tab pill and focused pane header follow pal.Focus; side borders stay OutlineVariant.
 	st.Mode = state.ModeNormal
 	gTermF := Render(sim, st, mapVT{}, cfg, palCoral, km, time.Now())
 	if len(gTermF.TabHits) == 0 {
 		t.Fatalf("expected active tab hit")
 	}
-	if _, bg := cellFgBg(gTermF.TabHits[0].Rect.X+1, gTermF.TabHits[0].Rect.Y); bg != palCoral.PrimaryContainer {
-		t.Fatalf("focused terminal active tab pill bg=%v, want PrimaryContainer (%v)", bg, palCoral.PrimaryContainer)
+	if _, bg := cellFgBg(gTermF.TabHits[0].Rect.X+1, gTermF.TabHits[0].Rect.Y); bg != palCoral.Focus {
+		t.Fatalf("focused terminal active tab pill bg=%v, want pal.Focus (%v)", bg, palCoral.Focus)
+	}
+	if len(gTermF.Panes) > 0 && gTermF.Panes[0].Inner.Y > gTermF.Panes[0].Rect.Y {
+		if fg, _ := cellFgBg(gTermF.Panes[0].Rect.X, gTermF.Panes[0].Rect.Y); fg != palCoral.Focus {
+			t.Fatalf("focused pane header leading bar fg=%v, want pal.Focus (%v)", fg, palCoral.Focus)
+		}
 	}
 	if fg, _ := cellFgBg(gTermF.SidebarResizeX, gTermF.SidebarRect.Y+2); fg != palCoral.OutlineVariant {
 		t.Fatalf("unfocused Spaces border fg=%v, want OutlineVariant (%v)", fg, palCoral.OutlineVariant)
@@ -1434,9 +1441,9 @@ func TestRenderGitContextBadgesDesktopNarrowMobileAndSidebar(t *testing.T) {
 	if strings.Contains(mobTabLine, "⎇") || strings.Contains(mobTabLine, "feat/pillar5") {
 		t.Errorf("mobile tab bar should omit desktop git badge:\n%s", mobTabLine)
 	}
-	mobNavLine := mobLines[geomMob.MobileNavRect.Y]
+	mobNavLine := mobLines[geomMob.MobileNavRect.Y+geomMob.MobileNavRect.H/2]
 	if !strings.Contains(mobNavLine, "±3") {
-		t.Errorf("mobile M3 Bottom Nav Code destination should show dirty count ±3:\n%s", mobNavLine)
+		t.Errorf("mobile M3 Bottom Nav Changes destination should show dirty count ±3:\n%s", mobNavLine)
 	}
 }
 
@@ -1536,8 +1543,17 @@ func TestRowDensitySpacingInSidebarAndDrawer(t *testing.T) {
 	if dy := geomComf.WorkspaceRows[1].Rect.Y - geomComf.WorkspaceRows[0].Rect.Y; dy != 2 {
 		t.Fatalf("expected comfortable SPACES row delta Y=2, got %d", dy)
 	}
-	if dy := geomComf.SidebarVisibleRows[1].Rect.Y - geomComf.SidebarVisibleRows[0].Rect.Y; dy != 2 {
-		t.Fatalf("expected comfortable HERD row delta Y=2, got %d", dy)
+	if dy := geomComf.SidebarVisibleRows[1].Rect.Y - geomComf.SidebarVisibleRows[0].Rect.Y; dy != 1 {
+		t.Fatalf("expected 1-row HERD accordion header directly above first entry (delta Y=1), got %d", dy)
+	}
+	if len(geomComf.AgentRows) >= 3 {
+		// AgentRows[0] (AGENTS) -> 2-row entry + 1-row bottom gap + 1-row TERMINALS header -> AgentRows[1] (dy=4).
+		if dy := geomComf.AgentRows[1].Rect.Y - geomComf.AgentRows[0].Rect.Y; dy != 4 {
+			t.Fatalf("expected inter-group HERD entry delta Y=4 (2-row tile + 1-row bottom gap + 1-row header), got %d", dy)
+		}
+		if dy := geomComf.AgentRows[2].Rect.Y - geomComf.AgentRows[1].Rect.Y; dy != 2 {
+			t.Fatalf("expected comfortable intra-group HERD entry delta Y=2, got %d", dy)
+		}
 	}
 	if dy := geomComf.Drawer.FilesRows[1].Rect.Y - geomComf.Drawer.FilesRows[0].Rect.Y; dy != 2 {
 		t.Fatalf("expected comfortable FILES row delta Y=2, got %d", dy)
@@ -1643,8 +1659,23 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 	if !strings.Contains(txt, "├─") || !strings.Contains(txt, "└─") || !strings.Contains(txt, "shell") {
 		t.Fatalf("expected accordion tree connectors and nested tab name in SPACES:\n%s", txt)
 	}
+	// In comfortable 2-row mode, non-last tab rows must draw a continuing `│` stem on their sub-row
+	// aligned directly below `├`, while the last tab (`└─`) leaves its sub-row clear.
+	if len(gExpanded.SidebarSpaceVisibleRows) >= 3 && gExpanded.SidebarSpaceVisibleRows[1].Rect.H >= 2 {
+		tab1 := gExpanded.SidebarSpaceVisibleRows[1].Rect
+		tab2 := gExpanded.SidebarSpaceVisibleRows[2].Rect
+		treeX := tab1.X + 2
+		r1, _, _, _ := sim.GetContent(treeX, tab1.Y)
+		rSub1, _, _, _ := sim.GetContent(treeX, tab1.Y+1)
+		r2, _, _, _ := sim.GetContent(treeX, tab2.Y)
+		rSub2, _, _, _ := sim.GetContent(treeX, tab2.Y+1)
+		if r1 != '├' || rSub1 != '│' || r2 != '└' || rSub2 != ' ' {
+			t.Fatalf("expected continuous vertical tree connector (├ / │ / └ / space) at x=%d, got (%q / %q / %q / %q):\n%s",
+				treeX, r1, rSub1, r2, rSub2, txt)
+		}
+	}
 
-	// 3. Mobile Ship Quick Sheet (hamburger ≡) renders the 4 M3 mockup items + drag handle + Close Sheet.
+	// 3. Mobile Ship hamburger popup uses the unified borderless pane-header dialog style (no Quick Sheet, drag handle, or Close Sheet).
 	sim.SetSize(46, 32)
 	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship"}
 	gMenu := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
@@ -1652,12 +1683,17 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 		t.Fatalf("expected StatusModeRect (≡ hamburger) to be populated on mobile top bar")
 	}
 	if len(gMenu.Modal.Rows) != 4 {
-		t.Fatalf("expected 4 clickable rows in mobile Ship Quick Sheet, got %d", len(gMenu.Modal.Rows))
+		t.Fatalf("expected 4 clickable rows in mobile Ship menu dialog, got %d", len(gMenu.Modal.Rows))
 	}
 	menuTxt := screenText(sim)
-	for _, want := range []string{"━━━━━━━━", "Ship Quick Sheet", "New Tab / Launch Agent", "Command Palette", "Alert Inbox", "Check Updates", "✕ Close Sheet"} {
+	for _, want := range []string{"Ship", "New Tab / Launch Agent", "Command Palette", "Alert Inbox", "Check Updates", "✕"} {
 		if !strings.Contains(menuTxt, want) {
-			t.Errorf("mobile Ship Quick Sheet missing %q:\n%s", want, menuTxt)
+			t.Errorf("mobile Ship menu dialog missing %q:\n%s", want, menuTxt)
+		}
+	}
+	for _, unwanted := range []string{"Quick Sheet", "━━━━━━━━", "Close Sheet"} {
+		if strings.Contains(menuTxt, unwanted) {
+			t.Errorf("mobile Ship menu dialog should not contain %q:\n%s", unwanted, menuTxt)
 		}
 	}
 }
@@ -2021,20 +2057,29 @@ func TestM3DesignSystemDesktopRailMobileNavTilesAndSheets(t *testing.T) {
 		st.Workspaces[0].ID: {IsRepo: true, Branch: "feat/m3", DirtyCount: 4, Ahead: 1},
 	}
 
-	// 1. Desktop collapsed left & right rails (120x36) -> symmetric 6-col rails with top expand buttons (both hidden in ZenMode).
+	// 1. Desktop collapsed left & right rails (120x36) -> symmetric 8-col rails (7-col uniform buttons + 1-col │ border, hidden in ZenMode).
 	sim.SetSize(120, 36)
 	st.SidebarVisible = false
 	st.Drawer.Open = false
 	gRail := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	if gRail.NavRailRect.Empty() || gRail.NavRailRect.W != 6 {
-		t.Fatalf("expected 6-col desktop left M3 Navigation Rail when sidebar collapsed, got %+v", gRail.NavRailRect)
+	if gRail.NavRailRect.Empty() || gRail.NavRailRect.W != 8 {
+		t.Fatalf("expected 8-col desktop left M3 Navigation Rail when sidebar collapsed, got %+v", gRail.NavRailRect)
 	}
-	if gRail.CodeRailRect.Empty() || gRail.CodeRailRect.W != 6 {
-		t.Fatalf("expected 6-col desktop right M3 Code Rail when Code collapsed, got %+v", gRail.CodeRailRect)
+	if gRail.CodeRailRect.Empty() || gRail.CodeRailRect.W != 8 {
+		t.Fatalf("expected 8-col desktop right M3 Code Rail when Code collapsed, got %+v", gRail.CodeRailRect)
+	}
+	if gRail.TerminalArea.Y != gRail.TabBarRect.Y+2 {
+		t.Fatalf("expected 1-row hairline separator below desktop tab bar, got tabY=%d termY=%d", gRail.TabBarRect.Y, gRail.TerminalArea.Y)
+	}
+	if rSep, _, _, _ := sim.GetContent(gRail.MainRect.X+2, gRail.TabBarRect.Y+1); rSep != '─' {
+		t.Errorf("expected horizontal '─' hairline below desktop tab bar, got %q", rSep)
 	}
 	railIDs := map[string]ModalButtonHit{}
 	for _, b := range gRail.NavRailButtons {
 		railIDs[b.ID] = b
+		if b.Rect.W != 7 {
+			t.Errorf("expected uniform 7-col width on left rail button %q, got %+v", b.ID, b.Rect)
+		}
 	}
 	for _, want := range []string{"rail:expand", "rail:new", "rail:spaces", "rail:herd"} {
 		if _, ok := railIDs[want]; !ok {
@@ -2052,6 +2097,9 @@ func TestM3DesignSystemDesktopRailMobileNavTilesAndSheets(t *testing.T) {
 	codeRailIDs := map[string]ModalButtonHit{}
 	for _, b := range gRail.CodeRailButtons {
 		codeRailIDs[b.ID] = b
+		if b.Rect.W != 7 {
+			t.Errorf("expected uniform 7-col width on right code rail button %q, got %+v", b.ID, b.Rect)
+		}
 	}
 	for _, want := range []string{"coderail:expand", "coderail:files", "coderail:changes"} {
 		if _, ok := codeRailIDs[want]; !ok {
@@ -2071,19 +2119,25 @@ func TestM3DesignSystemDesktopRailMobileNavTilesAndSheets(t *testing.T) {
 	}
 	st.ZenMode = false
 
-	// 2. Mobile Terminal (46x30): 2-row M3 Bottom Navigation Bar (Ship / Spaces / Herd / Code), NO Approve/Deny bar!
+	// 2. Mobile Terminal (46x30): 3-row vertically centered Bottom Navigation Bar (Ship / Spaces / Herd / Files / Chg), NO Approve/Deny bar!
 	sim.SetSize(46, 30)
 	gMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	mobTxt := screenText(sim)
-	if gMob.MobileNavRect.Empty() || gMob.MobileNavRect.H != 2 {
-		t.Fatalf("expected 2-row mobile M3 Bottom Navigation Bar, got %+v", gMob.MobileNavRect)
+	if gMob.MobileNavRect.Empty() || gMob.MobileNavRect.H != 3 {
+		t.Fatalf("expected 3-row vertically centered mobile M3 Bottom Navigation Bar, got %+v", gMob.MobileNavRect)
 	}
 	if !gMob.MobileActionBarRect.Empty() {
 		t.Fatalf("mobile Terminal must NOT show a docked Approve/Deny toolbar, got %+v", gMob.MobileActionBarRect)
 	}
-	for _, want := range []string{"Ship", "Spaces", "Herd", "Code"} {
-		if !strings.Contains(mobTxt, want) {
-			t.Errorf("mobile Bottom Navigation Bar missing %q\n%s", want, mobTxt)
+	mobLines := strings.Split(mobTxt, "\n")
+	if strings.TrimSpace(mobLines[gMob.MobileNavRect.Y]) != "" || strings.TrimSpace(mobLines[gMob.MobileNavRect.Y+2]) != "" {
+		t.Errorf("expected blank top/bottom padding rows around vertically centered mobile nav bar:\n%q\n%q\n%q",
+			mobLines[gMob.MobileNavRect.Y], mobLines[gMob.MobileNavRect.Y+1], mobLines[gMob.MobileNavRect.Y+2])
+	}
+	navCenterLine := mobLines[gMob.MobileNavRect.Y+1]
+	for _, want := range []string{"Ship", "Spaces", "Herd", "Files", "Chg"} {
+		if !strings.Contains(navCenterLine, want) {
+			t.Errorf("mobile Bottom Navigation Bar center row missing %q\n%s", want, navCenterLine)
 		}
 	}
 	if strings.Contains(mobTxt, "Let's Ship") {
@@ -2123,13 +2177,138 @@ func TestM3DesignSystemDesktopRailMobileNavTilesAndSheets(t *testing.T) {
 	}
 	gSheet := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	sheetTxt := screenText(sim)
-	if gSheet.Modal.Box.W != 46 || len(gSheet.Modal.Rows) != 6 {
-		t.Fatalf("expected full-width mobile Row Action Sheet with 6 items, got box=%+v rows=%d",
+	if gSheet.Modal.Box.W != 44 || gSheet.Modal.Box.X != 1 || gSheet.Modal.Box.Y <= 0 || gSheet.Modal.Box.Y+gSheet.Modal.Box.H >= 30 || len(gSheet.Modal.Rows) != 6 {
+		t.Fatalf("expected centered mobile Row Action dialog with 6 items, got box=%+v rows=%d",
 			gSheet.Modal.Box, len(gSheet.Modal.Rows))
 	}
-	for _, want := range []string{"━━━", "Open Terminal", "Unpin Agent", "Send Reply Line", "✕ Close Sheet"} {
+	for _, want := range []string{"Open Terminal", "Unpin Agent", "Send Reply Line", "✕"} {
 		if !strings.Contains(sheetTxt, want) {
-			t.Errorf("mobile Row Action Sheet missing %q\n%s", want, sheetTxt)
+			t.Errorf("mobile Row Action dialog missing %q\n%s", want, sheetTxt)
 		}
+	}
+	for _, unwanted := range []string{"━━━", "Close Sheet"} {
+		if strings.Contains(sheetTxt, unwanted) {
+			t.Errorf("mobile Row Action dialog should not contain %q\n%s", unwanted, sheetTxt)
+		}
+	}
+}
+
+func TestM3BorderlessDialogStackedRailsAndLightThemeHerdHeaders(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	cfg.Theme = "tokyo_night_day"
+	cfg.SidebarPanelMode = "split"
+	pal := config.PaletteByName(cfg.Theme)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.SidebarVisible = false
+	st.Drawer.Open = false
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1", State: "live", Cwd: "/srv/app", Argv: []string{"claude"},
+		Status: &hc.Status{State: "idle", App: "claude"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2", State: "live", Cwd: "/srv/app", Argv: []string{"bash"},
+	}
+	st.AddWorkspace("app", "/srv/app", "", "t1")
+	st.AddWorkspace("term", "/srv/term", "", "t2")
+	st.Modal = &state.ModalState{Kind: state.ModalSettings}
+
+	// 1. Borderless Settings modal + stacked SPACES-style collapsed rails on tokyo_night_day.
+	sim.SetSize(120, 36)
+	g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txt := screenText(sim)
+	for _, forbidden := range []string{"╭", "╮", "╰", "╯"} {
+		if strings.Contains(txt, forbidden) {
+			t.Errorf("expected borderless modal with no %q border chars:\n%s", forbidden, txt)
+		}
+	}
+	box := g.Modal.Box
+	r0, _, st0, _ := sim.GetContent(box.X, box.Y)
+	_, bg0, _ := st0.Decompose()
+	if r0 != '│' || bg0 != pal.SurfaceHigh {
+		t.Errorf("expected pane-style modal header bar (│ on SurfaceHigh), got rune=%q bg=%v want=%v", r0, bg0, pal.SurfaceHigh)
+	}
+	if strings.Contains(txt, "▎") {
+		t.Errorf("expected no overhanging U+258E '▎' glyphs anywhere on screen")
+	}
+	if len(g.Modal.Rows) == 0 || g.Modal.Rows[0].Rect.Y != box.Y+2 || g.Modal.Rows[0].Rect.X != box.X+1 {
+		t.Errorf("expected consistent 1-cell top/left margin inside modal (box=%+v), got first row=%+v", box, g.Modal.Rows)
+	}
+	if len(g.NavRailButtons) != 4 || g.NavRailButtons[0].Rect.Y != 0 || g.NavRailButtons[1].Rect.Y != 1 || g.NavRailButtons[2].Rect.Y != 2 || g.NavRailButtons[3].Rect.Y != 3 {
+		t.Errorf("expected stacked 1-row left rail buttons at Y=0..3, got %+v", g.NavRailButtons)
+	}
+	if len(g.CodeRailButtons) != 3 || g.CodeRailButtons[0].Rect.Y != 0 || g.CodeRailButtons[1].Rect.Y != 1 || g.CodeRailButtons[2].Rect.Y != 2 {
+		t.Errorf("expected stacked 1-row right code rail buttons at Y=0..2, got %+v", g.CodeRailButtons)
+	}
+
+	// 2. Expanded sidebar on light theme: HERD accordion headers must use SurfaceLow (never ColorDefault),
+	//    occupy 1 row directly above their first item, and leave a 1-row bottom gap after an expanded group's last entry.
+	st.Modal = nil
+	st.SidebarVisible = true
+	st.SidebarPanelMode = "split"
+	st.SidebarGroupBy = "type"
+	g2 := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	foundHeader := false
+	foundInterGroupGap := false
+	for i, hit := range g2.SidebarVisibleRows {
+		if hit.Index >= 0 && hit.Index < len(g2.SidebarLowerRows) && g2.SidebarLowerRows[hit.Index].Kind == state.SidebarRowGroupHeader {
+			foundHeader = true
+			if hit.Rect.H != 1 {
+				t.Errorf("expected 1-row HERD accordion header height, got H=%d", hit.Rect.H)
+			}
+			_, _, hst, _ := sim.GetContent(hit.Rect.X+1, hit.Rect.Y)
+			_, hbg, _ := hst.Decompose()
+			if hbg == tcell.ColorDefault || hbg != pal.SurfaceLow {
+				t.Errorf("light-theme HERD accordion header painted wrong bg=%v (want SurfaceLow=%v)", hbg, pal.SurfaceLow)
+			}
+			if i+1 < len(g2.SidebarVisibleRows) {
+				nextHit := g2.SidebarVisibleRows[i+1]
+				if nextHit.Rect.Y != hit.Rect.Y+1 {
+					t.Errorf("expected first item directly below HERD header (dy=1), got dy=%d", nextHit.Rect.Y-hit.Rect.Y)
+				}
+			}
+			if i > 0 && g2.SidebarLowerRows[g2.SidebarVisibleRows[i-1].Index].Kind == state.SidebarRowEntry {
+				prevHit := g2.SidebarVisibleRows[i-1]
+				if hit.Rect.Y != prevHit.Rect.Y+prevHit.Rect.H+1 {
+					t.Errorf("expected 1-row bottom margin after last entry of previous HERD group, prev=%+v cur=%+v", prevHit.Rect, hit.Rect)
+				}
+				foundInterGroupGap = true
+			}
+		}
+	}
+	if !foundHeader || !foundInterGroupGap {
+		t.Fatalf("expected HERD accordion headers and inter-group gap in split sidebar (foundHeader=%v foundInterGroupGap=%v)", foundHeader, foundInterGroupGap)
+	}
+
+	// 3. Tabbed HERD drawer: 1-row breathing gaps between SHIP header, SPACES/HERD tabs (2-col gap),
+	//    and horizontally centered Group/Sort/Alert chips (2-col gap).
+	st.SidebarPanelMode = "tabbed"
+	st.SidebarActiveTab = 1
+	g3 := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if g3.SidebarTabSpacesRect.Y != g3.SidebarRect.Y+2 {
+		t.Errorf("expected 1-row breathing gap between SHIP header and SPACES/HERD tabs, got tabs Y=%d sidebar Y=%d", g3.SidebarTabSpacesRect.Y, g3.SidebarRect.Y)
+	}
+	if tabGap := g3.SidebarTabHerdRect.X - (g3.SidebarTabSpacesRect.X + g3.SidebarTabSpacesRect.W); tabGap != 2 {
+		t.Errorf("expected 2-col gap between SPACES and HERD tabs, got %d", tabGap)
+	}
+	if g3.SidebarGroupRect.Y != g3.SidebarTabSpacesRect.Y+2 {
+		t.Errorf("expected 1-row breathing gap between tabs and Group/Sort/Alert chips, got chips Y=%d tabs Y=%d", g3.SidebarGroupRect.Y, g3.SidebarTabSpacesRect.Y)
+	}
+	if chipGap := g3.SidebarSortRect.X - (g3.SidebarGroupRect.X + g3.SidebarGroupRect.W); chipGap != 2 {
+		t.Errorf("expected 2-col gap between Group and Sort chips, got %d", chipGap)
+	}
+	contentW := g3.SidebarRect.W - 1
+	leftPad := g3.SidebarGroupRect.X - g3.SidebarRect.X
+	rightPad := (g3.SidebarRect.X + contentW) - (g3.SidebarFilterRect.X + g3.SidebarFilterRect.W)
+	if leftPad-rightPad > 1 || rightPad-leftPad > 1 {
+		t.Errorf("expected Group/Sort/Alert chips horizontally centered inside drawer (leftPad=%d rightPad=%d)", leftPad, rightPad)
 	}
 }

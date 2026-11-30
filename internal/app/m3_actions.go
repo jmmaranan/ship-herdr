@@ -61,6 +61,32 @@ func (a *App) handleMobileNavButton(ctx context.Context, id string) {
 		a.state.Mode = state.ModeNavigate
 		a.recomputeAndSync(ctx)
 		a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
+	case "nav:files":
+		a.state.ZenMode = false
+		a.state.ZenZoomedTabID = ""
+		a.state.MobileInboxOpen = false
+		a.state.Drawer.ShowDetail = false
+		if !a.state.Drawer.Open {
+			a.openDrawerTab(ctx, ui.DrawerTabFiles, false)
+			return
+		}
+		a.state.Drawer.Tab = int(ui.DrawerTabFiles)
+		a.state.Drawer.Focus = int(ui.DrawerFocusList)
+		a.state.Mode = state.ModeDrawer
+		a.recomputeAndSync(ctx)
+	case "nav:changes":
+		a.state.ZenMode = false
+		a.state.ZenZoomedTabID = ""
+		a.state.MobileInboxOpen = false
+		a.state.Drawer.ShowDetail = false
+		if !a.state.Drawer.Open {
+			a.openDrawerTab(ctx, ui.DrawerTabChanges, false)
+			return
+		}
+		a.state.Drawer.Tab = int(ui.DrawerTabChanges)
+		a.state.Drawer.Focus = int(ui.DrawerFocusList)
+		a.state.Mode = state.ModeDrawer
+		a.recomputeAndSync(ctx)
 	case "nav:code":
 		a.state.MobileInboxOpen = false
 		if !a.state.Drawer.Open {

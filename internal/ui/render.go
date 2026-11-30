@@ -230,11 +230,11 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 
 	bodyH := h
 	if g.IsMobile && st.StatusBarVisible && h >= 8 {
-		// Mobile M3 canonical layout: 2-row Bottom Navigation Bar sits flush at the bottom edge
-		// (replacing the desktop keyboard-shortcut status bar).
-		if bodyH >= 12 {
-			bodyH -= 2
-			g.MobileNavRect = layout.Rect{X: 0, Y: bodyH, W: w, H: 2}
+		// Mobile M3 Bottom Navigation Bar: 3 rows (1 top pad + 1 centered label row + 1 bottom pad)
+		// when height allows, falling back to 1 centered row on compact screens.
+		if bodyH >= 16 {
+			bodyH -= 3
+			g.MobileNavRect = layout.Rect{X: 0, Y: bodyH, W: w, H: 3}
 		} else {
 			bodyH--
 			g.MobileNavRect = layout.Rect{X: 0, Y: bodyH, W: w, H: 1}
@@ -348,7 +348,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 					sw = w / 2
 				}
 			} else if wantNavRail {
-				sw = 6
+				sw = 8
 			}
 			dw := 0
 			if wantDrawer {
@@ -364,7 +364,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 					dw = availForDrawer
 				}
 			} else if wantCodeRail {
-				dw = 6
+				dw = 8
 			}
 
 			if !g.PanelSwapped {
@@ -418,6 +418,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 		g.TabBarRect = layout.Rect{X: mainX, Y: mainY, W: mainW, H: 1}
 		termY = mainY + 1
 		termH = mainH - 1
+		// Keep a 1-row separator below the tab bar (horizontal hairline on desktop, touch gap on mobile).
 		if mainH >= 6 {
 			termY++
 			termH--
@@ -545,17 +546,32 @@ func VisibleRowSlots(height, step int) int {
 	return (height + step - 1) / step
 }
 
+// sidebarLowerRowHeight returns the vertical height in terminal rows occupied by rowIdx:
+// HERD accordion headers are always 1 row tall (no wasted blank row underneath them),
+// while entry tiles occupy step rows (2 in comfortable mode, 1 in compact mode).
+func sidebarLowerRowHeight(rows []state.SidebarRow, rowIdx, step int) int {
+	if step <= 1 || rowIdx < 0 || rowIdx >= len(rows) {
+		return 1
+	}
+	if rows[rowIdx].Kind == state.SidebarRowGroupHeader {
+		return 1
+	}
+	return step
+}
+
 // sidebarLowerRowAdvance returns the vertical row delta from row (rowIdx-1) to rowIdx
-// when both are visible in the HERD list. In compact mode (step==1), a 1-line visual gap
-// is inserted before each subsequent group header so groups breathe cleanly.
+// when both are visible in the HERD list. Accordion headers sit tightly above their first item
+// (and stack cleanly when collapsed), while a 1-row breathing margin separates the last item of
+// an expanded group from the next group header.
 func sidebarLowerRowAdvance(rows []state.SidebarRow, rowIdx, step int) int {
-	if step > 1 {
-		return step
+	if rowIdx <= 0 || rowIdx >= len(rows) {
+		return 1
 	}
-	if rowIdx > 0 && rowIdx < len(rows) && rows[rowIdx].Kind == state.SidebarRowGroupHeader {
-		return 2
+	prevH := sidebarLowerRowHeight(rows, rowIdx-1, step)
+	if rows[rowIdx].Kind == state.SidebarRowGroupHeader && rows[rowIdx-1].Kind == state.SidebarRowEntry {
+		return prevH + 1
 	}
-	return 1
+	return prevH
 }
 
 // SidebarLowerVisibleEnd returns the exclusive end index into rows that fits within height
@@ -589,7 +605,7 @@ func SidebarLowerMaxScroll(rows []state.SidebarRow, height, step int) int {
 	if height <= 0 || len(rows) == 0 {
 		return 0
 	}
-	used := 1
+	used := sidebarLowerRowHeight(rows, len(rows)-1, step)
 	start := len(rows) - 1
 	for start > 0 {
 		adv := sidebarLowerRowAdvance(rows, start, step)
@@ -781,12 +797,10 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 			if y >= maxY {
 				break
 			}
-			hitH := 1
-			if rowStep > 1 {
-				hitH = minInt(rowStep, maxY-y)
-				if hitH < 1 {
-					hitH = 1
-				}
+			rowH := sidebarLowerRowHeight(rows, rowIdx, rowStep)
+			hitH := minInt(rowH, maxY-y)
+			if hitH < 1 {
+				hitH = 1
 			}
 			r := layout.Rect{X: agRect.X, Y: y, W: agRect.W, H: hitH}
 			g.SidebarVisibleRows = append(g.SidebarVisibleRows, HitRow{
@@ -879,10 +893,16 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 				rightX -= newW
 				g.NewWSRect = layout.Rect{X: rightX, Y: content.Y, W: newW, H: 1}
 			}
-			segY = content.Y + 1
+			// 1-row breathing gap between SHIP header and SPACES/HERD tabs when height allows.
+			if content.H >= 11 {
+				segY = content.Y + 2
+			} else {
+				segY = content.Y + 1
+			}
 		}
 
-		// Connected Button Group row (equal-width halves on desktop, or left of right controls on mobile).
+		// Connected Button Group row (equal-width halves on desktop, or left of right controls on mobile)
+		// with 2-col spacing between SPACES and HERD tabs when width permits.
 		segRight := content.X + content.W - 1
 		if !deskHeader {
 			rightX := placeRightPanelControls(content.X, segY, content.W)
@@ -902,14 +922,18 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		segX := content.X + 1
 		segAvail := segRight - segX
 		if segAvail >= 8 {
-			half := (segAvail - 1) / 2
+			segGap := 2
+			if segAvail < 12 {
+				segGap = 1
+			}
+			half := (segAvail - segGap) / 2
 			spW := half
-			hdW := segAvail - 1 - half
+			hdW := segAvail - segGap - half
 			if spW > 0 {
 				g.SidebarTabSpacesRect = layout.Rect{X: segX, Y: segY, W: spW, H: 1}
 			}
 			if hdW > 0 {
-				g.SidebarTabHerdRect = layout.Rect{X: segX + spW + 1, Y: segY, W: hdW, H: 1}
+				g.SidebarTabHerdRect = layout.Rect{X: segX + spW + segGap, Y: segY, W: hdW, H: 1}
 			}
 		} else {
 			spLbl, hdLbl := sidebarTabLabels(segAvail, g.HerdTotalCount)
@@ -927,21 +951,31 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 
 		herdChipY := -1
 		if st.SidebarActiveTab == 1 && (deskHeader || content.H >= 8) {
-			herdChipY = segY + 1
-			// Left-aligned M3 Filter Chips row: [ Group ] [ Sort ] [ Alert ]
+			// 1-row breathing gap between SPACES/HERD tabs and centered [Group]  [Sort]  [Alert] chips.
+			if content.H >= 11 {
+				herdChipY = segY + 2
+			} else {
+				herdChipY = segY + 1
+			}
 			gChip, sChip, fChip := sidebarHerdChips(st, content.W < 24)
-			cx := content.X + 1
-			maxX := content.X + content.W - 1
 			gw := gChip.Width()
 			sw2 := sChip.Width()
 			fw := fChip.Width()
+			chipGap := 2
+			totalW := gw + sw2 + fw + chipGap*2
+			if totalW > content.W-2 {
+				chipGap = 1
+				totalW = gw + sw2 + fw + chipGap*2
+			}
+			cx := content.X + maxInt(1, (content.W-totalW)/2)
+			maxX := content.X + content.W - 1
 			if cx+gw <= maxX {
 				g.SidebarGroupRect = layout.Rect{X: cx, Y: herdChipY, W: gw, H: 1}
-				cx += gw + 1
+				cx += gw + chipGap
 			}
 			if cx+sw2 <= maxX {
 				g.SidebarSortRect = layout.Rect{X: cx, Y: herdChipY, W: sw2, H: 1}
-				cx += sw2 + 1
+				cx += sw2 + chipGap
 			}
 			if cx+fw <= maxX {
 				g.SidebarFilterRect = layout.Rect{X: cx, Y: herdChipY, W: fw, H: 1}
@@ -1200,9 +1234,11 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) 
 	hasSideRailOrDrawer := !g.SidebarRect.Empty() || !g.NavRailRect.Empty()
 	hasCodeRailOrDrawer := g.DrawerOpen || !g.CodeRailRect.Empty()
 	if g.IsMobile && !g.MobileNavRect.Empty() {
-		// M3 Mobile Top App Bar: [≡] menu sheet on left (+ optional ↑ update badge), clean tab/title center, [+] primary button on right.
-		// Bottom Navigation Bar owns Ship / Spaces / Herd / Code so zero duplicate top buttons appear.
-		menuW := 3
+		// Mobile Top App Bar: [ Menu ] button on left (+ optional ↑ update badge), clean tab/title center, [+] on right.
+		menuW := 6 // " Menu "
+		if maxX-startX < 20 {
+			menuW = 4 // "Menu"
+		}
 		if startX+menuW+6 <= maxX {
 			g.StatusModeRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: menuW, H: hitH}
 			startX += menuW
@@ -1280,6 +1316,11 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) 
 		ws.TabScroll = ws.ActiveTab
 	}
 
+	tabGap := 2
+	if g.IsMobile {
+		tabGap = 1
+	}
+
 	visibleEnd := func(start int) int {
 		avail := baseAvail
 		if start > 0 {
@@ -1290,7 +1331,7 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) 
 		for end < n {
 			need := widths[end]
 			if end > start {
-				need++ // 1-col gap between pills
+				need += tabGap // spacing between tab pills (2 cols desktop, 1 col mobile)
 			}
 			reserveRight := 0
 			if end+1 < n {
@@ -1330,6 +1371,9 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) 
 		x += arrowW
 	}
 	for i := start; i < end; i++ {
+		if i > start {
+			x += tabGap
+		}
 		w := widths[i]
 		limit := maxX - 3
 		if g.TabHasRight {
@@ -1345,14 +1389,21 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) 
 			TabIdx: i,
 			Rect:   layout.Rect{X: x, Y: g.TabBarRect.Y, W: w, H: hitH},
 		})
-		x += w + 1
+		x += w
 	}
-	if g.TabHasRight && x+arrowW <= maxX-3 {
-		g.TabScrollRightRect = layout.Rect{X: x, Y: g.TabBarRect.Y, W: arrowW, H: hitH}
-		x += arrowW
+	if g.TabHasRight {
+		if x+1+arrowW <= maxX-3 {
+			x++
+		}
+		if x+arrowW <= maxX-3 {
+			g.TabScrollRightRect = layout.Rect{X: x, Y: g.TabBarRect.Y, W: arrowW, H: hitH}
+			x += arrowW
+		}
 	}
-	if x+3 <= maxX {
-		g.NewTabRect = layout.Rect{X: x, Y: g.TabBarRect.Y, W: 3, H: hitH}
+	if x+tabGap+3 <= maxX {
+		g.NewTabRect = layout.Rect{X: x + tabGap, Y: g.TabBarRect.Y, W: 3, H: hitH}
+	} else if x+1+3 <= maxX {
+		g.NewTabRect = layout.Rect{X: x + 1, Y: g.TabBarRect.Y, W: 3, H: hitH}
 	} else if maxX-3 >= startX {
 		g.NewTabRect = layout.Rect{X: maxX - 3, Y: g.TabBarRect.Y, W: 3, H: hitH}
 	}
@@ -1376,9 +1427,13 @@ func Render(
 			return
 		}
 		gapBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
-		gapStyle := tcell.StyleDefault.Background(gapBg).Foreground(pal.Text)
 		var lb lineBuf
-		lb.reset(geom.MainRect.W, " ", gapStyle)
+		if geom.IsMobile {
+			lb.reset(geom.MainRect.W, " ", tcell.StyleDefault.Background(gapBg).Foreground(pal.Text))
+		} else {
+			ruleCol := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
+			lb.reset(geom.MainRect.W, "─", tcell.StyleDefault.Background(gapBg).Foreground(ruleCol))
+		}
 		for y := geom.TabBarRect.Y + 1; y < geom.TerminalArea.Y; y++ {
 			lb.flush(screen, geom.MainRect.X, y)
 		}
@@ -1503,7 +1558,11 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 				menuFg = pal.FocusFg
 			}
 		}
-		lb.drawText(mx, geom.StatusModeRect.W, " ≡ ", tcell.StyleDefault.Background(menuBg).Foreground(menuFg).Bold(true))
+		menuLbl := " Menu "
+		if geom.StatusModeRect.W < 6 {
+			menuLbl = "Menu"
+		}
+		lb.drawText(mx, geom.StatusModeRect.W, menuLbl, tcell.StyleDefault.Background(menuBg).Foreground(menuFg).Bold(true))
 		if !geom.StatusUpdateRect.Empty() {
 			ux := geom.StatusUpdateRect.X - area.X
 			lb.drawText(ux, geom.StatusUpdateRect.W, "↑ ", tcell.StyleDefault.Background(menuBg).Foreground(pal.Yellow).Bold(true))
@@ -1594,11 +1653,8 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		pillFg := pal.Subtext0
 		if isActive {
 			if centerFocused {
-				pillBg = m3SurfaceBg(pal, pal.Focus, pal.PrimaryContainer)
-				pillFg = pal.OnPrimaryContainer
-				if pillFg == tcell.ColorDefault {
-					pillFg = pal.FocusFg
-				}
+				pillBg = pal.Focus
+				pillFg = pal.FocusFg
 			} else {
 				pillBg = m3SurfaceBg(pal, pal.Accent, pal.SecondaryContainer)
 				pillFg = pal.OnSecondaryContainer

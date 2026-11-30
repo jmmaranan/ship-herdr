@@ -958,13 +958,25 @@ func (a *App) recomputeLayoutGeometry() {
 		}
 		a.geom = ui.ComputeGeometryWithConfig(w, h, a.state, a.cfg)
 	}
-	// Preserve status-bar hit rects populated during Render until the next frame redraws
-	// so rapid clicks right after a layout recompute never miss the status bar.
+	// Preserve hit rects populated during Render until the next frame redraws
+	// so rapid clicks right after a layout recompute never miss the status bar, rails, or mobile nav.
 	if !a.geom.StatusBarRect.Empty() && a.geom.StatusBarRect == prevGeom.StatusBarRect {
 		a.geom.StatusModeRect = prevGeom.StatusModeRect
 		a.geom.StatusKeysRect = prevGeom.StatusKeysRect
 		a.geom.StatusNotifRect = prevGeom.StatusNotifRect
 		a.geom.StatusUpdateRect = prevGeom.StatusUpdateRect
+	}
+	if !a.geom.MobileNavRect.Empty() && a.geom.MobileNavRect == prevGeom.MobileNavRect {
+		a.geom.MobileNavButtons = prevGeom.MobileNavButtons
+	}
+	if !a.geom.MobileActionBarRect.Empty() && a.geom.MobileActionBarRect == prevGeom.MobileActionBarRect {
+		a.geom.MobileActionButtons = prevGeom.MobileActionButtons
+	}
+	if !a.geom.NavRailRect.Empty() && a.geom.NavRailRect == prevGeom.NavRailRect {
+		a.geom.NavRailButtons = prevGeom.NavRailButtons
+	}
+	if !a.geom.CodeRailRect.Empty() && a.geom.CodeRailRect == prevGeom.CodeRailRect {
+		a.geom.CodeRailButtons = prevGeom.CodeRailButtons
 	}
 }
 

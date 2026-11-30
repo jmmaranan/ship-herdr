@@ -189,13 +189,15 @@ func MixRGB(a, b tcell.Color, t float64) tcell.Color {
 func DimColor(c tcell.Color, factor float64, isLight bool) tcell.Color {
 	if c == tcell.ColorDefault {
 		if isLight {
-			return rgb(196, 198, 206)
+			return rgb(120, 122, 130)
 		}
 		return rgb(10, 10, 16)
 	}
+	// Blend toward near-black on both dark and light themes so modal scrims act like
+	// a true ~50% opaque dark overlay (rgba(10, 12, 18, 0.50)) and make light dialogs pop clearly.
 	target := rgb(6, 6, 12)
 	if isLight {
-		target = rgb(140, 144, 158)
+		target = rgb(10, 12, 18)
 	}
 	return MixRGB(c, target, factor)
 }

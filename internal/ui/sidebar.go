@@ -182,10 +182,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	agLastRowY := agRect.Y + agRect.H - 1 - SidebarAgentBottomPad(agRect.H)
 
 	flushSidebarRow := func(y int) {
-		edgeRune := ' '
-		if panelFocused || pal.Name == "terminal" {
-			edgeRune = '│'
-		}
+		edgeRune := '│'
 		switch dock {
 		case DockLeft:
 			ch := edgeRune
@@ -259,8 +256,12 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	// --- Case 1: Vertical-monitor horizontal split band (SPACES Left | HERD Right) ---
 	if geom.SidebarDividerVertical && !geom.SidebarDividerRect.Empty() {
 		wsByY := make(map[int]int, len(geom.SidebarSpaceVisibleRows))
+		wsSubByY := make(map[int]int, len(geom.SidebarSpaceVisibleRows))
 		for _, h := range geom.SidebarSpaceVisibleRows {
 			wsByY[h.Rect.Y] = h.Index
+			if h.Rect.H >= 2 {
+				wsSubByY[h.Rect.Y+1] = h.Index
+			}
 		}
 		agByY := make(map[int]int, len(geom.SidebarVisibleRows))
 		for _, h := range geom.SidebarVisibleRows {
@@ -308,6 +309,8 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			} else {
 				if sIdx, ok := wsByY[y]; ok {
 					drawSidebarSpaceRow(&lb, wsStart, wsRect.W, sIdx, geom, st, cfg, pal, now)
+				} else if sIdx, ok := wsSubByY[y]; ok {
+					drawSidebarSpaceSubRow(&lb, wsStart, wsRect.W, sIdx, geom, st, cfg, pal)
 				}
 				if rowIdx, ok := agByY[y]; ok {
 					drawSidebarLowerRow(&lb, agStart, agRect.W, rowIdx, geom, st, cfg, pal, now)
@@ -364,6 +367,11 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			flushSidebarRow(contentY)
 			markDrawn(contentY)
 			segY = contentY + 1
+		}
+		if !geom.SidebarTabSpacesRect.Empty() {
+			segY = geom.SidebarTabSpacesRect.Y
+		} else if !geom.SidebarTabHerdRect.Empty() {
+			segY = geom.SidebarTabHerdRect.Y
 		}
 
 		// Connected Button Group row ([ ✓ Spaces ] [ Herd •N ])
@@ -659,6 +667,14 @@ func drawSidebarSpaceSubRow(
 	}
 	sr := geom.SidebarSpaceRows[spaceRowIdx]
 	baseBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	if sr.Kind == state.SidebarSpaceRowTab {
+		lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(baseBg).Foreground(pal.Subtext0))
+		// Continue the vertical tree stem (`│`) across the spacer line between sibling tabs.
+		if !sr.IsLastTab && width > 7 {
+			lb.setRune(startCol+2, '│', tcell.StyleDefault.Background(baseBg).Foreground(pal.Overlay0))
+		}
+		return
+	}
 	if sr.Kind != state.SidebarSpaceRowWorkspace || sr.WorkspaceIdx < 0 || sr.WorkspaceIdx >= len(st.Workspaces) {
 		lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(baseBg).Foreground(pal.Subtext0))
 		return
@@ -674,9 +690,9 @@ func drawSidebarSpaceSubRow(
 	}
 	lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
 	if isSelected {
-		lb.setRune(startCol, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+		lb.setRune(startCol, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
 	} else if isActive {
-		lb.setRune(startCol, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+		lb.setRune(startCol, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
 	}
 
 	var parts []string
@@ -738,9 +754,9 @@ func drawSidebarWorkspaceRow(
 	col := startCol
 	endCol := startCol + width
 	if isSelected && col < endCol {
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
 	} else if isActive && col < endCol {
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
 	}
 	col++
 
@@ -916,9 +932,9 @@ func drawSidebarTabRow(
 	col := startCol
 	endCol := startCol + width
 	if isSelected && col < endCol {
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
 	} else if isActive && col < endCol {
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
 	}
 	col++
 
@@ -1065,21 +1081,34 @@ func drawSidebarLowerRow(
 	endCol := startCol + width
 
 	if row.Kind == state.SidebarRowGroupHeader {
-		rowBg := pal.SidebarBg
+		rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+		rowFg := pal.Subtext0
 		if isNavSelected {
-			rowBg = pal.SelectionBg
+			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
+			rowFg = pal.Text
+		} else if !row.Collapsed {
+			rowFg = pal.Text
+		} else if EffectiveListRowStep(cfg, geom.IsMobile) == 1 && rowIdx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+			rowBg = pal.AltRowBg
 		}
-		lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+		rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
+		lb.fillRange(startCol, width, " ", rowStyle)
 		if isNavSelected && startCol < endCol {
-			lb.setRune(startCol, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+			lb.setRune(startCol, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
 		}
 		col := startCol + 1
 		chevron := '▾'
 		if row.Collapsed {
 			chevron = '▸'
 		}
+		chevCol := pal.Overlay1
+		if isNavSelected {
+			chevCol = pal.Focus
+		} else if !row.Collapsed {
+			chevCol = pal.Subtext0
+		}
 		if col < endCol {
-			lb.setRune(col, chevron, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+			lb.setRune(col, chevron, tcell.StyleDefault.Background(rowBg).Foreground(chevCol))
 		}
 		col += 2
 		if row.HasProgram {
@@ -1093,15 +1122,12 @@ func drawSidebarLowerRow(
 			}
 		}
 		hdrText := fmt.Sprintf("%s (%d)", row.GroupTitle, row.GroupCount)
-		hdrCol := pal.Subtext0
-		if row.GroupKey == "pinned" {
-			hdrCol = pal.Yellow
-		}
-		if isNavSelected {
-			hdrCol = pal.Text
+		hdrStyle := rowStyle
+		if isNavSelected || !row.Collapsed {
+			hdrStyle = hdrStyle.Bold(true)
 		}
 		if endCol-col-1 > 0 {
-			lb.drawText(col, endCol-col-1, hdrText, tcell.StyleDefault.Background(rowBg).Foreground(hdrCol).Bold(true))
+			lb.drawText(col, endCol-col-1, hdrText, hdrStyle)
 		}
 		return
 	}
@@ -1123,9 +1149,9 @@ func drawSidebarLowerRow(
 
 	col := startCol
 	if isNavSelected && col < endCol {
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
 	} else if entry.Active && col < endCol {
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
 	}
 	col++
 
@@ -1250,9 +1276,9 @@ func drawSidebarLowerSubRow(
 	}
 	lb.fillRange(startCol, width, " ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
 	if isNavSelected {
-		lb.setRune(startCol, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus))
+		lb.setRune(startCol, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
 	} else if entry.Active {
-		lb.setRune(startCol, '▎', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+		lb.setRune(startCol, activeBarRune, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
 	}
 
 	sub := strings.TrimSpace(entry.Message)

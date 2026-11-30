@@ -589,11 +589,11 @@ func renderPaneHeader(
 		if paneFocused {
 			barCol = pal.Focus
 		}
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(bg).Foreground(barCol))
+		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(bg).Foreground(barCol).Bold(true))
 	} else if paneFocused {
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(bg).Foreground(pal.Focus))
+		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(bg).Foreground(pal.Focus).Bold(true))
 	} else if pr.IsFocused {
-		lb.setRune(col, '▎', tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+		lb.setRune(col, activeBarRune, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
 	}
 	col++
 
@@ -675,7 +675,9 @@ func renderPaneHeader(
 	availLeft := (maxCol - col) - rw
 	if availLeft > 0 {
 		nameStyle := baseStyle
-		if pr.IsFocused {
+		if paneFocused && pal.Focus != tcell.ColorDefault {
+			nameStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Focus).Bold(true)
+		} else if pr.IsFocused {
 			nameStyle = nameStyle.Bold(true)
 		}
 		lb.drawText(col, availLeft, title, nameStyle)

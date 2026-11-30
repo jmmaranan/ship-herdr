@@ -153,7 +153,7 @@ func dimScreenScrim(screen tcell.Screen, full layout.Rect, pal config.Palette) {
 			if fg == tcell.ColorDefault {
 				fg = pal.Text
 			}
-			dimBg := config.DimColor(bg, 0.52, pal.IsLight)
+			dimBg := config.DimColor(bg, 0.50, pal.IsLight)
 			dimFg := config.DimColor(fg, 0.58, pal.IsLight)
 			newStyle := tcell.StyleDefault.Background(dimBg).Foreground(dimFg).Attributes(attrs &^ tcell.AttrBold)
 			if str == "" {
