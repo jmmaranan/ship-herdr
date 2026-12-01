@@ -1393,8 +1393,9 @@ func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppSta
 		if stLabel == "" {
 			stLabel = "configured"
 		}
-		fullLbl, _ := state.FormatMachineLabel(mc.Name, mc.Target)
-		info := state.MaskTargetIP(mc.Target)
+		effTarget := mc.EffectiveTarget()
+		fullLbl, _ := state.FormatMachineLabel(mc.Name, effTarget)
+		info := state.MaskTargetIP(effTarget)
 		if mc.Why != "" {
 			info = state.MaskTargetIP(mc.Why)
 		} else if mc.Error != "" {

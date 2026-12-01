@@ -915,7 +915,7 @@ func drawSidebarWorkspaceRow(
 	}
 	ws := st.Workspaces[idx]
 	isActive := idx == st.ActiveWorkspace
-	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && idx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
+	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == "" && idx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
 
 	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	rowFg := pal.Subtext0
@@ -993,7 +993,7 @@ func drawSidebarWorkspaceRow(
 	}
 	if sw > 0 && rightEdge-sw >= col {
 		sufCol := pal.Overlay0
-		if ws.Machine != "" {
+		if ws.Machine != "" && !sr.Grouped {
 			sufCol = pal.Mauve
 		}
 		lb.drawText(rightEdge-sw, sw, suffix, tcell.StyleDefault.Background(rowBg).Foreground(sufCol))
@@ -1099,7 +1099,7 @@ func drawSidebarTabRow(
 	}
 	tab := ws.Tabs[sr.TabIdx]
 	isActive := sr.WorkspaceIdx == st.ActiveWorkspace && sr.TabIdx == ws.ActiveTab
-	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && sr.WorkspaceIdx == st.SelectedWorkspace && sr.TabIdx == st.SelectedSpaceTab
+	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == "" && sr.WorkspaceIdx == st.SelectedWorkspace && sr.TabIdx == st.SelectedSpaceTab
 
 	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	rowFg := pal.Subtext0

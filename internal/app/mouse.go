@@ -74,6 +74,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		}
 		for _, hit := range a.geom.WorkspaceRows {
 			if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.state.Workspaces) {
+				a.state.SelectedSpaceHeaderKey = ""
 				a.state.SelectedWorkspace = hit.Index
 				a.state.SelectedSpaceTab = -1
 				a.openWorkspaceRowActionsModal(hit.Index)
@@ -256,6 +257,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	// 4. Sidebar SPACES accordion: trailing ⋮ menu, chevron / tab-count toggle, then workspace or nested tab rows.
 	for _, hit := range a.geom.WorkspaceMenuRects {
 		if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.state.Workspaces) {
+			a.state.SelectedSpaceHeaderKey = ""
 			a.state.SelectedWorkspace = hit.Index
 			a.state.SelectedSpaceTab = -1
 			a.openWorkspaceRowActionsModal(hit.Index)
@@ -266,6 +268,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	for _, hit := range a.geom.WorkspaceToggleRects {
 		if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.state.Workspaces) {
 			ws := a.state.Workspaces[hit.Index]
+			a.state.SelectedSpaceHeaderKey = ""
 			a.state.SelectedWorkspace = hit.Index
 			a.state.SelectedSpaceTab = -1
 			a.state.ToggleWorkspaceExpanded(ws.ID)
@@ -415,6 +418,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	// 6. Tab bar machine pill, overflow scroll buttons & tab hits.
 	if !a.geom.TabMachineRect.Empty() && a.geom.TabMachineRect.Contains(x, y) {
 		a.executeBinding(ctx, config.Binding{Action: config.ActionOpenMachines})
+		a.modalMouseDown = true
 		return
 	}
 	if !a.geom.TabScrollLeftRect.Empty() && a.geom.TabScrollLeftRect.Contains(x, y) {

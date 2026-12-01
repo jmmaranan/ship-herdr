@@ -31,6 +31,13 @@ func TestMaskIPv4AndFormatMachineLabel(t *testing.T) {
 	if got := MaskTargetIP("jm@100.64.12.46:22"); got != "jm@"+m1+":22" {
 		t.Fatalf("MaskTargetIP = %q, want %q", got, "jm@"+m1+":22")
 	}
+	mSrc, _ := MaskIPv4("100.64.12.1")
+	multiErr := "dial tcp 100.64.12.1:51234->100.64.12.46:22: i/o timeout"
+	gotMulti := MaskTargetIP(multiErr)
+	wantMulti := "dial tcp " + mSrc + ":51234->" + m1 + ":22: i/o timeout"
+	if gotMulti != wantMulti {
+		t.Fatalf("MaskTargetIP(multi-IP) = %q, want %q", gotMulti, wantMulti)
+	}
 
 	full, compact := FormatMachineLabel("macos", "jm@100.64.12.46")
 	if full != "macos · "+m1 || compact != m1 {
@@ -135,5 +142,12 @@ func TestSpacesAndHerdMachineGrouping(t *testing.T) {
 		if got := st.MachineStateString(name); got != want {
 			t.Errorf("MachineStateString(%q) = %q, want %q", name, got, want)
 		}
+	}
+
+	// 6. EffectiveTarget falls back to Host when Target is empty.
+	st.Machines = append(st.Machines, hc.MachineView{Name: "mac-hostonly", Host: "100.64.12.46", State: "connected"})
+	m46, _ := MaskIPv4("100.64.12.46")
+	if full, comp := st.MachineLabels("mac-hostonly"); full != "mac-hostonly · "+m46 || comp != m46 {
+		t.Errorf("MachineLabels(Host fallback) = (%q, %q), want (%q, %q)", full, comp, "mac-hostonly · "+m46, m46)
 	}
 }

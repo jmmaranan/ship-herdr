@@ -20,14 +20,24 @@ func MaskIPv4(raw string) (string, bool) {
 	return maskParsedIPv4(ip), true
 }
 
-// MaskTargetIP replaces any embedded IPv4 address in target with "<4hex>.<lastOctet>" so
-// private or Tailscale IPs are never exposed verbatim in screenshots or sidebars.
+// MaskTargetIP replaces all embedded IPv4 addresses in target with "<4hex>.<lastOctet>" so
+// private or Tailscale IPs are never exposed verbatim in screenshots, sidebars, or error strings.
 func MaskTargetIP(target string) string {
-	ip, start, end := findIPv4Span(target)
-	if ip == "" {
-		return target
+	var b strings.Builder
+	rest := target
+	for {
+		ip, start, end := findIPv4Span(rest)
+		if ip == "" {
+			if b.Len() == 0 {
+				return target
+			}
+			b.WriteString(rest)
+			return b.String()
+		}
+		b.WriteString(rest[:start])
+		b.WriteString(maskParsedIPv4(ip))
+		rest = rest[end:]
 	}
-	return target[:start] + maskParsedIPv4(ip) + target[end:]
 }
 
 func maskParsedIPv4(ipStr string) string {
@@ -130,7 +140,7 @@ func (s *AppState) MachineLabels(name string) (fullLabel, compactLabel string) {
 		return "local", "local"
 	}
 	mv, _ := s.MachineInfo(name)
-	return FormatMachineLabel(name, mv.Target)
+	return FormatMachineLabel(name, mv.EffectiveTarget())
 }
 
 // MachineStateString returns a normalized connection state ("connected", "connecting", "disconnected")

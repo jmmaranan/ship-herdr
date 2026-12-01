@@ -173,6 +173,15 @@ type MachineView struct {
 	Line    string `json:"line,omitempty"`
 }
 
+// EffectiveTarget returns Target when populated, falling back to Host so IPv4 masking
+// and Machines modal details still work when hc reports the address in Host.
+func (m MachineView) EffectiveTarget() string {
+	if m.Target != "" {
+		return m.Target
+	}
+	return m.Host
+}
+
 type ListParams struct {
 	All    bool              `json:"all,omitempty"`
 	Labels map[string]string `json:"labels,omitempty"`

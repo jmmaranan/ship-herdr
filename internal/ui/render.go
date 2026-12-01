@@ -917,7 +917,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 					Index: sr.WorkspaceIdx,
 					Rect:  rowRect,
 				})
-				isSelWS := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && sr.WorkspaceIdx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
+				isSelWS := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == "" && sr.WorkspaceIdx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
 				menuReserve := 0
 				if (g.IsMobile && wsRect.W >= 16) || (!g.IsMobile && isSelWS && wsRect.W >= 22) {
 					menuReserve = 3

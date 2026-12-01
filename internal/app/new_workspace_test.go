@@ -10,6 +10,8 @@ import (
 	"github.com/gdamore/tcell/v2"
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/state"
 )
 
@@ -204,5 +206,61 @@ func TestSettingsModalSearchFilterAdjustAndEscape(t *testing.T) {
 	a.handleSettingsModalKey(ctx, m, tcell.NewEventKey(tcell.KeyEscape, 0, 0))
 	if a.state.Modal != nil {
 		t.Fatalf("expected second Esc to close Settings modal")
+	}
+}
+
+func TestSpacesMachineHeaderKeyGuardsAndConnectingState(t *testing.T) {
+	ctx := context.Background()
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.Machines = []hc.MachineView{
+		{Name: "macos", Target: "jm@100.64.12.46", State: "connecting"},
+	}
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/local"}
+	st.AddWorkspace("local-app", "/srv/local", "", "t1")
+	st.Mode = state.ModeNavigate
+	st.NavigateSection = 0
+	st.SelectedWorkspace = 0
+	st.SelectedSpaceHeaderKey = state.SpaceMachineGroupKey("macos")
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 34)
+	a := &App{
+		cfg:      cfg,
+		keymap:   km,
+		palette:  config.PaletteForConfig(cfg),
+		screen:   sim,
+		state:    st,
+		runtimes: make(map[layout.PaneID]*paneRuntime),
+	}
+
+	// 'd' and 'r' must NOT touch SelectedWorkspace while a machine header is highlighted.
+	a.handleNavigateModeKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'd', 0))
+	a.handleNavigateModeKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'r', 0))
+	if st.Modal != nil {
+		t.Fatalf("expected 'd'/'r' on SPACES machine header not to open workspace modal, got %+v", st.Modal)
+	}
+
+	// Space toggles collapse on the selected machine header.
+	a.handleNavigateModeKey(ctx, tcell.NewEventKey(tcell.KeyRune, ' ', 0))
+	if !st.SidebarCollapsedGroups[state.SpaceMachineGroupKey("macos")] {
+		t.Fatalf("expected Space to collapse selected SPACES machine header")
+	}
+
+	// Activating an empty remote machine in 'connecting' state shows a toast instead of opening a workspace.
+	a.activateSpaceMachineHeader(ctx, state.SidebarSpaceRow{
+		Kind:         state.SidebarSpaceRowMachineHeader,
+		Machine:      "macos",
+		MachineState: "connecting",
+		MachineCount: 0,
+	})
+	if st.Toast == nil || !strings.Contains(st.Toast.Message, "Connecting to") {
+		t.Fatalf("expected 'Connecting to' toast for connecting empty machine, got %+v", st.Toast)
 	}
 }

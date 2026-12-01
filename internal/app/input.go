@@ -1066,6 +1066,9 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 					a.state.ToggleSidebarGroupCollapse(rows[a.state.SelectedAgentRow].GroupKey)
 					a.recomputeAndSync(ctx)
 				}
+			} else if a.state.SelectedSpaceHeaderKey != "" {
+				a.state.ToggleSidebarGroupCollapse(a.state.SelectedSpaceHeaderKey)
+				a.recomputeAndSync(ctx)
 			} else if a.state.SelectedWorkspace >= 0 && a.state.SelectedWorkspace < len(a.state.Workspaces) {
 				ws := a.state.Workspaces[a.state.SelectedWorkspace]
 				if len(ws.Tabs) > 0 {
@@ -1103,13 +1106,16 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 				}
 				return
 			}
+			if a.state.SelectedSpaceHeaderKey != "" {
+				return
+			}
 			a.state.Mode = state.ModeNormal
 			a.state.MobileInboxOpen = false
 			a.executeBinding(ctx, config.Binding{Action: config.ActionRenameWorkspace})
 		case 'd':
-			// Only close from SPACES (never accidentally kill a workspace while focused in HERD),
-			// targeting the highlighted workspace or nested tab and always requiring confirmation.
-			if a.state.NavigateSection != 0 {
+			// Only close from SPACES (never accidentally kill a workspace while focused in HERD
+			// or while a SPACES machine header row is selected), always requiring confirmation.
+			if a.state.NavigateSection != 0 || a.state.SelectedSpaceHeaderKey != "" {
 				return
 			}
 			wsIdx := a.state.SelectedWorkspace
@@ -1128,6 +1134,7 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 		case '1', '2', '3', '4', '5', '6', '7', '8', '9':
 			idx := int(ev.Rune() - '1')
 			if a.state.SwitchWorkspace(idx) {
+				a.state.SelectedSpaceHeaderKey = ""
 				a.state.Mode = state.ModeNormal
 				a.state.MobileInboxOpen = false
 				a.ensureWorkspaceVisibleInSidebar(idx)
@@ -2561,6 +2568,11 @@ func (a *App) activateSpaceMachineHeader(ctx context.Context, sr state.SidebarSp
 		a.reconnectMachineByName(sr.Machine)
 		return
 	}
+	if sr.MachineState == "connecting" {
+		fullLbl, _ := a.state.MachineLabels(sr.Machine)
+		a.state.SetToast("Connecting to "+fullLbl+"…", false, 2*time.Second)
+		return
+	}
 	// Connected remote machine with 0 open workspaces: open a workspace directly on it.
 	a.state.SelectedSpaceHeaderKey = ""
 	a.state.Mode = state.ModeNormal
@@ -2576,13 +2588,17 @@ func (a *App) reconnectMachineByName(name string) {
 	fullLbl, _ := a.state.MachineLabels(name)
 	go func() {
 		cctx, cancel := context.WithTimeout(a.bgCtx(), 15*time.Second)
-		defer cancel()
 		err := c.ConnectMachine(cctx, name)
-		ms, _ := c.ListMachines(cctx)
+		cancel()
+		lctx, lcancel := context.WithTimeout(a.bgCtx(), 5*time.Second)
+		ms, listErr := c.ListMachines(lctx)
+		lcancel()
 		a.post(func() {
-			a.state.Machines = ms
+			if listErr == nil {
+				a.state.Machines = ms
+			}
 			if err != nil {
-				a.state.SetToast("reconnect failed: "+err.Error(), true, 3*time.Second)
+				a.state.SetToast("reconnect failed: "+state.MaskTargetIP(err.Error()), true, 3*time.Second)
 			} else {
 				a.state.SetToast("Reconnected "+fullLbl, false, 2*time.Second)
 			}

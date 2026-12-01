@@ -2960,12 +2960,32 @@ func TestMachineGroupingSpacesHerdAndTabBarPill(t *testing.T) {
 		t.Fatalf("expected local TabBar pill on mobile when remote machines exist, got rect=%+v remote=%v label=%q", gMobLocal.TabMachineRect, gMobLocal.TabMachineRemote, gMobLocal.TabMachineLabel)
 	}
 
-	// Machines modal masks raw IPv4s too.
+	// Machines modal masks raw IPv4s too (including Host fallback when Target is empty).
 	sim.SetSize(100, 30)
 	st.Modal = &state.ModalState{Kind: state.ModalMachines, Title: "Machines"}
 	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txtModal := screenText(sim)
 	if !strings.Contains(txtModal, maskedMac) || strings.Contains(txtModal, "100.64.12.46") {
 		t.Errorf("expected Machines modal to mask IPv4 to %q:\n%s", maskedMac, txtModal)
+	}
+
+	// Selecting a SPACES machine header must not double-highlight SelectedWorkspace or emit its desktop ⋮ hitbox.
+	st.Modal = nil
+	st.Mode = state.ModeNavigate
+	st.NavigateSection = 0
+	st.SelectedWorkspace = 0
+	st.SelectedSpaceTab = -1
+	st.SelectedSpaceHeaderKey = state.SpaceMachineGroupKey("macos")
+	sim.SetSize(120, 34)
+	gHdrSel := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(gHdrSel.WorkspaceMenuRects) != 0 {
+		t.Errorf("expected no desktop WorkspaceMenuRects while SPACES machine header is selected, got %+v", gHdrSel.WorkspaceMenuRects)
+	}
+	if len(gHdrSel.WorkspaceRows) > 0 {
+		_, _, stWS, _ := sim.GetContent(gHdrSel.WorkspaceRows[0].Rect.X, gHdrSel.WorkspaceRows[0].Rect.Y)
+		_, bgWS, _ := stWS.Decompose()
+		if bgWS == pal.Focus {
+			t.Errorf("expected workspace row 0 NOT to render Focus bar while machine header is selected")
+		}
 	}
 }
