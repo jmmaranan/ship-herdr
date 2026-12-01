@@ -163,11 +163,14 @@ func (t *Terminal) EffectiveCwd() string {
 }
 
 type MachineView struct {
-	Name   string `json:"name"`
-	Target string `json:"target,omitempty"`
-	State  string `json:"state,omitempty"`
-	Error  string `json:"error,omitempty"`
-	Line   string `json:"line,omitempty"`
+	Name    string `json:"name"`
+	Target  string `json:"target,omitempty"`
+	Host    string `json:"host,omitempty"`
+	Version string `json:"version,omitempty"`
+	State   string `json:"state,omitempty"`
+	Why     string `json:"why,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Line    string `json:"line,omitempty"`
 }
 
 type ListParams struct {

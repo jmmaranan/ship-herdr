@@ -966,11 +966,11 @@ func (c *Client) AddMachine(ctx context.Context, params MachineAddParams) error 
 }
 
 func (c *Client) RemoveMachine(ctx context.Context, name string) error {
-	return c.Call(ctx, "machine.rm", map[string]string{"name": name}, nil)
+	return c.Call(ctx, "machine.rm", map[string]string{"machine": name}, nil)
 }
 
 func (c *Client) ConnectMachine(ctx context.Context, name string) error {
-	return c.Call(ctx, "machine.connect", map[string]string{"name": name}, nil)
+	return c.Call(ctx, "machine.connect", map[string]string{"machine": name}, nil)
 }
 
 func (c *Client) DocGet(ctx context.Context, name, on string) (DocGetResult, error) {

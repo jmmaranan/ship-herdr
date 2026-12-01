@@ -118,4 +118,22 @@ func TestSpacesAndHerdMachineGrouping(t *testing.T) {
 	if got := st.CycleSidebarGroupBy(); got != "type" {
 		t.Fatalf("cycle 4 = %q, want type", got)
 	}
+
+	// 5. hc OpenRPC machine states: unreachable / needs_login map to disconnected; connecting stays connecting even with prior Why.
+	st.Machines = []hc.MachineView{
+		{Name: "m-unreach", State: "unreachable", Why: "connection refused"},
+		{Name: "m-login", State: "needs_login"},
+		{Name: "m-dial", State: "connecting", Why: "previous timeout"},
+		{Name: "m-ok", State: "connected"},
+	}
+	for name, want := range map[string]string{
+		"m-unreach": "disconnected",
+		"m-login":   "disconnected",
+		"m-dial":    "connecting",
+		"m-ok":      "connected",
+	} {
+		if got := st.MachineStateString(name); got != want {
+			t.Errorf("MachineStateString(%q) = %q, want %q", name, got, want)
+		}
+	}
 }

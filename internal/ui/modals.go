@@ -1395,7 +1395,9 @@ func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppSta
 		}
 		fullLbl, _ := state.FormatMachineLabel(mc.Name, mc.Target)
 		info := state.MaskTargetIP(mc.Target)
-		if mc.Error != "" {
+		if mc.Why != "" {
+			info = state.MaskTargetIP(mc.Why)
+		} else if mc.Error != "" {
 			info = state.MaskTargetIP(mc.Error)
 		}
 		rows = append(rows, row{name: fullLbl, state: stLabel, info: info})
@@ -1442,9 +1444,10 @@ func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppSta
 		mg.Rows = append(mg.Rows, HitRow{Index: i, Rect: rowRect})
 		fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg))
 		dotCol := pal.Green
-		if strings.Contains(strings.ToLower(r.state), "fail") || strings.Contains(strings.ToLower(r.state), "lost") {
+		stLow := strings.ToLower(r.state)
+		if strings.Contains(stLow, "fail") || strings.Contains(stLow, "lost") || strings.Contains(stLow, "unreachable") || strings.Contains(stLow, "needs_login") || strings.Contains(stLow, "disconnect") {
 			dotCol = pal.Red
-		} else if strings.Contains(strings.ToLower(r.state), "connect") && r.state != "connected" {
+		} else if strings.Contains(stLow, "connect") && stLow != "connected" {
 			dotCol = pal.Yellow
 		}
 		screen.SetContent(inner.X+1, y, '●', nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))

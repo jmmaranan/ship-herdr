@@ -371,6 +371,48 @@ func TestClientClosedChannelDropsTrailingFramesNoEarlyLeak(t *testing.T) {
 	}
 }
 
+func TestConnectAndRemoveMachineSendMachineParam(t *testing.T) {
+	seen := make(chan [2]string, 2)
+	c := newPipeClient(t, func(conn net.Conn) {
+		for i := 0; i < 2; i++ {
+			f, err := ReadFrame(conn)
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     uint64            `json:"id"`
+				Method string            `json:"method"`
+				Params map[string]string `json:"params"`
+			}
+			_ = json.Unmarshal(f.Payload, &req)
+			seen <- [2]string{req.Method, req.Params["machine"]}
+			reply, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{},
+			})
+			_, _ = conn.Write(EncodeFrame(0, FrameData, reply))
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := c.ConnectMachine(ctx, "macos"); err != nil {
+		t.Fatalf("ConnectMachine: %v", err)
+	}
+	if err := c.RemoveMachine(ctx, "macos"); err != nil {
+		t.Fatalf("RemoveMachine: %v", err)
+	}
+	got1 := <-seen
+	got2 := <-seen
+	if got1 != [2]string{"machine.connect", "macos"} {
+		t.Fatalf("ConnectMachine sent %+v, want [machine.connect macos]", got1)
+	}
+	if got2 != [2]string{"machine.rm", "macos"} {
+		t.Fatalf("RemoveMachine sent %+v, want [machine.rm macos]", got2)
+	}
+}
+
 // TestLiveHerdrCoreIntegration spins up a completely isolated hc daemon in a scratch
 // session/XDG directory, exercises framed RPC, terminal.run, terminal.attach, events.subscribe
 // (including OSC 7501 status), and doc.set/doc.get, then stops the scratch daemon cleanly.

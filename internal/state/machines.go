@@ -153,11 +153,12 @@ func (s *AppState) MachineStateString(name string) string {
 	switch {
 	case raw == "connected" || raw == "ok" || raw == "live":
 		return "connected"
-	case mv.Error != "" || strings.Contains(raw, "disconnect") || strings.Contains(raw, "fail") || strings.Contains(raw, "lost") || strings.Contains(raw, "down"):
+	case raw == "unreachable" || raw == "needs_login" ||
+		strings.Contains(raw, "disconnect") || strings.Contains(raw, "fail") || strings.Contains(raw, "lost") || strings.Contains(raw, "down"):
 		return "disconnected"
 	case strings.Contains(raw, "connect") || strings.Contains(raw, "sync"):
 		return "connecting"
-	case raw == "":
+	case mv.Error != "" || mv.Why != "" || raw == "":
 		return "disconnected"
 	default:
 		return raw
