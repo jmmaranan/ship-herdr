@@ -402,6 +402,9 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 	if bin == "" {
 		bin = "hc"
 	}
+	if resolved, ok := ResolveBinary(bin); ok {
+		bin = resolved
+	}
 	cmd := exec.Command(bin, "connect")
 	env := os.Environ()
 	if opts.Session != "" {

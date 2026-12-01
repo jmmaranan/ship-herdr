@@ -62,6 +62,7 @@ func main() {
 		textFlag        = fs.Bool("text", false, "force human-readable text output for CLI subcommands")
 		nestedFlag      = fs.Bool("nested", false, "allow launching TUI inside an existing ship pane")
 		takeoverFlag    = fs.Bool("takeover", false, "claim the session control socket from an existing ship TUI")
+		noInstallHCFlag = fs.Bool("no-install-hc", false, "do not offer to auto-install herdr-core (hc) when missing")
 		showSkill       = fs.Bool("skill", false, "print the agent skill guide and exit")
 		showVersion     = fs.Bool("version", false, "print version and exit")
 	)
@@ -113,10 +114,25 @@ func main() {
 		}
 	}
 
+	hcBin := *hcBinFlag
+	if *socketFlag == "" {
+		resolved, err := hc.EnsureInstalled(ctx, hc.InstallOptions{
+			HCBinary:    hcBin,
+			Interactive: !*noInstallHCFlag && isTerminal(os.Stdin) && isTerminal(os.Stderr),
+			In:          os.Stdin,
+			Out:         os.Stderr,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ship-herdr: %v\n", err)
+			os.Exit(1)
+		}
+		hcBin = resolved
+	}
+
 	client, err := hc.Connect(ctx, hc.ConnectOptions{
 		Socket:   *socketFlag,
 		Session:  *sessionFlag,
-		HCBinary: *hcBinFlag,
+		HCBinary: hcBin,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ship-herdr: failed to connect to herdr-core: %v\n", err)
@@ -146,7 +162,7 @@ func main() {
 		Socket:         *socketFlag,
 		ControlSocket:  *controlSockFlag,
 		Takeover:       *takeoverFlag,
-		HCBinary:       *hcBinFlag,
+		HCBinary:       hcBin,
 		ConfigPath:     *configFlag,
 		ThemeOverride:  *themeFlag,
 		LayoutOverride: *layoutFlag,
