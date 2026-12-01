@@ -2309,14 +2309,22 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 			if c := a.currentClient(); c != nil {
 				go func() {
 					mctx, cancel := context.WithTimeout(a.bgCtx(), 20*time.Second)
-					defer cancel()
 					err := c.AddMachine(mctx, hc.MachineAddParams{Target: val})
-					ms, _ := c.ListMachines(mctx)
+					cancel()
+					var ms []hc.MachineView
+					var listErr error
+					if err == nil {
+						lctx, lcancel := context.WithTimeout(a.bgCtx(), 5*time.Second)
+						ms, listErr = c.ListMachines(lctx)
+						lcancel()
+					}
 					a.post(func() {
 						if err != nil {
 							a.state.SetToast("machine add failed: "+state.MaskTargetIP(err.Error()), true, 4*time.Second)
 						} else {
-							a.state.Machines = ms
+							if listErr == nil {
+								a.state.Machines = ms
+							}
 							a.state.SetToast("Added machine "+state.MaskTargetIP(val), false, 3*time.Second)
 						}
 						a.markDirty()
@@ -2482,7 +2490,11 @@ func (a *App) confirmModalAction(ctx context.Context, m *state.ModalState, confi
 				if err := c.RemoveMachine(ctx, targetAddr); err != nil {
 					a.state.SetToast("remove machine failed: "+state.MaskTargetIP(err.Error()), true, 3*time.Second)
 				} else {
-					a.state.Machines, _ = c.ListMachines(ctx)
+					lctx, lcancel := context.WithTimeout(a.bgCtx(), 5*time.Second)
+					if ms, listErr := c.ListMachines(lctx); listErr == nil {
+						a.state.Machines = ms
+					}
+					lcancel()
 					a.state.SetToast("Removed machine "+state.MaskTargetIP(targetAddr), false, 2*time.Second)
 				}
 			}

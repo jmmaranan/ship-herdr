@@ -962,13 +962,13 @@ func renderInputModal(
 	pal config.Palette,
 ) (int, int, bool, ModalGeometry) {
 	box := centeredRect(full, 68, 10)
-	inner, mg := drawBox(screen, box, m.Title, modalFooter(box.W, "enter confirm  esc cancel", "enter ok · esc"), pal)
+	inner, mg := drawBox(screen, box, state.MaskTargetIP(m.Title), modalFooter(box.W, "enter confirm  esc cancel", "enter ok · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false, mg
 	}
 	bg := modalBodyBg(pal)
 	if m.Prompt != "" {
-		drawText(screen, inner.X, inner.Y, inner.W, m.Prompt, tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+		drawText(screen, inner.X, inner.Y, inner.W, state.MaskTargetIP(m.Prompt), tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	}
 	fieldY := inner.Y + 2
 	if fieldY >= inner.Y+inner.H {
@@ -1290,14 +1290,14 @@ func renderNewWorkspaceModal(
 
 func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalState, pal config.Palette) ModalGeometry {
 	box := centeredRect(full, 64, 10)
-	inner, mg := drawBox(screen, box, m.Title, modalFooter(box.W, "y confirm  n/esc cancel  tab/←→ select", "y · n/esc"), pal)
+	inner, mg := drawBox(screen, box, state.MaskTargetIP(m.Title), modalFooter(box.W, "y confirm  n/esc cancel  tab/←→ select", "y · n/esc"), pal)
 	if inner.Empty() {
 		return mg
 	}
 	bg := modalBodyBg(pal)
 	avail := inner.W
 	msgRows := maxInt(1, inner.H-2)
-	lines := wrapTextLines(m.ConfirmMessage, avail, msgRows)
+	lines := wrapTextLines(state.MaskTargetIP(m.ConfirmMessage), avail, msgRows)
 	startY := inner.Y
 	if len(lines) == 1 && msgRows >= 3 {
 		startY = inner.Y + 1

@@ -543,7 +543,7 @@ func RenderToast(screen tcell.Screen, area layout.Rect, toast *state.Toast, pal 
 	}
 
 	prefix := " ● "
-	body := toast.Message
+	body := state.MaskTargetIP(toast.Message)
 	suffix := " "
 	maxBody := area.W - runewidth.StringWidth(prefix) - runewidth.StringWidth(suffix) - 2
 	if maxBody < 4 || area.H < 2 {
@@ -592,11 +592,11 @@ func renderRowActionsModal(
 		sel = len(items) - 1
 	}
 
-	title := strings.TrimSpace(m.Title)
+	title := state.MaskTargetIP(strings.TrimSpace(m.Title))
 	if title == "" {
 		title = "Actions"
 	}
-	subMeta := strings.TrimSpace(m.Prompt)
+	subMeta := state.MaskTargetIP(strings.TrimSpace(m.Prompt))
 
 	rowStep := 2
 	boxH := 4 + len(items)*rowStep

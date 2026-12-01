@@ -3088,4 +3088,68 @@ func TestRemoteIPv4MaskedAcrossPaneTitleBarAndChrome(t *testing.T) {
 	if strings.Contains(txtInbox, rawIP) {
 		t.Errorf("raw IP %q leaked in Alert Inbox:\n%s", rawIP, txtInbox)
 	}
+
+	// 5. Row Actions modal masks Title & Prompt metadata.
+	st.Modal = &state.ModalState{
+		Kind:          state.ModalRowActions,
+		RowActionKind: "agent",
+		Title:         "Claude · " + addr1,
+		Prompt:        "@" + rawIP,
+		TargetAddr:    addr1,
+	}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtRowAct := screenText(sim)
+	if strings.Contains(txtRowAct, rawIP) {
+		t.Errorf("raw IP %q leaked in Row Actions modal:\n%s", rawIP, txtRowAct)
+	}
+	if !strings.Contains(txtRowAct, maskedIP+"/t1") {
+		t.Errorf("expected masked %q in Row Actions modal:\n%s", maskedIP+"/t1", txtRowAct)
+	}
+
+	// 6. Confirm modal masks Title & ConfirmMessage.
+	st.Modal = &state.ModalState{
+		Kind:           state.ModalConfirm,
+		Title:          "Close " + rawIP,
+		ConfirmMessage: "Close pane " + addr1 + "?",
+	}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtConfirm := screenText(sim)
+	if strings.Contains(txtConfirm, rawIP) {
+		t.Errorf("raw IP %q leaked in Confirm modal:\n%s", rawIP, txtConfirm)
+	}
+	if !strings.Contains(txtConfirm, maskedIP+"/t1") {
+		t.Errorf("expected masked %q in Confirm modal:\n%s", maskedIP+"/t1", txtConfirm)
+	}
+
+	// 7. Input modal masks Title & Prompt while keeping Query unmasked for editable inputs (e.g. Add Machine).
+	typedIP := "10.20.30.40"
+	st.Modal = &state.ModalState{
+		Kind:   state.ModalInput,
+		Title:  "Rename Agent (" + addr1 + ")",
+		Prompt: "Target " + rawIP + ":",
+		Query:  typedIP,
+	}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtInput := screenText(sim)
+	if strings.Contains(txtInput, rawIP) {
+		t.Errorf("raw IP %q leaked in Input modal title/prompt:\n%s", rawIP, txtInput)
+	}
+	if !strings.Contains(txtInput, maskedIP+"/t1") {
+		t.Errorf("expected masked %q in Input modal title:\n%s", maskedIP+"/t1", txtInput)
+	}
+	if !strings.Contains(txtInput, typedIP) {
+		t.Errorf("expected editable Query %q to remain unmasked in Input modal:\n%s", typedIP, txtInput)
+	}
+
+	// 8. Toast masks raw IPv4s centrally even when SetToast is called with raw error text.
+	st.Modal = nil
+	st.SetToast("new split failed: dial tcp "+rawIP+":22: timeout", true, 5*time.Second)
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtToast := screenText(sim)
+	if strings.Contains(txtToast, rawIP) {
+		t.Errorf("raw IP %q leaked in Toast:\n%s", rawIP, txtToast)
+	}
+	if !strings.Contains(txtToast, maskedIP+":22") {
+		t.Errorf("expected masked %q in Toast:\n%s", maskedIP+":22", txtToast)
+	}
 }
