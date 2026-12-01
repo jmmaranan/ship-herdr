@@ -3027,13 +3027,13 @@ func (a *App) createWorkspace(ctx context.Context, path, machine string) {
 	tabID := a.state.NewSharedTabID(machine)
 	t, err := a.spawnTerminalFor(ctx, cwd, machine, spaceID, tabID, nil, "", cols, rows)
 	if err != nil {
-		a.state.SetToast("new workspace failed: "+err.Error(), true, 4*time.Second)
+		a.state.SetToast("new workspace failed: "+state.MaskTargetIP(err.Error()), true, 4*time.Second)
 		return
 	}
 	name := filepath.Base(cwd)
 	if name == "" || name == "." || name == "/" {
 		if machine != "" {
-			name = machine
+			name = state.MaskTargetIP(machine)
 		} else {
 			name = "workspace"
 		}

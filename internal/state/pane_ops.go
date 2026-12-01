@@ -390,7 +390,8 @@ func (s *AppState) BuildPaneTransferItems(mode, query string) []NavigatorItem {
 					if label == "" {
 						label = fmt.Sprintf("p%d", p.ID)
 					}
-					sub := fmt.Sprintf("%s / %s · %s", ws.Name, tabName, p.TerminalAddr)
+					label = MaskTargetIP(label)
+					sub := fmt.Sprintf("%s / %s · %s", MaskTargetIP(ws.Name), tabName, MaskTargetIP(p.TerminalAddr))
 					if matches("pane", label, sub, prog.Name, st) {
 						out = append(out, NavigatorItem{
 							Kind:         "pane",
@@ -413,11 +414,12 @@ func (s *AppState) BuildPaneTransferItems(mode, query string) []NavigatorItem {
 
 	// Default mode == "move": list Break to New Tab, other tabs (split into), and workspaces (new tab in).
 	if curTabPaneCount > 1 && curWS != nil {
-		sub := fmt.Sprintf("Break out into new tab in %s", curWS.Name)
-		if matches("break", "new tab", curWS.Name, sub) {
+		curWSName := MaskTargetIP(curWS.Name)
+		sub := fmt.Sprintf("Break out into new tab in %s", curWSName)
+		if matches("break", "new tab", curWSName, sub) {
 			out = append(out, NavigatorItem{
 				Kind:         "break",
-				Label:        "New tab in " + curWS.Name,
+				Label:        "New tab in " + curWSName,
 				Sublabel:     sub,
 				WorkspaceIdx: curWSIdx,
 				TabIdx:       curTabIdx,
@@ -425,6 +427,7 @@ func (s *AppState) BuildPaneTransferItems(mode, query string) []NavigatorItem {
 		}
 	}
 	for wi, ws := range s.Workspaces {
+		wsName := MaskTargetIP(ws.Name)
 		for ti, tab := range ws.Tabs {
 			if wi == curWSIdx && ti == curTabIdx {
 				continue
@@ -432,11 +435,11 @@ func (s *AppState) BuildPaneTransferItems(mode, query string) []NavigatorItem {
 			tabName := s.TabDisplayName(tab)
 			st, _ := s.TabStatus(tab)
 			_, _, prog := s.TabLeadPane(tab)
-			sub := fmt.Sprintf("Split into %s / tab %d (%d panes)", ws.Name, ti+1, tab.Layout.PaneCount())
-			if matches("tab", tabName, ws.Name, sub) {
+			sub := fmt.Sprintf("Split into %s / tab %d (%d panes)", wsName, ti+1, tab.Layout.PaneCount())
+			if matches("tab", tabName, wsName, sub) {
 				out = append(out, NavigatorItem{
 					Kind:         "tab",
-					Label:        fmt.Sprintf("%s / %s", ws.Name, tabName),
+					Label:        fmt.Sprintf("%s / %s", wsName, tabName),
 					Sublabel:     sub,
 					Status:       st,
 					Program:      prog,
@@ -451,14 +454,15 @@ func (s *AppState) BuildPaneTransferItems(mode, query string) []NavigatorItem {
 		if wi == curWSIdx {
 			continue
 		}
+		wsName := MaskTargetIP(ws.Name)
 		sub := fmt.Sprintf("Move to new tab in workspace (%d tabs)", len(ws.Tabs))
 		if ws.Machine != "" {
-			sub += " · @" + ws.Machine
+			sub += " · @" + MaskTargetIP(ws.Machine)
 		}
-		if matches("workspace", "ws", ws.Name, ws.Cwd, ws.Machine, sub) {
+		if matches("workspace", "ws", wsName, ws.Cwd, MaskTargetIP(ws.Machine), sub) {
 			out = append(out, NavigatorItem{
 				Kind:         "workspace",
-				Label:        ws.Name,
+				Label:        wsName,
 				Sublabel:     sub,
 				WorkspaceIdx: wi,
 			})

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/state"
 	"github.com/jmmaranan/ship-herdr/internal/workspace"
 )
 
@@ -407,12 +408,13 @@ func renderDrawerHeaderRow(
 
 	// Optional workspace / machine context badge when wide space remains.
 	if rightLimit-col >= 8 && (vm.WorkspaceName != "" || vm.Machine != "") {
-		ctxLbl := vm.WorkspaceName
+		ctxLbl := state.MaskTargetIP(vm.WorkspaceName)
 		if vm.Machine != "" {
+			mLbl := state.MaskTargetIP(vm.Machine)
 			if ctxLbl != "" {
-				ctxLbl += "@" + vm.Machine
+				ctxLbl += "@" + mLbl
 			} else {
-				ctxLbl = "@" + vm.Machine
+				ctxLbl = "@" + mLbl
 			}
 		}
 		if ctxLbl != "" {

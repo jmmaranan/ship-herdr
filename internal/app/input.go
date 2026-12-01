@@ -2297,7 +2297,7 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 			if err := a.renameAgent(m.TargetAddr, val, false); err != nil {
 				a.state.SetToast("Rename failed: "+err.Error(), true, 3*time.Second)
 			} else if val == "" {
-				a.state.SetToast("Reset agent name ("+m.TargetAddr+")", false, 1800*time.Millisecond)
+				a.state.SetToast("Reset agent name ("+state.MaskTargetIP(m.TargetAddr)+")", false, 1800*time.Millisecond)
 			} else {
 				a.state.SetToast("Renamed agent to "+val, false, 1800*time.Millisecond)
 			}
@@ -2314,10 +2314,10 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 					ms, _ := c.ListMachines(mctx)
 					a.post(func() {
 						if err != nil {
-							a.state.SetToast("machine add failed: "+err.Error(), true, 4*time.Second)
+							a.state.SetToast("machine add failed: "+state.MaskTargetIP(err.Error()), true, 4*time.Second)
 						} else {
 							a.state.Machines = ms
-							a.state.SetToast("Added machine "+val, false, 3*time.Second)
+							a.state.SetToast("Added machine "+state.MaskTargetIP(val), false, 3*time.Second)
 						}
 						a.markDirty()
 					})
@@ -2480,10 +2480,10 @@ func (a *App) confirmModalAction(ctx context.Context, m *state.ModalState, confi
 		if targetAddr != "" {
 			if c := a.currentClient(); c != nil {
 				if err := c.RemoveMachine(ctx, targetAddr); err != nil {
-					a.state.SetToast("remove machine failed: "+err.Error(), true, 3*time.Second)
+					a.state.SetToast("remove machine failed: "+state.MaskTargetIP(err.Error()), true, 3*time.Second)
 				} else {
 					a.state.Machines, _ = c.ListMachines(ctx)
-					a.state.SetToast("Removed machine "+targetAddr, false, 2*time.Second)
+					a.state.SetToast("Removed machine "+state.MaskTargetIP(targetAddr), false, 2*time.Second)
 				}
 			}
 		}
@@ -2619,11 +2619,12 @@ func (a *App) machineRemoveSelected(m *state.ModalState) {
 		return
 	}
 	name := a.state.Machines[m.Selected-1].Name
+	fullLbl, _ := a.state.MachineLabels(name)
 	a.state.Modal = &state.ModalState{
 		Kind:           state.ModalConfirm,
 		Title:          "Remove Machine",
 		ConfirmAction:  state.ConfirmRemoveMachine,
-		ConfirmMessage: fmt.Sprintf("Forget remote machine %q? (Its terminals keep running)", name),
+		ConfirmMessage: fmt.Sprintf("Forget remote machine %q? (Its terminals keep running)", fullLbl),
 		TargetAddr:     name,
 	}
 }

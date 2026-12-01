@@ -2087,10 +2087,11 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 
 		cwdText := ws.Cwd
 		if ws.Machine != "" {
+			mLbl := state.MaskTargetIP(ws.Machine)
 			if cwdText != "" {
-				cwdText = ws.Machine + ":" + cwdText
+				cwdText = mLbl + ":" + cwdText
 			} else {
-				cwdText = "@" + ws.Machine
+				cwdText = "@" + mLbl
 			}
 		}
 
@@ -2375,7 +2376,7 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 		if _, _, fp := st.FocusedPane(); fp != nil && fp.TerminalAddr != "" {
 			word, _, msg, _ := st.TerminalStatus(fp.TerminalAddr)
 			if msg != "" && word != "" {
-				statusBanner = fmt.Sprintf("● %s: %s", word, msg)
+				statusBanner = fmt.Sprintf("● %s: %s", word, state.MaskTargetIP(msg))
 				_, statusCol = StatusDotForWordStyled(word, false, "dots", pal)
 			} else if narrow && (word == "blocked" || word == "error" || word == "working") {
 				statusBanner = "● " + word
@@ -2403,6 +2404,7 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 					summary += " — " + liveMsg
 				}
 			}
+			summary = state.MaskTargetIP(summary)
 			if narrow {
 				notifBanner = fmt.Sprintf("● %d alerts", unread)
 			} else if unread > 1 {

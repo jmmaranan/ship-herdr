@@ -10,6 +10,7 @@ import (
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/state"
 )
 
 func drawerCloseGlyph(vm DrawerViewModel) string {
@@ -1428,7 +1429,7 @@ func drawTabbedContextInto(
 	} else if width > 2 {
 		dirLbl := vm.RootDir
 		if dirLbl == "" {
-			dirLbl = vm.WorkspaceName
+			dirLbl = state.MaskTargetIP(vm.WorkspaceName)
 		}
 		if dirLbl != "" {
 			lb.drawText(colStart+1, width-1, dirLbl, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))

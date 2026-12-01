@@ -274,10 +274,11 @@ func renderSinglePane(
 		fillRect(screen, content, ' ', defaultCellStyle)
 		msg := "connecting to terminal..."
 		if pane != nil && pane.TerminalAddr != "" {
+			shownAddr := state.MaskTargetIP(pane.TerminalAddr)
 			if t := st.Terminals[pane.TerminalAddr]; t != nil && t.State == "finished" {
-				msg = fmt.Sprintf("[%s finished]", pane.TerminalAddr)
+				msg = fmt.Sprintf("[%s finished]", shownAddr)
 			} else if t != nil && t.IsLost() {
-				msg = fmt.Sprintf("[%s lost — waiting for recovery]", pane.TerminalAddr)
+				msg = fmt.Sprintf("[%s lost — waiting for recovery]", shownAddr)
 			}
 		}
 		drawText(screen, content.X+1, content.Y+content.H/2, content.W-2, msg, defaultCellStyle.Foreground(pal.Overlay1))
@@ -614,7 +615,7 @@ func renderPaneBoxFrame(
 		// Right-aligned address + status label inside top border.
 		var rightParts []string
 		if !geom.IsMobile || maxCol >= 36 {
-			rightParts = append(rightParts, pane.TerminalAddr)
+			rightParts = append(rightParts, state.MaskTargetIP(pane.TerminalAddr))
 		}
 		if word != "" {
 			stText := word
@@ -627,7 +628,7 @@ func renderPaneBoxFrame(
 					maxMsg = 28
 				}
 				if maxMsg >= 8 {
-					stText += " — " + truncateRunewidth(msg, maxMsg)
+					stText += " — " + truncateRunewidth(state.MaskTargetIP(msg), maxMsg)
 				}
 			}
 			rightParts = append(rightParts, stText)
@@ -652,10 +653,14 @@ func renderPaneBoxFrame(
 		if name == "" {
 			name = pane.TerminalAddr
 		}
+		name = state.MaskTargetIP(name)
 		title := name
 		if t != nil {
-			if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok && live != name {
-				title += " · " + live
+			if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok {
+				live = state.MaskTargetIP(live)
+				if live != name {
+					title += " · " + live
+				}
 			}
 		}
 		if t != nil && t.Keep && !geom.IsMobile {
@@ -838,10 +843,14 @@ func renderPaneHeader(
 	if name == "" {
 		name = pane.TerminalAddr
 	}
+	name = state.MaskTargetIP(name)
 	title := name
 	if t != nil {
-		if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok && live != name {
-			title += " · " + live
+		if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok {
+			live = state.MaskTargetIP(live)
+			if live != name {
+				title += " · " + live
+			}
 		}
 	}
 	if t != nil && t.Keep && !geom.IsMobile {
@@ -861,7 +870,7 @@ func renderPaneHeader(
 	// Right-aligned address + status label (+ truncated OSC 7501 msg when space allows).
 	var rightParts []string
 	if !geom.IsMobile || maxCol >= 38 {
-		rightParts = append(rightParts, pane.TerminalAddr)
+		rightParts = append(rightParts, state.MaskTargetIP(pane.TerminalAddr))
 	}
 	if word != "" {
 		stText := word
@@ -874,7 +883,7 @@ func renderPaneHeader(
 				maxMsg = 32
 			}
 			if maxMsg >= 8 {
-				stText += " — " + truncateRunewidth(msg, maxMsg)
+				stText += " — " + truncateRunewidth(state.MaskTargetIP(msg), maxMsg)
 			}
 		}
 		rightParts = append(rightParts, stText)

@@ -27,7 +27,7 @@ func (s *AppState) AddWorkspaceWithFocus(name, cwd, machine, termAddr string, fo
 		}
 		if name == "" || name == "." || name == "/" {
 			if machine != "" {
-				name = machine
+				name = MaskTargetIP(machine)
 			} else {
 				name = "workspace"
 			}
@@ -250,6 +250,7 @@ func (s *AppState) TabDisplayName(tab *Tab) string {
 
 	if term != nil {
 		if live, ok := programs.IsTellingTitle(term.Title, term.Address, prog); ok {
+			live = MaskTargetIP(live)
 			if prog.IsAgent && (!custom || strings.EqualFold(tab.Name, prog.Name)) {
 				return live
 			}
@@ -261,7 +262,7 @@ func (s *AppState) TabDisplayName(tab *Tab) string {
 	if base == "" {
 		return "Terminal"
 	}
-	return base
+	return MaskTargetIP(base)
 }
 
 // TabWhereName formats a tab's label for herdr-core's `where` label, matching herdr-app's
@@ -2650,11 +2651,11 @@ func (s *AppState) BuildNavigatorItems(query string) []NavigatorItem {
 		wsStatus, _ := s.WorkspaceStatus(ws)
 		sub := ws.Cwd
 		if ws.Machine != "" {
-			sub = ws.Machine + " · " + sub
+			sub = MaskTargetIP(ws.Machine) + " · " + sub
 		}
 		all = append(all, NavigatorItem{
 			Kind:         "workspace",
-			Label:        ws.Name,
+			Label:        MaskTargetIP(ws.Name),
 			Sublabel:     sub,
 			Status:       wsStatus,
 			WorkspaceIdx: wi,
@@ -2680,9 +2681,10 @@ func (s *AppState) BuildNavigatorItems(query string) []NavigatorItem {
 						label = pane.TerminalAddr
 					}
 				}
-				sublabel := ws.Name + " / " + tabDisplay + " (" + pane.TerminalAddr + ")"
+				label = MaskTargetIP(label)
+				sublabel := MaskTargetIP(ws.Name) + " / " + tabDisplay + " (" + MaskTargetIP(pane.TerminalAddr) + ")"
 				if msg != "" {
-					sublabel += " — " + msg
+					sublabel += " — " + MaskTargetIP(msg)
 				}
 				all = append(all, NavigatorItem{
 					Kind:         "pane",
@@ -2716,7 +2718,7 @@ func (s *AppState) BuildNavigatorItems(query string) []NavigatorItem {
 		st, _, _, _ := s.TerminalStatus(addr)
 		all = append(all, NavigatorItem{
 			Kind:         "terminal",
-			Label:        prog.Name + " [" + addr + "]",
+			Label:        prog.Name + " [" + MaskTargetIP(addr) + "]",
 			Sublabel:     "unmounted · " + t.EffectiveCwd(),
 			Status:       st,
 			Program:      prog,

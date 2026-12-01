@@ -2989,3 +2989,103 @@ func TestMachineGroupingSpacesHerdAndTabBarPill(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteIPv4MaskedAcrossPaneTitleBarAndChrome(t *testing.T) {
+	rawIP := "192.168.1.46"
+	maskedIP, ok := state.MaskIPv4(rawIP)
+	if !ok || !strings.HasSuffix(maskedIP, ".46") {
+		t.Fatalf("MaskIPv4(%q) = (%q, %v)", rawIP, maskedIP, ok)
+	}
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(180, 34)
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.Machines = []hc.MachineView{
+		{Name: rawIP, Target: "jm@" + rawIP, State: "connected"},
+	}
+	addr1 := rawIP + "/t1"
+	addr2 := rawIP + "/t2"
+	st.Terminals[addr1] = &hc.Terminal{
+		Address: addr1,
+		State:   "live",
+		Title:   "Deploy " + rawIP,
+		Argv:    []string{"claude"},
+		Status:  &hc.Status{State: "working", Message: "syncing " + rawIP},
+	}
+	st.Terminals[addr2] = &hc.Terminal{
+		Address: addr2,
+		State:   "finished",
+		Argv:    []string{"bash"},
+	}
+	// Simulate an already-persisted remote workspace whose Name is still the raw IP.
+	ws, _, _ := st.AddWorkspace(rawIP, "/Users/jm/repo", rawIP, addr1)
+	ws.Name = rawIP
+	st.SplitFocusedPane(layout.SplitVertical, addr2)
+
+	// 1. Boxed multi-pane title bars, finished pane overlay, TabBar right cwd, and Sidebar.
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtBordered := screenText(sim)
+	if strings.Contains(txtBordered, rawIP) {
+		t.Errorf("raw IP %q leaked in boxed pane/chrome render:\n%s", rawIP, txtBordered)
+	}
+	if !strings.Contains(txtBordered, maskedIP+"/t1") {
+		t.Errorf("expected masked pane address %q in boxed pane title bar:\n%s", maskedIP+"/t1", txtBordered)
+	}
+	if !strings.Contains(txtBordered, maskedIP+":/Users/jm/repo") {
+		t.Errorf("expected masked TabBar machine:cwd %q:\n%s", maskedIP+":/Users/jm/repo", txtBordered)
+	}
+	if !strings.Contains(txtBordered, "["+maskedIP+"/t2 finished]") {
+		t.Errorf("expected masked finished pane overlay:\n%s", txtBordered)
+	}
+
+	// 2. Compact fallback pane header bar (renderPaneHeader when height < box threshold).
+	sim.SetSize(180, 6)
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtCompact := screenText(sim)
+	if strings.Contains(txtCompact, rawIP) {
+		t.Errorf("raw IP %q leaked in compact pane header bar:\n%s", rawIP, txtCompact)
+	}
+	if !strings.Contains(txtCompact, maskedIP+"/t1") {
+		t.Errorf("expected masked pane address %q in compact pane header bar:\n%s", maskedIP+"/t1", txtCompact)
+	}
+
+	// 3. Launcher modal title masks remote machine IP.
+	sim.SetSize(140, 34)
+	st.Modal = &state.ModalState{Kind: state.ModalLauncher, Title: "Launch"}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtLaunch := screenText(sim)
+	if strings.Contains(txtLaunch, rawIP) {
+		t.Errorf("raw IP %q leaked in Launcher modal:\n%s", rawIP, txtLaunch)
+	}
+	if !strings.Contains(txtLaunch, "@"+maskedIP) {
+		t.Errorf("expected masked @%s in Launcher modal title:\n%s", maskedIP, txtLaunch)
+	}
+
+	// 4. Alert Inbox masks terminal address / workspace name / message.
+	st.Notifications = []state.Notification{
+		{
+			ID:            1,
+			Summary:       addr1 + ": error",
+			WorkspaceName: rawIP,
+			Status:        "error",
+			Message:       "dial " + rawIP,
+			Target:        state.PaneLocation{WorkspaceIdx: 0, TabIdx: 0, TerminalAddr: addr1},
+			CreatedAt:     time.Now(),
+		},
+	}
+	st.Modal = &state.ModalState{Kind: state.ModalNotifications, Title: "Alert Inbox"}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtInbox := screenText(sim)
+	if strings.Contains(txtInbox, rawIP) {
+		t.Errorf("raw IP %q leaked in Alert Inbox:\n%s", rawIP, txtInbox)
+	}
+}

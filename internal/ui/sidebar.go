@@ -821,7 +821,7 @@ func drawSidebarMachineHeaderRow(
 		if sr.Machine == "" {
 			title = "LOCAL"
 		} else {
-			title = sr.Machine
+			title = state.MaskTargetIP(sr.Machine)
 		}
 	}
 	hdrText := fmt.Sprintf("%s (%d)", title, sr.MachineCount)
@@ -885,7 +885,8 @@ func drawSidebarSpaceSubRow(
 		}
 	}
 	if ws.Machine != "" && !sr.Grouped {
-		parts = append(parts, "@"+ws.Machine)
+		_, compactM := st.MachineLabels(ws.Machine)
+		parts = append(parts, "@"+compactM)
 	} else if ws.Cwd != "" {
 		parts = append(parts, ws.Cwd)
 	}
@@ -1076,7 +1077,7 @@ func drawSidebarWorkspaceRow(
 		if isActive || isSelected {
 			nameStyle = nameStyle.Bold(true)
 		}
-		lb.drawText(col, avail, ws.Name, nameStyle)
+		lb.drawText(col, avail, state.MaskTargetIP(ws.Name), nameStyle)
 	}
 }
 
@@ -1407,6 +1408,7 @@ func drawSidebarLowerRow(
 	if !entry.IsSubAgent && entry.Workspace != "" {
 		label = entry.PaneName + " · " + entry.Workspace
 	}
+	label = state.MaskTargetIP(label)
 	if avail > 0 {
 		lblStyle := rowStyle
 		if !entry.Mounted {
@@ -1519,7 +1521,7 @@ func drawSidebarLowerSubRow(
 		if subBold {
 			stSub = stSub.Bold(true)
 		}
-		lb.drawText(startCol+indent, avail, sub, stSub)
+		lb.drawText(startCol+indent, avail, state.MaskTargetIP(sub), stSub)
 	}
 }
 

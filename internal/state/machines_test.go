@@ -150,4 +150,37 @@ func TestSpacesAndHerdMachineGrouping(t *testing.T) {
 	if full, comp := st.MachineLabels("mac-hostonly"); full != "mac-hostonly · "+m46 || comp != m46 {
 		t.Errorf("MachineLabels(Host fallback) = (%q, %q), want (%q, %q)", full, comp, "mac-hostonly · "+m46, m46)
 	}
+
+	// 7. Workspace fallback name, TabDisplayName, Navigator, and PaneTransfer mask raw IPv4s while preserving RPC TerminalAddr.
+	rawIP := "192.168.1.46"
+	maskedIP, _ := MaskIPv4(rawIP)
+	addr := rawIP + "/t9"
+	st.Terminals[addr] = &hc.Terminal{
+		Address: addr,
+		State:   "live",
+		Title:   "Deploy to " + rawIP,
+		Argv:    []string{"claude"},
+	}
+	wsIP, tabIP, _ := st.AddWorkspace("", "", rawIP, addr)
+	if wsIP.Name != maskedIP {
+		t.Errorf("fallback remote workspace name = %q, want %q", wsIP.Name, maskedIP)
+	}
+	if gotTab := st.TabDisplayName(tabIP); strings.Contains(gotTab, rawIP) || !strings.Contains(gotTab, maskedIP) {
+		t.Errorf("TabDisplayName leaked raw IP: %q", gotTab)
+	}
+	for _, it := range st.BuildNavigatorItems("") {
+		if strings.Contains(it.Label, rawIP) || strings.Contains(it.Sublabel, rawIP) {
+			t.Errorf("NavigatorItem leaked raw IP: label=%q sublabel=%q", it.Label, it.Sublabel)
+		}
+	}
+	for _, it := range st.BuildPaneTransferItems("join", "") {
+		if strings.Contains(it.Label, rawIP) || strings.Contains(it.Sublabel, rawIP) {
+			t.Errorf("PaneTransferItem(join) leaked raw IP: label=%q sublabel=%q", it.Label, it.Sublabel)
+		}
+	}
+	for _, it := range st.BuildPaneTransferItems("move", "") {
+		if strings.Contains(it.Label, rawIP) || strings.Contains(it.Sublabel, rawIP) {
+			t.Errorf("PaneTransferItem(move) leaked raw IP: label=%q sublabel=%q", it.Label, it.Sublabel)
+		}
+	}
 }

@@ -1575,7 +1575,7 @@ func renderLauncherModal(
 ) (int, int, bool, ModalGeometry) {
 	title := "Launch Agent / Terminal"
 	if ws := st.CurrentWorkspace(); ws != nil && ws.Machine != "" {
-		title += " @" + ws.Machine
+		title += " @" + state.MaskTargetIP(ws.Machine)
 	}
 	box := centeredRect(full, 76, 26)
 	footer := modalFooter(box.W, "1-9/enter/tap launch  ctrl+v split-v  ctrl+s split-h  tab +prompt  esc close", "1-9/tap · tab prompt · esc")
@@ -2127,6 +2127,7 @@ func renderNotificationsModal(
 				if detail != "" {
 					label += " — " + detail
 				}
+				label = state.MaskTargetIP(label)
 				stLbl := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
 				if idx == sel || !n.Read {
 					stLbl = stLbl.Bold(true)
