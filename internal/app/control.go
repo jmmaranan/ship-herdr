@@ -416,6 +416,10 @@ func modalString(k state.ModalKind) string {
 		return "new_workspace"
 	case state.ModalMachines:
 		return "machines"
+	case state.ModalWorktrees:
+		return "worktrees"
+	case state.ModalNewWorktree:
+		return "new_worktree"
 	case state.ModalTemplates:
 		return "templates"
 	case state.ModalLauncher:
@@ -1324,6 +1328,18 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 
 	case "ui.recipe":
 		return a.ctrlRecipe(ctx, args)
+
+	case "worktree.list":
+		return a.ctrlWorktreeList(ctx, args, hasCaller, callerLoc, callerPane)
+
+	case "worktree.new":
+		return a.ctrlWorktreeNew(ctx, args, hasCaller, callerLoc, callerPane)
+
+	case "worktree.remove":
+		return a.ctrlWorktreeRemove(ctx, args, hasCaller, callerLoc, callerPane)
+
+	case "worktree.prune":
+		return a.ctrlWorktreePrune(ctx, args, hasCaller, callerLoc, callerPane)
 
 	case "ui.toast":
 		msg := strings.TrimSpace(argString(args, "message"))

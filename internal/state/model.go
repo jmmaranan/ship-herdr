@@ -233,6 +233,8 @@ const (
 	ModalConfirm
 	ModalNewWorkspace
 	ModalMachines
+	ModalWorktrees
+	ModalNewWorktree
 	ModalTemplates
 	ModalLauncher
 	ModalPalette
@@ -268,6 +270,8 @@ const (
 	ConfirmCloseTab
 	ConfirmClosePane
 	ConfirmRemoveMachine
+	ConfirmRemoveWorktree
+	ConfirmTrustWorktreeHook
 	ConfirmInterruptAgent
 )
 
@@ -319,6 +323,15 @@ type DirPickerEntry struct {
 	IsLast bool   // true when this is the last child dir in the list (for └─ vs ├─)
 }
 
+// WorktreeModalItem combines git worktree metadata with its linked ship workspace (if open).
+type WorktreeModalItem struct {
+	Info          workspace.WorktreeInfo
+	WorkspaceIdx  int // -1 when not currently open in ship
+	WorkspaceID   string
+	WorkspaceName string
+	AgentCount    int
+}
+
 // ModalState stores UI state for the currently open modal overlay.
 type ModalState struct {
 	Kind            ModalKind
@@ -360,6 +373,28 @@ type ModalState struct {
 	DirShowHidden bool
 	DirExists     bool
 	DirError      string
+
+	// Git Worktrees modals (ModalWorktrees & ModalNewWorktree)
+	Worktrees            []WorktreeModalItem
+	WorktreeRepoRoot     string
+	WorktreeMainRoot     string
+	WorktreeRepoName     string
+	WorktreeMachine      string
+	WorktreeDataHome     string
+	WorktreeLoading      bool
+	WorktreeError        string
+	WorktreeLayout       string // "sibling" | "dedicated"
+	WorktreeLayoutSource string // "", ".ship.toml", "config.toml"
+	WorktreeBase         string
+	WorktreeBaseDir      string
+	WorktreeBaseFromProj bool
+	WorktreeRecipe       string
+	WorktreeFocusField   int // 0=branch, 1=base, 2=layout
+	WorktreeDeleteBranch bool
+	WorktreeForce        bool
+	WorktreePendingCmd   string
+	WorktreePendingPath  string
+	WorktreePendingBr    string
 }
 
 // DrawerState holds the state of the toggleable Files & Changes panel.

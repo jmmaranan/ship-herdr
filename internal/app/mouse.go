@@ -986,6 +986,8 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			maxIdx = len(ui.FilterSettingsRows(a.cfg, m.Query)) - 1
 		case state.ModalMachines:
 			maxIdx = len(a.state.Machines)
+		case state.ModalWorktrees:
+			maxIdx = len(m.Worktrees) - 1
 		case state.ModalTemplates:
 			maxIdx = len(a.state.Templates) - 1
 		case state.ModalLauncher:
@@ -1119,6 +1121,12 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			a.refreshNewWorkspaceModal(m, false)
 		case "nw:create":
 			a.confirmNewWorkspaceModal(ctx, m, true)
+		case "wt:open", "wt:new", "wt:remove", "wt:prune", "wt:refresh", "wt:layout_sibling", "wt:layout_dedicated", "wt:create", "wt:cancel":
+			a.handleWorktreesModalAction(ctx, m, b.ID)
+		case "wt:field_branch":
+			m.WorktreeFocusField = 0
+		case "wt:field_base":
+			m.WorktreeFocusField = 1
 		}
 		return
 	}
@@ -1150,6 +1158,12 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		case state.ModalMachines:
 			if m.Selected == hit.Index {
 				a.openSelectedMachine(ctx, m)
+			} else {
+				m.Selected = hit.Index
+			}
+		case state.ModalWorktrees:
+			if m.Selected == hit.Index {
+				a.openSelectedWorktree(ctx, m)
 			} else {
 				m.Selected = hit.Index
 			}

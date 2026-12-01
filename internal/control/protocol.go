@@ -474,6 +474,59 @@ func BuiltinCommands() []CommandSpec {
 				{Name: "filter", Type: "string", Description: "all (default), unread, or blocked (when action=list)"},
 			},
 		},
+		{
+			Name:        "worktree.list",
+			Description: "List git worktrees for a repository alongside linked ship workspaces",
+			Args: []CommandArg{
+				{Name: "folder", Type: "string", Description: "Repository path (defaults to caller/active workspace)"},
+				{Name: "machine", Type: "string", Description: "Remote machine name (defaults to caller/active workspace)"},
+				{Name: "status", Type: "bool", Description: "Include per-worktree dirty/ahead/behind status (default: true)"},
+			},
+		},
+		{
+			Name:        "worktree.new",
+			Description: "Create a git worktree and open a ship workspace pointed at it",
+			Args: []CommandArg{
+				{Name: "branch", Type: "string", Required: true, Description: "Branch name to create or check out"},
+				{Name: "base", Type: "string", Description: "Optional base ref for new branch (default: HEAD)"},
+				{Name: "folder", Type: "string", Description: "Source repository path (defaults to caller/active workspace)"},
+				{Name: "machine", Type: "string", Description: "Remote machine name (defaults to caller/active workspace)"},
+				{Name: "layout", Type: "string", Description: "Path layout override: sibling or dedicated"},
+				{Name: "path", Type: "string", Description: "Explicit destination directory override"},
+				{Name: "name", Type: "string", Description: "Workspace display name (default: '<repo> · <branch>')"},
+				{Name: "recipe", Type: "string", Description: "Optional saved [[recipe]] name to launch in the new worktree"},
+				{Name: "argv", Type: "string[]", Description: "Optional command argv to launch in the initial pane"},
+				{Name: "command", Type: "string", Description: "Optional command string to launch"},
+				{Name: "task", Type: "string", Description: "Optional initial prompt passed to a coding agent"},
+				{Name: "wrap_agent", Type: "bool", Description: "Wrap known coding agent in an interactive shell (default: true)"},
+				{Name: "copy", Type: "string[]", Description: "Extra relative files from main repo to copy into worktree"},
+				{Name: "no_setup", Type: "bool", Description: "Skip setup_cmd hook"},
+				{Name: "trust_hooks", Type: "bool", Description: "Trust and run .ship.toml setup_cmd for this repository"},
+				{Name: "focus", Type: "bool", Description: "Focus the newly created workspace immediately (default: true)"},
+			},
+		},
+		{
+			Name:        "worktree.remove",
+			Description: "Close linked ship workspace and remove a git worktree",
+			Args: []CommandArg{
+				{Name: "target", Type: "string", Required: true, Description: "Branch name or worktree path to remove"},
+				{Name: "folder", Type: "string", Description: "Repository path (defaults to caller/active workspace)"},
+				{Name: "machine", Type: "string", Description: "Remote machine name (defaults to caller/active workspace)"},
+				{Name: "force", Type: "bool", Description: "Force removal even with uncommitted changes (default: false)"},
+				{Name: "delete_branch", Type: "bool", Description: "Also delete the local git branch (default: config delete_branch_default)"},
+				{Name: "keep_terminals", Type: "bool", Description: "Keep terminals alive in hc when closing linked workspace"},
+			},
+		},
+		{
+			Name:        "worktree.prune",
+			Description: "Prune stale git worktree administrative files and optionally close orphaned workspaces",
+			Args: []CommandArg{
+				{Name: "folder", Type: "string", Description: "Repository path (defaults to caller/active workspace)"},
+				{Name: "machine", Type: "string", Description: "Remote machine name (defaults to caller/active workspace)"},
+				{Name: "dry_run", Type: "bool", Description: "Preview stale worktrees without pruning"},
+				{Name: "close_orphans", Type: "bool", Description: "Close ship workspaces whose worktree directory no longer exists"},
+			},
+		},
 	}
 }
 

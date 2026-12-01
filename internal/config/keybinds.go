@@ -81,6 +81,7 @@ const (
 	ActionEditScrollback
 	ActionClearPane
 	ActionOpenMachines
+	ActionOpenWorktrees
 	ActionOpenTemplates
 	ActionOpenLauncher
 	ActionPasteImage
@@ -205,6 +206,7 @@ func DefaultKeyBindings() KeysConfig {
 		SearchScrollback:       []string{"prefix+/"},
 		EditScrollback:         []string{"prefix+e"},
 		OpenMachines:           []string{"prefix+m"},
+		OpenWorktrees:          []string{"prefix+ctrl+w"},
 		OpenTemplates:          []string{"prefix+t"},
 		OpenLauncher:           []string{"prefix+shift+a"},
 		PasteImage:             []string{"prefix+shift+v"},
@@ -333,6 +335,7 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("edit_scrollback", ActionEditScrollback, cfg.EditScrollback, false)
 	addList("clear_pane", ActionClearPane, cfg.ClearPane, false)
 	addList("open_machines", ActionOpenMachines, cfg.OpenMachines, false)
+	addList("open_worktrees", ActionOpenWorktrees, cfg.OpenWorktrees, false)
 	addList("open_templates", ActionOpenTemplates, cfg.OpenTemplates, false)
 	addList("open_launcher", ActionOpenLauncher, cfg.OpenLauncher, false)
 	addList("paste_image", ActionPasteImage, cfg.PasteImage, false)
@@ -614,6 +617,7 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionOpenNotificationTarget, Field: "open_notification_target", Group: "global", Label: "jump to latest notification"},
 		{Action: ActionOpenNotifications, Field: "open_notifications", Group: "global", Label: "notification history & triage"},
 		{Action: ActionOpenMachines, Field: "open_machines", Group: "global", Label: "machines (local & SSH)"},
+		{Action: ActionOpenWorktrees, Field: "open_worktrees", Group: "global", Label: "git worktrees"},
 		{Action: ActionOpenLauncher, Field: "open_launcher", Group: "global", Label: "quick agent launcher"},
 		{Action: ActionOpenTemplates, Field: "open_templates", Group: "global", Label: "launch agent template"},
 		{Action: ActionPasteImage, Field: "paste_image", Group: "global", Label: "paste clipboard image path"},
@@ -823,6 +827,8 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.ClearPane
 	case "open_machines":
 		return &keys.OpenMachines
+	case "open_worktrees":
+		return &keys.OpenWorktrees
 	case "open_templates":
 		return &keys.OpenTemplates
 	case "open_launcher":

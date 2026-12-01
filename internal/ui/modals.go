@@ -52,6 +52,11 @@ func RenderModal(
 	case state.ModalMachines:
 		mg = renderMachinesModal(screen, full, st, m, pal)
 		return 0, 0, false, mg
+	case state.ModalWorktrees:
+		mg = renderWorktreesModal(screen, full, st, m, pal)
+		return 0, 0, false, mg
+	case state.ModalNewWorktree:
+		return renderNewWorktreeModal(screen, full, st, m, pal)
 	case state.ModalTemplates:
 		mg = renderTemplatesModal(screen, full, st, m, pal)
 		return 0, 0, false, mg

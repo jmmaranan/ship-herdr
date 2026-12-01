@@ -113,7 +113,7 @@ _ship_completions() {
   fi
 
   local global_flags="--session --socket --control-socket --hc --config --theme --layout --json --text --nested --takeover --skill --version --help"
-  local subcommands="ls status tab split ws workspace focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread do commands completion update help"
+  local subcommands="ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread do commands completion update help"
   local agents="claude codex gemini opencode pi agy cursor copilot amp aider"
   local themes="%s"
 
@@ -296,6 +296,26 @@ _ship_completions() {
         COMPREPLY=( $(compgen -W "rotate swap auto horizontal vertical" -- "$cur") )
       fi
       ;;
+    wt|worktree)
+      if (( arg_pos == 1 )); then
+        COMPREPLY=( $(compgen -W "ls new rm prune --help" -- "$cur") )
+      else
+        case "${COMP_WORDS[sub_idx+1]}" in
+          new|add|create)
+            COMPREPLY=( $(compgen -W "--layout --path --base --name --recipe --copy --no-setup --trust-hooks --no-focus --raw --task --dir --on --json --help" -- "$cur") )
+            ;;
+          rm|remove|delete)
+            COMPREPLY=( $(compgen -W "--delete-branch --keep-branch --force --keep --dir --on --json --help" -- "$cur") )
+            ;;
+          prune)
+            COMPREPLY=( $(compgen -W "--dry-run --close-orphans --dir --on --json --help" -- "$cur") )
+            ;;
+          *)
+            COMPREPLY=( $(compgen -W "--dir --on --no-status --json --text --help" -- "$cur") )
+            ;;
+        esac
+      fi
+      ;;
     recipe)
       if (( arg_pos == 1 )); then
         COMPREPLY=( $(compgen -W "list run save --help" -- "$cur") )
@@ -472,6 +492,8 @@ _ship() {
     'drawer:Control the Files & Changes panel'
     'panels:Rotate, swap, or switch split/tabbed panel modes'
     'recipe:List, launch, or capture workspace layout recipes'
+    'wt:Manage git worktrees'
+    'worktree:Manage git worktrees'
     'pane:Break, move, join panes or apply BSP layout presets'
     'toast:Show a floating toast banner in the TUI'
     'pin:Pin or unpin an agent (herdr.pinned)'
@@ -613,6 +635,57 @@ _ship() {
             '--json[Force JSON output]' \
             '(-h --help)'{-h,--help}'[Show help]' \
             '*:action:(rotate swap auto horizontal vertical)'
+          ;;
+        wt|worktree)
+          local -a wt_cmds
+          wt_cmds=('ls:List git worktrees' 'new:Create a worktree and open a workspace' 'rm:Close workspace and remove worktree' 'prune:Prune stale worktrees')
+          if (( CURRENT == 2 )); then
+            _describe -t worktree-commands 'worktree action' wt_cmds
+          else
+            case "$words[2]" in
+              new|add|create)
+                _arguments \
+                  '--layout[Path layout]:layout:(sibling dedicated)' \
+                  '--path[Explicit destination dir]:dir:_directories' \
+                  '--base[Base branch or ref]:ref:' \
+                  '--name[Workspace display name]:name:' \
+                  '--recipe[Saved recipe to launch]:recipe:_ship_recipes' \
+                  '*--copy[Relative file to copy from main repo]:file:' \
+                  '--no-setup[Skip setup_cmd hook]' \
+                  '--trust-hooks[Trust .ship.toml setup_cmd for this repo]' \
+                  '--no-focus[Do not switch focus]' \
+                  '--raw[Run command unwrapped]' \
+                  '--task[Initial agent prompt]:prompt:' \
+                  '--dir[Source repository directory]:dir:_directories' \
+                  '--on[Remote machine]:machine:' \
+                  '--json[Force JSON output]' \
+                  '(-h --help)'{-h,--help}'[Show help]'
+                ;;
+              rm|remove|delete)
+                _arguments \
+                  '--delete-branch[Delete local branch after removing worktree]' \
+                  '--keep-branch[Keep local branch]' \
+                  '(-f --force)'{-f,--force}'[Force removal even if dirty]' \
+                  '--keep[Keep terminals alive in hc]' \
+                  '--dir[Repository directory]:dir:_directories' \
+                  '--on[Remote machine]:machine:' \
+                  '--json[Force JSON output]' \
+                  '(-h --help)'{-h,--help}'[Show help]'
+                ;;
+              prune)
+                _arguments \
+                  '(-n --dry-run)'{-n,--dry-run}'[Preview stale worktrees]' \
+                  '--close-orphans[Close workspaces for pruned worktrees]' \
+                  '--dir[Repository directory]:dir:_directories' \
+                  '--on[Remote machine]:machine:' \
+                  '--json[Force JSON output]' \
+                  '(-h --help)'{-h,--help}'[Show help]'
+                ;;
+              *)
+                _arguments '--dir[Repository directory]:dir:_directories' '--on[Remote machine]:machine:' '--no-status[Skip dirty/ahead checks]' '--json[Force JSON output]' '(-h --help)'{-h,--help}'[Show help]'
+                ;;
+            esac
+          fi
           ;;
         recipe)
           local -a rec_cmds
@@ -760,7 +833,7 @@ function __ship_targets
   '
 end
 
-set -l __ship_subcmds ls status tab split ws workspace focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread do commands completion update help
+set -l __ship_subcmds ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread do commands completion update help
 set -l __ship_agents claude codex gemini opencode pi agy cursor copilot amp aider
 
 complete -c ship -f
@@ -800,6 +873,8 @@ complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a diff -d
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a drawer -d 'Control Files & Changes panel'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a panels -d 'Rotate, swap, or switch split/tabbed panels'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a recipe -d 'List, launch, or capture workspace layout recipes'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a wt -d 'Manage git worktrees'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a worktree -d 'Manage git worktrees'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a pane -d 'Break, move, join panes or apply BSP layout presets'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a toast -d 'Show floating toast banner'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a pin -d 'Pin or unpin an agent'
@@ -865,6 +940,21 @@ complete -c ship -n '__fish_seen_subcommand_from panels' -s s -l swap -d 'Swap p
 complete -c ship -n '__fish_seen_subcommand_from panels' -l sidebar-mode -r -a 'split tabbed toggle' -d 'Spaces/Herd panel mode'
 complete -c ship -n '__fish_seen_subcommand_from panels' -l drawer-mode -r -a 'split tabbed toggle' -d 'Files/Changes panel mode'
 complete -c ship -n '__fish_seen_subcommand_from panels' -a 'rotate swap auto horizontal vertical'
+
+# worktree / wt
+complete -c ship -n '__fish_seen_subcommand_from wt worktree; and not __fish_seen_subcommand_from ls list new add create rm remove delete prune' -a 'ls new rm prune'
+complete -c ship -n '__fish_seen_subcommand_from wt worktree; and __fish_seen_subcommand_from new add create' -l layout -r -a 'sibling dedicated' -d 'Worktree path layout'
+complete -c ship -n '__fish_seen_subcommand_from wt worktree; and __fish_seen_subcommand_from new add create' -l path -r -a '(__fish_complete_directories)' -d 'Explicit destination directory'
+complete -c ship -n '__fish_seen_subcommand_from wt worktree; and __fish_seen_subcommand_from new add create' -l base -r -d 'Base branch or ref'
+complete -c ship -n '__fish_seen_subcommand_from wt worktree; and __fish_seen_subcommand_from new add create' -l name -r -d 'Workspace display name'
+complete -c ship -n '__fish_seen_subcommand_from wt worktree; and __fish_seen_subcommand_from new add create' -l recipe -r -a '(__ship_recipes)' -d 'Recipe to launch'
+complete -c ship -n '__fish_seen_subcommand_from wt worktree; and __fish_seen_subcommand_from new add create' -l no-setup -d 'Skip setup_cmd hook'
+complete -c ship -n '__fish_seen_subcommand_from wt worktree; and __fish_seen_subcommand_from new add create' -l trust-hooks -d 'Trust .ship.toml setup_cmd'
+complete -c ship -n '__fish_seen_subcommand_from wt worktree; and __fish_seen_subcommand_from new add create' -l no-focus -d 'Do not focus new workspace'
+complete -c ship -n '__fish_seen_subcommand_from wt worktree; and __fish_seen_subcommand_from rm remove delete' -l delete-branch -d 'Delete local branch'
+complete -c ship -n '__fish_seen_subcommand_from wt worktree; and __fish_seen_subcommand_from rm remove delete' -s f -l force -d 'Force removal even if dirty'
+complete -c ship -n '__fish_seen_subcommand_from wt worktree; and __fish_seen_subcommand_from prune' -s n -l dry-run -d 'Preview stale worktrees'
+complete -c ship -n '__fish_seen_subcommand_from wt worktree; and __fish_seen_subcommand_from prune' -l close-orphans -d 'Close orphaned workspaces'
 
 # recipe (with dynamic recipe name completion)
 complete -c ship -n '__fish_seen_subcommand_from recipe; and not __fish_seen_subcommand_from list ls run launch save capture' -a 'list run save'

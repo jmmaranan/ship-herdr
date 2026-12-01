@@ -3153,3 +3153,98 @@ func TestRemoteIPv4MaskedAcrossPaneTitleBarAndChrome(t *testing.T) {
 		t.Errorf("expected masked %q in Toast:\n%s", maskedIP+":22", txtToast)
 	}
 }
+
+func TestWorktreeModalsAndSidebarBadge(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 34)
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.SidebarVisible = true
+	st.SidebarWidth = 34
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/code/app"}
+	st.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Cwd: "/srv/code/.worktrees/app-feat-auth"}
+	wsMain, _, _ := st.AddWorkspace("app", "/srv/code/app", "", "t1")
+	wsWT, _, _ := st.AddWorkspace("app · feat/auth", "/srv/code/.worktrees/app-feat-auth", "", "t2")
+	st.WorkspaceGit = map[string]workspace.GitSummary{
+		wsMain.ID: {IsRepo: true, IsWorktree: false, Branch: "main"},
+		wsWT.ID:   {IsRepo: true, IsWorktree: true, Branch: "feat/auth", DirtyCount: 2},
+	}
+
+	// 1. SPACES sidebar renders subtle ⎇ badge on flat worktree workspace row.
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtSpaces := screenText(sim)
+	if !strings.Contains(txtSpaces, "⎇") || !strings.Contains(txtSpaces, "app · feat/auth") {
+		t.Errorf("expected SPACES sidebar to show ⎇ badge on linked worktree workspace:\n%s", txtSpaces)
+	}
+
+	// 2. ModalWorktrees renders list, status badges, linked ws badge, and masks remote IPv4.
+	rawIP := "192.168.1.46"
+	maskedIP, _ := state.MaskIPv4(rawIP)
+	st.Machines = []hc.MachineView{{Name: rawIP, Target: "jm@" + rawIP, State: "connected"}}
+	st.Modal = &state.ModalState{
+		Kind:             state.ModalWorktrees,
+		WorktreeRepoName: "app",
+		WorktreeMainRoot: "/srv/code/app",
+		WorktreeMachine:  rawIP,
+		Selected:         1,
+		Worktrees: []state.WorktreeModalItem{
+			{Info: workspace.WorktreeInfo{Path: "/srv/code/app", Branch: "main", Main: true}, WorkspaceIdx: 0, WorkspaceName: "app"},
+			{Info: workspace.WorktreeInfo{Path: "/srv/code/.worktrees/app-feat-auth", Branch: "feat/auth", DirtyCount: 2, Ahead: 1}, WorkspaceIdx: 1, WorkspaceName: "app · feat/auth", AgentCount: 1},
+		},
+	}
+	gWT := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtWT := screenText(sim)
+	if strings.Contains(txtWT, rawIP) {
+		t.Errorf("raw IP %q leaked in ModalWorktrees:\n%s", rawIP, txtWT)
+	}
+	if !strings.Contains(txtWT, "@"+maskedIP) || !strings.Contains(txtWT, "feat/auth") || !strings.Contains(txtWT, "±2") || !strings.Contains(txtWT, "ws2·1") {
+		t.Errorf("ModalWorktrees missing expected details:\n%s", txtWT)
+	}
+	if len(gWT.Modal.Rows) != 2 {
+		t.Errorf("expected 2 clickable rows in ModalWorktrees, got %d", len(gWT.Modal.Rows))
+	}
+
+	// 3. ModalNewWorktree toggles Sibling vs Dedicated and displays live path preview + confinement warning.
+	st.Modal = &state.ModalState{
+		Kind:                 state.ModalNewWorktree,
+		WorktreeRepoName:     "app",
+		WorktreeRepoRoot:     "/srv/code/app",
+		WorktreeMainRoot:     "/srv/code/app",
+		WorktreeDataHome:     "/home/user/.local/share",
+		WorktreeLayout:       config.WorktreeLayoutSibling,
+		WorktreeLayoutSource: "config.toml",
+		Query:                "feat/login",
+	}
+	gNewSib := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtSib := screenText(sim)
+	if !strings.Contains(txtSib, "● Sibling") || !strings.Contains(txtSib, "/srv/code/.worktrees/app-feat-login") {
+		t.Errorf("expected Sibling active + live sibling path preview:\n%s", txtSib)
+	}
+	hasSibBtn, hasDedBtn := false, false
+	for _, b := range gNewSib.Modal.Buttons {
+		if b.ID == "wt:layout_sibling" {
+			hasSibBtn = true
+		}
+		if b.ID == "wt:layout_dedicated" {
+			hasDedBtn = true
+		}
+	}
+	if !hasSibBtn || !hasDedBtn {
+		t.Errorf("expected clickable sibling & dedicated toggle buttons, got %+v", gNewSib.Modal.Buttons)
+	}
+
+	st.Modal.WorktreeLayout = config.WorktreeLayoutDedicated
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtDed := screenText(sim)
+	if !strings.Contains(txtDed, "● Dedicated") || !strings.Contains(txtDed, "/home/user/.local/share/ship-herdr/worktrees/app/feat-login") {
+		t.Errorf("expected Dedicated active + live XDG path preview:\n%s", txtDed)
+	}
+}

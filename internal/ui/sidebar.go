@@ -976,6 +976,21 @@ func drawSidebarWorkspaceRow(
 	}
 	col += 2
 
+	isWorktree := false
+	if st.WorkspaceGit != nil {
+		if g, ok := st.WorkspaceGit[ws.ID]; ok && g.IsRepo && g.IsWorktree {
+			isWorktree = true
+		}
+	}
+	if isWorktree && col+2 < endCol {
+		wtCol := pal.Overlay1
+		if isActive || isSelected {
+			wtCol = pal.Accent
+		}
+		lb.setRune(col, '⎇', tcell.StyleDefault.Background(rowBg).Foreground(wtCol))
+		col += 2
+	}
+
 	suffix := ""
 	if ws.Machine != "" && !sr.Grouped {
 		_, compactM := st.MachineLabels(ws.Machine)

@@ -46,6 +46,7 @@ func BuildRowActionItems(m *state.ModalState) []RowActionItem {
 		return []RowActionItem{
 			{ID: "row:ws_switch", Label: "Switch Workspace", Sublabel: "Focus active tab in this space", Shortcut: "Enter"},
 			{ID: "row:ws_new_tab", Label: "New Tab / Agent", Sublabel: "Launch shell or agent in this space", Shortcut: "c"},
+			{ID: "row:ws_worktrees", Label: "Worktrees…", Sublabel: "List, create, or remove git worktrees", Shortcut: "w"},
 			{ID: "row:ws_rename", Label: "Rename Workspace", Sublabel: "Update display name", Shortcut: "r"},
 			{ID: "row:ws_close", Label: "Close Workspace", Sublabel: "Prompt before closing tabs", Shortcut: "d", Danger: true},
 		}

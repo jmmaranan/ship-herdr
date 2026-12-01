@@ -213,6 +213,7 @@ type FilePreview struct {
 // GitSummary is a lightweight snapshot of a workspace's git branch, dirty count, and upstream delta.
 type GitSummary struct {
 	IsRepo     bool
+	IsWorktree bool
 	Branch     string
 	HeadOID    string
 	Detached   bool
@@ -224,14 +225,16 @@ type GitSummary struct {
 
 // GitRepoInfo summarizes repository metadata and changed files from git status/diff.
 type GitRepoInfo struct {
-	IsRepo   bool
-	Root     string
-	Branch   string
-	HeadOID  string
-	Detached bool
-	Ahead    int
-	Behind   int
-	Files    []ChangedFile
+	IsRepo     bool
+	IsWorktree bool
+	Root       string
+	CommonDir  string
+	Branch     string
+	HeadOID    string
+	Detached   bool
+	Ahead      int
+	Behind     int
+	Files      []ChangedFile
 }
 
 // Summary projects a full GitRepoInfo into a lightweight GitSummary.
@@ -249,6 +252,7 @@ func (r GitRepoInfo) Summary() GitSummary {
 	}
 	return GitSummary{
 		IsRepo:     true,
+		IsWorktree: r.IsWorktree,
 		Branch:     branch,
 		HeadOID:    r.HeadOID,
 		Detached:   r.Detached,

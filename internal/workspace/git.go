@@ -482,6 +482,9 @@ func InspectGitSummary(ctx context.Context, ex Executor, machine, dir string) (G
 		return GitSummary{}, err
 	}
 	info.IsRepo = true
+	if machine == "" {
+		info.IsWorktree = DetectLocalIsWorktree(dir)
+	}
 	return info.Summary(), nil
 }
 

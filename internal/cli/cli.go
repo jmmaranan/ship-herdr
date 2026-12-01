@@ -51,7 +51,7 @@ type GlobalOptions struct {
 // IsSubcommand reports whether arg is a recognized ship CLI subcommand.
 func IsSubcommand(arg string) bool {
 	switch arg {
-	case "ls", "status", "tab", "split", "pane", "ws", "workspace",
+	case "ls", "status", "tab", "split", "pane", "ws", "workspace", "wt", "worktree",
 		"focus", "rename", "close", "zoom", "broadcast", "sidebar", "layout",
 		"files", "changes", "diff", "drawer", "panels", "recipe",
 		"toast", "pin", "unread", "do", "commands", "completion", "update", "help":
@@ -146,6 +146,8 @@ func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr 
 		return runPane(ctx, rest, opts, stdout, stderr)
 	case "ws", "workspace":
 		return runWorkspace(ctx, rest, opts, stdout, stderr)
+	case "wt", "worktree":
+		return runWorktree(ctx, rest, opts, stdout, stderr)
 	case "focus":
 		return runFocus(ctx, rest, opts, stdout, stderr)
 	case "rename":
@@ -1992,6 +1994,14 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 			m["panel_orientation"], m["panel_vertical"], m["panel_swapped"], m["sidebar_panel_mode"], m["drawer_panel_mode"])
 	case "ui.recipe":
 		formatRecipeResult(w, raw)
+	case "worktree.list":
+		formatWorktreeListResult(w, raw)
+	case "worktree.new":
+		formatWorktreeNewResult(w, raw)
+	case "worktree.remove":
+		formatWorktreeRemoveResult(w, raw)
+	case "worktree.prune":
+		formatWorktreePruneResult(w, raw)
 	case "ui.toast":
 		fmt.Fprintf(w, "toast: %v\n", m["message"])
 	case "agent.pin":
@@ -2106,6 +2116,7 @@ Usage:
   ship split [flags] [agent|template|cmd ...]  Split a pane (-v|-h, --pane, --cwd, --task, --raw, --no-focus)
   ship pane <break|move|join|layout> [args...] Break, move, join panes or apply BSP layout presets
   ship ws <new|select|rename|close> [args...]  Manage workspaces
+  ship wt <ls|new|rm|prune> [args...]          Manage git worktrees (alias: ship worktree)
   ship focus <target>                          Focus addr, name, p<id>, ws:<x>, tab:<x>, next, prev, or alert
   ship rename <ws|tab|pane|agent> [target] <name> Rename workspace, tab, pane, or agent
   ship close [pane|tab|ws] [target] [--keep]   Close pane, tab, or workspace

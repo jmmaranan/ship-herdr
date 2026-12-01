@@ -1,0 +1,935 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
+)
+
+const (
+	maxShipConfigBytes  = 64 * 1024        // 64 KiB cap for <repo>/.ship.toml
+	maxCopyFileBytes    = 10 * 1024 * 1024 // 10 MiB cap per copied untracked file
+	worktreeSetupTimout = 60 * time.Second
+)
+
+// WorktreeInfo describes one entry from `git worktree list --porcelain`.
+type WorktreeInfo struct {
+	Path       string `json:"path"`
+	HeadOID    string `json:"head_oid"`
+	Branch     string `json:"branch,omitempty"`
+	Detached   bool   `json:"detached,omitempty"`
+	Bare       bool   `json:"bare,omitempty"`
+	Main       bool   `json:"main,omitempty"`
+	Locked     bool   `json:"locked,omitempty"`
+	LockReason string `json:"lock_reason,omitempty"`
+	Prunable   bool   `json:"prunable,omitempty"`
+	DirtyCount int    `json:"dirty_count"`
+	Ahead      int    `json:"ahead"`
+	Behind     int    `json:"behind"`
+}
+
+// WorktreeRepoMeta describes the git repository owning a directory/worktree.
+type WorktreeRepoMeta struct {
+	RepoRoot    string `json:"repo_root"`
+	MainRoot    string `json:"main_root"`
+	RepoName    string `json:"repo_name"`
+	CommonDir   string `json:"common_dir"`
+	DefaultBase string `json:"default_base,omitempty"`
+	IsWorktree  bool   `json:"is_worktree"`
+}
+
+// CreateWorktreeParams configures git worktree creation, file copying, and setup hooks.
+type CreateWorktreeParams struct {
+	Dir                string
+	Machine            string
+	Branch             string
+	Base               string
+	Layout             string // "sibling" | "dedicated"
+	BaseDir            string
+	BaseDirFromProject bool
+	ExplicitPath       string
+	DataHome           string // optional XDG_DATA_HOME override (resolved automatically when empty)
+	CopyFiles          []string
+	SetupCmd           string // caller must enforce trust before setting
+}
+
+// CreateWorktreeResult reports the outcome of CreateWorktree.
+type CreateWorktreeResult struct {
+	Path        string           `json:"path"`
+	Branch      string           `json:"branch"`
+	Layout      string           `json:"layout"`
+	Repo        WorktreeRepoMeta `json:"repo"`
+	CopiedFiles []string         `json:"copied_files,omitempty"`
+	Warnings    []string         `json:"warnings,omitempty"`
+	SetupRan    bool             `json:"setup_ran,omitempty"`
+	SetupOutput string           `json:"setup_output,omitempty"`
+	SetupError  string           `json:"setup_error,omitempty"`
+}
+
+// RemoveWorktreeResult reports the outcome of RemoveWorktree.
+type RemoveWorktreeResult struct {
+	Path          string `json:"path"`
+	Branch        string `json:"branch,omitempty"`
+	BranchDeleted bool   `json:"branch_deleted,omitempty"`
+	BranchError   string `json:"branch_error,omitempty"`
+}
+
+// PruneWorktreesResult reports the outcome of PruneWorktrees.
+type PruneWorktreesResult struct {
+	DryRun  bool     `json:"dry_run,omitempty"`
+	Pruned  []string `json:"pruned,omitempty"`
+	Summary string   `json:"summary,omitempty"`
+}
+
+// DetectLocalIsWorktree reports whether dir sits inside a linked git worktree
+// (where `.git` is a regular gitfile rather than a directory) without forking git.
+func DetectLocalIsWorktree(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	cur := filepath.Clean(dir)
+	for {
+		fi, err := os.Lstat(filepath.Join(cur, ".git"))
+		if err == nil {
+			return !fi.IsDir()
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+}
+
+// SanitizeBranchSlug converts a git branch name (e.g. "feat/auth_v2") into a
+// single path-safe directory slug ("feat-auth_v2").
+func SanitizeBranchSlug(branch string) (string, error) {
+	b := strings.TrimSpace(branch)
+	if b == "" {
+		return "", errors.New("branch name must not be empty")
+	}
+	if strings.HasPrefix(b, "-") {
+		return "", fmt.Errorf("invalid branch name %q: must not start with '-'", branch)
+	}
+	var sb strings.Builder
+	lastDash := false
+	for _, r := range b {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '.':
+			sb.WriteRune(r)
+			lastDash = false
+		case r == '/' || r == '\\' || r == '-' || r == ' ' || r == '\t' || r == ':':
+			if sb.Len() > 0 && !lastDash {
+				sb.WriteByte('-')
+				lastDash = true
+			}
+		case r < 0x20 || r == 0x7f:
+			return "", fmt.Errorf("invalid branch name %q: control character not allowed", branch)
+		default:
+			if sb.Len() > 0 && !lastDash {
+				sb.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	slug := strings.Trim(sb.String(), "-.")
+	if slug == "" || slug == "." || slug == ".." {
+		return "", fmt.Errorf("invalid branch name %q: empty path slug", branch)
+	}
+	return slug, nil
+}
+
+// ParseWorktreePorcelain parses output of `git worktree list --porcelain` (with or without `-z`).
+func ParseWorktreePorcelain(raw string) ([]WorktreeInfo, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var lines []string
+	if strings.ContainsRune(raw, '\x00') {
+		lines = strings.Split(raw, "\x00")
+	} else {
+		lines = strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	}
+
+	var out []WorktreeInfo
+	var cur *WorktreeInfo
+	flush := func() {
+		if cur != nil && cur.Path != "" {
+			if len(out) == 0 {
+				cur.Main = true
+			}
+			out = append(out, *cur)
+		}
+		cur = nil
+	}
+
+	for _, ln := range lines {
+		if ln == "" {
+			flush()
+			continue
+		}
+		switch {
+		case strings.HasPrefix(ln, "worktree "):
+			flush()
+			cur = &WorktreeInfo{Path: strings.TrimPrefix(ln, "worktree ")}
+		case cur == nil:
+			continue
+		case strings.HasPrefix(ln, "HEAD "):
+			cur.HeadOID = strings.TrimSpace(strings.TrimPrefix(ln, "HEAD "))
+		case strings.HasPrefix(ln, "branch "):
+			ref := strings.TrimSpace(strings.TrimPrefix(ln, "branch "))
+			cur.Branch = strings.TrimPrefix(ref, "refs/heads/")
+		case ln == "detached":
+			cur.Detached = true
+		case ln == "bare":
+			cur.Bare = true
+		case ln == "locked":
+			cur.Locked = true
+		case strings.HasPrefix(ln, "locked "):
+			cur.Locked = true
+			cur.LockReason = strings.TrimSpace(strings.TrimPrefix(ln, "locked "))
+		case ln == "prunable" || strings.HasPrefix(ln, "prunable "):
+			cur.Prunable = true
+		}
+	}
+	flush()
+	return out, nil
+}
+
+// ResolveWorktreePath computes the destination path for a new worktree.
+//
+// Security invariant: when baseDirFromProject is true (sourced from <repo>/.ship.toml),
+// baseDir MUST be a relative path strictly confined inside meta.MainRoot (no leading /,
+// no ~, no .., no .git, and for local paths no symlink resolving outside MainRoot).
+// Invalid project baseDir values (or invalid layouts) are refused with a warning and
+// fall back cleanly to the XDG dedicated path.
+func ResolveWorktreePath(
+	meta WorktreeRepoMeta,
+	machine, branch, layout, baseDir, explicitPath, dataHome string,
+	baseDirFromProject bool,
+) (dest string, effectiveLayout string, warning string, err error) {
+	if strings.TrimSpace(meta.MainRoot) == "" {
+		return "", "", "", errors.New("repository root must not be empty")
+	}
+	slug, err := SanitizeBranchSlug(branch)
+	if err != nil {
+		return "", "", "", err
+	}
+	repoName := strings.TrimSpace(meta.RepoName)
+	if repoName == "" {
+		if machine != "" {
+			repoName = path.Base(meta.MainRoot)
+		} else {
+			repoName = filepath.Base(meta.MainRoot)
+		}
+	}
+	if repoName == "" || repoName == "." || repoName == "/" {
+		repoName = "repo"
+	}
+
+	if dataHome == "" {
+		if machine == "" {
+			dataHome = filepath.Dir(config.DefaultDataDir())
+		} else {
+			dataHome = ".local/share"
+		}
+	}
+
+	dedicatedDest := func() string {
+		if machine != "" {
+			return path.Join(dataHome, "ship-herdr", "worktrees", repoName, slug)
+		}
+		return filepath.Join(dataHome, "ship-herdr", "worktrees", repoName, slug)
+	}
+	siblingDest := func() string {
+		if machine != "" {
+			parent := path.Dir(path.Clean(meta.MainRoot))
+			return path.Join(parent, ".worktrees", repoName+"-"+slug)
+		}
+		parent := filepath.Dir(filepath.Clean(meta.MainRoot))
+		return filepath.Join(parent, ".worktrees", repoName+"-"+slug)
+	}
+
+	// 1. Explicit user CLI --path always wins.
+	if ep := strings.TrimSpace(explicitPath); ep != "" {
+		if machine == "" {
+			ep = expandLocalHome(ep)
+			ep = filepath.Clean(ep)
+		} else {
+			ep = path.Clean(ep)
+		}
+		return ep, "custom", "", nil
+	}
+
+	// 2. BaseDir override (strictly confined when sourced from .ship.toml).
+	if bd := strings.TrimSpace(baseDir); bd != "" {
+		if baseDirFromProject {
+			cleanRel, verr := validateProjectWorktreeBaseDir(meta.MainRoot, machine, bd)
+			if verr != nil {
+				warn := fmt.Sprintf("refused project worktree base_dir %q (%v); falling back to XDG dedicated path", bd, verr)
+				return dedicatedDest(), config.WorktreeLayoutDedicated, warn, nil
+			}
+			if machine != "" {
+				return path.Join(meta.MainRoot, cleanRel, slug), "project", "", nil
+			}
+			return filepath.Join(meta.MainRoot, filepath.FromSlash(cleanRel), slug), "project", "", nil
+		}
+		// User-owned config.toml base_dir.
+		if machine == "" {
+			bd = expandLocalHome(bd)
+			return filepath.Join(filepath.Clean(bd), repoName+"-"+slug), "custom", "", nil
+		}
+		return path.Join(path.Clean(bd), repoName+"-"+slug), "custom", "", nil
+	}
+
+	// 3. Built-in layout: "sibling" vs "dedicated".
+	normLayout, ok := config.NormalizeWorktreeLayout(layout)
+	if !ok {
+		warn := fmt.Sprintf("invalid worktree layout %q; falling back to XDG dedicated path", layout)
+		return dedicatedDest(), config.WorktreeLayoutDedicated, warn, nil
+	}
+	if normLayout == config.WorktreeLayoutDedicated {
+		return dedicatedDest(), config.WorktreeLayoutDedicated, "", nil
+	}
+	return siblingDest(), config.WorktreeLayoutSibling, "", nil
+}
+
+func validateProjectWorktreeBaseDir(mainRoot, machine, baseDir string) (string, error) {
+	raw := strings.TrimSpace(baseDir)
+	if raw == "" {
+		return "", errors.New("empty path")
+	}
+	if strings.HasPrefix(raw, "~") {
+		return "", errors.New("home-relative path not allowed in .ship.toml")
+	}
+	cleanRel, err := validateRelPath(raw)
+	if err != nil {
+		return "", err
+	}
+	if cleanRel == ".git" || strings.HasPrefix(cleanRel, ".git/") {
+		return "", errors.New("cannot place worktrees inside .git")
+	}
+	// On local repos, verify no existing prefix component is a symlink escaping MainRoot.
+	if machine == "" && mainRoot != "" {
+		evalRoot, err := filepath.EvalSymlinks(mainRoot)
+		if err != nil {
+			evalRoot = filepath.Clean(mainRoot)
+		}
+		target := filepath.Join(mainRoot, filepath.FromSlash(cleanRel))
+		if err := ensureLocalPathWithinRoot(evalRoot, target); err != nil {
+			return "", err
+		}
+	}
+	return cleanRel, nil
+}
+
+func ensureLocalPathWithinRoot(evalRoot, candidate string) error {
+	// Walk up until we find an existing ancestor, then verify its real path stays inside evalRoot.
+	cur := filepath.Clean(candidate)
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			resolved, rerr := filepath.EvalSymlinks(cur)
+			if rerr != nil {
+				return fmt.Errorf("resolve symlink %q: %w", cur, rerr)
+			}
+			rel, rerr := filepath.Rel(evalRoot, resolved)
+			if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+				return fmt.Errorf("path escapes repository root via symlink (%s)", resolved)
+			}
+			return nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return nil
+		}
+		cur = parent
+	}
+}
+
+func expandLocalHome(p string) string {
+	if p == "~" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return home
+		}
+	}
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
+// ResolveDataHome returns the XDG data home directory for local or remote machines.
+func ResolveDataHome(ctx context.Context, exec Executor, machine string) string {
+	if machine == "" {
+		return filepath.Dir(config.DefaultDataDir())
+	}
+	ex, err := resolveExecutor(exec, machine)
+	if err != nil {
+		return ".local/share"
+	}
+	timeout := 5.0
+	res, err := ex.Exec(ctx, hc.ExecParams{
+		Argv:    []string{"sh", "-c", `printf %s "${XDG_DATA_HOME:-$HOME/.local/share}"`},
+		On:      machine,
+		Timeout: &timeout,
+	})
+	if err == nil && res.Code != nil && *res.Code == 0 {
+		if out, derr := decodeExecOutput(res.Stdout); derr == nil {
+			if s := strings.TrimSpace(string(out)); s != "" {
+				return s
+			}
+		}
+	}
+	return ".local/share"
+}
+
+// InspectWorktreeRepo inspects git repository metadata for dir, including the main worktree root.
+func InspectWorktreeRepo(ctx context.Context, exec Executor, machine, dir string) (WorktreeRepoMeta, []WorktreeInfo, error) {
+	if strings.TrimSpace(dir) == "" {
+		return WorktreeRepoMeta{}, nil, errors.New("dir must not be empty")
+	}
+	ex, err := resolveExecutor(exec, machine)
+	if err != nil {
+		return WorktreeRepoMeta{}, nil, err
+	}
+	timeout := 8.0
+	revRes, err := ex.Exec(ctx, hc.ExecParams{
+		Argv:    []string{"git", "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD"},
+		On:      machine,
+		Cwd:     dir,
+		Timeout: &timeout,
+	})
+	if err != nil {
+		return WorktreeRepoMeta{}, nil, err
+	}
+	if revRes.Code == nil || *revRes.Code != 0 {
+		stderrBytes, _ := decodeExecOutput(revRes.Stderr)
+		msg := strings.TrimSpace(string(stderrBytes))
+		if msg == "" {
+			msg = "not inside a git repository"
+		}
+		return WorktreeRepoMeta{}, nil, errors.New(msg)
+	}
+	revOut, err := decodeExecOutput(revRes.Stdout)
+	if err != nil {
+		return WorktreeRepoMeta{}, nil, err
+	}
+	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(string(revOut), "\r\n", "\n"), "\n"), "\n")
+	if len(lines) < 3 {
+		return WorktreeRepoMeta{}, nil, errors.New("unexpected git rev-parse output")
+	}
+	repoRoot := strings.TrimSpace(lines[0])
+	gitDir := strings.TrimSpace(lines[1])
+	commonDir := strings.TrimSpace(lines[2])
+	defaultBase := ""
+	if len(lines) >= 4 {
+		b := strings.TrimSpace(lines[3])
+		if b != "" && b != "HEAD" {
+			defaultBase = b
+		}
+	}
+	resolveRel := func(base, p string) string {
+		if p == "" {
+			return ""
+		}
+		if machine != "" {
+			if path.IsAbs(p) {
+				return path.Clean(p)
+			}
+			return path.Clean(path.Join(base, p))
+		}
+		if filepath.IsAbs(p) {
+			return filepath.Clean(p)
+		}
+		return filepath.Clean(filepath.Join(base, p))
+	}
+	absGitDir := resolveRel(dir, gitDir)
+	absCommonDir := resolveRel(dir, commonDir)
+	isWT := absGitDir != "" && absCommonDir != "" && absGitDir != absCommonDir
+
+	wtRes, err := ex.Exec(ctx, hc.ExecParams{
+		Argv:    []string{"git", "worktree", "list", "--porcelain", "-z"},
+		On:      machine,
+		Cwd:     repoRoot,
+		Timeout: &timeout,
+	})
+	if err != nil {
+		return WorktreeRepoMeta{}, nil, err
+	}
+	if wtRes.Code == nil || *wtRes.Code != 0 {
+		stderrBytes, _ := decodeExecOutput(wtRes.Stderr)
+		return WorktreeRepoMeta{}, nil, fmt.Errorf("git worktree list failed: %s", strings.TrimSpace(string(stderrBytes)))
+	}
+	wtOut, err := decodeExecOutput(wtRes.Stdout)
+	if err != nil {
+		return WorktreeRepoMeta{}, nil, err
+	}
+	wts, err := ParseWorktreePorcelain(string(wtOut))
+	if err != nil {
+		return WorktreeRepoMeta{}, nil, err
+	}
+
+	mainRoot := repoRoot
+	for _, wt := range wts {
+		if wt.Main && !wt.Bare && wt.Path != "" {
+			mainRoot = wt.Path
+			break
+		}
+	}
+	repoName := filepath.Base(mainRoot)
+	if machine != "" {
+		repoName = path.Base(mainRoot)
+	}
+	meta := WorktreeRepoMeta{
+		RepoRoot:    repoRoot,
+		MainRoot:    mainRoot,
+		RepoName:    repoName,
+		CommonDir:   absCommonDir,
+		DefaultBase: defaultBase,
+		IsWorktree:  isWT,
+	}
+	return meta, wts, nil
+}
+
+// ListWorktrees lists all git worktrees for the repository containing dir, optionally
+// enriching each non-bare worktree with dirty/ahead/behind status.
+func ListWorktrees(ctx context.Context, exec Executor, machine, dir string, withStatus bool) (WorktreeRepoMeta, []WorktreeInfo, error) {
+	meta, wts, err := InspectWorktreeRepo(ctx, exec, machine, dir)
+	if err != nil {
+		return WorktreeRepoMeta{}, nil, err
+	}
+	if !withStatus || len(wts) == 0 {
+		return meta, wts, nil
+	}
+
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i := range wts {
+		if wts[i].Bare || wts[i].Prunable || wts[i].Path == "" {
+			continue
+		}
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			sum, serr := InspectGitSummary(ctx, exec, machine, wts[idx].Path)
+			if serr == nil && sum.IsRepo {
+				wts[idx].DirtyCount = sum.DirtyCount
+				wts[idx].Ahead = sum.Ahead
+				wts[idx].Behind = sum.Behind
+			}
+		}()
+	}
+	wg.Wait()
+	return meta, wts, nil
+}
+
+// LoadRepoShipConfig reads and parses <mainRoot>/.ship.toml (capped at 64 KiB).
+// Returns (zero, false, nil) when no .ship.toml exists.
+func LoadRepoShipConfig(ctx context.Context, exec Executor, machine, mainRoot string) (config.ProjectConfig, bool, error) {
+	if strings.TrimSpace(mainRoot) == "" {
+		return config.ProjectConfig{}, false, nil
+	}
+	if machine == "" {
+		p := filepath.Join(mainRoot, ".ship.toml")
+		f, err := os.Open(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return config.ProjectConfig{}, false, nil
+			}
+			return config.ProjectConfig{}, false, err
+		}
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, maxShipConfigBytes+1))
+		if err != nil {
+			return config.ProjectConfig{}, false, err
+		}
+		if len(data) > maxShipConfigBytes {
+			return config.ProjectConfig{}, true, fmt.Errorf(".ship.toml exceeds %d byte limit", maxShipConfigBytes)
+		}
+		pc, err := config.ParseProjectConfig(data)
+		return pc, true, err
+	}
+
+	ex, err := resolveExecutor(exec, machine)
+	if err != nil {
+		return config.ProjectConfig{}, false, err
+	}
+	p := path.Join(mainRoot, ".ship.toml")
+	timeout := 5.0
+	res, err := ex.Exec(ctx, hc.ExecParams{
+		Argv:    []string{"sh", "-c", `if [ ! -f "$1" ]; then exit 44; fi; head -c 65537 -- "$1"`, "_", p},
+		On:      machine,
+		Timeout: &timeout,
+	})
+	if err != nil {
+		return config.ProjectConfig{}, false, err
+	}
+	if res.Code != nil && *res.Code == 44 {
+		return config.ProjectConfig{}, false, nil
+	}
+	if res.Code == nil || *res.Code != 0 {
+		return config.ProjectConfig{}, false, nil
+	}
+	data, err := decodeExecOutput(res.Stdout)
+	if err != nil {
+		return config.ProjectConfig{}, false, err
+	}
+	if len(data) > maxShipConfigBytes {
+		return config.ProjectConfig{}, true, fmt.Errorf(".ship.toml exceeds %d byte limit", maxShipConfigBytes)
+	}
+	pc, err := config.ParseProjectConfig(data)
+	return pc, true, err
+}
+
+// CreateWorktree creates a new git worktree, copies configured untracked files from
+// the main worktree, and optionally runs a trusted setup command.
+func CreateWorktree(ctx context.Context, exec Executor, params CreateWorktreeParams) (CreateWorktreeResult, error) {
+	branch := strings.TrimSpace(params.Branch)
+	if branch == "" {
+		return CreateWorktreeResult{}, errors.New("branch name is required")
+	}
+	if strings.HasPrefix(branch, "-") {
+		return CreateWorktreeResult{}, fmt.Errorf("invalid branch name %q", branch)
+	}
+	base := strings.TrimSpace(params.Base)
+	if strings.HasPrefix(base, "-") {
+		return CreateWorktreeResult{}, fmt.Errorf("invalid base ref %q", base)
+	}
+
+	ex, err := resolveExecutor(exec, params.Machine)
+	if err != nil {
+		return CreateWorktreeResult{}, err
+	}
+	meta, _, err := InspectWorktreeRepo(ctx, ex, params.Machine, params.Dir)
+	if err != nil {
+		return CreateWorktreeResult{}, err
+	}
+
+	// Validate branch ref syntax via git itself.
+	chkRes, err := ex.Exec(ctx, hc.ExecParams{
+		Argv: []string{"git", "check-ref-format", "--branch", branch},
+		On:   params.Machine,
+		Cwd:  meta.MainRoot,
+	})
+	if err != nil {
+		return CreateWorktreeResult{}, err
+	}
+	if chkRes.Code == nil || *chkRes.Code != 0 {
+		return CreateWorktreeResult{}, fmt.Errorf("invalid git branch name %q", branch)
+	}
+
+	dataHome := strings.TrimSpace(params.DataHome)
+	if dataHome == "" {
+		dataHome = ResolveDataHome(ctx, ex, params.Machine)
+	}
+
+	dest, effLayout, pathWarn, err := ResolveWorktreePath(
+		meta, params.Machine, branch, params.Layout, params.BaseDir, params.ExplicitPath, dataHome, params.BaseDirFromProject,
+	)
+	if err != nil {
+		return CreateWorktreeResult{}, err
+	}
+
+	var warnings []string
+	if pathWarn != "" {
+		warnings = append(warnings, pathWarn)
+	}
+
+	// Ensure parent directory exists.
+	if params.Machine == "" {
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return CreateWorktreeResult{}, fmt.Errorf("create worktree parent dir: %w", err)
+		}
+	} else {
+		parentDir := path.Dir(dest)
+		mkRes, mkErr := ex.Exec(ctx, hc.ExecParams{
+			Argv: []string{"mkdir", "-p", "--", parentDir},
+			On:   params.Machine,
+		})
+		if mkErr != nil {
+			return CreateWorktreeResult{}, mkErr
+		}
+		if mkRes.Code == nil || *mkRes.Code != 0 {
+			se, _ := decodeExecOutput(mkRes.Stderr)
+			return CreateWorktreeResult{}, fmt.Errorf("create remote worktree dir: %s", strings.TrimSpace(string(se)))
+		}
+	}
+
+	// Determine whether branch already exists locally, on origin, or is new.
+	var addArgv []string
+	if base != "" {
+		addArgv = []string{"git", "worktree", "add", "-b", branch, "--", dest, base}
+	} else if gitRefExists(ctx, ex, params.Machine, meta.MainRoot, "refs/heads/"+branch) {
+		addArgv = []string{"git", "worktree", "add", "--", dest, branch}
+	} else if gitRefExists(ctx, ex, params.Machine, meta.MainRoot, "refs/remotes/origin/"+branch) {
+		addArgv = []string{"git", "worktree", "add", "--track", "-b", branch, "--", dest, "origin/" + branch}
+	} else {
+		addArgv = []string{"git", "worktree", "add", "-b", branch, "--", dest}
+	}
+
+	addRes, err := ex.Exec(ctx, hc.ExecParams{
+		Argv: addArgv,
+		On:   params.Machine,
+		Cwd:  meta.MainRoot,
+	})
+	if err != nil {
+		return CreateWorktreeResult{}, err
+	}
+	if addRes.Code == nil || *addRes.Code != 0 {
+		se, _ := decodeExecOutput(addRes.Stderr)
+		return CreateWorktreeResult{}, fmt.Errorf("git worktree add failed: %s", strings.TrimSpace(string(se)))
+	}
+
+	result := CreateWorktreeResult{
+		Path:     dest,
+		Branch:   branch,
+		Layout:   effLayout,
+		Repo:     meta,
+		Warnings: warnings,
+	}
+
+	// Copy configured relative files from MainRoot into dest.
+	for _, rawFile := range params.CopyFiles {
+		copied, cwarn := copyWorktreeFile(ctx, ex, params.Machine, meta.MainRoot, dest, rawFile)
+		if copied {
+			result.CopiedFiles = append(result.CopiedFiles, rawFile)
+		}
+		if cwarn != "" {
+			result.Warnings = append(result.Warnings, cwarn)
+		}
+	}
+
+	// Run optional trusted setup command inside dest.
+	if setupCmd := strings.TrimSpace(params.SetupCmd); setupCmd != "" {
+		result.SetupRan = true
+		timeout := worktreeSetupTimout.Seconds()
+		sRes, sErr := ex.Exec(ctx, hc.ExecParams{
+			Line:    setupCmd,
+			On:      params.Machine,
+			Cwd:     dest,
+			Timeout: &timeout,
+		})
+		if sErr != nil {
+			result.SetupError = sErr.Error()
+		} else if sRes.TimedOut {
+			result.SetupError = "setup_cmd timed out"
+		} else if sRes.Code == nil || *sRes.Code != 0 {
+			se, _ := decodeExecOutput(sRes.Stderr)
+			so, _ := decodeExecOutput(sRes.Stdout)
+			msg := strings.TrimSpace(string(se))
+			if msg == "" {
+				msg = strings.TrimSpace(string(so))
+			}
+			if msg == "" && sRes.Code != nil {
+				msg = fmt.Sprintf("exit code %d", *sRes.Code)
+			}
+			result.SetupError = msg
+		} else {
+			so, _ := decodeExecOutput(sRes.Stdout)
+			result.SetupOutput = strings.TrimSpace(string(so))
+		}
+	}
+
+	return result, nil
+}
+
+func gitRefExists(ctx context.Context, ex Executor, machine, cwd, ref string) bool {
+	res, err := ex.Exec(ctx, hc.ExecParams{
+		Argv: []string{"git", "show-ref", "--verify", "--quiet", ref},
+		On:   machine,
+		Cwd:  cwd,
+	})
+	return err == nil && res.Code != nil && *res.Code == 0
+}
+
+func copyWorktreeFile(ctx context.Context, ex Executor, machine, mainRoot, destRoot, rawRel string) (bool, string) {
+	rawRel = strings.TrimSpace(rawRel)
+	if rawRel == "" {
+		return false, ""
+	}
+	if strings.HasPrefix(rawRel, "~") {
+		return false, fmt.Sprintf("skipped unsafe copy_files entry %q", rawRel)
+	}
+	cleanRel, err := validateRelPath(rawRel)
+	if err != nil || cleanRel == ".git" || strings.HasPrefix(cleanRel, ".git/") {
+		return false, fmt.Sprintf("skipped unsafe copy_files entry %q", rawRel)
+	}
+
+	if machine == "" {
+		evalRoot, err := filepath.EvalSymlinks(mainRoot)
+		if err != nil {
+			evalRoot = filepath.Clean(mainRoot)
+		}
+		src := filepath.Join(mainRoot, filepath.FromSlash(cleanRel))
+		fi, err := os.Lstat(src)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return false, ""
+			}
+			return false, fmt.Sprintf("copy %s: %v", cleanRel, err)
+		}
+		if err := ensureLocalPathWithinRoot(evalRoot, src); err != nil {
+			return false, fmt.Sprintf("skipped copy_files entry %q: %v", cleanRel, err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			// Re-stat resolved target; ensure it is a regular file inside evalRoot.
+			fi, err = os.Stat(src)
+			if err != nil {
+				return false, fmt.Sprintf("copy %s: %v", cleanRel, err)
+			}
+		}
+		if !fi.Mode().IsRegular() {
+			return false, fmt.Sprintf("skipped non-regular copy_files entry %q", cleanRel)
+		}
+		if fi.Size() > maxCopyFileBytes {
+			return false, fmt.Sprintf("skipped %s (exceeds %d MiB copy limit)", cleanRel, maxCopyFileBytes/(1024*1024))
+		}
+		dst := filepath.Join(destRoot, filepath.FromSlash(cleanRel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return false, fmt.Sprintf("copy %s: %v", cleanRel, err)
+		}
+		data, err := os.ReadFile(src)
+		if err != nil {
+			return false, fmt.Sprintf("copy %s: %v", cleanRel, err)
+		}
+		if err := os.WriteFile(dst, data, fi.Mode().Perm()); err != nil {
+			return false, fmt.Sprintf("copy %s: %v", cleanRel, err)
+		}
+		return true, ""
+	}
+
+	// Remote machine copy using positional parameters (no shell interpolation).
+	script := `src="$1/$3"; dst="$2/$3"; if [ ! -e "$src" ]; then exit 44; fi; if [ -L "$src" ] || [ ! -f "$src" ]; then exit 45; fi; mkdir -p -- "$(dirname "$dst")" && cp -p -- "$src" "$dst"`
+	res, err := ex.Exec(ctx, hc.ExecParams{
+		Argv: []string{"sh", "-c", script, "_", mainRoot, destRoot, cleanRel},
+		On:   machine,
+	})
+	if err != nil {
+		return false, fmt.Sprintf("copy %s: %v", cleanRel, err)
+	}
+	if res.Code != nil && *res.Code == 44 {
+		return false, ""
+	}
+	if res.Code != nil && *res.Code == 45 {
+		return false, fmt.Sprintf("skipped non-regular/symlink copy_files entry %q", cleanRel)
+	}
+	if res.Code == nil || *res.Code != 0 {
+		se, _ := decodeExecOutput(res.Stderr)
+		return false, fmt.Sprintf("copy %s failed: %s", cleanRel, strings.TrimSpace(string(se)))
+	}
+	return true, ""
+}
+
+// RemoveWorktree removes a linked git worktree and optionally deletes its local branch.
+func RemoveWorktree(ctx context.Context, exec Executor, machine, repoDir, targetPath, branchName string, force, deleteBranch bool) (RemoveWorktreeResult, error) {
+	targetPath = strings.TrimSpace(targetPath)
+	if targetPath == "" {
+		return RemoveWorktreeResult{}, errors.New("worktree path is required")
+	}
+	ex, err := resolveExecutor(exec, machine)
+	if err != nil {
+		return RemoveWorktreeResult{}, err
+	}
+
+	argv := []string{"git", "worktree", "remove"}
+	if force {
+		argv = append(argv, "--force")
+	}
+	argv = append(argv, "--", targetPath)
+
+	res, err := ex.Exec(ctx, hc.ExecParams{
+		Argv: argv,
+		On:   machine,
+		Cwd:  repoDir,
+	})
+	if err != nil {
+		return RemoveWorktreeResult{}, err
+	}
+	if res.Code == nil || *res.Code != 0 {
+		se, _ := decodeExecOutput(res.Stderr)
+		return RemoveWorktreeResult{}, fmt.Errorf("git worktree remove failed: %s", strings.TrimSpace(string(se)))
+	}
+
+	out := RemoveWorktreeResult{
+		Path:   targetPath,
+		Branch: strings.TrimSpace(branchName),
+	}
+	if deleteBranch && out.Branch != "" && !strings.HasPrefix(out.Branch, "-") {
+		delFlag := "-d"
+		if force {
+			delFlag = "-D"
+		}
+		bRes, bErr := ex.Exec(ctx, hc.ExecParams{
+			Argv: []string{"git", "branch", delFlag, "--", out.Branch},
+			On:   machine,
+			Cwd:  repoDir,
+		})
+		if bErr != nil {
+			out.BranchError = bErr.Error()
+		} else if bRes.Code == nil || *bRes.Code != 0 {
+			se, _ := decodeExecOutput(bRes.Stderr)
+			out.BranchError = strings.TrimSpace(string(se))
+		} else {
+			out.BranchDeleted = true
+		}
+	}
+	return out, nil
+}
+
+// PruneWorktrees runs `git worktree prune [-n] -v` and returns pruned worktree summaries.
+func PruneWorktrees(ctx context.Context, exec Executor, machine, repoDir string, dryRun bool) (PruneWorktreesResult, error) {
+	ex, err := resolveExecutor(exec, machine)
+	if err != nil {
+		return PruneWorktreesResult{}, err
+	}
+	argv := []string{"git", "worktree", "prune", "-v"}
+	if dryRun {
+		argv = append(argv, "--dry-run")
+	}
+	res, err := ex.Exec(ctx, hc.ExecParams{
+		Argv: argv,
+		On:   machine,
+		Cwd:  repoDir,
+	})
+	if err != nil {
+		return PruneWorktreesResult{}, err
+	}
+	if res.Code == nil || *res.Code != 0 {
+		se, _ := decodeExecOutput(res.Stderr)
+		return PruneWorktreesResult{}, fmt.Errorf("git worktree prune failed: %s", strings.TrimSpace(string(se)))
+	}
+	so, _ := decodeExecOutput(res.Stdout)
+	se, _ := decodeExecOutput(res.Stderr)
+	combined := strings.TrimSpace(string(so) + "\n" + string(se))
+	var pruned []string
+	for _, ln := range strings.Split(combined, "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln != "" {
+			pruned = append(pruned, ln)
+		}
+	}
+	return PruneWorktreesResult{
+		DryRun:  dryRun,
+		Pruned:  pruned,
+		Summary: combined,
+	}, nil
+}

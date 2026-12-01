@@ -347,6 +347,10 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false
 		a.executeBinding(ctx, config.Binding{Action: config.ActionRenameWorkspace})
+	case "row:ws_worktrees":
+		a.state.Mode = state.ModeNormal
+		a.state.MobileInboxOpen = false
+		a.openWorktreesModal(m.TargetWS)
 	case "row:ws_close":
 		a.state.SwitchWorkspace(m.TargetWS)
 		a.state.Mode = state.ModeNormal

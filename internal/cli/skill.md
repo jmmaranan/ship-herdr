@@ -38,8 +38,11 @@ ship tab --name "Tests" --no-focus
 ship tab --no-focus claude "Audit the auth middleware"
 ship split -v --no-focus codex "Check edge cases in internal/vt"
 ship split -h htop
-ship ws new ~/code/api --name api --no-focus
-ship recipe list                               # list saved [[recipe]] layouts (works offline)
+  ship ws new ~/code/api --name api --no-focus
+  ship wt ls                                      # list git worktrees + linked ship workspaces
+  ship wt new feat/auth --no-focus claude "Add OAuth" # create worktree (sibling|dedicated) + open workspace
+  ship wt rm feat/auth --delete-branch            # close workspace & remove worktree
+  ship recipe list                               # list saved [[recipe]] layouts (works offline)
 ship recipe run fullstack --cwd ~/code/api     # launch recipe into a new workspace (--here appends tabs)
 ship recipe save fullstack --desc "Agent + tests"
 ```
@@ -94,8 +97,8 @@ hc read t3n --lines 200
 hc send t3n "Round 2 ready — fixed both blockers, please re-verify."
 ```
 
-Combine with `git worktree add` + `ship ws new <worktree-dir> --name <branch> --no-focus`
-when running parallel agents on the same repository.
+Use `ship wt new <branch> --no-focus --json [agent "prompt"]` (or `--layout sibling|dedicated`)
+when running parallel agents in isolated worktrees on the same repository, and `ship wt rm <branch>` when done.
 
 ## Generic `herdr-app`-style action runner (`ship do`)
 

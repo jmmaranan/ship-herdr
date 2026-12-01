@@ -485,6 +485,8 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 			}
 		}
 		a.state.Modal = &state.ModalState{Kind: state.ModalMachines, Title: "Machines"}
+	case config.ActionOpenWorktrees:
+		a.openWorktreesModal(a.state.ActiveWorkspace)
 	case config.ActionOpenTemplates:
 		if c := a.currentClient(); c != nil {
 			if tpls, err := c.ListTemplates(ctx); err == nil {
@@ -1562,6 +1564,10 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleConfirmModalKey(ctx, m, ev)
 	case state.ModalMachines:
 		a.handleMachinesModalKey(ctx, m, ev)
+	case state.ModalWorktrees:
+		a.handleWorktreesModalKey(ctx, m, ev)
+	case state.ModalNewWorktree:
+		a.handleNewWorktreeModalKey(ctx, m, ev)
 	case state.ModalTemplates:
 		a.handleTemplatesModalKey(ctx, m, ev)
 	case state.ModalLauncher:
@@ -2499,6 +2505,10 @@ func (a *App) confirmModalAction(ctx context.Context, m *state.ModalState, confi
 				}
 			}
 		}
+	case state.ConfirmRemoveWorktree:
+		a.confirmRemoveWorktreeModal(ctx, m)
+	case state.ConfirmTrustWorktreeHook:
+		a.submitNewWorktreeModal(ctx, m, true)
 	case state.ConfirmInterruptAgent:
 		a.quickInterruptAgent(ctx, targetAddr, extra)
 	}

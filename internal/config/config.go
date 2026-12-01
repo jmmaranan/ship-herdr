@@ -47,6 +47,7 @@ type Config struct {
 	CheckUpdates      bool       `toml:"check_updates"`
 	ToastDurationMs   int        `toml:"toast_duration_ms"`
 	Editor            string         `toml:"editor"`
+	Worktree          WorktreeConfig `toml:"worktree"`
 	Keys              KeysConfig     `toml:"keys"`
 	Recipes           []RecipeConfig `toml:"recipe,omitempty"`
 }
@@ -128,6 +129,7 @@ type KeysConfig struct {
 	EditScrollback         []string              `toml:"edit_scrollback"`
 	ClearPane              []string              `toml:"clear_pane"`
 	OpenMachines           []string              `toml:"open_machines"`
+	OpenWorktrees          []string              `toml:"open_worktrees"`
 	OpenTemplates          []string              `toml:"open_templates"`
 	OpenLauncher           []string              `toml:"open_launcher"`
 	PasteImage             []string              `toml:"paste_image"`
@@ -186,6 +188,7 @@ func Default() Config {
 		CheckUpdates:      true,
 		ToastDurationMs:   3000,
 		Editor:            "",
+		Worktree:          DefaultWorktreeConfig(),
 		Keys:              DefaultKeyBindings(),
 	}
 }
@@ -333,6 +336,19 @@ func Load(path string) (Config, *Keymap, []string) {
 	default:
 		cfg.SidebarSortDir = "desc"
 	}
+	if norm, ok := NormalizeWorktreeLayout(cfg.Worktree.Layout); ok && norm != "" {
+		cfg.Worktree.Layout = norm
+	} else {
+		if strings.TrimSpace(cfg.Worktree.Layout) != "" {
+			diags = append(diags, fmt.Sprintf("worktree.layout %q invalid (want sibling|dedicated); using sibling", cfg.Worktree.Layout))
+		}
+		cfg.Worktree.Layout = WorktreeLayoutSibling
+	}
+	cfg.Worktree.BaseDir = strings.TrimSpace(cfg.Worktree.BaseDir)
+	cfg.Worktree.BaseBranch = strings.TrimSpace(cfg.Worktree.BaseBranch)
+	cfg.Worktree.SetupCmd = strings.TrimSpace(cfg.Worktree.SetupCmd)
+	cfg.Worktree.Recipe = strings.TrimSpace(cfg.Worktree.Recipe)
+	cfg.Worktree.CopyFiles = dedupeNonEmptyStrings(cfg.Worktree.CopyFiles)
 
 	if len(cfg.Recipes) > 0 {
 		validRecipes := make([]RecipeConfig, 0, len(cfg.Recipes))
