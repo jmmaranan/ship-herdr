@@ -89,6 +89,37 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	if btn&tcell.Button1 == 0 {
 		return
 	}
+	a.handlePrimaryClick(ctx, x, y, ev.Modifiers(), false)
+}
+
+func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMask, skipTouchDrag bool) {
+	// On mobile, pressing inside a scrollable panel list body (Spaces, Herd, Files, Changes, Detail)
+	// starts a touch-drag scroll gesture; if released without dragging, the tap replays cleanly.
+	if a.geom.IsMobile && !skipTouchDrag {
+		var touchTarget string
+		switch {
+		case a.geom.MobileInboxOpen && !a.geom.SidebarWSRect.Empty() && y > a.geom.SidebarWSRect.Y && a.geom.SidebarWSRect.Contains(x, y):
+			touchTarget = "spaces"
+		case a.geom.MobileInboxOpen && !a.geom.SidebarAgentRect.Empty() && a.geom.SidebarAgentRect.Contains(x, y):
+			touchTarget = "herd"
+		case a.geom.DrawerOpen && !a.geom.Drawer.DetailRect.Empty() && y > a.geom.Drawer.DetailRect.Y && a.geom.Drawer.DetailRect.Contains(x, y):
+			touchTarget = "detail"
+		case a.geom.DrawerOpen && !a.geom.Drawer.FilesListRect.Empty() && a.geom.Drawer.FilesListRect.Contains(x, y):
+			touchTarget = "files"
+		case a.geom.DrawerOpen && !a.geom.Drawer.ChangesListRect.Empty() && a.geom.Drawer.ChangesListRect.Contains(x, y):
+			touchTarget = "changes"
+		}
+		if touchTarget != "" {
+			a.drag = mouseDragState{
+				kind:        dragMobileTouchScroll,
+				startCol:    x,
+				startRow:    y,
+				lastRow:     y,
+				touchTarget: touchTarget,
+			}
+			return
+		}
+	}
 
 	focusSidebar := func(section int) {
 		a.state.Mode = state.ModeNavigate
@@ -421,23 +452,27 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	}
 
 	// 6. Tab bar machine pill, mobile controls ([«][‹][tab][›][+][»]), overflow scroll buttons & tab hits.
+	// Mobile [«] 3-step cycle: Herd -> Spaces -> collapse back to Ship.
 	if !a.geom.TabLeftDrawerRect.Empty() && a.geom.TabLeftDrawerRect.Contains(x, y) {
-		if a.state.MobileInboxOpen {
-			a.handleMobileNavButton(ctx, "nav:ship")
-		} else if a.state.SidebarActiveTab == 1 {
+		switch {
+		case !a.state.MobileInboxOpen:
 			a.handleMobileNavButton(ctx, "nav:herd")
-		} else {
+		case a.state.SidebarActiveTab == 1:
 			a.handleMobileNavButton(ctx, "nav:spaces")
+		default:
+			a.handleMobileNavButton(ctx, "nav:ship")
 		}
 		return
 	}
+	// Mobile [»] 3-step cycle: Files -> Changes -> collapse back to Ship.
 	if !a.geom.TabRightDrawerRect.Empty() && a.geom.TabRightDrawerRect.Contains(x, y) {
-		if a.state.Drawer.Open {
-			a.handleMobileNavButton(ctx, "nav:ship")
-		} else if a.state.Drawer.Tab == int(ui.DrawerTabChanges) {
-			a.handleMobileNavButton(ctx, "nav:changes")
-		} else {
+		switch {
+		case !a.state.Drawer.Open:
 			a.handleMobileNavButton(ctx, "nav:files")
+		case a.state.Drawer.Tab == int(ui.DrawerTabFiles):
+			a.handleMobileNavButton(ctx, "nav:changes")
+		default:
+			a.handleMobileNavButton(ctx, "nav:ship")
 		}
 		return
 	}
@@ -582,7 +617,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 					col := x - pr.Inner.X
 
 					// Ctrl+Click or Alt+Click opens OSC 8 hyperlinks, URLs, or file:line references.
-					if ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt) != 0 {
+					if mods&(tcell.ModCtrl|tcell.ModAlt) != 0 {
 						if link, ok := pvt.LinkAt(absRow, col); ok {
 							a.lastClickCount = 0
 							a.openDetectedLink(ctx, pr.ID, link, false)
@@ -828,6 +863,19 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 			a.recomputeLayoutGeometry()
 			a.scheduleDebouncedResize()
 		}
+	case dragMobileTouchScroll:
+		if dy := a.drag.lastRow - y; dy != 0 {
+			a.drag.moved = true
+			a.drag.lastRow = y
+			switch a.drag.touchTarget {
+			case "spaces":
+				a.scrollSidebarSpacesBy(dy)
+			case "herd":
+				a.scrollSidebarHerdBy(dy)
+			case "files", "changes", "detail":
+				a.scrollDrawerAt(a.drag.startCol, a.drag.startRow, dy, dy)
+			}
+		}
 	case dragPaneSelect:
 		pvt := a.PaneVT(a.drag.paneID)
 		if pvt == nil {
@@ -882,6 +930,15 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 
 func (a *App) finishMouseDrag(ctx context.Context) {
 	kind := a.drag.kind
+	if kind == dragMobileTouchScroll {
+		moved := a.drag.moved
+		sx, sy := a.drag.startCol, a.drag.startRow
+		a.drag = mouseDragState{}
+		if !moved {
+			a.handlePrimaryClick(ctx, sx, sy, 0, true)
+		}
+		return
+	}
 	if kind == dragPaneSelect && a.drag.moved {
 		if pvt := a.PaneVT(a.drag.paneID); pvt != nil {
 			if active, r0, c0, r1, c1 := pvt.SelectionBounds(); active {
@@ -907,49 +964,65 @@ func (a *App) finishMouseDrag(ctx context.Context) {
 	}
 }
 
+func (a *App) scrollSidebarSpacesBy(delta int) {
+	rowStep := ui.EffectiveListRowStep(a.cfg, a.geom.IsMobile)
+	wsH := a.geom.SidebarWSRect.H - ui.SidebarWSHeaderRows(a.geom.SidebarWSRect.H) - ui.SidebarWSBottomPad(a.geom.SidebarWSRect.H)
+	rows := a.geom.SidebarSpaceRows
+	if len(rows) == 0 {
+		rows = a.state.SidebarSpaceRows()
+	}
+	maxScroll := ui.SidebarSpaceMaxScroll(rows, wsH, rowStep)
+	a.state.SidebarWSScroll += delta
+	if a.state.SidebarWSScroll < 0 {
+		a.state.SidebarWSScroll = 0
+	}
+	if a.state.SidebarWSScroll > maxScroll {
+		a.state.SidebarWSScroll = maxScroll
+	}
+}
+
+func (a *App) scrollSidebarHerdBy(delta int) {
+	rowStep := ui.EffectiveListRowStep(a.cfg, a.geom.IsMobile)
+	agH := a.geom.SidebarAgentRect.H - ui.SidebarAgentTopPad(a.geom.SidebarAgentRect.H) - ui.SidebarAgentBottomPad(a.geom.SidebarAgentRect.H)
+	maxScroll := ui.SidebarLowerMaxScroll(a.geom.SidebarLowerRows, agH, rowStep)
+	a.state.SidebarAgentScroll += delta
+	if a.state.SidebarAgentScroll < 0 {
+		a.state.SidebarAgentScroll = 0
+	}
+	if a.state.SidebarAgentScroll > maxScroll {
+		a.state.SidebarAgentScroll = maxScroll
+	}
+}
+
 func (a *App) handleMouseWheel(x, y int, up bool) {
 	rowStep := ui.EffectiveListRowStep(a.cfg, a.geom.IsMobile)
 	wheelStep := 3
 	if rowStep > 1 {
 		wheelStep = 2
 	}
+	delta := wheelStep
+	if up {
+		delta = -wheelStep
+	}
 
 	// 1. Sidebar Workspaces section scroll.
 	if !a.geom.SidebarWSRect.Empty() && a.geom.SidebarWSRect.Contains(x, y) {
-		wsH := a.geom.SidebarWSRect.H - ui.SidebarWSHeaderRows(a.geom.SidebarWSRect.H) - ui.SidebarWSBottomPad(a.geom.SidebarWSRect.H)
-		rows := a.geom.SidebarSpaceRows
-		if len(rows) == 0 {
-			rows = a.state.SidebarSpaceRows()
-		}
-		maxScroll := ui.SidebarSpaceMaxScroll(rows, wsH, rowStep)
-		if up {
-			a.state.SidebarWSScroll -= wheelStep
-		} else {
-			a.state.SidebarWSScroll += wheelStep
-		}
-		if a.state.SidebarWSScroll < 0 {
-			a.state.SidebarWSScroll = 0
-		}
-		if a.state.SidebarWSScroll > maxScroll {
-			a.state.SidebarWSScroll = maxScroll
-		}
+		a.scrollSidebarSpacesBy(delta)
 		return
 	}
 
 	// 2. Sidebar Agents / Terminals section scroll.
 	if !a.geom.SidebarAgentRect.Empty() && a.geom.SidebarAgentRect.Contains(x, y) {
-		agH := a.geom.SidebarAgentRect.H - ui.SidebarAgentTopPad(a.geom.SidebarAgentRect.H) - ui.SidebarAgentBottomPad(a.geom.SidebarAgentRect.H)
-		maxScroll := ui.SidebarLowerMaxScroll(a.geom.SidebarLowerRows, agH, rowStep)
-		if up {
-			a.state.SidebarAgentScroll -= wheelStep
+		a.scrollSidebarHerdBy(delta)
+		return
+	}
+
+	// 2b. Fallback anywhere inside SidebarRect (e.g. mobile header/padding zone).
+	if !a.geom.SidebarRect.Empty() && a.geom.SidebarRect.Contains(x, y) {
+		if a.state.SidebarActiveTab == 1 && ui.EffectiveSidebarPanelMode(a.state, a.geom.IsMobile) == "tabbed" {
+			a.scrollSidebarHerdBy(delta)
 		} else {
-			a.state.SidebarAgentScroll += wheelStep
-		}
-		if a.state.SidebarAgentScroll < 0 {
-			a.state.SidebarAgentScroll = 0
-		}
-		if a.state.SidebarAgentScroll > maxScroll {
-			a.state.SidebarAgentScroll = maxScroll
+			a.scrollSidebarSpacesBy(delta)
 		}
 		return
 	}
@@ -1013,6 +1086,117 @@ func (a *App) handleMouseWheel(x, y int, up bool) {
 	}
 }
 
+func (a *App) scrollModalBy(m *state.ModalState, delta int) {
+	if m == nil || delta == 0 {
+		return
+	}
+	vis := len(a.geom.Modal.Rows)
+	if vis < 1 {
+		vis = 1
+	}
+	if m.Kind == state.ModalHelp {
+		lines, entries := ui.BuildHelpDisplay(a.keymap, m.Query)
+		if len(entries) == 0 {
+			return
+		}
+		maxScroll := len(lines) - vis
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		m.Scroll += delta
+		if m.Scroll < 0 {
+			m.Scroll = 0
+		}
+		if m.Scroll > maxScroll {
+			m.Scroll = maxScroll
+		}
+		// Keep Selected on a visible entry inside the new scroll window so render doesn't snap back.
+		firstEntry, lastEntry := -1, -1
+		for i := m.Scroll; i < len(lines) && i < m.Scroll+vis; i++ {
+			if !lines[i].Header {
+				if firstEntry < 0 {
+					firstEntry = lines[i].EntryIndex
+				}
+				lastEntry = lines[i].EntryIndex
+			}
+		}
+		if firstEntry >= 0 {
+			if m.Selected < firstEntry {
+				m.Selected = firstEntry
+			} else if m.Selected > lastEntry {
+				m.Selected = lastEntry
+			}
+		}
+		return
+	}
+
+	count := 0
+	switch m.Kind {
+	case state.ModalNavigator:
+		count = len(a.state.BuildNavigatorItems(m.Query))
+	case state.ModalSettings:
+		count = len(ui.FilterSettingsRows(a.cfg, m.Query))
+	case state.ModalMachines:
+		count = 1 + len(a.state.Machines)
+	case state.ModalWorktrees:
+		count = len(m.Worktrees)
+	case state.ModalTemplates:
+		count = len(a.state.Templates)
+	case state.ModalLauncher:
+		count = len(m.LauncherItems)
+	case state.ModalPalette:
+		count = len(m.PaletteItems)
+	case state.ModalNotifications:
+		count = len(a.state.FilteredNotifications(m.NotifFilter, m.Query))
+	case state.ModalPaneTransfer:
+		count = len(a.state.BuildPaneTransferItems(m.Extra, m.Query))
+	case state.ModalShipMenu:
+		count = len(ui.BuildShipMenuItemsForViewport(a.state, a.geom.IsMobile))
+	case state.ModalRowActions:
+		count = len(ui.BuildRowActionItems(m))
+	case state.ModalTabList:
+		if ws := a.state.CurrentWorkspace(); ws != nil {
+			count = len(ws.Tabs)
+		}
+	case state.ModalNewWorkspace:
+		count = len(m.DirEntries)
+	}
+	if count <= 0 {
+		return
+	}
+	maxIdx := count - 1
+	maxScroll := count - vis
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	// Advance viewport scroll immediately on the very first wheel/touch flick,
+	// and keep Selected inside the new visible window so Render never snaps Scroll back.
+	m.Scroll += delta
+	if m.Scroll < 0 {
+		m.Scroll = 0
+	}
+	if m.Scroll > maxScroll {
+		m.Scroll = maxScroll
+	}
+	m.Selected += delta
+	if m.Selected < m.Scroll {
+		m.Selected = m.Scroll
+	}
+	visMax := m.Scroll + vis - 1
+	if visMax > maxIdx {
+		visMax = maxIdx
+	}
+	if m.Selected > visMax {
+		m.Selected = visMax
+	}
+	if m.Selected < 0 {
+		m.Selected = 0
+	}
+	if m.Selected > maxIdx {
+		m.Selected = maxIdx
+	}
+}
+
 func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 	m := a.state.Modal
 	if m == nil || m.Kind == state.ModalNone {
@@ -1021,61 +1205,44 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 	x, y := ev.Position()
 	btn := ev.Buttons()
 
-	// Mouse wheel scrolls list modals smoothly without leaking to underlying panes.
+	// Mouse wheel scrolls list modals immediately without leaking to underlying panes.
 	if btn&tcell.WheelUp != 0 || btn&tcell.WheelDown != 0 {
-		delta := 3
+		step := 3
+		if a.geom.IsMobile {
+			step = 2
+			if len(a.geom.Modal.Rows) <= 4 {
+				step = 1
+			}
+		}
 		if btn&tcell.WheelUp != 0 {
-			delta = -3
+			step = -step
 		}
-		maxIdx := -1
-		switch m.Kind {
-		case state.ModalNavigator:
-			maxIdx = len(a.state.BuildNavigatorItems(m.Query)) - 1
-		case state.ModalHelp:
-			_, entries := ui.BuildHelpDisplay(a.keymap, m.Query)
-			maxIdx = len(entries) - 1
-		case state.ModalSettings:
-			maxIdx = len(ui.FilterSettingsRows(a.cfg, m.Query)) - 1
-		case state.ModalMachines:
-			maxIdx = len(a.state.Machines)
-		case state.ModalWorktrees:
-			maxIdx = len(m.Worktrees) - 1
-		case state.ModalTemplates:
-			maxIdx = len(a.state.Templates) - 1
-		case state.ModalLauncher:
-			maxIdx = len(m.LauncherItems) - 1
-		case state.ModalPalette:
-			maxIdx = len(m.PaletteItems) - 1
-		case state.ModalNotifications:
-			maxIdx = len(a.state.FilteredNotifications(m.NotifFilter, m.Query)) - 1
-		case state.ModalPaneTransfer:
-			maxIdx = len(a.state.BuildPaneTransferItems(m.Extra, m.Query)) - 1
-		case state.ModalShipMenu:
-			maxIdx = len(ui.BuildShipMenuItemsForViewport(a.state, a.geom.IsMobile)) - 1
-		case state.ModalRowActions:
-			maxIdx = len(ui.BuildRowActionItems(m)) - 1
-		case state.ModalTabList:
-			if ws := a.state.CurrentWorkspace(); ws != nil {
-				maxIdx = len(ws.Tabs) - 1
-			}
-		case state.ModalNewWorkspace:
-			maxIdx = len(m.DirEntries) - 1
-		}
-		if maxIdx >= 0 {
-			m.Selected += delta
-			if m.Selected < 0 {
-				m.Selected = 0
-			}
-			if m.Selected > maxIdx {
-				m.Selected = maxIdx
-			}
-		}
+		a.scrollModalBy(m, step)
 		return
 	}
 
 	anyBtn := btn & (tcell.Button1 | tcell.Button2 | tcell.Button3)
 	if anyBtn == 0 {
 		a.modalMouseDown = false
+		if a.modalDragActive {
+			moved := a.modalDragMoved
+			hitIdx := a.modalDragHitIdx
+			a.modalDragActive = false
+			a.modalDragMoved = false
+			a.modalDragHitIdx = -1
+			if !moved && hitIdx >= 0 {
+				a.activateModalRow(ctx, m, hitIdx)
+			}
+		}
+		return
+	}
+	// Ongoing mobile touch-drag inside modal list: scroll vertically on drag motion.
+	if a.modalDragActive {
+		if dy := a.modalDragLastY - y; dy != 0 {
+			a.modalDragMoved = true
+			a.modalDragLastY = y
+			a.scrollModalBy(m, dy)
+		}
 		return
 	}
 	if a.modalMouseDown {
@@ -1189,78 +1356,100 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// 2. Check clickable list rows.
+	// 2. Check clickable list rows. On mobile, defer tap activation to release so vertical
+	// finger-drag scrolls the list instead of activating the row under the touch point.
 	for _, hit := range mg.Rows {
 		if !hit.Rect.Contains(x, y) {
 			continue
 		}
-		switch m.Kind {
-		case state.ModalNavigator:
-			m.Selected = hit.Index
-			a.confirmNavigatorSelection(ctx, m)
-		case state.ModalPaneTransfer:
-			m.Selected = hit.Index
-			a.confirmPaneTransferSelection(ctx, m)
-		case state.ModalTemplates:
-			m.Selected = hit.Index
-			a.launchSelectedTemplate(ctx, m)
-		case state.ModalPalette:
-			m.Selected = hit.Index
-			a.confirmPaletteSelection(ctx, m)
-		case state.ModalLauncher:
-			m.Selected = hit.Index
-			a.launchLauncherSelected(ctx, m, "")
-		case state.ModalSettings:
-			m.Selected = hit.Index
-			a.adjustSettingRow(ctx, m, +1)
-		case state.ModalMachines:
-			if m.Selected == hit.Index {
-				a.openSelectedMachine(ctx, m)
-			} else {
-				m.Selected = hit.Index
-			}
-		case state.ModalWorktrees:
-			if m.Selected == hit.Index {
-				a.openSelectedWorktree(ctx, m)
-			} else {
-				m.Selected = hit.Index
-			}
-		case state.ModalHelp:
-			if m.CaptureKey {
-				return
-			}
-			if m.Selected == hit.Index {
-				a.startKeybindCapture(m)
-			} else {
-				m.Selected = hit.Index
-			}
-		case state.ModalNotifications:
-			if m.Selected == hit.Index {
-				a.handleNotificationsModalAction(ctx, m, "notif:jump")
-			} else {
-				m.Selected = hit.Index
-			}
-		case state.ModalShipMenu:
-			m.Selected = hit.Index
-			a.executeShipMenuItem(ctx, hit.Index)
-		case state.ModalRowActions:
-			m.Selected = hit.Index
-			a.executeRowAction(ctx, m, hit.Index)
-		case state.ModalTabList:
-			m.Selected = hit.Index
-			a.handleTabListModalAction(ctx, m, "tab:switch")
-		case state.ModalNewWorkspace:
-			if hit.Index >= 0 && hit.Index < len(m.DirEntries) {
-				m.Selected = hit.Index
-				sel := m.DirEntries[hit.Index]
-				switch sel.Kind {
-				case "current":
-					a.confirmNewWorkspaceModal(ctx, m, false)
-				case "parent", "dir":
-					a.newWorkspaceDrillInto(m, sel.Path)
-				}
+		if a.geom.IsMobile {
+			a.modalDragActive = true
+			a.modalDragLastY = y
+			a.modalDragMoved = false
+			a.modalDragHitIdx = hit.Index
+			return
+		}
+		a.activateModalRow(ctx, m, hit.Index)
+		return
+	}
+	// Touch-drag anywhere inside the modal body on mobile still scrolls the list.
+	if a.geom.IsMobile && len(mg.Rows) > 0 && mg.Box.Contains(x, y) {
+		a.modalDragActive = true
+		a.modalDragLastY = y
+		a.modalDragMoved = false
+		a.modalDragHitIdx = -1
+	}
+}
+
+func (a *App) activateModalRow(ctx context.Context, m *state.ModalState, rowIdx int) {
+	if m == nil {
+		return
+	}
+	switch m.Kind {
+	case state.ModalNavigator:
+		m.Selected = rowIdx
+		a.confirmNavigatorSelection(ctx, m)
+	case state.ModalPaneTransfer:
+		m.Selected = rowIdx
+		a.confirmPaneTransferSelection(ctx, m)
+	case state.ModalTemplates:
+		m.Selected = rowIdx
+		a.launchSelectedTemplate(ctx, m)
+	case state.ModalPalette:
+		m.Selected = rowIdx
+		a.confirmPaletteSelection(ctx, m)
+	case state.ModalLauncher:
+		m.Selected = rowIdx
+		a.launchLauncherSelected(ctx, m, "")
+	case state.ModalSettings:
+		m.Selected = rowIdx
+		a.adjustSettingRow(ctx, m, +1)
+	case state.ModalMachines:
+		if m.Selected == rowIdx {
+			a.openSelectedMachine(ctx, m)
+		} else {
+			m.Selected = rowIdx
+		}
+	case state.ModalWorktrees:
+		if m.Selected == rowIdx {
+			a.openSelectedWorktree(ctx, m)
+		} else {
+			m.Selected = rowIdx
+		}
+	case state.ModalHelp:
+		if m.CaptureKey {
+			return
+		}
+		if m.Selected == rowIdx {
+			a.startKeybindCapture(m)
+		} else {
+			m.Selected = rowIdx
+		}
+	case state.ModalNotifications:
+		if m.Selected == rowIdx {
+			a.handleNotificationsModalAction(ctx, m, "notif:jump")
+		} else {
+			m.Selected = rowIdx
+		}
+	case state.ModalShipMenu:
+		m.Selected = rowIdx
+		a.executeShipMenuItem(ctx, rowIdx)
+	case state.ModalRowActions:
+		m.Selected = rowIdx
+		a.executeRowAction(ctx, m, rowIdx)
+	case state.ModalTabList:
+		m.Selected = rowIdx
+		a.handleTabListModalAction(ctx, m, "tab:switch")
+	case state.ModalNewWorkspace:
+		if rowIdx >= 0 && rowIdx < len(m.DirEntries) {
+			m.Selected = rowIdx
+			sel := m.DirEntries[rowIdx]
+			switch sel.Kind {
+			case "current":
+				a.confirmNewWorkspaceModal(ctx, m, false)
+			case "parent", "dir":
+				a.newWorkspaceDrillInto(m, sel.Path)
 			}
 		}
-		return
 	}
 }

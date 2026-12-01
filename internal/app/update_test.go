@@ -487,6 +487,75 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 		})
 	})
 
+	// 7. Mobile [«] 3-step cycle: Herd -> Spaces -> collapse back to Ship;
+	//    Mobile [»] 3-step cycle: Files -> Changes -> collapse back to Ship.
+	a.post(func() { posCh <- [2]int{a.geom.TabLeftDrawerRect.X + 1, a.geom.TabLeftDrawerRect.Y} })
+	leftBtn := <-posCh
+	clickAt(leftBtn[0], leftBtn[1])
+	waitFor("[«] tap 1 focused Herd", func() bool {
+		return readState(func() bool { return a.state.MobileInboxOpen && a.state.SidebarActiveTab == 1 })
+	})
+	clickAt(leftBtn[0], leftBtn[1])
+	waitFor("[«] tap 2 switched to Spaces", func() bool {
+		return readState(func() bool { return a.state.MobileInboxOpen && a.state.SidebarActiveTab == 0 })
+	})
+	clickAt(leftBtn[0], leftBtn[1])
+	waitFor("[«] tap 3 collapsed back to Ship", func() bool {
+		return readState(func() bool { return !a.state.MobileInboxOpen && a.state.Mode == state.ModeNormal })
+	})
+
+	a.post(func() { posCh <- [2]int{a.geom.TabRightDrawerRect.X + 1, a.geom.TabRightDrawerRect.Y} })
+	rightBtn := <-posCh
+	clickAt(rightBtn[0], rightBtn[1])
+	waitFor("[»] tap 1 focused Files", func() bool {
+		return readState(func() bool { return a.state.Drawer.Open && a.state.Drawer.Tab == 0 })
+	})
+	clickAt(rightBtn[0], rightBtn[1])
+	waitFor("[»] tap 2 switched to Changes", func() bool {
+		return readState(func() bool { return a.state.Drawer.Open && a.state.Drawer.Tab == 1 })
+	})
+	clickAt(rightBtn[0], rightBtn[1])
+	waitFor("[»] tap 3 collapsed back to Ship", func() bool {
+		return readState(func() bool { return !a.state.Drawer.Open && a.state.Mode == state.ModeNormal })
+	})
+
+	// 8. Command Palette touch-drag & wheel scrolling immediately advance Scroll without firing tap on drag release.
+	a.post(func() {
+		a.openCommandPalette()
+		a.markDirty()
+	})
+	waitFor("Command Palette rendered with rows", func() bool {
+		return readState(func() bool {
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalPalette && len(a.geom.Modal.Rows) >= 2
+		})
+	})
+	a.post(func() {
+		r := a.geom.Modal.Rows[1].Rect
+		posCh <- [2]int{r.X + 2, r.Y + r.H/2}
+	})
+	dragStart := <-posCh
+	// Drag finger upward by 2 rows -> natural scroll DOWN; release must NOT close modal.
+	sim.InjectMouse(dragStart[0], dragStart[1], tcell.Button1, tcell.ModNone)
+	sim.InjectMouse(dragStart[0], dragStart[1]-1, tcell.Button1, tcell.ModNone)
+	sim.InjectMouse(dragStart[0], dragStart[1]-2, tcell.Button1, tcell.ModNone)
+	sim.InjectMouse(dragStart[0], dragStart[1]-2, tcell.ButtonNone, tcell.ModNone)
+	waitFor("touch drag scrolled Command Palette without closing modal", func() bool {
+		return readState(func() bool {
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalPalette && a.state.Modal.Scroll >= 2
+		})
+	})
+	// Wheel up immediately scrolls back toward top.
+	sim.InjectMouse(dragStart[0], dragStart[1], tcell.WheelUp, tcell.ModNone)
+	waitFor("wheel up scrolled Command Palette back up", func() bool {
+		return readState(func() bool {
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalPalette && a.state.Modal.Scroll == 0
+		})
+	})
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	waitFor("Command Palette closed on Esc", func() bool {
+		return readState(func() bool { return a.state.Modal == nil })
+	})
+
 	// Detach cleanly.
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'q', tcell.ModNone)

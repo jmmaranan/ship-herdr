@@ -2239,18 +2239,28 @@ func TestM3BorderlessDialogStackedRailsAndLightThemeHerdHeaders(t *testing.T) {
 			}
 		}
 	}
-	// Title bar sits flush across top edge (no outer margin, no left accent bar) with 1-row SurfaceHigh highlight.
+	// Title bar uses sub-cell 1/8 block padding ('▁' on top row, SurfaceHigh title row at box.Y+1, '▔' on box.Y+2).
 	rTop, _, stTop, _ := sim.GetContent(box.X, box.Y)
-	_, bgTop, _ := stTop.Decompose()
-	if rTop != ' ' || bgTop != pal.SurfaceHigh {
-		t.Errorf("expected flush 1-row title bar background (SurfaceHigh) at top-left (%d,%d), got rune=%q bg=%v want=%v", box.X, box.Y, rTop, bgTop, pal.SurfaceHigh)
+	fgTop, _, _ := stTop.Decompose()
+	if rTop != '▁' || fgTop != pal.SurfaceHigh {
+		t.Errorf("expected sub-cell '▁' top title padding in SurfaceHigh at (%d,%d), got rune=%q fg=%v want=%v", box.X, box.Y, rTop, fgTop, pal.SurfaceHigh)
+	}
+	rTitle, _, stTitle, _ := sim.GetContent(box.X, box.Y+1)
+	_, bgTitle, _ := stTitle.Decompose()
+	if rTitle != ' ' || bgTitle != pal.SurfaceHigh {
+		t.Errorf("expected flush title row background (SurfaceHigh) at (%d,%d), got rune=%q bg=%v want=%v", box.X, box.Y+1, rTitle, bgTitle, pal.SurfaceHigh)
+	}
+	rBot, _, stBot, _ := sim.GetContent(box.X, box.Y+2)
+	fgBot, _, _ := stBot.Decompose()
+	if rBot != '▔' || fgBot != pal.SurfaceHigh {
+		t.Errorf("expected sub-cell '▔' bottom title padding in SurfaceHigh at (%d,%d), got rune=%q fg=%v want=%v", box.X, box.Y+2, rBot, fgBot, pal.SurfaceHigh)
 	}
 	if strings.Contains(txt, "▎") {
 		t.Errorf("expected no overhanging U+258E '▎' glyphs anywhere on screen")
 	}
-	// Settings modal has 1-row flush title bar + 1-row gap + search bar + rule = box.Y+4 for first row.
-	if len(g.Modal.Rows) == 0 || g.Modal.Rows[0].Rect.Y != box.Y+4 || g.Modal.Rows[0].Rect.X != box.X+2 {
-		t.Errorf("expected 1-row title bar + 2-cell body padding inside Settings modal (box=%+v), got first row=%+v", box, g.Modal.Rows)
+	// Settings modal has 3-row sub-cell title chrome (▁ / title / ▔) + search bar + rule = box.Y+5 for first row.
+	if len(g.Modal.Rows) == 0 || g.Modal.Rows[0].Rect.Y != box.Y+5 || g.Modal.Rows[0].Rect.X != box.X+2 {
+		t.Errorf("expected sub-cell padded title bar + 2-cell body padding inside Settings modal (box=%+v), got first row=%+v", box, g.Modal.Rows)
 	}
 	if !strings.Contains(txt, "search settings…") {
 		t.Errorf("expected Settings modal search placeholder:\n%s", txt)
@@ -3246,29 +3256,55 @@ func TestDialogTitleCenteringDesktopCtrlChipsMobileMarginsAndBorderlessPanes(t *
 		}
 	}
 
-	// 3. Mobile Menu dialog: fills screen with 4-cell margin, clean single-line rows (no extra Sublabel text), vertically centered.
+	// 3. Mobile Menu dialog: 4-cell side margin, height auto-fitted to 4 centered 3-row items (4 chrome + 12 = 16), zero void gap below title.
 	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship"}
 	gMenu := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txtMenu := screenText(sim)
-	if gMenu.Modal.Box.X != 4 || gMenu.Modal.Box.Y != 4 || gMenu.Modal.Box.W != 40 || gMenu.Modal.Box.H != 22 {
-		t.Fatalf("expected mobile Menu dialog to fill screen with 4-cell margin (48x30 -> {4,4,40,22}), got %+v", gMenu.Modal.Box)
+	if gMenu.Modal.Box.X != 4 || gMenu.Modal.Box.W != 40 || gMenu.Modal.Box.H != 16 {
+		t.Fatalf("expected auto-fitted mobile Menu dialog (48x30 -> X=4 W=40 H=16), got %+v", gMenu.Modal.Box)
 	}
 	if strings.Contains(txtMenu, "Claude · Codex · Gemini") {
 		t.Errorf("expected mobile Menu dialog rows to omit extra subtitle lines:\n%s", txtMenu)
 	}
-	if len(gMenu.Modal.Rows) != 4 || gMenu.Modal.Rows[0].Rect.H != 3 {
-		t.Errorf("expected 4 vertically-centered 3-row items in mobile Menu dialog, got %+v", gMenu.Modal.Rows)
+	if len(gMenu.Modal.Rows) != 4 || gMenu.Modal.Rows[0].Rect.H != 3 || gMenu.Modal.Rows[0].Rect.Y != gMenu.Modal.Box.Y+3 {
+		t.Errorf("expected 4 vertically-centered 3-row items flush below title bar in mobile Menu dialog, got box=%+v rows=%+v", gMenu.Modal.Box, gMenu.Modal.Rows)
 	}
 
-	// 4. Mobile Alert Inbox: no ^ Ctrl prefixes on mobile buttons, and 4-cell margin on all sides.
+	// 4. Mobile Alert Inbox: no ^ Ctrl prefixes on mobile buttons, 4-cell side margin, auto-fitted height.
 	st.Modal = &state.ModalState{Kind: state.ModalNotifications, Title: "Alert Inbox"}
 	gMobNotif := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txtMobNotif := screenText(sim)
-	if gMobNotif.Modal.Box.X != 4 || gMobNotif.Modal.Box.Y != 4 || gMobNotif.Modal.Box.W != 40 || gMobNotif.Modal.Box.H != 22 {
-		t.Fatalf("expected mobile Alert Inbox 4-cell margin, got %+v", gMobNotif.Modal.Box)
+	if gMobNotif.Modal.Box.X != 4 || gMobNotif.Modal.Box.W != 40 || gMobNotif.Modal.Box.H > 22 {
+		t.Fatalf("expected auto-fitted mobile Alert Inbox with 4-cell side margin, got %+v", gMobNotif.Modal.Box)
 	}
 	if strings.Contains(txtMobNotif, "^Jump") || strings.Contains(txtMobNotif, "^Clear") {
 		t.Errorf("expected no desktop ^ Ctrl prefixes on mobile buttons:\n%s", txtMobNotif)
+	}
+
+	// 5. Mobile Command Palette: consistent '/' filter icon and vertically centered 3-row items.
+	st.Modal = &state.ModalState{
+		Kind: state.ModalPalette,
+		PaletteItems: []state.PaletteItem{
+			{ID: "a1", Category: "Action", Label: "New Tab"},
+			{ID: "a2", Category: "Theme", Label: "Tokyo Night"},
+		},
+	}
+	gPal := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtPal := screenText(sim)
+	if !strings.Contains(txtPal, " / ") {
+		t.Errorf("expected consistent '/' filter icon in Command Palette:\n%s", txtPal)
+	}
+	if len(gPal.Modal.Rows) != 2 || gPal.Modal.Rows[0].Rect.H != 3 {
+		t.Fatalf("expected 3-row vertically centered Command Palette rows on mobile, got %+v", gPal.Modal.Rows)
+	}
+	palLines := strings.Split(txtPal, "\n")
+	// Text must sit on the middle row (Y+1), with top (Y) and bottom (Y+2) blank padding rows.
+	r0 := gPal.Modal.Rows[0].Rect
+	if !strings.Contains(palLines[r0.Y+1], "New Tab") {
+		t.Errorf("expected Command Palette row text centered on middle row Y=%d:\n%s", r0.Y+1, txtPal)
+	}
+	if strings.Contains(palLines[r0.Y], "New Tab") {
+		t.Errorf("expected Command Palette row text NOT top-aligned on row Y=%d:\n%s", r0.Y, txtPal)
 	}
 }
 

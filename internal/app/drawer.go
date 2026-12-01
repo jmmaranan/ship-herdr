@@ -1914,8 +1914,6 @@ func (a *App) handleDrawerWheel(x, y int, up bool) bool {
 	if !a.geom.DrawerOpen || !a.geom.Drawer.Rect.Contains(x, y) {
 		return false
 	}
-	dg := a.geom.Drawer
-	d := &a.state.Drawer
 	step := 3
 	if up {
 		step = -3
@@ -1928,8 +1926,18 @@ func (a *App) handleDrawerWheel(x, y int, up bool) bool {
 	if up {
 		listStep = -listStep
 	}
-	if !dg.FilesListRect.Empty() && dg.FilesListRect.Contains(x, y) {
-		d.FileScroll += listStep
+	return a.scrollDrawerAt(x, y, listStep, step)
+}
+
+func (a *App) scrollDrawerAt(x, y, listDelta, detailDelta int) bool {
+	if !a.geom.DrawerOpen || !a.geom.Drawer.Rect.Contains(x, y) {
+		return false
+	}
+	dg := a.geom.Drawer
+	d := &a.state.Drawer
+	rowStep := ui.EffectiveListRowStep(a.cfg, a.geom.IsMobile)
+	scrollFiles := func() bool {
+		d.FileScroll += listDelta
 		maxScroll := len(d.TreeEntries) - ui.VisibleRowSlots(dg.FilesListRect.H, 1)
 		if maxScroll < 0 {
 			maxScroll = 0
@@ -1942,8 +1950,8 @@ func (a *App) handleDrawerWheel(x, y int, up bool) bool {
 		}
 		return true
 	}
-	if !dg.ChangesListRect.Empty() && dg.ChangesListRect.Contains(x, y) {
-		d.ChangeScroll += listStep
+	scrollChanges := func() bool {
+		d.ChangeScroll += listDelta
 		maxScroll := len(d.Repo.Files) - ui.VisibleRowSlots(dg.ChangesListRect.H, rowStep)
 		if maxScroll < 0 {
 			maxScroll = 0
@@ -1956,14 +1964,33 @@ func (a *App) handleDrawerWheel(x, y int, up bool) bool {
 		}
 		return true
 	}
+	if !dg.FilesListRect.Empty() && dg.FilesListRect.Contains(x, y) {
+		return scrollFiles()
+	}
+	if !dg.ChangesListRect.Empty() && dg.ChangesListRect.Contains(x, y) {
+		return scrollChanges()
+	}
 	if !dg.DetailRect.Empty() && dg.DetailRect.Contains(x, y) {
 		if d.Tab == int(ui.DrawerTabFiles) {
-			d.PreviewScroll += step
+			d.PreviewScroll += detailDelta
 		} else {
-			d.DiffScroll += step
+			d.DiffScroll += detailDelta
 		}
 		a.clampDrawerDetailScroll()
 		return true
 	}
-	return true
+	// Fallback: any wheel/touch scroll inside the drawer body scrolls the active list or detail view.
+	if d.ShowDetail {
+		if d.Tab == int(ui.DrawerTabFiles) {
+			d.PreviewScroll += detailDelta
+		} else {
+			d.DiffScroll += detailDelta
+		}
+		a.clampDrawerDetailScroll()
+		return true
+	}
+	if d.Tab == int(ui.DrawerTabChanges) {
+		return scrollChanges()
+	}
+	return scrollFiles()
 }

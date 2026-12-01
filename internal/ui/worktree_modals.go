@@ -29,7 +29,9 @@ func renderWorktreesModal(
 		_, comp := st.MachineLabels(m.WorktreeMachine)
 		title += " @" + comp
 	}
-	box := centeredRect(full, 82, 22)
+	wtCount := maxInt(2, len(m.Worktrees))
+	desiredH := modalChromeH + wtCount*modalRowPitch(full, wtCount) + 3
+	box := centeredRect(full, 82, minInt(22, desiredH))
 	footer := modalFooter(box.W, "enter open/switch  n new  d remove  p prune  r refresh  esc close", "tap/enter · n/d/p · esc")
 	inner, mg := drawBox(screen, box, title, footer, pal)
 	if inner.Empty() {

@@ -186,6 +186,7 @@ const (
 	dragDrawerHScroll
 	dragSplitBorder
 	dragPaneSelect
+	dragMobileTouchScroll
 )
 
 type mouseSelectMode int
@@ -205,6 +206,8 @@ type mouseDragState struct {
 	paneInner    layout.Rect
 	startRow     int
 	startCol     int
+	lastRow      int
+	touchTarget  string
 	selectMode   mouseSelectMode
 	wordStartCol int
 	wordEndCol   int
@@ -282,7 +285,11 @@ type App struct {
 	lastClickRow   int
 	lastClickCol   int
 	lastClickCount int
-	modalMouseDown bool
+	modalMouseDown  bool
+	modalDragActive bool
+	modalDragLastY  int
+	modalDragMoved  bool
+	modalDragHitIdx int
 	pasteBuf       strings.Builder
 	inPaste        bool
 	lastSaveAt     time.Time

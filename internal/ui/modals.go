@@ -84,9 +84,14 @@ func RenderModal(
 	return 0, 0, false, ModalGeometry{}
 }
 
-// mobileModalRect fills the mobile viewport with a 4-cell margin on every side
-// (gracefully scaling down only on ultra-small screens so content never collapses).
-func mobileModalRect(full layout.Rect) layout.Rect {
+// modalChromeH is the vertical chrome reserved by drawBox when r.H >= 6:
+// top sub-cell padding (▁) + title row + bottom sub-cell padding/gap (▔) + bottom pad (1).
+const modalChromeH = 4
+
+// mobileModalRect sizes a modal on mobile viewports: full width with a 4-cell margin
+// on left and right, and height auto-fitted to desiredH (capped to leave a 4-cell
+// top/bottom margin so the dialog hugs its content without giant blank gaps).
+func mobileModalRect(full layout.Rect, desiredH int) layout.Rect {
 	mx := 4
 	if full.W < 24 {
 		mx = maxInt(0, (full.W-16)/2)
@@ -100,23 +105,31 @@ func mobileModalRect(full layout.Rect) layout.Rect {
 		w = full.W
 		mx = 0
 	}
-	h := full.H - 2*my
-	if h < 1 {
-		h = full.H
+	maxH := full.H - 2*my
+	if maxH < 1 {
+		maxH = full.H
 		my = 0
 	}
+	h := desiredH
+	if h <= 0 || h > maxH {
+		h = maxH
+	}
+	minH := minInt(maxH, 6)
+	if h < minH {
+		h = minH
+	}
 	return layout.Rect{
-		X: full.X + mx,
-		Y: full.Y + my,
+		X: full.X + (full.W-w)/2,
+		Y: full.Y + (full.H-h)/2,
 		W: w,
 		H: h,
 	}
 }
 
-func centeredRect(full layout.Rect, maxW, maxH int) layout.Rect {
+func centeredRect(full layout.Rect, maxW, desiredH int) layout.Rect {
 	isMobile := full.W > 0 && full.W < 80
 	if isMobile {
-		return mobileModalRect(full)
+		return mobileModalRect(full, desiredH)
 	}
 	hMargin := 6
 	vMargin := 4
@@ -133,8 +146,8 @@ func centeredRect(full layout.Rect, maxW, maxH int) layout.Rect {
 		w = minInt(full.W, 24)
 	}
 	h := full.H - vMargin
-	if h > maxH {
-		h = maxH
+	if desiredH > 0 && h > desiredH {
+		h = desiredH
 	}
 	if h < 7 {
 		h = minInt(full.H, 7)
@@ -145,6 +158,26 @@ func centeredRect(full layout.Rect, maxW, maxH int) layout.Rect {
 		W: w,
 		H: h,
 	}
+}
+
+// modalListRowStep returns the per-item vertical pitch for scrollable modal lists:
+// 3 rows on mobile (1 top pad + centered text + 1 bottom pad) when space allows, 1 row on desktop.
+func modalListRowStep(full layout.Rect, listH int) int {
+	if full.W < 80 && listH >= 6 {
+		return 3
+	}
+	return 1
+}
+
+// modalRowPitch returns the preferred row height for auto-fitting modal boxes before drawBox runs.
+func modalRowPitch(full layout.Rect, itemCount int) int {
+	if full.W < 80 && itemCount > 0 {
+		return 3
+	}
+	if itemCount > 0 && itemCount <= 6 {
+		return 3
+	}
+	return 1
 }
 
 func modalFooter(boxW int, wide, compact string) string {
@@ -164,23 +197,44 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 	bg := modalBodyBg(pal)
 	headerBg := m3SurfaceBg(pal, pal.ActiveRowBg, pal.SurfaceHigh)
 	fillStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
-	fillRect(screen, r, ' ', fillStyle)
 
 	if r.W < 2 || r.H < 2 {
+		fillRect(screen, r, ' ', fillStyle)
 		return r, mg
 	}
 
-	// Title bar sits flush across the top edge of the dialog (no outer margin, no left accent bar),
-	// 1 row tall with 1-cell horizontal padding so the centered title and ✕ close button look crisp.
+	// Sub-cell (~1-2px) vertical title bar padding using Unicode 1/8 block elements:
+	//   r.Y   : '▁' (lower 1/8 block in headerBg over dimmed scrim bg) = ~2px top padding
+	//   r.Y+1 : centered title text + ✕ close button in headerBg
+	//   r.Y+2 : '▔' (upper 1/8 block in headerBg over modalBodyBg) = ~2px bottom padding + breathing gap
+	// Falls back cleanly to a 1-row title bar on ultra-short boxes (r.H < 6).
+	useSubCellPad := r.H >= 6
 	hdrH := 1
 	titleY := r.Y
+	closeHitH := 1
+	if useSubCellPad {
+		hdrH = 3
+		titleY = r.Y + 1
+		closeHitH = 3
+		for x := r.X; x < r.X+r.W; x++ {
+			_, _, existSt, _ := screen.GetContent(x, r.Y)
+			_, existBg, _ := existSt.Decompose()
+			screen.SetContent(x, r.Y, '▁', nil, tcell.StyleDefault.Background(existBg).Foreground(headerBg))
+		}
+		fillRect(screen, layout.Rect{X: r.X, Y: r.Y + 1, W: r.W, H: 1}, ' ', tcell.StyleDefault.Background(headerBg).Foreground(pal.Text))
+		fillRect(screen, layout.Rect{X: r.X, Y: r.Y + 2, W: r.W, H: 1}, '▔', tcell.StyleDefault.Background(bg).Foreground(headerBg))
+		if r.H > 3 {
+			fillRect(screen, layout.Rect{X: r.X, Y: r.Y + 3, W: r.W, H: r.H - 3}, ' ', fillStyle)
+		}
+	} else {
+		fillRect(screen, r, ' ', fillStyle)
+		fillRect(screen, layout.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, ' ', tcell.StyleDefault.Background(headerBg).Foreground(pal.Text))
+	}
+
 	hdrPadX := 0
 	if r.W >= 8 {
 		hdrPadX = 1
 	}
-
-	headerStyle := tcell.StyleDefault.Background(headerBg).Foreground(pal.Text)
-	fillRect(screen, layout.Rect{X: r.X, Y: r.Y, W: r.W, H: hdrH}, ' ', headerStyle)
 
 	closeStartX := r.X + r.W - hdrPadX
 	if r.W >= 12 {
@@ -192,7 +246,7 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 		drawText(screen, cx, titleY, cw, " ✕ ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0).Bold(true))
 		mg.Buttons = append(mg.Buttons, ModalButtonHit{
 			ID:   "close",
-			Rect: layout.Rect{X: cx, Y: r.Y, W: cw, H: hdrH},
+			Rect: layout.Rect{X: cx, Y: r.Y, W: cw, H: closeHitH},
 		})
 		closeStartX = cx - 1
 	}
@@ -216,7 +270,7 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 		}
 	}
 
-	// Body inner rect with horizontal padding and breathing gap below the title bar + 1 row bottom pad.
+	// Body inner rect with horizontal padding + 1 row bottom pad (row r.Y+2 '▔' already provides top breathing gap).
 	_ = footer
 	padX := 0
 	if r.W >= 16 {
@@ -226,8 +280,7 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 	}
 	gapBelow := 0
 	padBot := 0
-	if r.H >= hdrH+4 {
-		gapBelow = 1
+	if useSubCellPad {
 		padBot = 1
 	} else if r.H >= hdrH+2 {
 		padBot = 1
@@ -312,7 +365,13 @@ func renderPaneTransferModal(
 	if m.LaunchTarget == "horizontal" {
 		splitLabel = "horizontal"
 	}
-	box := centeredRect(full, 78, 24)
+	items := st.BuildPaneTransferItems(mode, m.Query)
+	pitch := modalRowPitch(full, len(items))
+	if full.W >= 80 {
+		pitch = 1
+	}
+	desiredH := modalChromeH + 2 + maxInt(1, len(items))*pitch
+	box := centeredRect(full, 78, minInt(24, desiredH))
 	footer := modalFooter(box.W, "↑↓ move  tab split:"+splitLabel+"  enter/click apply  esc close", "↑↓ · tab dir · enter · esc")
 	inner, mg := drawBox(screen, box, title, footer, pal)
 	if inner.Empty() {
@@ -329,7 +388,7 @@ func renderPaneTransferModal(
 		drawModalHotkeyChip(screen, cx, inner.Y, inner.X+inner.W, dirChip, pal, "pane:split_dir", &mg)
 		queryRight = cx - 2
 	}
-	promptPrefix := " › "
+	promptPrefix := " / "
 	drawText(screen, inner.X, inner.Y, 3, promptPrefix, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
 	maxQ := queryRight - (inner.X + 3)
 	if maxQ > 0 {
@@ -350,7 +409,6 @@ func renderPaneTransferModal(
 		}
 	}
 
-	items := st.BuildPaneTransferItems(mode, m.Query)
 	listY := inner.Y + 2
 	listH := inner.H - 2
 	if listH <= 0 {
@@ -363,15 +421,20 @@ func renderPaneTransferModal(
 	if sel < 0 {
 		sel = 0
 	}
+	step := modalListRowStep(full, listH)
+	slots := VisibleRowSlots(listH, step)
+	if slots < 1 {
+		slots = 1
+	}
 	top := m.Scroll
 	if sel < top {
 		top = sel
 	}
-	if sel >= top+listH {
-		top = sel - listH + 1
+	if sel >= top+slots {
+		top = sel - slots + 1
 	}
-	if top > len(items)-listH {
-		top = len(items) - listH
+	if top > len(items)-slots {
+		top = len(items) - slots
 	}
 	if top < 0 {
 		top = 0
@@ -383,21 +446,27 @@ func renderPaneTransferModal(
 		return curX, curY, true, mg
 	}
 
-	for row := 0; row < listH && top+row < len(items); row++ {
-		idx := top + row
+	listBottom := listY + listH
+	for slot := 0; slot < slots && top+slot < len(items); slot++ {
+		idx := top + slot
 		it := items[idx]
-		y := listY + row
+		y := listY + slot*step
 		rowBg := bg
 		if idx == sel {
 			rowBg = pal.SelectionBg
 		}
-		rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}
+		hitH := minInt(step, listBottom-y)
+		if hitH < 1 {
+			hitH = 1
+		}
+		textY := y + hitH/2
+		rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}
 		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: rowRect})
 		fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg))
 		x := inner.X + 1
 
 		dot, dotCol := StatusDotForWordStyled(it.Status, false, cfg.StatusIndicators, pal)
-		screen.SetContent(x, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+		screen.SetContent(x, textY, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 		x += 2
 
 		if it.HasProgram {
@@ -406,7 +475,7 @@ func renderPaneTransferModal(
 				if iconCol == tcell.ColorDefault {
 					iconCol = pal.Overlay1
 				}
-				screen.SetContent(x, y, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
+				screen.SetContent(x, textY, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
 				x += 2
 			}
 		}
@@ -430,7 +499,7 @@ func renderPaneTransferModal(
 				kindTag = kindTag[:2]
 			}
 		}
-		drawText(screen, x, y, kindW, kindTag, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+		drawText(screen, x, textY, kindW, kindTag, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
 		x += kindW
 
 		rem := inner.X + inner.W - x - 1
@@ -440,12 +509,12 @@ func renderPaneTransferModal(
 				lblStyle = lblStyle.Bold(true)
 			}
 			lblW := runewidth.StringWidth(it.Label)
-			drawText(screen, x, y, rem, it.Label, lblStyle)
+			drawText(screen, x, textY, rem, it.Label, lblStyle)
 			if it.Sublabel != "" && rem-lblW > 3 {
 				subX := x + lblW + 2
 				subMax := inner.X + inner.W - subX - 1
 				if subMax > 0 {
-					drawText(screen, subX, y, subMax, it.Sublabel, tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
+					drawText(screen, subX, textY, subMax, it.Sublabel, tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
 				}
 			}
 		}
@@ -461,14 +530,20 @@ func renderNavigatorModal(
 	cfg config.Config,
 	pal config.Palette,
 ) (int, int, bool, ModalGeometry) {
-	box := centeredRect(full, 78, 24)
+	items := st.BuildNavigatorItems(m.Query)
+	pitch := 1
+	if full.W < 80 {
+		pitch = 3
+	}
+	desiredH := modalChromeH + 2 + maxInt(1, len(items))*pitch
+	box := centeredRect(full, 78, minInt(24, desiredH))
 	inner, mg := drawBox(screen, box, "Session Navigator", modalFooter(box.W, "↑↓ move  enter/click jump  esc close", "↑↓ · tap/enter · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false, mg
 	}
 	bg := modalBodyBg(pal)
 	// Prompt line.
-	promptPrefix := " › "
+	promptPrefix := " / "
 	drawText(screen, inner.X, inner.Y, 3, promptPrefix, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
 	drawText(screen, inner.X+3, inner.Y, inner.W-4, m.Query, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
 	curX := inner.X + 3 + runewidth.StringWidth(m.Query)
@@ -484,7 +559,6 @@ func renderNavigatorModal(
 		}
 	}
 
-	items := st.BuildNavigatorItems(m.Query)
 	listY := inner.Y + 2
 	listH := inner.H - 2
 	if listH <= 0 {
@@ -497,10 +571,7 @@ func renderNavigatorModal(
 	if sel < 0 {
 		sel = 0
 	}
-	step := 1
-	if full.W < 80 && listH >= 6 {
-		step = 2
-	}
+	step := modalListRowStep(full, listH)
 	slots := VisibleRowSlots(listH, step)
 	if slots < 1 {
 		slots = 1
@@ -538,12 +609,18 @@ func renderNavigatorModal(
 		if hitH < 1 {
 			hitH = 1
 		}
+		textY := y + hitH/2
 		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}})
 		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}, ' ', tcell.StyleDefault.Background(rowBg))
-		x := inner.X + 1
+		if idx == sel {
+			for dy := 0; dy < hitH; dy++ {
+				putActiveBar(screen, inner.X, y+dy, pal.Accent)
+			}
+		}
+		x := inner.X + 2
 
 		dot, dotCol := StatusDotForWordStyled(it.Status, false, cfg.StatusIndicators, pal)
-		screen.SetContent(x, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+		screen.SetContent(x, textY, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 		x += 2
 
 		if it.HasProgram {
@@ -552,7 +629,7 @@ func renderNavigatorModal(
 				if iconCol == tcell.ColorDefault {
 					iconCol = pal.Overlay1
 				}
-				screen.SetContent(x, y, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
+				screen.SetContent(x, textY, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
 				x += 2
 			}
 		}
@@ -574,7 +651,7 @@ func renderNavigatorModal(
 		} else if it.Kind == "terminal" {
 			kindTag = "live"
 		}
-		drawText(screen, x, y, kindW, kindTag, tcell.StyleDefault.Background(rowBg).Foreground(pal.Mauve))
+		drawText(screen, x, textY, kindW, kindTag, tcell.StyleDefault.Background(rowBg).Foreground(pal.Mauve))
 		x += kindW
 
 		sub := ""
@@ -587,9 +664,9 @@ func renderNavigatorModal(
 		}
 		lw := runewidth.StringWidth(it.Label)
 		avail := inner.X + inner.W - x - 1
-		drawText(screen, x, y, avail, it.Label, lblStyle)
+		drawText(screen, x, textY, avail, it.Label, lblStyle)
 		if sub != "" && lw < avail {
-			drawText(screen, x+lw, y, avail-lw, sub, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+			drawText(screen, x+lw, textY, avail-lw, sub, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
 		}
 	}
 
@@ -905,7 +982,14 @@ func renderSettingsModal(
 	cfg config.Config,
 	pal config.Palette,
 ) (int, int, bool, ModalGeometry) {
-	box := centeredRect(full, 68, 30)
+	allRows := BuildSettingsRows(cfg)
+	rows := FilterSettingsRows(cfg, m.Query)
+	pitch := 1
+	if full.W < 80 {
+		pitch = 3
+	}
+	desiredH := modalChromeH + 2 + maxInt(1, len(rows))*pitch
+	box := centeredRect(full, 68, minInt(30, desiredH))
 	inner, mg := drawBox(screen, box, "Settings", modalFooter(box.W, "type to search  ↑↓ select  ←→/enter/tap change  esc close", "/ search · ↑↓ · tap · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false, mg
@@ -916,9 +1000,6 @@ func renderSettingsModal(
 	fieldBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceHighest)
 	fillRect(screen, layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(fieldBg).Foreground(pal.Text))
 	drawText(screen, inner.X, inner.Y, 3, " / ", tcell.StyleDefault.Background(fieldBg).Foreground(pal.Focus).Bold(true))
-
-	allRows := BuildSettingsRows(cfg)
-	rows := FilterSettingsRows(cfg, m.Query)
 
 	badgeTxt := ""
 	badgeFg := pal.Overlay1
@@ -985,15 +1066,20 @@ func renderSettingsModal(
 		sel = len(rows) - 1
 	}
 	m.Selected = sel
+	step := modalListRowStep(full, listH)
+	slots := VisibleRowSlots(listH, step)
+	if slots < 1 {
+		slots = 1
+	}
 	top := m.Scroll
 	if sel < top {
 		top = sel
 	}
-	if sel >= top+listH {
-		top = sel - listH + 1
+	if sel >= top+slots {
+		top = sel - slots + 1
 	}
-	if top > len(rows)-listH {
-		top = len(rows) - listH
+	if top > len(rows)-slots {
+		top = len(rows) - slots
 	}
 	if top < 0 {
 		top = 0
@@ -1001,31 +1087,39 @@ func renderSettingsModal(
 	m.Scroll = top
 
 	hasAbove := top > 0
-	hasBelow := top+listH < len(rows)
-	for row := 0; row < listH && top+row < len(rows); row++ {
-		i := top + row
+	hasBelow := top+slots < len(rows)
+	listBottom := listY + listH
+	for slot := 0; slot < slots && top+slot < len(rows); slot++ {
+		i := top + slot
 		r := rows[i]
-		y := listY + row
+		y := listY + slot*step
+		hitH := minInt(step, listBottom-y)
+		if hitH < 1 {
+			hitH = 1
+		}
+		textY := y + hitH/2
 		rowBg := bg
 		if i == sel {
 			rowBg = pal.SelectionBg
 		}
-		rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}
+		rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}
 		mg.Rows = append(mg.Rows, HitRow{Index: i, Rect: rowRect})
 		fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg))
 		lblStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text)
 		if i == sel {
 			lblStyle = lblStyle.Bold(true)
-			putActiveBar(screen, inner.X, y, pal.Accent)
+			for dy := 0; dy < hitH; dy++ {
+				putActiveBar(screen, inner.X, y+dy, pal.Accent)
+			}
 		}
 
 		rightPad := 1
 		if hasAbove || hasBelow {
 			rightPad = 2
-			if row == 0 && hasAbove {
-				screen.SetContent(inner.X+inner.W-1, y, '▲', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
-			} else if row == listH-1 && hasBelow {
-				screen.SetContent(inner.X+inner.W-1, y, '▼', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+			if slot == 0 && hasAbove {
+				screen.SetContent(inner.X+inner.W-1, textY, '▲', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+			} else if slot == slots-1 && hasBelow {
+				screen.SetContent(inner.X+inner.W-1, textY, '▼', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
 			}
 		}
 
@@ -1042,13 +1136,13 @@ func renderSettingsModal(
 		maxValW := maxInt(8, inner.W*45/100)
 		vw := minInt(runewidth.StringWidth(valText), maxValW)
 		lblW := maxInt(6, inner.W-vw-3-rightPad)
-		drawText(screen, inner.X+2, y, lblW, r.Label, lblStyle)
+		drawText(screen, inner.X+2, textY, lblW, r.Label, lblStyle)
 		vx := inner.X + inner.W - vw - rightPad
 		if vx < inner.X+2+lblW+1 {
 			vx = inner.X + 2 + lblW + 1
 		}
 		if availVal := inner.X + inner.W - vx - rightPad; availVal > 0 {
-			drawText(screen, vx, y, availVal, valText, valStyle)
+			drawText(screen, vx, textY, availVal, valText, valStyle)
 		}
 	}
 	return curX, inner.Y, true, mg
@@ -1361,7 +1455,10 @@ func renderNewWorkspaceModal(
 }
 
 func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalState, pal config.Palette) ModalGeometry {
-	box := centeredRect(full, 64, 12)
+	estW := minInt(64, maxInt(24, full.W-8)) - 4
+	estLines := len(wrapTextLines(state.MaskTargetIP(m.ConfirmMessage), maxInt(16, estW), 8))
+	desiredH := modalChromeH + maxInt(2, estLines+1) + 3
+	box := centeredRect(full, 64, maxInt(11, desiredH))
 	inner, mg := drawBox(screen, box, state.MaskTargetIP(m.Title), modalFooter(box.W, "y confirm  n/esc cancel  tab/←→ select", "y · n/esc"), pal)
 	if inner.Empty() {
 		return mg
@@ -1435,24 +1532,26 @@ func wrapTextLines(s string, maxW, maxLines int) []string {
 }
 
 // dialogRowLayout chooses a clean vertically-centered row pitch (3-row centered cells when all
-// items fit comfortably, falling back to 1-row scrollable cells for long lists) and returns
-// the row height, vertical top offset inside listH, and number of visible rows.
+// items fit comfortably, falling back to 1-row scrollable cells for long lists). Because modals
+// auto-fit their height to their content, yOffset is always 0 (no void gap below the title bar).
 func dialogRowLayout(itemCount, listH int) (rowH, yOffset, visible int) {
 	if itemCount <= 0 || listH <= 0 {
 		return 1, 0, 0
 	}
 	if itemCount*3 <= listH {
-		totalH := itemCount * 3
-		return 3, (listH - totalH) / 2, itemCount
+		return 3, 0, itemCount
 	}
 	if itemCount <= listH {
-		return 1, (listH - itemCount) / 2, itemCount
+		return 1, 0, itemCount
 	}
 	return 1, 0, listH
 }
 
 func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppState, m *state.ModalState, pal config.Palette) ModalGeometry {
-	box := centeredRect(full, 74, 20)
+	rowCount := 1 + len(st.Machines)
+	pitch := modalRowPitch(full, rowCount)
+	desiredH := modalChromeH + rowCount*pitch + 3
+	box := centeredRect(full, 74, minInt(22, desiredH))
 	inner, mg := drawBox(screen, box, "Machines (Local & SSH)", modalFooter(box.W, "enter open workspace  a add  c reconnect  d remove  esc close", "tap/enter · a/c/d · esc"), pal)
 	if inner.Empty() {
 		return mg
@@ -1589,7 +1688,10 @@ func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppSta
 }
 
 func renderTemplatesModal(screen tcell.Screen, full layout.Rect, st *state.AppState, m *state.ModalState, pal config.Palette) ModalGeometry {
-	box := centeredRect(full, 74, 20)
+	rowCount := maxInt(1, len(st.Templates))
+	pitch := modalRowPitch(full, rowCount)
+	desiredH := modalChromeH + rowCount*pitch
+	box := centeredRect(full, 74, minInt(20, desiredH))
 	inner, mg := drawBox(screen, box, "Agent Templates", modalFooter(box.W, "↑↓ select  enter/tap launch  esc close", "↑↓ · tap/enter · esc"), pal)
 	if inner.Empty() {
 		return mg
@@ -1667,7 +1769,7 @@ func renderLauncherModal(
 	if ws := st.CurrentWorkspace(); ws != nil && ws.Machine != "" {
 		title += " @" + state.MaskTargetIP(ws.Machine)
 	}
-	box := centeredRect(full, 76, 26)
+	box := centeredRect(full, 76, minInt(26, modalChromeH+4+maxInt(1, len(m.LauncherItems))*modalRowPitch(full, len(m.LauncherItems))))
 	footer := modalFooter(box.W, "1-9/enter/tap launch  ctrl+v split-v  ctrl+s split-h  tab +prompt  esc close", "1-9/tap · tab prompt · esc")
 	if m.PromptMode {
 		footer = modalFooter(box.W, "enter launch tab  ctrl+v split-v  ctrl+s split-h  tab/esc back", "enter · ^v/^s · esc")
@@ -1684,7 +1786,7 @@ func renderLauncherModal(
 		promptPrefix = " Task › "
 		promptText = m.TaskPrompt
 	} else {
-		promptPrefix = " › "
+		promptPrefix = " / "
 		promptText = m.Query
 	}
 	pw := runewidth.StringWidth(promptPrefix)
@@ -1764,10 +1866,7 @@ func renderLauncherModal(
 	if sel < 0 {
 		sel = 0
 	}
-	step := 1
-	if full.W < 80 && listH >= 6 {
-		step = 2
-	}
+	step := modalListRowStep(full, listH)
 	slots := VisibleRowSlots(listH, step)
 	if slots < 1 {
 		slots = 1
@@ -1801,6 +1900,7 @@ func renderLauncherModal(
 		if hitH < 1 {
 			hitH = 1
 		}
+		textY := y + hitH/2
 		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}})
 		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}, ' ', tcell.StyleDefault.Background(rowBg))
 		x := inner.X + 2
@@ -1820,7 +1920,7 @@ func renderLauncherModal(
 			} else if ic == tcell.ColorDefault {
 				ic = pal.Overlay1
 			}
-			screen.SetContent(x, y, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(ic))
+			screen.SetContent(x, textY, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(ic))
 			x += 2
 		}
 
@@ -1839,7 +1939,7 @@ func renderLauncherModal(
 			if !it.Installed {
 				badgeCol = pal.Overlay0
 			}
-			drawText(screen, x, y, 6, badge, tcell.StyleDefault.Background(rowBg).Foreground(badgeCol))
+			drawText(screen, x, textY, 6, badge, tcell.StyleDefault.Background(rowBg).Foreground(badgeCol))
 			x += 6
 		}
 
@@ -1873,13 +1973,13 @@ func renderLauncherModal(
 		}
 		if avail > 0 {
 			nw := runewidth.StringWidth(it.Name)
-			drawText(screen, x, y, avail, it.Name, nameStyle)
+			drawText(screen, x, textY, avail, it.Name, nameStyle)
 			if it.Installed && it.Description != "" && nw+2 < avail {
-				drawText(screen, x+nw+2, y, avail-nw-2, it.Description, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+				drawText(screen, x+nw+2, textY, avail-nw-2, it.Description, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
 			}
 		}
 		if rw > 0 && maxX-rw >= x {
-			drawText(screen, maxX-rw, y, rw, right, tcell.StyleDefault.Background(rowBg).Foreground(rightCol))
+			drawText(screen, maxX-rw, textY, rw, right, tcell.StyleDefault.Background(rowBg).Foreground(rightCol))
 		}
 	}
 	return curX, inner.Y, true, mg
@@ -1891,13 +1991,18 @@ func renderPaletteModal(
 	m *state.ModalState,
 	pal config.Palette,
 ) (int, int, bool, ModalGeometry) {
-	box := centeredRect(full, 78, 24)
+	pitch := 1
+	if full.W < 80 {
+		pitch = 3
+	}
+	desiredH := modalChromeH + 2 + maxInt(1, len(m.PaletteItems))*pitch
+	box := centeredRect(full, 78, minInt(24, desiredH))
 	inner, mg := drawBox(screen, box, "Command Palette", modalFooter(box.W, "↑↓ move  enter/tap run  esc close", "↑↓ · tap/enter · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false, mg
 	}
 	bg := modalBodyBg(pal)
-	drawText(screen, inner.X, inner.Y, 3, " › ", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+	drawText(screen, inner.X, inner.Y, 3, " / ", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
 	if m.Query == "" {
 		drawText(screen, inner.X+3, inner.Y, inner.W-4, "search commands, themes, layouts…", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
 	} else {
@@ -1932,10 +2037,7 @@ func renderPaletteModal(
 	if sel < 0 {
 		sel = 0
 	}
-	step := 1
-	if full.W < 80 && listH >= 6 {
-		step = 2
-	}
+	step := modalListRowStep(full, listH)
 	slots := VisibleRowSlots(listH, step)
 	if slots < 1 {
 		slots = 1
@@ -1968,6 +2070,7 @@ func renderPaletteModal(
 		if hitH < 1 {
 			hitH = 1
 		}
+		textY := y + hitH/2
 		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}})
 		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}, ' ', tcell.StyleDefault.Background(rowBg))
 		if idx == sel {
@@ -1990,7 +2093,7 @@ func renderPaletteModal(
 			case "Custom":
 				catCol = pal.Yellow
 			}
-			drawText(screen, x, y, 8, fmt.Sprintf("%-7s", it.Category), tcell.StyleDefault.Background(rowBg).Foreground(catCol))
+			drawText(screen, x, textY, 8, fmt.Sprintf("%-7s", it.Category), tcell.StyleDefault.Background(rowBg).Foreground(catCol))
 			x += 8
 		}
 
@@ -2007,10 +2110,10 @@ func renderPaletteModal(
 			lblStyle = lblStyle.Bold(true)
 		}
 		if avail > 0 {
-			drawText(screen, x, y, avail, it.Label, lblStyle)
+			drawText(screen, x, textY, avail, it.Label, lblStyle)
 		}
 		if sw > 0 && maxX-sw >= x {
-			drawText(screen, maxX-sw, y, sw, it.Shortcut, tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow))
+			drawText(screen, maxX-sw, textY, sw, it.Shortcut, tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow))
 		}
 	}
 	return curX, inner.Y, true, mg
@@ -2045,7 +2148,13 @@ func renderNotificationsModal(
 	if unread > 0 {
 		title = fmt.Sprintf("Alert Inbox (%d unread)", unread)
 	}
-	box := centeredRect(full, 84, 26)
+	items := st.FilteredNotifications(m.NotifFilter, m.Query)
+	pitch := 1
+	if full.W < 80 {
+		pitch = 3
+	}
+	desiredH := modalChromeH + 2 + maxInt(2, len(items))*pitch + 3
+	box := centeredRect(full, 84, minInt(26, desiredH))
 	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter jump  y/n approve  r reply  d dismiss  C clear  esc close", "↑↓ · enter · y/n/r · d · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false, mg
@@ -2105,7 +2214,7 @@ func renderNotificationsModal(
 		screen.SetContent(sx, inner.Y+1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
 	}
 
-	items := st.FilteredNotifications(m.NotifFilter, m.Query)
+	items = st.FilteredNotifications(m.NotifFilter, m.Query)
 	sel := m.Selected
 	if sel < 0 {
 		sel = 0
@@ -2133,18 +2242,25 @@ func renderNotificationsModal(
 		}
 		drawText(screen, inner.X+2, listY, inner.W-4, msg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 	} else {
-		step := 1
-		if full.W < 80 && listH >= 6 {
-			step = 2
-		}
+		step := modalListRowStep(full, listH)
 		slots := VisibleRowSlots(listH, step)
 		if slots < 1 {
 			slots = 1
 		}
-		scroll := 0
-		if sel >= slots {
+		scroll := m.Scroll
+		if sel < scroll {
+			scroll = sel
+		}
+		if sel >= scroll+slots {
 			scroll = sel - slots + 1
 		}
+		if scroll > len(items)-slots {
+			scroll = len(items) - slots
+		}
+		if scroll < 0 {
+			scroll = 0
+		}
+		m.Scroll = scroll
 		listBottom := listY + listH
 		now := time.Now()
 		iconStyle := programs.IconStyle(cfg.IconStyle)
@@ -2164,6 +2280,7 @@ func renderNotificationsModal(
 			if hitH < 1 {
 				hitH = 1
 			}
+			textY := y + hitH/2
 			fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}, ' ', tcell.StyleDefault.Background(rowBg).Foreground(rowFg))
 			mg.Rows = append(mg.Rows, HitRow{
 				Index: idx,
@@ -2185,7 +2302,7 @@ func renderNotificationsModal(
 			liveStatus, _, liveMsg := st.NotificationLiveStatus(n)
 			termName, wsName := st.NotificationLiveNames(n)
 			dot, dotCol := StatusDotForWordStyled(liveStatus, !n.Read, cfg.StatusIndicators, pal)
-			screen.SetContent(rx, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+			screen.SetContent(rx, textY, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 			rx += 2
 
 			if n.HasProgram {
@@ -2194,7 +2311,7 @@ func renderNotificationsModal(
 					if ic == tcell.ColorDefault {
 						ic = pal.Overlay1
 					}
-					screen.SetContent(rx, y, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(ic))
+					screen.SetContent(rx, textY, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(ic))
 					rx += 2
 				}
 			}
@@ -2222,10 +2339,10 @@ func renderNotificationsModal(
 				if idx == sel || !n.Read {
 					stLbl = stLbl.Bold(true)
 				}
-				drawText(screen, rx, y, avail, label, stLbl)
+				drawText(screen, rx, textY, avail, label, stLbl)
 			}
 			if ageW > 0 && maxX-ageW >= rx {
-				drawText(screen, maxX-ageW, y, ageW, age, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+				drawText(screen, maxX-ageW, textY, ageW, age, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
 			}
 		}
 	}
@@ -2332,7 +2449,15 @@ func renderUpdateModal(
 		footerCompact = "r recheck · esc"
 	}
 
-	box := centeredRect(full, 80, 19)
+	desiredH := 19
+	if st.UpdateChecking || u == nil {
+		desiredH = modalChromeH + 3 + 3
+	} else if u.Error != "" {
+		desiredH = modalChromeH + 4 + 3
+	} else if !u.HasUpdate {
+		desiredH = modalChromeH + 5 + 3
+	}
+	box := centeredRect(full, 80, desiredH)
 	compact := box.W < 56
 	inner, mg := drawBox(screen, box, title, modalFooter(box.W, footerWide, footerCompact), pal)
 	if inner.Empty() {
@@ -2648,7 +2773,8 @@ func renderMobileShipQuickSheet(
 	sel int,
 	pal config.Palette,
 ) ModalGeometry {
-	box := mobileModalRect(full)
+	desiredH := modalChromeH + maxInt(1, len(items))*3
+	box := mobileModalRect(full, desiredH)
 
 	title := "Ship"
 	if st != nil && st.ShipVersion != "" {
@@ -2754,7 +2880,12 @@ func renderTabListModal(
 	if ws != nil && ws.Name != "" {
 		title = "Tabs · " + state.MaskTargetIP(ws.Name)
 	}
-	box := centeredRect(full, 62, 22)
+	tabCount := 1
+	if ws != nil && len(ws.Tabs) > 0 {
+		tabCount = len(ws.Tabs)
+	}
+	desiredH := modalChromeH + tabCount*modalRowPitch(full, tabCount) + 3
+	box := centeredRect(full, 62, minInt(22, desiredH))
 	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter switch  n new  d close  esc close", "tap · n new · d close"), pal)
 	if inner.Empty() {
 		return mg

@@ -648,14 +648,18 @@ func renderRowActionsModal(
 
 	var box layout.Rect
 	if isMobile {
-		box = mobileModalRect(full)
+		desiredH := modalChromeH + maxInt(1, len(items))*3
+		if desiredH > full.H-8 {
+			desiredH = modalChromeH + len(items)
+		}
+		box = mobileModalRect(full, desiredH)
 	} else {
 		rowStep := 3
-		boxH := 5 + len(items)*rowStep
+		boxH := modalChromeH + len(items)*rowStep
 		maxBoxH := full.H - 4
 		if boxH > maxBoxH {
 			rowStep = 1
-			boxH = minInt(full.H, 5+len(items))
+			boxH = minInt(full.H, modalChromeH+len(items))
 		}
 		if boxH > full.H {
 			boxH = full.H
