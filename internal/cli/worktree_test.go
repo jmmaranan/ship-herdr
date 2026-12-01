@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jmmaranan/ship-herdr/internal/control"
 )
@@ -182,5 +183,47 @@ func TestCLIWorktreeControlSocketForwarding(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "created worktree feat/ai (dedicated)") {
 		t.Errorf("unexpected text output:\n%s", out.String())
+	}
+}
+
+func TestCLIWorktreeDoesNotFallbackHeadlessOnPostDialTimeout(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	repoDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitCLIWTTest(t, repoDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "a.txt"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCLIWTTest(t, repoDir, "add", "a.txt")
+	runGitCLIWTTest(t, repoDir, "commit", "-m", "init")
+
+	sock := filepath.Join(tmp, "slow.sock")
+	srv, err := control.Listen(sock, func(ctx context.Context, req control.Request) control.Response {
+		// Stall until caller cancels ctx (simulates slow setup_cmd exceeding client deadline).
+		<-ctx.Done()
+		return control.Response{OK: false, Error: "cancelled"}
+	})
+	if err != nil {
+		t.Fatalf("control.Listen: %v", err)
+	}
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	var out, errBuf bytes.Buffer
+	opts := GlobalOptions{ControlSocket: sock}
+	code := Run(ctx, []string{"wt", "new", "feat/no-race", "--dir", repoDir}, opts, &out, &errBuf)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit on post-dial timeout, got 0 (out=%q)", out.String())
+	}
+	// Crucially, headless CreateWorktree must NOT have raced and created the worktree.
+	wantSibling := filepath.Join(tmp, ".worktrees", "repo-feat-no-race")
+	if _, err := os.Stat(wantSibling); err == nil {
+		t.Fatalf("expected NO headless fallback worktree creation after post-dial timeout, but %q exists", wantSibling)
 	}
 }

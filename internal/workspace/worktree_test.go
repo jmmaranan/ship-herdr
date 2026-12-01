@@ -257,3 +257,72 @@ func TestWorktreeLifecycleRealGit(t *testing.T) {
 		t.Errorf("PruneWorktrees = (%+v, %v), want pruned entry", prRes, err)
 	}
 }
+
+func TestWorktreeCopyRefusesDstSymlinkAndRemoteHomeRules(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	repoDir := filepath.Join(tmp, "proj")
+	victim := filepath.Join(tmp, "victim.txt")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(victim, []byte("original-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitForWorktreeTest(t, repoDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, ".env"), []byte("INJECTED=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Commit a branch that contains a malicious symlink at ".env" pointing outside the repo.
+	if err := os.WriteFile(filepath.Join(repoDir, ".gitignore"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitForWorktreeTest(t, repoDir, "add", "README.md")
+	runGitForWorktreeTest(t, repoDir, "commit", "-m", "init")
+	runGitForWorktreeTest(t, repoDir, "checkout", "-b", "evil-branch")
+	_ = os.Remove(filepath.Join(repoDir, ".env"))
+	if err := os.Symlink(victim, filepath.Join(repoDir, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	runGitForWorktreeTest(t, repoDir, "add", ".env")
+	runGitForWorktreeTest(t, repoDir, "commit", "-m", "add symlink")
+	runGitForWorktreeTest(t, repoDir, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, ".env"), []byte("INJECTED=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	res, err := CreateWorktree(ctx, LocalExecutor{}, CreateWorktreeParams{
+		Dir:       repoDir,
+		Branch:    "evil-branch",
+		Layout:    config.WorktreeLayoutSibling,
+		DataHome:  filepath.Join(tmp, "xdg"),
+		CopyFiles: []string{".env"},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+	if len(res.CopiedFiles) != 0 {
+		t.Errorf("expected symlinked destination .env NOT to be copied, got %v", res.CopiedFiles)
+	}
+	gotVictim, _ := os.ReadFile(victim)
+	if string(gotVictim) != "original-secret" {
+		t.Fatalf("SECURITY FAILURE: copyWorktreeFile overwrote victim outside worktree: %q", string(gotVictim))
+	}
+
+	// Remote ResolveWorktreePath refuses relative dataHome when remote HOME is unknown,
+	// and expands remote ~/... against remote HOME when known.
+	remoteMeta := WorktreeRepoMeta{MainRoot: "/Users/jm/code/app", RepoName: "app"}
+	if _, _, _, err := resolveWorktreePathWithHome(remoteMeta, "macos", "feat/x", config.WorktreeLayoutDedicated, "", "", "", "", false); err == nil {
+		t.Errorf("expected error when remote dedicated path has neither absolute XDG_DATA_HOME nor absolute HOME")
+	}
+	gotExp, _, _, err := resolveWorktreePathWithHome(remoteMeta, "macos", "feat/x", config.WorktreeLayoutSibling, "", "~/wt/custom", "", "/Users/jm", false)
+	if err != nil || gotExp != "/Users/jm/wt/custom" {
+		t.Errorf("remote ~/ expansion = (%q, %v), want (/Users/jm/wt/custom, nil)", gotExp, err)
+	}
+}

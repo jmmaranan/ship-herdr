@@ -3,11 +3,13 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/control"
@@ -114,12 +116,14 @@ func runWorktreeList(ctx context.Context, args []string, opts GlobalOptions, std
 		cmdArgs["machine"] = machine
 	}
 
-	rep, err := control.Send(ctx, opts.controlSocketPath(), control.Request{
+	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	rep, err := control.Send(reqCtx, opts.controlSocketPath(), control.Request{
 		Op:             "do",
 		Command:        "worktree.list",
 		Args:           cmdArgs,
 		CallerTerminal: opts.callerTerminal(),
 	})
+	cancel()
 	if err == nil {
 		if !rep.OK {
 			fmt.Fprintf(stderr, "ship wt ls: %s\n", rep.Error)
@@ -130,6 +134,10 @@ func runWorktreeList(ctx context.Context, args []string, opts GlobalOptions, std
 		}
 		formatWorktreeListResult(stdout, rep.Data)
 		return 0
+	}
+	if !errors.Is(err, control.ErrDialFailed) {
+		fmt.Fprintf(stderr, "ship wt ls: %v\n", err)
+		return 1
 	}
 
 	// Headless fallback for local repositories when no ship TUI is attached.
@@ -351,12 +359,14 @@ func runWorktreeNew(ctx context.Context, args []string, opts GlobalOptions, stdo
 		cmdArgs["task"] = task
 	}
 
-	rep, err := control.Send(ctx, opts.controlSocketPath(), control.Request{
+	reqCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	rep, err := control.Send(reqCtx, opts.controlSocketPath(), control.Request{
 		Op:             "do",
 		Command:        "worktree.new",
 		Args:           cmdArgs,
 		CallerTerminal: opts.callerTerminal(),
 	})
+	cancel()
 	if err == nil {
 		if !rep.OK {
 			fmt.Fprintf(stderr, "ship wt new: %s\n", rep.Error)
@@ -367,6 +377,10 @@ func runWorktreeNew(ctx context.Context, args []string, opts GlobalOptions, stdo
 		}
 		formatWorktreeNewResult(stdout, rep.Data)
 		return 0
+	}
+	if !errors.Is(err, control.ErrDialFailed) {
+		fmt.Fprintf(stderr, "ship wt new: %v\n", err)
+		return 1
 	}
 
 	// Headless local fallback when no running ship TUI is attached.
@@ -485,6 +499,10 @@ func runWorktreeRemove(ctx context.Context, args []string, opts GlobalOptions, s
 			dir, i = val, next
 		case strings.HasPrefix(a, "--dir="):
 			dir = strings.TrimPrefix(a, "--dir=")
+		case strings.HasPrefix(a, "--folder="):
+			dir = strings.TrimPrefix(a, "--folder=")
+		case strings.HasPrefix(a, "--cwd="):
+			dir = strings.TrimPrefix(a, "--cwd=")
 		case a == "--on" || a == "--machine":
 			val, next, ok := takeVal(args, i)
 			if !ok {
@@ -528,12 +546,14 @@ func runWorktreeRemove(ctx context.Context, args []string, opts GlobalOptions, s
 		cmdArgs["machine"] = machine
 	}
 
-	rep, err := control.Send(ctx, opts.controlSocketPath(), control.Request{
+	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	rep, err := control.Send(reqCtx, opts.controlSocketPath(), control.Request{
 		Op:             "do",
 		Command:        "worktree.remove",
 		Args:           cmdArgs,
 		CallerTerminal: opts.callerTerminal(),
 	})
+	cancel()
 	if err == nil {
 		if !rep.OK {
 			fmt.Fprintf(stderr, "ship wt rm: %s\n", rep.Error)
@@ -544,6 +564,10 @@ func runWorktreeRemove(ctx context.Context, args []string, opts GlobalOptions, s
 		}
 		formatWorktreeRemoveResult(stdout, rep.Data)
 		return 0
+	}
+	if !errors.Is(err, control.ErrDialFailed) {
+		fmt.Fprintf(stderr, "ship wt rm: %v\n", err)
+		return 1
 	}
 
 	// Headless local fallback.
@@ -619,6 +643,10 @@ func runWorktreePrune(ctx context.Context, args []string, opts GlobalOptions, st
 			dir, i = val, next
 		case strings.HasPrefix(a, "--dir="):
 			dir = strings.TrimPrefix(a, "--dir=")
+		case strings.HasPrefix(a, "--folder="):
+			dir = strings.TrimPrefix(a, "--folder=")
+		case strings.HasPrefix(a, "--cwd="):
+			dir = strings.TrimPrefix(a, "--cwd=")
 		case a == "--on" || a == "--machine":
 			val, next, ok := takeVal(args, i)
 			if !ok {
@@ -654,12 +682,14 @@ func runWorktreePrune(ctx context.Context, args []string, opts GlobalOptions, st
 		cmdArgs["machine"] = machine
 	}
 
-	rep, err := control.Send(ctx, opts.controlSocketPath(), control.Request{
+	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	rep, err := control.Send(reqCtx, opts.controlSocketPath(), control.Request{
 		Op:             "do",
 		Command:        "worktree.prune",
 		Args:           cmdArgs,
 		CallerTerminal: opts.callerTerminal(),
 	})
+	cancel()
 	if err == nil {
 		if !rep.OK {
 			fmt.Fprintf(stderr, "ship wt prune: %s\n", rep.Error)
@@ -670,6 +700,10 @@ func runWorktreePrune(ctx context.Context, args []string, opts GlobalOptions, st
 		}
 		formatWorktreePruneResult(stdout, rep.Data)
 		return 0
+	}
+	if !errors.Is(err, control.ErrDialFailed) {
+		fmt.Fprintf(stderr, "ship wt prune: %v\n", err)
+		return 1
 	}
 
 	// Headless local fallback.

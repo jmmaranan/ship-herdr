@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -23,6 +24,56 @@ func (a *App) worktreeExecutor(machine string) workspace.Executor {
 
 func (a *App) worktreeTrustedHooksPath() string {
 	return config.DefaultTrustedHooksPath()
+}
+
+// runOnUILoop runs fn on the main TUI event loop when running live (a.postWake != nil),
+// or inline in headless unit tests where no UI loop is active.
+func (a *App) runOnUILoop(appCtx, reqCtx context.Context, fn func()) bool {
+	if a.postWake == nil {
+		if a.quit {
+			return false
+		}
+		fn()
+		return true
+	}
+	done := make(chan struct{})
+	aborted := false
+	a.post(func() {
+		defer close(done)
+		if a.quit {
+			aborted = true
+			return
+		}
+		fn()
+		a.markDirty()
+	})
+	select {
+	case <-done:
+		return !aborted
+	case <-reqCtx.Done():
+		return false
+	case <-appCtx.Done():
+		return false
+	}
+}
+
+func (a *App) handleWorktreeControlRequest(appCtx, reqCtx context.Context, req control.Request) control.Response {
+	args := req.Args
+	if args == nil {
+		args = map[string]any{}
+	}
+	switch req.Command {
+	case "worktree.list":
+		return a.ctrlWorktreeListAsync(appCtx, reqCtx, args, req.CallerTerminal)
+	case "worktree.new":
+		return a.ctrlWorktreeNewAsync(appCtx, reqCtx, args, req.CallerTerminal)
+	case "worktree.remove":
+		return a.ctrlWorktreeRemoveAsync(appCtx, reqCtx, args, req.CallerTerminal)
+	case "worktree.prune":
+		return a.ctrlWorktreePruneAsync(appCtx, reqCtx, args, req.CallerTerminal)
+	default:
+		return control.Response{OK: false, Error: fmt.Sprintf("unknown worktree command %q", req.Command)}
+	}
 }
 
 func canonicalWorktreePath(machine, p string) string {
@@ -139,22 +190,68 @@ func (a *App) resolveWorktreeTarget(args map[string]any, hasCaller bool, callerL
 	return dir, machine
 }
 
+// Synchronous wrappers kept for handleControlDo fallback and direct unit tests.
 func (a *App) ctrlWorktreeList(ctx context.Context, args map[string]any, hasCaller bool, callerLoc state.PaneLocation, callerPane *state.Pane) control.Response {
-	dir, machine := a.resolveWorktreeTarget(args, hasCaller, callerLoc, callerPane)
+	callerTerm := ""
+	if hasCaller && callerPane != nil {
+		callerTerm = callerPane.TerminalAddr
+	}
+	return a.ctrlWorktreeListAsync(ctx, ctx, args, callerTerm)
+}
+
+func (a *App) ctrlWorktreeNew(ctx context.Context, args map[string]any, hasCaller bool, callerLoc state.PaneLocation, callerPane *state.Pane) control.Response {
+	callerTerm := ""
+	if hasCaller && callerPane != nil {
+		callerTerm = callerPane.TerminalAddr
+	}
+	return a.ctrlWorktreeNewAsync(ctx, ctx, args, callerTerm)
+}
+
+func (a *App) ctrlWorktreeRemove(ctx context.Context, args map[string]any, hasCaller bool, callerLoc state.PaneLocation, callerPane *state.Pane) control.Response {
+	callerTerm := ""
+	if hasCaller && callerPane != nil {
+		callerTerm = callerPane.TerminalAddr
+	}
+	return a.ctrlWorktreeRemoveAsync(ctx, ctx, args, callerTerm)
+}
+
+func (a *App) ctrlWorktreePrune(ctx context.Context, args map[string]any, hasCaller bool, callerLoc state.PaneLocation, callerPane *state.Pane) control.Response {
+	callerTerm := ""
+	if hasCaller && callerPane != nil {
+		callerTerm = callerPane.TerminalAddr
+	}
+	return a.ctrlWorktreePruneAsync(ctx, ctx, args, callerTerm)
+}
+
+func (a *App) ctrlWorktreeListAsync(appCtx, reqCtx context.Context, args map[string]any, callerTerm string) control.Response {
+	var dir, machine string
+	var ex workspace.Executor
+	if !a.runOnUILoop(appCtx, reqCtx, func() {
+		callerLoc, callerPane, hasCaller := a.state.FindPaneByTerminal(callerTerm)
+		dir, machine = a.resolveWorktreeTarget(args, hasCaller, callerLoc, callerPane)
+		ex = a.worktreeExecutor(machine)
+	}) {
+		return control.Response{OK: false, Error: "control request cancelled"}
+	}
 	if dir == "" {
 		return control.Response{OK: false, Error: "worktree.list requires a repository folder"}
 	}
 	withStatus := argBool(args, "status", true)
-	ex := a.worktreeExecutor(machine)
 
-	lctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
+	lctx, cancel := context.WithTimeout(reqCtx, 25*time.Second)
 	meta, wts, err := workspace.ListWorktrees(lctx, ex, machine, dir, withStatus)
+	cancel()
 	if err != nil {
 		return control.Response{OK: false, Error: err.Error()}
 	}
-	matched := a.matchWorktreeWorkspaces(wts, machine)
+
+	var matched []state.WorktreeModalItem
+	if !a.runOnUILoop(appCtx, reqCtx, func() {
+		matched = a.matchWorktreeWorkspaces(wts, machine)
+	}) {
+		return control.Response{OK: false, Error: "control request cancelled"}
+	}
+
 	out := make([]map[string]any, 0, len(matched))
 	for _, it := range matched {
 		row := map[string]any{
@@ -186,25 +283,38 @@ func (a *App) ctrlWorktreeList(ctx context.Context, args map[string]any, hasCall
 	}}
 }
 
-func (a *App) ctrlWorktreeNew(ctx context.Context, args map[string]any, hasCaller bool, callerLoc state.PaneLocation, callerPane *state.Pane) control.Response {
+func (a *App) ctrlWorktreeNewAsync(appCtx, reqCtx context.Context, args map[string]any, callerTerm string) control.Response {
 	branch := strings.TrimSpace(argString(args, "branch"))
 	if branch == "" {
 		return control.Response{OK: false, Error: "worktree.new requires --branch"}
 	}
-	dir, machine := a.resolveWorktreeTarget(args, hasCaller, callerLoc, callerPane)
+
+	var dir, machine string
+	var ex workspace.Executor
+	var globalWT config.WorktreeConfig
+	var storePath string
+	if !a.runOnUILoop(appCtx, reqCtx, func() {
+		callerLoc, callerPane, hasCaller := a.state.FindPaneByTerminal(callerTerm)
+		dir, machine = a.resolveWorktreeTarget(args, hasCaller, callerLoc, callerPane)
+		ex = a.worktreeExecutor(machine)
+		globalWT = a.cfg.Worktree
+		storePath = a.worktreeTrustedHooksPath()
+	}) {
+		return control.Response{OK: false, Error: "control request cancelled"}
+	}
 	if dir == "" {
 		return control.Response{OK: false, Error: "worktree.new requires a repository folder"}
 	}
 
-	ex := a.worktreeExecutor(machine)
-	ictx, icancel := context.WithTimeout(ctx, 10*time.Second)
+	// All git/SSH/.ship.toml/copy/setup_cmd work runs OFF the UI loop.
+	ictx, icancel := context.WithTimeout(reqCtx, 10*time.Second)
 	meta, _, err := workspace.InspectWorktreeRepo(ictx, ex, machine, dir)
 	icancel()
 	if err != nil {
 		return control.Response{OK: false, Error: err.Error()}
 	}
 
-	pctx, pcancel := context.WithTimeout(ctx, 5*time.Second)
+	pctx, pcancel := context.WithTimeout(reqCtx, 5*time.Second)
 	projCfg, _, projErr := workspace.LoadRepoShipConfig(pctx, ex, machine, meta.MainRoot)
 	pcancel()
 
@@ -220,7 +330,7 @@ func (a *App) ctrlWorktreeNew(ctx context.Context, args map[string]any, hasCalle
 		}
 	}
 
-	merged := config.MergeWorktreeConfig(a.cfg.Worktree, projCfg.Worktree, override)
+	merged := config.MergeWorktreeConfig(globalWT, projCfg.Worktree, override)
 	var extraWarnings []string
 	if projErr != nil {
 		extraWarnings = append(extraWarnings, projErr.Error())
@@ -231,14 +341,18 @@ func (a *App) ctrlWorktreeNew(ctx context.Context, args map[string]any, hasCalle
 
 	noSetup := argBool(args, "no_setup", false)
 	trustHooks := argBool(args, "trust_hooks", false)
+	expectedSetup := strings.TrimSpace(argString(args, "expected_setup_cmd"))
 	setupCmd := merged.Config.SetupCmd
 	setupSkippedUntrusted := false
 	if noSetup {
 		setupCmd = ""
 	} else if merged.SetupFromProject && setupCmd != "" {
 		repoKey := config.HookRepoKey(machine, canonicalWorktreePath(machine, meta.MainRoot))
-		storePath := a.worktreeTrustedHooksPath()
 		if trustHooks {
+			// Guard against TOCTOU if the TUI confirm modal passed the exact command shown to the user.
+			if expectedSetup != "" && setupCmd != expectedSetup {
+				return control.Response{OK: false, Error: ".ship.toml setup_cmd changed since confirmation; aborted"}
+			}
 			if terr := config.TrustWorktreeHook(storePath, repoKey, setupCmd); terr != nil {
 				extraWarnings = append(extraWarnings, "could not persist trusted hook: "+terr.Error())
 			}
@@ -253,7 +367,7 @@ func (a *App) ctrlWorktreeNew(ctx context.Context, args map[string]any, hasCalle
 	if setupCmd != "" {
 		timeout = 75 * time.Second
 	}
-	cctx, ccancel := context.WithTimeout(ctx, timeout)
+	cctx, ccancel := context.WithTimeout(reqCtx, timeout)
 	wtRes, err := workspace.CreateWorktree(cctx, ex, workspace.CreateWorktreeParams{
 		Dir:                meta.MainRoot,
 		Machine:            machine,
@@ -278,112 +392,130 @@ func (a *App) ctrlWorktreeNew(ctx context.Context, args map[string]any, hasCalle
 	}
 	focus := argBool(args, "focus", true)
 
-	// Launch workspace using recipe if configured, otherwise spawn initial terminal.
-	var ws *state.Workspace
-	var tab *state.Tab
-	var pane *state.Pane
-	if recName := merged.Config.Recipe; recName != "" {
-		rec, ok := a.cfg.FindRecipe(recName)
-		if !ok {
-			if freshCfg, _, _ := config.Load(a.opts.ConfigPath); len(freshCfg.Recipes) > 0 {
-				a.cfg.Recipes = freshCfg.Recipes
-				rec, ok = a.cfg.FindRecipe(recName)
+	// Open the workspace on the UI loop.
+	var resp control.Response
+	if !a.runOnUILoop(appCtx, reqCtx, func() {
+		var ws *state.Workspace
+		var tab *state.Tab
+		var pane *state.Pane
+		if recName := merged.Config.Recipe; recName != "" {
+			rec, ok := a.cfg.FindRecipe(recName)
+			if !ok {
+				if freshCfg, _, _ := config.Load(a.opts.ConfigPath); len(freshCfg.Recipes) > 0 {
+					a.cfg.Recipes = freshCfg.Recipes
+					rec, ok = a.cfg.FindRecipe(recName)
+				}
+			}
+			if !ok {
+				resp = control.Response{OK: false, Error: fmt.Sprintf("worktree created at %s, but recipe %q not found", wtRes.Path, recName)}
+				return
+			}
+			prevActive := a.state.ActiveWorkspace
+			if lerr := a.LaunchRecipe(appCtx, rec, wtRes.Path, machine, false); lerr != nil {
+				resp = control.Response{OK: false, Error: fmt.Sprintf("worktree created at %s, but recipe launch failed: %v", wtRes.Path, lerr)}
+				return
+			}
+			if len(a.state.Workspaces) > 0 {
+				ws = a.state.Workspaces[len(a.state.Workspaces)-1]
+				ws.Name = wsName
+				if tab = ws.CurrentTab(); tab != nil && tab.Layout != nil {
+					pane = tab.Panes[tab.Layout.Focus]
+				}
+				if !focus && prevActive >= 0 && prevActive < len(a.state.Workspaces) {
+					a.state.SwitchWorkspace(prevActive)
+				}
+			}
+		} else {
+			argv := buildControlArgv(args, machine)
+			w, h := a.screen.Size()
+			cols, rows := a.defaultPaneSize(w, h)
+			spaceID := a.state.NewSharedSpaceID(machine)
+			tabID := a.state.NewSharedTabID(machine)
+			t, serr := a.spawnTerminalFor(appCtx, wtRes.Path, machine, spaceID, tabID, argv, "", cols, rows)
+			if serr != nil {
+				resp = control.Response{OK: false, Error: fmt.Sprintf("worktree created at %s, but spawn terminal failed: %v", wtRes.Path, serr)}
+				return
+			}
+			ws, tab, pane = a.state.AddWorkspaceWithFocus(wsName, wtRes.Path, machine, t.Address, focus)
+			if ws != nil {
+				ws.SourceSpaceID = spaceID
+			}
+			if tab != nil {
+				tab.SourceTabID = tabID
 			}
 		}
-		if !ok {
-			return control.Response{OK: false, Error: fmt.Sprintf("worktree created at %s, but recipe %q not found", wtRes.Path, recName)}
-		}
-		prevActive := a.state.ActiveWorkspace
-		if err := a.LaunchRecipe(ctx, rec, wtRes.Path, machine, false); err != nil {
-			return control.Response{OK: false, Error: fmt.Sprintf("worktree created at %s, but recipe launch failed: %v", wtRes.Path, err)}
-		}
-		if len(a.state.Workspaces) > 0 {
-			ws = a.state.Workspaces[len(a.state.Workspaces)-1]
-			ws.Name = wsName
-			if tab = ws.CurrentTab(); tab != nil && tab.Layout != nil {
-				pane = tab.Panes[tab.Layout.Focus]
-			}
-			if !focus && prevActive >= 0 && prevActive < len(a.state.Workspaces) {
-				a.state.SwitchWorkspace(prevActive)
-			}
-		}
-	} else {
-		argv := buildControlArgv(args, machine)
-		w, h := a.screen.Size()
-		cols, rows := a.defaultPaneSize(w, h)
-		spaceID := a.state.NewSharedSpaceID(machine)
-		tabID := a.state.NewSharedTabID(machine)
-		t, serr := a.spawnTerminalFor(ctx, wtRes.Path, machine, spaceID, tabID, argv, "", cols, rows)
-		if serr != nil {
-			return control.Response{OK: false, Error: fmt.Sprintf("worktree created at %s, but spawn terminal failed: %v", wtRes.Path, serr)}
-		}
-		ws, tab, pane = a.state.AddWorkspaceWithFocus(wsName, wtRes.Path, machine, t.Address, focus)
+
 		if ws != nil {
-			ws.SourceSpaceID = spaceID
+			if a.state.WorkspaceGit == nil {
+				a.state.WorkspaceGit = make(map[string]workspace.GitSummary)
+			}
+			a.state.WorkspaceGit[ws.ID] = workspace.GitSummary{
+				IsRepo:     true,
+				IsWorktree: true,
+				Branch:     wtRes.Branch,
+				UpdatedAt:  time.Now(),
+			}
+			a.refreshWorkspaceGit(ws, focus, true)
+		}
+		if focus {
+			a.recomputeAndSync(appCtx)
+		}
+		a.syncWhereLabels()
+
+		data := map[string]any{
+			"path":                    wtRes.Path,
+			"branch":                  wtRes.Branch,
+			"layout":                  wtRes.Layout,
+			"repo":                    wtRes.Repo,
+			"copied_files":            wtRes.CopiedFiles,
+			"warnings":                wtRes.Warnings,
+			"setup_ran":               wtRes.SetupRan,
+			"setup_skipped_untrusted": setupSkippedUntrusted,
+			"setup_error":             wtRes.SetupError,
+			"focused":                 focus,
+		}
+		if ws != nil {
+			data["workspace"] = ws.ID
+			data["name"] = ws.Name
 		}
 		if tab != nil {
-			tab.SourceTabID = tabID
+			data["tab"] = tab.ID
 		}
-	}
-
-	if ws != nil {
-		if a.state.WorkspaceGit == nil {
-			a.state.WorkspaceGit = make(map[string]workspace.GitSummary)
+		if pane != nil {
+			data["pane"] = fmt.Sprintf("p%d", pane.ID)
+			data["terminal"] = pane.TerminalAddr
 		}
-		a.state.WorkspaceGit[ws.ID] = workspace.GitSummary{
-			IsRepo:     true,
-			IsWorktree: true,
-			Branch:     wtRes.Branch,
-			UpdatedAt:  time.Now(),
-		}
-		a.refreshWorkspaceGit(ws, focus, true)
+		resp = control.Response{OK: true, Data: data}
+	}) {
+		return control.Response{OK: false, Error: "control request cancelled"}
 	}
-	if focus {
-		a.recomputeAndSync(ctx)
-	}
-	a.syncWhereLabels()
-
-	data := map[string]any{
-		"path":                    wtRes.Path,
-		"branch":                  wtRes.Branch,
-		"layout":                  wtRes.Layout,
-		"repo":                    wtRes.Repo,
-		"copied_files":            wtRes.CopiedFiles,
-		"warnings":                wtRes.Warnings,
-		"setup_ran":               wtRes.SetupRan,
-		"setup_skipped_untrusted": setupSkippedUntrusted,
-		"setup_error":             wtRes.SetupError,
-		"focused":                 focus,
-	}
-	if ws != nil {
-		data["workspace"] = ws.ID
-		data["name"] = ws.Name
-	}
-	if tab != nil {
-		data["tab"] = tab.ID
-	}
-	if pane != nil {
-		data["pane"] = fmt.Sprintf("p%d", pane.ID)
-		data["terminal"] = pane.TerminalAddr
-	}
-	return control.Response{OK: true, Data: data}
+	return resp
 }
 
-func (a *App) ctrlWorktreeRemove(ctx context.Context, args map[string]any, hasCaller bool, callerLoc state.PaneLocation, callerPane *state.Pane) control.Response {
+func (a *App) ctrlWorktreeRemoveAsync(appCtx, reqCtx context.Context, args map[string]any, callerTerm string) control.Response {
 	target := strings.TrimSpace(argString(args, "target"))
 	if target == "" {
 		return control.Response{OK: false, Error: "worktree.remove requires --target <branch|path>"}
 	}
-	dir, machine := a.resolveWorktreeTarget(args, hasCaller, callerLoc, callerPane)
+	var dir, machine string
+	var ex workspace.Executor
+	var deleteBranchDefault bool
+	if !a.runOnUILoop(appCtx, reqCtx, func() {
+		callerLoc, callerPane, hasCaller := a.state.FindPaneByTerminal(callerTerm)
+		dir, machine = a.resolveWorktreeTarget(args, hasCaller, callerLoc, callerPane)
+		ex = a.worktreeExecutor(machine)
+		deleteBranchDefault = a.cfg.Worktree.DeleteBranchDefault
+	}) {
+		return control.Response{OK: false, Error: "control request cancelled"}
+	}
 	if dir == "" {
 		return control.Response{OK: false, Error: "worktree.remove requires a repository folder"}
 	}
 	force := argBool(args, "force", false)
-	deleteBranch := argBool(args, "delete_branch", a.cfg.Worktree.DeleteBranchDefault)
+	deleteBranch := argBool(args, "delete_branch", deleteBranchDefault)
 	keepTerminals := argBool(args, "keep_terminals", false)
 
-	ex := a.worktreeExecutor(machine)
-	lctx, lcancel := context.WithTimeout(ctx, 15*time.Second)
+	lctx, lcancel := context.WithTimeout(reqCtx, 20*time.Second)
 	meta, wts, err := workspace.ListWorktrees(lctx, ex, machine, dir, true)
 	lcancel()
 	if err != nil {
@@ -409,15 +541,19 @@ func (a *App) ctrlWorktreeRemove(ctx context.Context, args map[string]any, hasCa
 		return control.Response{OK: false, Error: fmt.Sprintf("worktree %q has %d uncommitted change(s); pass --force to remove anyway", chosen.Branch, chosen.DirtyCount)}
 	}
 
-	// Close any linked ship workspace before removing the directory so open shells release it.
+	// Close any linked ship workspace on the UI loop before removing the directory so open shells release it.
 	closedWS := ""
-	matched := a.matchWorktreeWorkspaces([]workspace.WorktreeInfo{*chosen}, machine)
-	if len(matched) == 1 && matched[0].WorkspaceIdx >= 0 {
-		closedWS = matched[0].WorkspaceName
-		a.closeWorkspaceNow(ctx, matched[0].WorkspaceIdx, !keepTerminals, true)
+	if !a.runOnUILoop(appCtx, reqCtx, func() {
+		matched := a.matchWorktreeWorkspaces([]workspace.WorktreeInfo{*chosen}, machine)
+		if len(matched) == 1 && matched[0].WorkspaceIdx >= 0 {
+			closedWS = matched[0].WorkspaceName
+			a.closeWorkspaceNow(appCtx, matched[0].WorkspaceIdx, !keepTerminals, true)
+		}
+	}) {
+		return control.Response{OK: false, Error: "control request cancelled"}
 	}
 
-	rctx, rcancel := context.WithTimeout(ctx, 15*time.Second)
+	rctx, rcancel := context.WithTimeout(reqCtx, 20*time.Second)
 	rmRes, err := workspace.RemoveWorktree(rctx, ex, machine, meta.MainRoot, chosen.Path, chosen.Branch, force, deleteBranch)
 	rcancel()
 	if err != nil {
@@ -432,16 +568,23 @@ func (a *App) ctrlWorktreeRemove(ctx context.Context, args map[string]any, hasCa
 	}}
 }
 
-func (a *App) ctrlWorktreePrune(ctx context.Context, args map[string]any, hasCaller bool, callerLoc state.PaneLocation, callerPane *state.Pane) control.Response {
-	dir, machine := a.resolveWorktreeTarget(args, hasCaller, callerLoc, callerPane)
+func (a *App) ctrlWorktreePruneAsync(appCtx, reqCtx context.Context, args map[string]any, callerTerm string) control.Response {
+	var dir, machine string
+	var ex workspace.Executor
+	if !a.runOnUILoop(appCtx, reqCtx, func() {
+		callerLoc, callerPane, hasCaller := a.state.FindPaneByTerminal(callerTerm)
+		dir, machine = a.resolveWorktreeTarget(args, hasCaller, callerLoc, callerPane)
+		ex = a.worktreeExecutor(machine)
+	}) {
+		return control.Response{OK: false, Error: "control request cancelled"}
+	}
 	if dir == "" {
 		return control.Response{OK: false, Error: "worktree.prune requires a repository folder"}
 	}
 	dryRun := argBool(args, "dry_run", false)
 	closeOrphans := argBool(args, "close_orphans", false)
 
-	ex := a.worktreeExecutor(machine)
-	pctx, pcancel := context.WithTimeout(ctx, 15*time.Second)
+	pctx, pcancel := context.WithTimeout(reqCtx, 20*time.Second)
 	meta, wts, err := workspace.ListWorktrees(pctx, ex, machine, dir, false)
 	if err != nil {
 		pcancel()
@@ -461,13 +604,33 @@ func (a *App) ctrlWorktreePrune(ctx context.Context, args map[string]any, hasCal
 				prunable = append(prunable, wt)
 			}
 		}
-		matched := a.matchWorktreeWorkspaces(prunable, machine)
-		// Close in descending index order so indices stay valid.
-		for i := len(matched) - 1; i >= 0; i-- {
-			if matched[i].WorkspaceIdx >= 0 {
-				closed = append(closed, matched[i].WorkspaceName)
-				a.closeWorkspaceNow(ctx, matched[i].WorkspaceIdx, true, true)
-			}
+		if len(prunable) > 0 {
+			a.runOnUILoop(appCtx, reqCtx, func() {
+				matched := a.matchWorktreeWorkspaces(prunable, machine)
+				seen := make(map[int]bool, len(matched))
+				type victim struct {
+					idx  int
+					id   string
+					name string
+				}
+				var victims []victim
+				for _, it := range matched {
+					if it.WorkspaceIdx >= 0 && !seen[it.WorkspaceIdx] {
+						seen[it.WorkspaceIdx] = true
+						victims = append(victims, victim{idx: it.WorkspaceIdx, id: it.WorkspaceID, name: it.WorkspaceName})
+					}
+				}
+				// Sort strictly descending by WorkspaceIdx so earlier removals never shift remaining indices.
+				sort.Slice(victims, func(i, j int) bool {
+					return victims[i].idx > victims[j].idx
+				})
+				for _, v := range victims {
+					if v.idx >= 0 && v.idx < len(a.state.Workspaces) && a.state.Workspaces[v.idx].ID == v.id {
+						closed = append(closed, v.name)
+						a.closeWorkspaceNow(appCtx, v.idx, true, true)
+					}
+				}
+			})
 		}
 	}
 
@@ -493,12 +656,12 @@ func (a *App) openWorktreesModal(wsIdx int) {
 		dir = a.opts.InitialCwd
 	}
 	m := &state.ModalState{
-		Kind:            state.ModalWorktrees,
-		Title:           "Worktrees",
+		Kind:             state.ModalWorktrees,
+		Title:            "Worktrees",
 		WorktreeRepoRoot: dir,
-		WorktreeMachine: machine,
-		WorktreeLoading: true,
-		WorktreeLayout:  a.cfg.Worktree.Layout,
+		WorktreeMachine:  machine,
+		WorktreeLoading:  true,
+		WorktreeLayout:   a.cfg.Worktree.Layout,
 	}
 	a.state.Modal = m
 	a.refreshWorktreesModal(m)
@@ -880,93 +1043,140 @@ func (a *App) submitNewWorktreeModal(ctx context.Context, m *state.ModalState, t
 		return
 	}
 	mainRoot := m.WorktreeMainRoot
+	repoRoot := m.WorktreeRepoRoot
+	repoName := m.WorktreeRepoName
 	machine := m.WorktreeMachine
 	baseRef := strings.TrimSpace(m.WorktreeBase)
 	chosenLayout := m.WorktreeLayout
-	layoutManual := m.WorktreeLayoutSource == "manual"
+	layoutSource := m.WorktreeLayoutSource
+	layoutManual := layoutSource == "manual"
 	recipeName := m.WorktreeRecipe
-
+	pendingCmd := strings.TrimSpace(m.WorktreePendingCmd)
+	globalWT := a.cfg.Worktree
+	storePath := a.worktreeTrustedHooksPath()
 	ex := a.worktreeExecutor(machine)
 
-	// Check if .ship.toml has an untrusted setup_cmd before creating; prompt once in TUI.
-	if !trustHook {
-		pctx, pcancel := context.WithTimeout(ctx, 5*time.Second)
-		projCfg, _, _ := workspace.LoadRepoShipConfig(pctx, ex, machine, mainRoot)
-		pcancel()
-		override := config.WorktreeConfig{}
-		if layoutManual {
-			override.Layout = chosenLayout
-		}
-		merged := config.MergeWorktreeConfig(a.cfg.Worktree, projCfg.Worktree, override)
-		if merged.SetupFromProject && merged.Config.SetupCmd != "" {
-			repoKey := config.HookRepoKey(machine, canonicalWorktreePath(machine, mainRoot))
-			if !config.IsWorktreeHookTrusted(a.worktreeTrustedHooksPath(), repoKey, merged.Config.SetupCmd) {
-				a.state.Modal = &state.ModalState{
-					Kind:                 state.ModalConfirm,
-					Title:                "Trust .ship.toml Setup Hook?",
-					ConfirmAction:        state.ConfirmTrustWorktreeHook,
-					ConfirmMessage:       fmt.Sprintf("Run .ship.toml setup_cmd in new worktree?\n%s\n(Confirm trusts this command for this repo)", merged.Config.SetupCmd),
-					Query:                branch,
-					WorktreeMainRoot:     mainRoot,
-					WorktreeRepoRoot:     m.WorktreeRepoRoot,
-					WorktreeRepoName:     m.WorktreeRepoName,
-					WorktreeMachine:      machine,
-					WorktreeBase:         baseRef,
-					WorktreeLayout:       chosenLayout,
-					WorktreeLayoutSource: m.WorktreeLayoutSource,
-					WorktreeRecipe:       recipeName,
-					WorktreePendingCmd:   merged.Config.SetupCmd,
+	a.state.Modal = nil
+	a.state.SetToast("Creating worktree "+branch+"…", false, 5*time.Second)
+
+	runWork := func() {
+		bgCtx := a.bgCtx()
+		if !trustHook {
+			pctx, pcancel := context.WithTimeout(bgCtx, 5*time.Second)
+			projCfg, _, _ := workspace.LoadRepoShipConfig(pctx, ex, machine, mainRoot)
+			pcancel()
+			override := config.WorktreeConfig{}
+			if layoutManual {
+				override.Layout = chosenLayout
+			}
+			merged := config.MergeWorktreeConfig(globalWT, projCfg.Worktree, override)
+			if merged.SetupFromProject && merged.Config.SetupCmd != "" {
+				repoKey := config.HookRepoKey(machine, canonicalWorktreePath(machine, mainRoot))
+				if !config.IsWorktreeHookTrusted(storePath, repoKey, merged.Config.SetupCmd) {
+					a.runOnUILoop(bgCtx, bgCtx, func() {
+						a.state.Modal = &state.ModalState{
+							Kind:                 state.ModalConfirm,
+							Title:                "Trust .ship.toml Setup Hook?",
+							ConfirmAction:        state.ConfirmTrustWorktreeHook,
+							ConfirmMessage:       fmt.Sprintf("Run .ship.toml setup_cmd in new worktree?\n%s\n(Confirm trusts this command for this repo)", merged.Config.SetupCmd),
+							Query:                branch,
+							WorktreeMainRoot:     mainRoot,
+							WorktreeRepoRoot:     repoRoot,
+							WorktreeRepoName:     repoName,
+							WorktreeMachine:      machine,
+							WorktreeBase:         baseRef,
+							WorktreeLayout:       chosenLayout,
+							WorktreeLayoutSource: layoutSource,
+							WorktreeRecipe:       recipeName,
+							WorktreePendingCmd:   merged.Config.SetupCmd,
+						}
+					})
+					return
 				}
-				return
 			}
 		}
+
+		args := map[string]any{
+			"branch":      branch,
+			"folder":      mainRoot,
+			"machine":     machine,
+			"focus":       true,
+			"trust_hooks": trustHook,
+		}
+		if trustHook && pendingCmd != "" {
+			args["expected_setup_cmd"] = pendingCmd
+		}
+		if baseRef != "" {
+			args["base"] = baseRef
+		}
+		if layoutManual {
+			args["layout"] = chosenLayout
+		}
+		if recipeName != "" {
+			args["recipe"] = recipeName
+		}
+
+		reqCtx, cancel := context.WithTimeout(bgCtx, 90*time.Second)
+		resp := a.ctrlWorktreeNewAsync(bgCtx, reqCtx, args, "")
+		cancel()
+
+		a.runOnUILoop(bgCtx, bgCtx, func() {
+			if !resp.OK {
+				a.state.SetToast("create worktree failed: "+resp.Error, true, 4*time.Second)
+				return
+			}
+			a.state.SetToast("Opened worktree "+branch, false, 2500*time.Millisecond)
+		})
 	}
 
-	a.state.Modal = nil
-	a.state.SetToast("Creating worktree "+branch+"…", false, 3*time.Second)
-	args := map[string]any{
-		"branch":      branch,
-		"folder":      mainRoot,
-		"machine":     machine,
-		"focus":       true,
-		"trust_hooks": trustHook,
+	if a.postWake == nil {
+		runWork()
+	} else {
+		go runWork()
 	}
-	if baseRef != "" {
-		args["base"] = baseRef
-	}
-	if layoutManual {
-		args["layout"] = chosenLayout
-	}
-	if recipeName != "" {
-		args["recipe"] = recipeName
-	}
-
-	resp := a.ctrlWorktreeNew(ctx, args, false, state.PaneLocation{}, nil)
-	if !resp.OK {
-		a.state.SetToast("create worktree failed: "+resp.Error, true, 4*time.Second)
-		return
-	}
-	a.state.SetToast("Opened worktree "+branch, false, 2500*time.Millisecond)
+	_ = ctx
 }
 
 func (a *App) confirmRemoveWorktreeModal(ctx context.Context, m *state.ModalState) {
 	if m == nil || m.WorktreePendingPath == "" {
 		return
 	}
-	resp := a.ctrlWorktreeRemove(ctx, map[string]any{
-		"target":        m.WorktreePendingPath,
-		"folder":        m.WorktreeMainRoot,
-		"machine":       m.WorktreeMachine,
-		"force":         m.WorktreeForce,
-		"delete_branch": m.WorktreeDeleteBranch,
-	}, false, state.PaneLocation{}, nil)
-	if !resp.OK {
-		a.state.SetToast("remove worktree failed: "+resp.Error, true, 4*time.Second)
-		return
-	}
+	targetPath := m.WorktreePendingPath
+	mainRoot := m.WorktreeMainRoot
+	machine := m.WorktreeMachine
+	force := m.WorktreeForce
+	delBranch := m.WorktreeDeleteBranch
 	lbl := m.WorktreePendingBr
 	if lbl == "" {
-		lbl = filepath.Base(m.WorktreePendingPath)
+		lbl = filepath.Base(targetPath)
 	}
-	a.state.SetToast("Removed worktree "+lbl, false, 2500*time.Millisecond)
+
+	a.state.SetToast("Removing worktree "+lbl+"…", false, 4*time.Second)
+	runWork := func() {
+		bgCtx := a.bgCtx()
+		reqCtx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
+		resp := a.ctrlWorktreeRemoveAsync(bgCtx, reqCtx, map[string]any{
+			"target":        targetPath,
+			"folder":        mainRoot,
+			"machine":       machine,
+			"force":         force,
+			"delete_branch": delBranch,
+		}, "")
+		cancel()
+
+		a.runOnUILoop(bgCtx, bgCtx, func() {
+			if !resp.OK {
+				a.state.SetToast("remove worktree failed: "+resp.Error, true, 4*time.Second)
+				return
+			}
+			a.state.SetToast("Removed worktree "+lbl, false, 2500*time.Millisecond)
+		})
+	}
+
+	if a.postWake == nil {
+		runWork()
+	} else {
+		go runWork()
+	}
+	_ = ctx
 }

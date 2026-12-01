@@ -260,6 +260,11 @@ func (a *App) probeControlHolderAsync(appCtx context.Context, path string, takeo
 }
 
 func (a *App) handleControlRequest(appCtx, reqCtx context.Context, path string, handler control.Handler, req control.Request) control.Response {
+	// Worktree commands run potentially slow git/SSH/setup_cmd operations; run them off the
+	// main UI event loop and hop onto the UI loop only for fast state reads/mutations.
+	if req.Op == "do" && strings.HasPrefix(req.Command, "worktree.") {
+		return a.handleWorktreeControlRequest(appCtx, reqCtx, req)
+	}
 	resCh := make(chan control.Response, 1)
 	a.post(func() {
 		if a.quit {

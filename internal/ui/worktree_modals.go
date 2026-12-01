@@ -317,15 +317,22 @@ func renderNewWorktreeModal(
 		if m.WorktreeFocusField == 0 {
 			putActiveBar(screen, inner.X, y, pal.Focus)
 		}
+		textAvail := maxInt(1, inner.W-3)
 		if m.Query != "" {
-			drawText(screen, inner.X+2, y, maxInt(1, inner.W-3), m.Query, tcell.StyleDefault.Background(fbg).Foreground(pal.Text))
+			shown := tailToWidth(m.Query, textAvail)
+			drawText(screen, inner.X+2, y, textAvail, shown, tcell.StyleDefault.Background(fbg).Foreground(pal.Text))
+			if m.WorktreeFocusField == 0 {
+				curX = minInt(inner.X+2+runewidth.StringWidth(shown), inner.X+inner.W-1)
+				curY = y
+				showCur = true
+			}
 		} else {
-			drawText(screen, inner.X+2, y, maxInt(1, inner.W-3), "feat/my-branch", tcell.StyleDefault.Background(fbg).Foreground(pal.Overlay0))
-		}
-		if m.WorktreeFocusField == 0 {
-			curX = minInt(inner.X+2+runewidth.StringWidth(m.Query), inner.X+inner.W-1)
-			curY = y
-			showCur = true
+			drawText(screen, inner.X+2, y, textAvail, "feat/my-branch", tcell.StyleDefault.Background(fbg).Foreground(pal.Overlay0))
+			if m.WorktreeFocusField == 0 {
+				curX = inner.X + 2
+				curY = y
+				showCur = true
+			}
 		}
 		y += 2
 	}
@@ -350,15 +357,22 @@ func renderNewWorktreeModal(
 		if m.WorktreeFocusField == 1 {
 			putActiveBar(screen, inner.X, y, pal.Focus)
 		}
+		textAvail := maxInt(1, inner.W-3)
 		if m.WorktreeBase != "" {
-			drawText(screen, inner.X+2, y, maxInt(1, inner.W-3), m.WorktreeBase, tcell.StyleDefault.Background(fbg).Foreground(pal.Text))
+			shown := tailToWidth(m.WorktreeBase, textAvail)
+			drawText(screen, inner.X+2, y, textAvail, shown, tcell.StyleDefault.Background(fbg).Foreground(pal.Text))
+			if m.WorktreeFocusField == 1 {
+				curX = minInt(inner.X+2+runewidth.StringWidth(shown), inner.X+inner.W-1)
+				curY = y
+				showCur = true
+			}
 		} else {
-			drawText(screen, inner.X+2, y, maxInt(1, inner.W-3), "HEAD", tcell.StyleDefault.Background(fbg).Foreground(pal.Overlay0))
-		}
-		if m.WorktreeFocusField == 1 {
-			curX = minInt(inner.X+2+runewidth.StringWidth(m.WorktreeBase), inner.X+inner.W-1)
-			curY = y
-			showCur = true
+			drawText(screen, inner.X+2, y, textAvail, "HEAD", tcell.StyleDefault.Background(fbg).Foreground(pal.Overlay0))
+			if m.WorktreeFocusField == 1 {
+				curX = inner.X + 2
+				curY = y
+				showCur = true
+			}
 		}
 		y += 2
 	}

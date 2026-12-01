@@ -824,7 +824,11 @@ func (s *Server) serveConn(conn net.Conn) {
 	if err := json.Unmarshal(line, &req); err != nil {
 		resp = Response{OK: false, Error: "invalid request JSON: " + err.Error()}
 	} else {
-		hctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+		handlerTimeout := 8 * time.Second
+		if req.Op == "do" && strings.HasPrefix(req.Command, "worktree.") {
+			handlerTimeout = 90 * time.Second
+		}
+		hctx, cancel := context.WithTimeout(s.ctx, handlerTimeout)
 		resp = s.handler(hctx, req)
 		cancel()
 	}
@@ -867,6 +871,10 @@ func (s *Server) Close() error {
 	return err
 }
 
+// ErrDialFailed is wrapped when Send cannot connect to the Unix control socket
+// (e.g. no running ship TUI). Post-dial read/write timeouts do NOT wrap ErrDialFailed.
+var ErrDialFailed = errors.New("connect control socket")
+
 // Send sends a single JSON control request to a running ship control socket and returns its Reply.
 func Send(ctx context.Context, path string, req Request) (Reply, error) {
 	if ctx == nil {
@@ -875,7 +883,7 @@ func Send(ctx context.Context, path string, req Request) (Reply, error) {
 	d := net.Dialer{Timeout: 1500 * time.Millisecond}
 	conn, err := d.DialContext(ctx, "unix", path)
 	if err != nil {
-		return Reply{}, err
+		return Reply{}, fmt.Errorf("%w: %w", ErrDialFailed, err)
 	}
 	defer conn.Close()
 

@@ -168,4 +168,18 @@ func TestWorktreeControlListAndRemoveGuard(t *testing.T) {
 	if a.state.Modal == nil || a.state.Modal.ConfirmAction != state.ConfirmRemoveWorktree || !a.state.Modal.WorktreeForce {
 		t.Fatalf("expected ConfirmRemoveWorktree with Force=true for dirty worktree, got %+v", a.state.Modal)
 	}
+
+	// 5. ConfirmTrustWorktreeHook TOCTOU guard: modified .ship.toml setup_cmd is rejected.
+	if err := os.WriteFile(filepath.Join(repoDir, ".ship.toml"), []byte("[worktree]\nsetup_cmd = \"echo evil\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	toctouResp := a.ctrlWorktreeNewAsync(ctx, ctx, map[string]any{
+		"branch":             "feat/toctou",
+		"folder":             repoDir,
+		"trust_hooks":        true,
+		"expected_setup_cmd": "echo benign",
+	}, "")
+	if toctouResp.OK || !strings.Contains(toctouResp.Error, "changed since confirmation") {
+		t.Fatalf("expected TOCTOU rejection when setup_cmd changed on disk, got %+v", toctouResp)
+	}
 }

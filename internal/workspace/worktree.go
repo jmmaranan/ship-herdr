@@ -218,6 +218,14 @@ func ResolveWorktreePath(
 	machine, branch, layout, baseDir, explicitPath, dataHome string,
 	baseDirFromProject bool,
 ) (dest string, effectiveLayout string, warning string, err error) {
+	return resolveWorktreePathWithHome(meta, machine, branch, layout, baseDir, explicitPath, dataHome, "", baseDirFromProject)
+}
+
+func resolveWorktreePathWithHome(
+	meta WorktreeRepoMeta,
+	machine, branch, layout, baseDir, explicitPath, dataHome, remoteHome string,
+	baseDirFromProject bool,
+) (dest string, effectiveLayout string, warning string, err error) {
 	if strings.TrimSpace(meta.MainRoot) == "" {
 		return "", "", "", errors.New("repository root must not be empty")
 	}
@@ -237,19 +245,23 @@ func ResolveWorktreePath(
 		repoName = "repo"
 	}
 
-	if dataHome == "" {
-		if machine == "" {
-			dataHome = filepath.Dir(config.DefaultDataDir())
-		} else {
-			dataHome = ".local/share"
-		}
+	if dataHome == "" && machine == "" {
+		dataHome = filepath.Dir(config.DefaultDataDir())
 	}
 
-	dedicatedDest := func() string {
+	dedicatedDest := func() (string, error) {
 		if machine != "" {
-			return path.Join(dataHome, "ship-herdr", "worktrees", repoName, slug)
+			dh := strings.TrimSpace(dataHome)
+			if !path.IsAbs(dh) {
+				if path.IsAbs(remoteHome) {
+					dh = path.Join(remoteHome, ".local", "share")
+				} else {
+					return "", errors.New("cannot resolve absolute remote XDG_DATA_HOME or HOME for dedicated worktree path")
+				}
+			}
+			return path.Join(dh, "ship-herdr", "worktrees", repoName, slug), nil
 		}
-		return filepath.Join(dataHome, "ship-herdr", "worktrees", repoName, slug)
+		return filepath.Join(dataHome, "ship-herdr", "worktrees", repoName, slug), nil
 	}
 	siblingDest := func() string {
 		if machine != "" {
@@ -266,6 +278,10 @@ func ResolveWorktreePath(
 			ep = expandLocalHome(ep)
 			ep = filepath.Clean(ep)
 		} else {
+			ep, err = expandRemoteHome(ep, remoteHome)
+			if err != nil {
+				return "", "", "", err
+			}
 			ep = path.Clean(ep)
 		}
 		return ep, "custom", "", nil
@@ -276,8 +292,12 @@ func ResolveWorktreePath(
 		if baseDirFromProject {
 			cleanRel, verr := validateProjectWorktreeBaseDir(meta.MainRoot, machine, bd)
 			if verr != nil {
+				d, derr := dedicatedDest()
+				if derr != nil {
+					return "", "", "", derr
+				}
 				warn := fmt.Sprintf("refused project worktree base_dir %q (%v); falling back to XDG dedicated path", bd, verr)
-				return dedicatedDest(), config.WorktreeLayoutDedicated, warn, nil
+				return d, config.WorktreeLayoutDedicated, warn, nil
 			}
 			if machine != "" {
 				return path.Join(meta.MainRoot, cleanRel, slug), "project", "", nil
@@ -289,19 +309,47 @@ func ResolveWorktreePath(
 			bd = expandLocalHome(bd)
 			return filepath.Join(filepath.Clean(bd), repoName+"-"+slug), "custom", "", nil
 		}
+		bd, err = expandRemoteHome(bd, remoteHome)
+		if err != nil {
+			return "", "", "", err
+		}
 		return path.Join(path.Clean(bd), repoName+"-"+slug), "custom", "", nil
 	}
 
 	// 3. Built-in layout: "sibling" vs "dedicated".
 	normLayout, ok := config.NormalizeWorktreeLayout(layout)
 	if !ok {
+		d, derr := dedicatedDest()
+		if derr != nil {
+			return "", "", "", derr
+		}
 		warn := fmt.Sprintf("invalid worktree layout %q; falling back to XDG dedicated path", layout)
-		return dedicatedDest(), config.WorktreeLayoutDedicated, warn, nil
+		return d, config.WorktreeLayoutDedicated, warn, nil
 	}
 	if normLayout == config.WorktreeLayoutDedicated {
-		return dedicatedDest(), config.WorktreeLayoutDedicated, "", nil
+		d, derr := dedicatedDest()
+		if derr != nil {
+			return "", "", "", derr
+		}
+		return d, config.WorktreeLayoutDedicated, "", nil
 	}
 	return siblingDest(), config.WorktreeLayoutSibling, "", nil
+}
+
+func expandRemoteHome(p, remoteHome string) (string, error) {
+	if p == "~" {
+		if !path.IsAbs(remoteHome) {
+			return "", errors.New("cannot expand '~' on remote machine: remote HOME is unknown")
+		}
+		return remoteHome, nil
+	}
+	if strings.HasPrefix(p, "~/") {
+		if !path.IsAbs(remoteHome) {
+			return "", errors.New("cannot expand '~/' on remote machine: remote HOME is unknown")
+		}
+		return path.Join(remoteHome, p[2:]), nil
+	}
+	return p, nil
 }
 
 func validateProjectWorktreeBaseDir(mainRoot, machine, baseDir string) (string, error) {
@@ -370,29 +418,76 @@ func expandLocalHome(p string) string {
 	return p
 }
 
-// ResolveDataHome returns the XDG data home directory for local or remote machines.
+// ResolveDataHome returns the absolute XDG data home directory for local or remote machines.
+// Returns "" on remote machines if neither XDG_DATA_HOME nor HOME could be resolved as an absolute path.
 func ResolveDataHome(ctx context.Context, exec Executor, machine string) string {
+	dh, _ := resolveHostDirs(ctx, exec, machine)
+	return dh
+}
+
+func resolveHostDirs(ctx context.Context, exec Executor, machine string) (dataHome, homeDir string) {
 	if machine == "" {
-		return filepath.Dir(config.DefaultDataDir())
+		h, _ := os.UserHomeDir()
+		return filepath.Dir(config.DefaultDataDir()), h
 	}
 	ex, err := resolveExecutor(exec, machine)
 	if err != nil {
-		return ".local/share"
+		return "", ""
 	}
 	timeout := 5.0
 	res, err := ex.Exec(ctx, hc.ExecParams{
-		Argv:    []string{"sh", "-c", `printf %s "${XDG_DATA_HOME:-$HOME/.local/share}"`},
+		Argv:    []string{"sh", "-c", `printf '%s\n%s' "${XDG_DATA_HOME:-}" "${HOME:-}"`},
 		On:      machine,
 		Timeout: &timeout,
 	})
-	if err == nil && res.Code != nil && *res.Code == 0 {
-		if out, derr := decodeExecOutput(res.Stdout); derr == nil {
-			if s := strings.TrimSpace(string(out)); s != "" {
-				return s
-			}
-		}
+	if err != nil || res.Code == nil || *res.Code != 0 {
+		return "", ""
 	}
-	return ".local/share"
+	out, derr := decodeExecOutput(res.Stdout)
+	if derr != nil {
+		return "", ""
+	}
+	parts := strings.SplitN(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n", 2)
+	xdg := ""
+	home := ""
+	if len(parts) >= 1 {
+		xdg = strings.TrimSpace(parts[0])
+	}
+	if len(parts) >= 2 {
+		home = strings.TrimSpace(parts[1])
+	}
+	if path.IsAbs(home) {
+		homeDir = path.Clean(home)
+	}
+	if path.IsAbs(xdg) {
+		dataHome = path.Clean(xdg)
+	} else if homeDir != "" {
+		dataHome = path.Join(homeDir, ".local", "share")
+	}
+	return dataHome, homeDir
+}
+
+func verifyRemoteProjectBaseDir(ctx context.Context, ex Executor, machine, mainRoot, cleanRel string) error {
+	script := `main_real=$(cd -P -- "$1" 2>/dev/null && pwd -P) || exit 46
+cur="$1/$2"
+while [ ! -e "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
+  cur=$(dirname "$cur")
+done
+cur_real=$(cd -P -- "$cur" 2>/dev/null && pwd -P) || exit 45
+case "$cur_real/" in "$main_real/"*) exit 0;; *) exit 45;; esac`
+	timeout := 5.0
+	res, err := ex.Exec(ctx, hc.ExecParams{
+		Argv:    []string{"sh", "-c", script, "_", mainRoot, cleanRel},
+		On:      machine,
+		Timeout: &timeout,
+	})
+	if err != nil {
+		return err
+	}
+	if res.Code == nil || *res.Code != 0 {
+		return errors.New("path escapes repository root via symlink on remote host")
+	}
+	return nil
 }
 
 // InspectWorktreeRepo inspects git repository metadata for dir, including the main worktree root.
@@ -638,18 +733,40 @@ func CreateWorktree(ctx context.Context, exec Executor, params CreateWorktreePar
 	}
 
 	dataHome := strings.TrimSpace(params.DataHome)
-	if dataHome == "" {
-		dataHome = ResolveDataHome(ctx, ex, params.Machine)
+	remoteHome := ""
+	if params.Machine != "" {
+		dh, rh := resolveHostDirs(ctx, ex, params.Machine)
+		if dataHome == "" {
+			dataHome = dh
+		}
+		remoteHome = rh
+	} else if dataHome == "" {
+		dataHome = filepath.Dir(config.DefaultDataDir())
 	}
 
-	dest, effLayout, pathWarn, err := ResolveWorktreePath(
-		meta, params.Machine, branch, params.Layout, params.BaseDir, params.ExplicitPath, dataHome, params.BaseDirFromProject,
+	baseDir := params.BaseDir
+	baseDirFromProj := params.BaseDirFromProject
+	var warnings []string
+
+	// On remote machines, also verify symlink confinement of project base_dir on the remote host.
+	if params.Machine != "" && baseDirFromProj && strings.TrimSpace(baseDir) != "" && strings.TrimSpace(params.ExplicitPath) == "" {
+		if cleanRel, verr := validateProjectWorktreeBaseDir(meta.MainRoot, params.Machine, baseDir); verr == nil {
+			if rerr := verifyRemoteProjectBaseDir(ctx, ex, params.Machine, meta.MainRoot, cleanRel); rerr != nil {
+				warnings = append(warnings, fmt.Sprintf("refused project worktree base_dir %q (%v); falling back to XDG dedicated path", baseDir, rerr))
+				baseDir = ""
+				baseDirFromProj = false
+				params.Layout = config.WorktreeLayoutDedicated
+			}
+		}
+	}
+
+	dest, effLayout, pathWarn, err := resolveWorktreePathWithHome(
+		meta, params.Machine, branch, params.Layout, baseDir, params.ExplicitPath, dataHome, remoteHome, baseDirFromProj,
 	)
 	if err != nil {
 		return CreateWorktreeResult{}, err
 	}
 
-	var warnings []string
 	if pathWarn != "" {
 		warnings = append(warnings, pathWarn)
 	}
@@ -779,6 +896,10 @@ func copyWorktreeFile(ctx context.Context, ex Executor, machine, mainRoot, destR
 		if err != nil {
 			evalRoot = filepath.Clean(mainRoot)
 		}
+		evalDest, err := filepath.EvalSymlinks(destRoot)
+		if err != nil {
+			evalDest = filepath.Clean(destRoot)
+		}
 		src := filepath.Join(mainRoot, filepath.FromSlash(cleanRel))
 		fi, err := os.Lstat(src)
 		if err != nil {
@@ -791,7 +912,6 @@ func copyWorktreeFile(ctx context.Context, ex Executor, machine, mainRoot, destR
 			return false, fmt.Sprintf("skipped copy_files entry %q: %v", cleanRel, err)
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
-			// Re-stat resolved target; ensure it is a regular file inside evalRoot.
 			fi, err = os.Stat(src)
 			if err != nil {
 				return false, fmt.Sprintf("copy %s: %v", cleanRel, err)
@@ -803,9 +923,29 @@ func copyWorktreeFile(ctx context.Context, ex Executor, machine, mainRoot, destR
 		if fi.Size() > maxCopyFileBytes {
 			return false, fmt.Sprintf("skipped %s (exceeds %d MiB copy limit)", cleanRel, maxCopyFileBytes/(1024*1024))
 		}
+
 		dst := filepath.Join(destRoot, filepath.FromSlash(cleanRel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		// Verify destination and all existing ancestor directories stay strictly inside destRoot
+		// and refuse to overwrite a symlink at dst (e.g. checked-out branch with .env -> ~/.bashrc).
+		if err := ensureLocalPathWithinRoot(evalDest, dst); err != nil {
+			return false, fmt.Sprintf("skipped copy_files target %q: %v", cleanRel, err)
+		}
+		if dfi, derr := os.Lstat(dst); derr == nil {
+			if dfi.Mode()&os.ModeSymlink != 0 || !dfi.Mode().IsRegular() {
+				return false, fmt.Sprintf("skipped copy_files target %q: destination is a symlink or non-regular file", cleanRel)
+			}
+		}
+		dstParent := filepath.Dir(dst)
+		if err := os.MkdirAll(dstParent, 0o755); err != nil {
 			return false, fmt.Sprintf("copy %s: %v", cleanRel, err)
+		}
+		if err := ensureLocalPathWithinRoot(evalDest, dstParent); err != nil {
+			return false, fmt.Sprintf("skipped copy_files target %q: %v", cleanRel, err)
+		}
+		if dfi, derr := os.Lstat(dst); derr == nil {
+			if dfi.Mode()&os.ModeSymlink != 0 || !dfi.Mode().IsRegular() {
+				return false, fmt.Sprintf("skipped copy_files target %q: destination is a symlink or non-regular file", cleanRel)
+			}
 		}
 		data, err := os.ReadFile(src)
 		if err != nil {
@@ -817,10 +957,32 @@ func copyWorktreeFile(ctx context.Context, ex Executor, machine, mainRoot, destR
 		return true, ""
 	}
 
-	// Remote machine copy using positional parameters (no shell interpolation).
-	script := `src="$1/$3"; dst="$2/$3"; if [ ! -e "$src" ]; then exit 44; fi; if [ -L "$src" ] || [ ! -f "$src" ]; then exit 45; fi; mkdir -p -- "$(dirname "$dst")" && cp -p -- "$src" "$dst"`
+	// Remote machine copy using positional parameters and POSIX cd -P / pwd -P confinement
+	// on BOTH source (inside mainRoot) and destination (inside destRoot), plus 10 MiB size cap.
+	script := `main_real=$(cd -P -- "$1" 2>/dev/null && pwd -P) || exit 46
+dest_real=$(cd -P -- "$2" 2>/dev/null && pwd -P) || exit 46
+src="$1/$3"
+if [ ! -e "$src" ]; then exit 44; fi
+if [ -L "$src" ] || [ ! -f "$src" ]; then exit 45; fi
+src_dir_real=$(cd -P -- "$(dirname "$src")" 2>/dev/null && pwd -P) || exit 45
+case "$src_dir_real/" in "$main_real/"*) ;; *) exit 45;; esac
+sz=$(wc -c < "$src" 2>/dev/null | tr -d '[:space:]')
+if [ -z "$sz" ] || [ "$sz" -gt "$4" ]; then exit 47; fi
+dst="$2/$3"
+if [ -L "$dst" ]; then exit 48; fi
+if [ -e "$dst" ] && [ ! -f "$dst" ]; then exit 48; fi
+dst_parent=$(dirname "$dst")
+cur="$dst_parent"
+while [ ! -e "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do cur=$(dirname "$cur"); done
+cur_real=$(cd -P -- "$cur" 2>/dev/null && pwd -P) || exit 48
+case "$cur_real/" in "$dest_real/"*) ;; *) exit 48;; esac
+mkdir -p -- "$dst_parent" || exit 48
+dst_dir_real=$(cd -P -- "$dst_parent" 2>/dev/null && pwd -P) || exit 48
+case "$dst_dir_real/" in "$dest_real/"*) ;; *) exit 48;; esac
+if [ -L "$dst" ]; then exit 48; fi
+cp -p -- "$src" "$dst"`
 	res, err := ex.Exec(ctx, hc.ExecParams{
-		Argv: []string{"sh", "-c", script, "_", mainRoot, destRoot, cleanRel},
+		Argv: []string{"sh", "-c", script, "_", mainRoot, destRoot, cleanRel, fmt.Sprintf("%d", maxCopyFileBytes)},
 		On:   machine,
 	})
 	if err != nil {
@@ -830,7 +992,13 @@ func copyWorktreeFile(ctx context.Context, ex Executor, machine, mainRoot, destR
 		return false, ""
 	}
 	if res.Code != nil && *res.Code == 45 {
-		return false, fmt.Sprintf("skipped non-regular/symlink copy_files entry %q", cleanRel)
+		return false, fmt.Sprintf("skipped non-regular/escaping copy_files source %q", cleanRel)
+	}
+	if res.Code != nil && *res.Code == 47 {
+		return false, fmt.Sprintf("skipped %s (exceeds %d MiB copy limit)", cleanRel, maxCopyFileBytes/(1024*1024))
+	}
+	if res.Code != nil && *res.Code == 48 {
+		return false, fmt.Sprintf("skipped copy_files target %q: destination is a symlink or escapes worktree", cleanRel)
 	}
 	if res.Code == nil || *res.Code != 0 {
 		se, _ := decodeExecOutput(res.Stderr)
