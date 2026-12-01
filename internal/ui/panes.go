@@ -187,11 +187,13 @@ func RenderPanesAt(
 
 	// Draw split dividers on top of boundaries (only treat as boxed when every child pane is boxed,
 	// matching ComputeGeometryWithConfig's hGap=0 condition).
-	boxedPanes := len(geom.Panes) > 0
-	for _, pr := range geom.Panes {
-		if b, _ := paneBoxInsets(pr.Rect); !b {
-			boxedPanes = false
-			break
+	boxedPanes := len(geom.Panes) > 0 && !geom.IsMobile
+	if boxedPanes {
+		for _, pr := range geom.Panes {
+			if b, _ := paneBoxInsets(pr.Rect); !b {
+				boxedPanes = false
+				break
+			}
 		}
 	}
 	drawSplitBorders(screen, geom.SplitBorders, pal, boxedPanes)
@@ -249,7 +251,10 @@ func renderSinglePane(
 	}
 	content := pr.Inner
 
-	boxed, padX := paneBoxInsets(pr.Rect)
+	boxed, padX := false, 0
+	if !geom.IsMobile {
+		boxed, padX = paneBoxInsets(pr.Rect)
+	}
 	if boxed {
 		renderPaneBoxFrame(screen, st, tab, pane, pr, pvt, geom, multiPane, padX, cfg, pal, now)
 	} else {

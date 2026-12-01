@@ -599,34 +599,27 @@ func renderRowActionsModal(
 	}
 	subMeta := state.MaskTargetIP(strings.TrimSpace(m.Prompt))
 
-	rowStep := 2
-	boxH := 4 + len(items)*rowStep
-	maxBoxH := full.H - 2
-	if !isMobile {
-		maxBoxH = full.H - 4
-	}
-	if boxH > maxBoxH {
-		rowStep = 1
-		boxH = minInt(full.H, 4+len(items))
-	}
-	if boxH > full.H {
-		boxH = full.H
-	}
-
-	var boxW int
+	var box layout.Rect
 	if isMobile {
-		boxW = full.W
-		if full.W >= 28 {
-			boxW = full.W - 2
-		}
+		box = mobileModalRect(full)
 	} else {
-		boxW = minInt(48, maxInt(32, full.W-4))
-	}
-	box := layout.Rect{
-		X: full.X + (full.W-boxW)/2,
-		Y: full.Y + (full.H-boxH)/2,
-		W: boxW,
-		H: boxH,
+		rowStep := 3
+		boxH := 5 + len(items)*rowStep
+		maxBoxH := full.H - 4
+		if boxH > maxBoxH {
+			rowStep = 1
+			boxH = minInt(full.H, 5+len(items))
+		}
+		if boxH > full.H {
+			boxH = full.H
+		}
+		boxW := minInt(48, maxInt(32, full.W-4))
+		box = layout.Rect{
+			X: full.X + (full.W-boxW)/2,
+			Y: full.Y + (full.H-boxH)/2,
+			W: boxW,
+			H: boxH,
+		}
 	}
 
 	hdr := title
@@ -639,21 +632,24 @@ func renderRowActionsModal(
 	}
 
 	bg := modalBodyBg(pal)
-	y := inner.Y
+	rowH, yOff, visRows := dialogRowLayout(len(items), inner.H)
+	y := inner.Y + yOff
 	maxY := inner.Y + inner.H
-	for i, it := range items {
+	for i := 0; i < visRows && i < len(items); i++ {
 		if y >= maxY {
 			break
 		}
+		it := items[i]
 		isSel := i == sel
 		rowBg := bg
 		if isSel {
 			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
 		}
-		hitH := minInt(rowStep, maxY-y)
+		hitH := minInt(rowH, maxY-y)
 		if hitH < 1 {
 			hitH = 1
 		}
+		textY := y + hitH/2
 		rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}
 		fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg).Foreground(pal.Text))
 		mg.Rows = append(mg.Rows, HitRow{Index: i, Rect: rowRect})
@@ -665,16 +661,19 @@ func renderRowActionsModal(
 		}
 
 		col := rowRect.X + 2
-		rightLimit := rowRect.X + rowRect.W - 1
+		rightLimit := rowRect.X + rowRect.W - 2
+		if rightLimit < col {
+			rightLimit = rowRect.X + rowRect.W - 1
+		}
 		if isMobile {
 			if rightLimit-1 > col+4 {
-				drawText(screen, rightLimit-1, y, 1, "›", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+				drawText(screen, rightLimit-1, textY, 1, "›", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
 				rightLimit -= 2
 			}
 		} else if it.Shortcut != "" {
 			sw := runewidth.StringWidth(it.Shortcut)
 			if rightLimit-sw > col+4 {
-				drawText(screen, rightLimit-sw, y, sw, it.Shortcut, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+				drawText(screen, rightLimit-sw, textY, sw, it.Shortcut, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
 				rightLimit -= sw + 2
 			}
 		}
@@ -683,16 +682,7 @@ func renderRowActionsModal(
 			lblCol = pal.Red
 		}
 		if avail := rightLimit - col; avail > 0 {
-			drawText(screen, col, y, avail, it.Label, tcell.StyleDefault.Background(rowBg).Foreground(lblCol).Bold(true))
-		}
-		if hitH >= 2 && it.Sublabel != "" {
-			if subAvail := (rowRect.X + rowRect.W - 1) - col; subAvail > 0 {
-				subCol := pal.Overlay1
-				if it.Danger {
-					subCol = pal.Red
-				}
-				drawText(screen, col, y+1, subAvail, it.Sublabel, tcell.StyleDefault.Background(rowBg).Foreground(subCol))
-			}
+			drawText(screen, col, textY, avail, it.Label, tcell.StyleDefault.Background(rowBg).Foreground(lblCol).Bold(true))
 		}
 		y += hitH
 	}

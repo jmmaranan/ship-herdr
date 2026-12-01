@@ -2664,8 +2664,14 @@ func (a *App) handleMachinesModalKey(ctx context.Context, m *state.ModalState, e
 		if m.Selected+1 < total {
 			m.Selected++
 		}
-	case tcell.KeyEnter:
+	case tcell.KeyEnter, tcell.KeyCtrlO:
 		a.openSelectedMachine(ctx, m)
+	case tcell.KeyCtrlA:
+		a.machineAddPrompt()
+	case tcell.KeyCtrlR:
+		a.machineReconnectSelected(m)
+	case tcell.KeyCtrlD:
+		a.machineRemoveSelected(m)
 	case tcell.KeyRune:
 		switch ev.Rune() {
 		case 'q':

@@ -277,8 +277,16 @@ func (a *App) handleNotificationsModalKey(ctx context.Context, m *state.ModalSta
 			m.NotifFilter = ""
 		}
 		m.Selected = 0
-	case tcell.KeyEnter:
+	case tcell.KeyEnter, tcell.KeyCtrlJ:
 		a.handleNotificationsModalAction(ctx, m, "notif:jump")
+	case tcell.KeyCtrlY:
+		a.handleNotificationsModalAction(ctx, m, "notif:yes")
+	case tcell.KeyCtrlR:
+		a.handleNotificationsModalAction(ctx, m, "notif:reply")
+	case tcell.KeyCtrlD:
+		a.handleNotificationsModalAction(ctx, m, "notif:dismiss")
+	case tcell.KeyCtrlC:
+		a.handleNotificationsModalAction(ctx, m, "notif:clear")
 	case tcell.KeyRune:
 		switch ev.Rune() {
 		case 'q':

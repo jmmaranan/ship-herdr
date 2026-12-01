@@ -62,35 +62,39 @@ func renderWorktreesModal(
 		}
 		m.Selected = sel
 
+		rowH, yOff, visRows := dialogRowLayout(len(m.Worktrees), listH)
 		top := m.Scroll
 		if sel < top {
 			top = sel
 		}
-		if listH > 0 && sel >= top+listH {
-			top = sel - listH + 1
+		if visRows > 0 && sel >= top+visRows {
+			top = sel - visRows + 1
 		}
-		if top > len(m.Worktrees)-listH {
-			top = len(m.Worktrees) - listH
+		if top > len(m.Worktrees)-visRows {
+			top = len(m.Worktrees) - visRows
 		}
 		if top < 0 {
 			top = 0
 		}
 		m.Scroll = top
 
-		for ri := 0; ri < listH && top+ri < len(m.Worktrees); ri++ {
+		for ri := 0; ri < visRows && top+ri < len(m.Worktrees); ri++ {
 			idx := top + ri
 			it := m.Worktrees[idx]
-			y := inner.Y + ri
+			y := inner.Y + yOff + ri*rowH
+			textY := y + rowH/2
 			isSel := idx == sel
 			rowBg := bg
 			if isSel {
 				rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
 			}
-			rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}
+			rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: rowH}
 			mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: rowRect})
 			fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg))
 			if isSel {
-				putActiveBar(screen, inner.X, y, pal.Focus)
+				for dy := 0; dy < rowH; dy++ {
+					putActiveBar(screen, inner.X, y+dy, pal.Focus)
+				}
 			}
 
 			col := inner.X + 2
@@ -106,19 +110,19 @@ func renderWorktreesModal(
 				dotCol = pal.Red
 			}
 			if col < endX {
-				screen.SetContent(col, y, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+				screen.SetContent(col, textY, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 				col += 2
 			}
 
 			// Linked worktree glyph or main marker.
 			if it.Info.Main {
 				if col+5 < endX {
-					drawText(screen, col, y, 4, "main", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+					drawText(screen, col, textY, 4, "main", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
 					col += 5
 				}
 			} else {
 				if col+2 < endX {
-					screen.SetContent(col, y, '⎇', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+					screen.SetContent(col, textY, '⎇', nil, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
 					col += 2
 				}
 			}
@@ -133,7 +137,7 @@ func renderWorktreesModal(
 				}
 				pw := runewidth.StringWidth(shownPath)
 				if pw > 0 && rightX-pw > col+10 {
-					drawText(screen, rightX-pw, y, pw, shownPath, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+					drawText(screen, rightX-pw, textY, pw, shownPath, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
 					rightX -= pw + 2
 				}
 			}
@@ -144,7 +148,7 @@ func renderWorktreesModal(
 				}
 				bw := runewidth.StringWidth(wsBadge)
 				if bw > 0 && rightX-bw > col+8 {
-					drawText(screen, rightX-bw, y, bw, wsBadge, tcell.StyleDefault.Background(rowBg).Foreground(pal.Green).Bold(true))
+					drawText(screen, rightX-bw, textY, bw, wsBadge, tcell.StyleDefault.Background(rowBg).Foreground(pal.Green).Bold(true))
 					rightX -= bw + 2
 				}
 			}
@@ -212,13 +216,13 @@ func renderWorktreesModal(
 				if runewidth.StringWidth(shownBr) > availBr {
 					shownBr = truncateRunewidth(shownBr, availBr)
 				}
-				drawText(screen, col, y, availBr, shownBr, tcell.StyleDefault.Background(rowBg).Foreground(pal.Text).Bold(isSel || it.WorkspaceIdx >= 0))
+				drawText(screen, col, textY, availBr, shownBr, tcell.StyleDefault.Background(rowBg).Foreground(pal.Text).Bold(isSel || it.WorkspaceIdx >= 0))
 				col += runewidth.StringWidth(shownBr)
 				for _, b := range badges {
 					col++
 					bw := runewidth.StringWidth(b.txt)
 					if col+bw <= rightX {
-						drawText(screen, col, y, bw, b.txt, tcell.StyleDefault.Background(rowBg).Foreground(b.col).Bold(true))
+						drawText(screen, col, textY, bw, b.txt, tcell.StyleDefault.Background(rowBg).Foreground(b.col).Bold(true))
 						col += bw
 					}
 				}
@@ -284,7 +288,7 @@ func renderNewWorktreeModal(
 		_, comp := st.MachineLabels(m.WorktreeMachine)
 		title += " @" + comp
 	}
-	box := centeredRect(full, 78, 16)
+	box := centeredRect(full, 78, 18)
 	footer := modalFooter(box.W, "enter create  tab switch field  ←→/space layout  esc cancel", "enter create · tab · esc")
 	inner, mg := drawBox(screen, box, title, footer, pal)
 	if inner.Empty() {
@@ -445,8 +449,8 @@ func renderNewWorktreeModal(
 	// Bottom action buttons.
 	if inner.H >= 4 {
 		btnY := inner.Y + inner.H - 1
-		createChip := HotkeyChip{Label: "Create & Open", HotkeyIdx: 0, Tone: ChipPrimary}
-		cancelChip := HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}
+		createChip := modalChip(mg, HotkeyChip{Label: "Create & Open", HotkeyIdx: 0, Tone: ChipPrimary})
+		cancelChip := modalChip(mg, HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle})
 		bx := inner.X + inner.W - createChip.Width() - cancelChip.Width() - 2
 		if bx < inner.X {
 			bx = inner.X

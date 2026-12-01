@@ -2233,8 +2233,9 @@ func TestM3DesignSystemDesktopRailMobileNavTilesAndSheets(t *testing.T) {
 	}
 	gSheet := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	sheetTxt := screenText(sim)
-	if gSheet.Modal.Box.W != 44 || gSheet.Modal.Box.X != 1 || gSheet.Modal.Box.Y <= 0 || gSheet.Modal.Box.Y+gSheet.Modal.Box.H >= 30 || len(gSheet.Modal.Rows) != 6 {
-		t.Fatalf("expected centered mobile Row Action dialog with 6 items, got box=%+v rows=%d",
+	// Mobile dialogs fill the screen with a 4-cell margin on every side (46x30 -> {X:4, Y:4, W:38, H:22}).
+	if gSheet.Modal.Box.X != 4 || gSheet.Modal.Box.Y != 4 || gSheet.Modal.Box.W != 38 || gSheet.Modal.Box.H != 22 || len(gSheet.Modal.Rows) != 6 {
+		t.Fatalf("expected full-screen mobile Row Action dialog with 4-cell margin & 6 items, got box=%+v rows=%d",
 			gSheet.Modal.Box, len(gSheet.Modal.Rows))
 	}
 	for _, want := range []string{"Open Terminal", "Unpin Agent", "Send Reply Line", "✕"} {
@@ -2290,23 +2291,24 @@ func TestM3BorderlessDialogStackedRailsAndLightThemeHerdHeaders(t *testing.T) {
 			}
 		}
 	}
-	// Outer 1-row top / 2-col left padding around the dialog header and body.
-	rPad, _, stPad, _ := sim.GetContent(box.X, box.Y)
-	_, bgPad, _ := stPad.Decompose()
-	if rPad != ' ' || bgPad != pal.Surface {
-		t.Errorf("expected outer modal card padding (' ' on Surface) at top-left (%d,%d), got rune=%q bg=%v want=%v", box.X, box.Y, rPad, bgPad, pal.Surface)
+	// Title bar sits flush across top edge (no outer margin, no left accent bar) with 3-row SurfaceHigh highlight.
+	rTop, _, stTop, _ := sim.GetContent(box.X, box.Y)
+	_, bgTop, _ := stTop.Decompose()
+	if rTop != ' ' || bgTop != pal.SurfaceHigh {
+		t.Errorf("expected flush title bar background (SurfaceHigh) at top-left (%d,%d), got rune=%q bg=%v want=%v", box.X, box.Y, rTop, bgTop, pal.SurfaceHigh)
 	}
-	r0, _, st0, _ := sim.GetContent(box.X+2, box.Y+1)
-	_, bg0, _ := st0.Decompose()
-	if r0 != ' ' || bg0 != pal.Focus {
-		t.Errorf("expected zero-overhang cell-background accent bar (' ' on Focus) at inset header (%d,%d), got rune=%q bg=%v want=%v", box.X+2, box.Y+1, r0, bg0, pal.Focus)
+	// Verify NO left Focus accent bar on the title bar middle row.
+	_, _, stMidLeft, _ := sim.GetContent(box.X, box.Y+1)
+	_, bgMidLeft, _ := stMidLeft.Decompose()
+	if bgMidLeft != pal.SurfaceHigh {
+		t.Errorf("expected no left Focus accent bar on title bar (%d,%d), got bg=%v want=%v", box.X, box.Y+1, bgMidLeft, pal.SurfaceHigh)
 	}
 	if strings.Contains(txt, "▎") {
 		t.Errorf("expected no overhanging U+258E '▎' glyphs anywhere on screen")
 	}
-	// Settings modal has 1-row top pad + header + 1-row gap + search bar + rule = box.Y+5 for first row.
-	if len(g.Modal.Rows) == 0 || g.Modal.Rows[0].Rect.Y != box.Y+5 || g.Modal.Rows[0].Rect.X != box.X+2 {
-		t.Errorf("expected consistent outer padding + search header inside Settings modal (box=%+v), got first row=%+v", box, g.Modal.Rows)
+	// Settings modal has 3-row flush title bar + 1-row gap + search bar + rule = box.Y+6 for first row.
+	if len(g.Modal.Rows) == 0 || g.Modal.Rows[0].Rect.Y != box.Y+6 || g.Modal.Rows[0].Rect.X != box.X+2 {
+		t.Errorf("expected 3-row title bar + 2-cell body padding inside Settings modal (box=%+v), got first row=%+v", box, g.Modal.Rows)
 	}
 	if !strings.Contains(txt, "search settings…") {
 		t.Errorf("expected Settings modal search placeholder:\n%s", txt)
@@ -3246,5 +3248,83 @@ func TestWorktreeModalsAndSidebarBadge(t *testing.T) {
 	txtDed := screenText(sim)
 	if !strings.Contains(txtDed, "● Dedicated") || !strings.Contains(txtDed, "/home/user/.local/share/ship-herdr/worktrees/app/feat-login") {
 		t.Errorf("expected Dedicated active + live XDG path preview:\n%s", txtDed)
+	}
+}
+
+func TestDialogTitleCenteringDesktopCtrlChipsMobileMarginsAndBorderlessPanes(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.ShipVersion = "0.2.4"
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/app"}
+	st.AddWorkspace("app", "/srv/app", "", "t1")
+	st.Notifications = []state.Notification{
+		{ID: 1, Summary: "t1: blocked", Status: "blocked", Target: state.PaneLocation{WorkspaceIdx: 0, TabIdx: 0, TerminalAddr: "t1"}, CreatedAt: time.Now()},
+	}
+
+	// 1. Desktop Alert Inbox: centered title, flush 3-row title bar, no left Focus bar, and ^Jump / ^Clear chips.
+	sim.SetSize(120, 34)
+	st.Modal = &state.ModalState{Kind: state.ModalNotifications, Title: "Alert Inbox"}
+	gDesk := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtDesk := screenText(sim)
+	for _, want := range []string{"^Jump", "^Clear", "^Reply", "^Dismiss", "✕"} {
+		if !strings.Contains(txtDesk, want) {
+			t.Errorf("expected desktop Alert Inbox button %q:\n%s", want, txtDesk)
+		}
+	}
+	box := gDesk.Modal.Box
+	_, _, stHdrLeft, _ := sim.GetContent(box.X, box.Y+1)
+	_, bgHdrLeft, _ := stHdrLeft.Decompose()
+	if bgHdrLeft == pal.Focus {
+		t.Errorf("expected no Focus accent bar on dialog title bar")
+	}
+
+	// 2. Mobile single-pane: ZERO pane borders (Inner == Rect, no ╭/╮/╰/╯).
+	sim.SetSize(48, 30)
+	st.Modal = nil
+	st.SidebarVisible = false
+	st.MobileInboxOpen = false
+	gMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(gMob.Panes) != 1 || gMob.Panes[0].Inner != gMob.Panes[0].Rect {
+		t.Fatalf("expected mobile single pane to have zero borders (Inner==Rect), got %+v", gMob.Panes)
+	}
+	txtMobPane := screenText(sim)
+	for _, ch := range []string{"╭", "╮", "╰", "╯"} {
+		if strings.Contains(txtMobPane, ch) {
+			t.Errorf("expected no pane box border char %q on mobile:\n%s", ch, txtMobPane)
+		}
+	}
+
+	// 3. Mobile Menu dialog: fills screen with 4-cell margin, clean single-line rows (no extra Sublabel text), vertically centered.
+	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship"}
+	gMenu := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtMenu := screenText(sim)
+	if gMenu.Modal.Box.X != 4 || gMenu.Modal.Box.Y != 4 || gMenu.Modal.Box.W != 40 || gMenu.Modal.Box.H != 22 {
+		t.Fatalf("expected mobile Menu dialog to fill screen with 4-cell margin (48x30 -> {4,4,40,22}), got %+v", gMenu.Modal.Box)
+	}
+	if strings.Contains(txtMenu, "Claude · Codex · Gemini") {
+		t.Errorf("expected mobile Menu dialog rows to omit extra subtitle lines:\n%s", txtMenu)
+	}
+	if len(gMenu.Modal.Rows) != 4 || gMenu.Modal.Rows[0].Rect.H != 3 {
+		t.Errorf("expected 4 vertically-centered 3-row items in mobile Menu dialog, got %+v", gMenu.Modal.Rows)
+	}
+
+	// 4. Mobile Alert Inbox: no ^ Ctrl prefixes on mobile buttons, and 4-cell margin on all sides.
+	st.Modal = &state.ModalState{Kind: state.ModalNotifications, Title: "Alert Inbox"}
+	gMobNotif := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtMobNotif := screenText(sim)
+	if gMobNotif.Modal.Box.X != 4 || gMobNotif.Modal.Box.Y != 4 || gMobNotif.Modal.Box.W != 40 || gMobNotif.Modal.Box.H != 22 {
+		t.Fatalf("expected mobile Alert Inbox 4-cell margin, got %+v", gMobNotif.Modal.Box)
+	}
+	if strings.Contains(txtMobNotif, "^Jump") || strings.Contains(txtMobNotif, "^Clear") {
+		t.Errorf("expected no desktop ^ Ctrl prefixes on mobile buttons:\n%s", txtMobNotif)
 	}
 }

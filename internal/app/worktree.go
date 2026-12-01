@@ -896,8 +896,16 @@ func (a *App) handleWorktreesModalKey(ctx context.Context, m *state.ModalState, 
 		if m.Selected+1 < len(m.Worktrees) {
 			m.Selected++
 		}
-	case tcell.KeyEnter:
+	case tcell.KeyEnter, tcell.KeyCtrlO:
 		a.openSelectedWorktree(ctx, m)
+	case tcell.KeyCtrlN:
+		a.openNewWorktreeModalFrom(m)
+	case tcell.KeyCtrlD:
+		a.promptRemoveSelectedWorktree(m)
+	case tcell.KeyCtrlP:
+		a.pruneWorktreesFromModal(ctx, m)
+	case tcell.KeyCtrlR:
+		a.refreshWorktreesModal(m)
 	case tcell.KeyRune:
 		switch ev.Rune() {
 		case 'q':

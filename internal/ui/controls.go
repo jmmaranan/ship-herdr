@@ -31,16 +31,31 @@ const (
 
 // HotkeyChip describes a bracket-free soft chip control with an optional btop-style
 // highlighted hotkey rune at HotkeyIdx (0-based rune index into Label, -1 = none).
+// When CtrlPrefix is true and HotkeyIdx >= 0, a '^' Ctrl prefix is rendered right before
+// the hotkey rune (e.g. "^Jump", "^Clear") for desktop dialog buttons.
 type HotkeyChip struct {
-	Label     string
-	HotkeyIdx int
-	Tone      ChipTone
-	Compact   bool // true omits outer 1-cell padding for ultra-narrow dividers
+	Label      string
+	HotkeyIdx  int
+	Tone       ChipTone
+	Compact    bool // true omits outer 1-cell padding for ultra-narrow dividers
+	CtrlPrefix bool
+}
+
+// modalChip applies the desktop Ctrl '^' prefix when rendering inside a desktop modal
+// so right-aligned callers computing chip.Width() match drawModalHotkeyChip exactly.
+func modalChip(mg ModalGeometry, c HotkeyChip) HotkeyChip {
+	if mg.DesktopCtrl && c.HotkeyIdx >= 0 {
+		c.CtrlPrefix = true
+	}
+	return c
 }
 
 // Width returns the terminal cell width occupied by the rendered chip.
 func (c HotkeyChip) Width() int {
 	w := runewidth.StringWidth(c.Label)
+	if c.CtrlPrefix && c.HotkeyIdx >= 0 {
+		w++
+	}
 	if !c.Compact {
 		w += 2
 	}
@@ -194,6 +209,13 @@ func drawHotkeyChipInto(lb *lineBuf, colStart int, c HotkeyChip, pal config.Pale
 		if rw == 0 {
 			continue
 		}
+		if c.CtrlPrefix && rIdx == c.HotkeyIdx {
+			if col+1 > endCol {
+				break
+			}
+			lb.setRune(col, '^', keyStyle)
+			col++
+		}
 		if col+rw > endCol {
 			break
 		}
@@ -218,6 +240,9 @@ func drawModalHotkeyChip(
 	id string,
 	mg *ModalGeometry,
 ) int {
+	if mg != nil && mg.DesktopCtrl && c.HotkeyIdx >= 0 {
+		c.CtrlPrefix = true
+	}
 	w := c.Width()
 	if w <= 0 || x+w > maxX {
 		return 0
@@ -238,6 +263,13 @@ func drawModalHotkeyChip(
 		rw := runewidth.RuneWidth(r)
 		if rw == 0 {
 			continue
+		}
+		if c.CtrlPrefix && rIdx == c.HotkeyIdx {
+			if col+1 > endCol {
+				break
+			}
+			screen.SetContent(col, y, '^', nil, keyStyle)
+			col++
 		}
 		if col+rw > endCol {
 			break

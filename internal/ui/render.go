@@ -35,9 +35,10 @@ type ModalButtonHit struct {
 
 // ModalGeometry holds the bounding box and hit-test targets for the active rendered modal.
 type ModalGeometry struct {
-	Box     layout.Rect
-	Rows    []HitRow
-	Buttons []ModalButtonHit
+	Box         layout.Rect
+	Rows        []HitRow
+	Buttons     []ModalButtonHit
+	DesktopCtrl bool
 }
 
 // PanelDockEdge indicates which outer edge a docked panel sits on.
@@ -456,16 +457,17 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 			g.PaneIndex = 1
 		}
 		effectiveZoom := tab.Zoomed || (g.IsMobile && g.PaneCount > 1)
-		// Boxed panes draw their own 4-sided rounded borders: stack top/bottom splits flush (hGap=0)
-		// matching FILES/CHANGES and SPACES/HERD ONLY when every resulting child pane is boxed;
-		// otherwise fall back to hGap=1 so a SplitHorizontal divider never lands inside a live PTY row.
+		// Desktop panes draw 4-sided rounded borders; mobile shows one auto-zoomed pane at a time
+		// so pane borders are omitted to give the terminal full edge-to-edge screen space.
 		hGap := 1
 		rawPanes := tab.Layout.ComputePanesWithGap(g.TerminalArea, effectiveZoom, 1, 0)
-		allBoxed := len(rawPanes) > 0
-		for _, rp := range rawPanes {
-			if b, _ := paneBoxInsets(rp.Rect); !b {
-				allBoxed = false
-				break
+		allBoxed := len(rawPanes) > 0 && !g.IsMobile
+		if allBoxed {
+			for _, rp := range rawPanes {
+				if b, _ := paneBoxInsets(rp.Rect); !b {
+					allBoxed = false
+					break
+				}
 			}
 		}
 		if allBoxed {
@@ -476,7 +478,10 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 		multi := len(rawPanes) > 1
 		for i := range rawPanes {
 			r := rawPanes[i].Rect
-			boxed, padX := paneBoxInsets(r)
+			boxed, padX := false, 0
+			if !g.IsMobile {
+				boxed, padX = paneBoxInsets(r)
+			}
 			if boxed {
 				rawPanes[i].Inner = layout.Rect{
 					X: r.X + 1 + padX,
