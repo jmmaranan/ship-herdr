@@ -39,6 +39,9 @@ func TestCLIWorktreeHeadlessLifecycleAndProjectConfinement(t *testing.T) {
 	}
 
 	tmp := t.TempDir()
+	if real, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = real
+	}
 	xdgData := filepath.Join(tmp, "xdg-data")
 	t.Setenv("XDG_DATA_HOME", xdgData)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "xdg-config"))
@@ -146,7 +149,13 @@ func TestCLIWorktreeHeadlessLifecycleAndProjectConfinement(t *testing.T) {
 }
 
 func TestCLIWorktreeControlSocketForwarding(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "ship.sock")
+	// Keep Unix socket path short for macOS sockaddr_un.sun_path (104-byte limit).
+	sockDir, err := os.MkdirTemp("/tmp", "sh-wt-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "ship.sock")
 	var gotReq control.Request
 	srv, err := control.Listen(sock, func(ctx context.Context, req control.Request) control.Response {
 		gotReq = req
@@ -191,6 +200,9 @@ func TestCLIWorktreeDoesNotFallbackHeadlessOnPostDialTimeout(t *testing.T) {
 		t.Skip("git not installed")
 	}
 	tmp := t.TempDir()
+	if real, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = real
+	}
 	repoDir := filepath.Join(tmp, "repo")
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -202,7 +214,13 @@ func TestCLIWorktreeDoesNotFallbackHeadlessOnPostDialTimeout(t *testing.T) {
 	runGitCLIWTTest(t, repoDir, "add", "a.txt")
 	runGitCLIWTTest(t, repoDir, "commit", "-m", "init")
 
-	sock := filepath.Join(tmp, "slow.sock")
+	// Keep Unix socket path short for macOS sockaddr_un.sun_path (104-byte limit).
+	sockDir, err := os.MkdirTemp("/tmp", "sh-wt-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "slow.sock")
 	srv, err := control.Listen(sock, func(ctx context.Context, req control.Request) control.Response {
 		// Stall until caller cancels ctx (simulates slow setup_cmd exceeding client deadline).
 		<-ctx.Done()

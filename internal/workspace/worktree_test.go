@@ -145,6 +145,9 @@ func TestWorktreeLifecycleRealGit(t *testing.T) {
 	}
 
 	tmp := t.TempDir()
+	if real, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = real
+	}
 	repoDir := filepath.Join(tmp, "proj")
 	dataHome := filepath.Join(tmp, "xdg")
 	outsideSecret := filepath.Join(tmp, "secret.txt")
@@ -263,6 +266,9 @@ func TestWorktreeCopyRefusesDstSymlinkAndRemoteHomeRules(t *testing.T) {
 		t.Skip("git not installed")
 	}
 	tmp := t.TempDir()
+	if real, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = real
+	}
 	repoDir := filepath.Join(tmp, "proj")
 	victim := filepath.Join(tmp, "victim.txt")
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
