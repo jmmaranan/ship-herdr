@@ -130,23 +130,30 @@ type AgentEntry struct {
 	Mounted       bool
 }
 
-// SidebarSpaceRowKind differentiates top-level workspace rows from expanded nested tab rows
-// inside the SPACES accordion list.
+// SidebarSpaceRowKind differentiates machine headers, top-level workspace rows, and expanded
+// nested tab rows inside the SPACES accordion list.
 type SidebarSpaceRowKind int
 
 const (
 	SidebarSpaceRowWorkspace SidebarSpaceRowKind = iota
 	SidebarSpaceRowTab
+	SidebarSpaceRowMachineHeader
 )
 
 // SidebarSpaceRow is one renderable row in the SPACES accordion panel.
 type SidebarSpaceRow struct {
 	Kind         SidebarSpaceRowKind
 	WorkspaceIdx int
-	TabIdx       int // -1 for workspace rows; >= 0 for nested tab rows
+	TabIdx       int // -1 for workspace/header rows; >= 0 for nested tab rows
 	Expanded     bool
 	HasTabs      bool
 	IsLastTab    bool
+	Machine      string // "" for local; remote machine name otherwise
+	MachineTitle string // formatted machine header title (e.g. "LOCAL" or "macos · a7f2.46")
+	MachineState string // "connected", "connecting", "disconnected"
+	MachineCount int    // workspace count in this machine section
+	Collapsed    bool   // true when machine section is collapsed
+	Grouped      bool   // true when SPACES is rendering under machine sections
 }
 
 // SidebarRowKind differentiates collapsible group headers from selectable entries
@@ -460,7 +467,7 @@ type AppState struct {
 	SidebarWidth           int
 	SidebarHeight          int // vertical dock height in rows
 	SidebarSplitRatio      float64
-	SidebarGroupBy         string // "type", "agent", "none"
+	SidebarGroupBy         string // "type", "agent", "machine", "none"
 	SidebarSortBy          string // "attention", "updated", "name"
 	SidebarSortDir         string // "desc", "asc"
 	SidebarAttentionOnly   bool
@@ -468,6 +475,7 @@ type AppState struct {
 	SidebarWSScroll        int
 	SidebarAgentScroll     int
 	NavigateSection        int    // 0 = workspaces, 1 = agents/terminals
+	SelectedSpaceHeaderKey string // non-empty when a SPACES machine header row is selected
 	SelectedAgentRow       int
 	SelectedAgentKey       string // stable anchor ("entry:<addr>" or "group:<key>") so HERD selection never bounces on reorder
 	LastActivityMs         map[string]uint64

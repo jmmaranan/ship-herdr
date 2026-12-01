@@ -1076,8 +1076,8 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		nextGroup := a.state.SidebarGroupBy
 		if hasGroup {
 			g := strings.ToLower(strings.TrimSpace(argString(args, "group")))
-			if g != "type" && g != "agent" && g != "none" {
-				return control.Response{OK: false, Error: fmt.Sprintf("invalid sidebar group %q (want type|agent|none)", g)}
+			if g != "type" && g != "agent" && g != "machine" && g != "none" {
+				return control.Response{OK: false, Error: fmt.Sprintf("invalid sidebar group %q (want type|agent|machine|none)", g)}
 			}
 			nextGroup = g
 		}

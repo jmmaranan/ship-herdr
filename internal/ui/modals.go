@@ -1393,11 +1393,12 @@ func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppSta
 		if stLabel == "" {
 			stLabel = "configured"
 		}
-		info := mc.Target
+		fullLbl, _ := state.FormatMachineLabel(mc.Name, mc.Target)
+		info := state.MaskTargetIP(mc.Target)
 		if mc.Error != "" {
-			info = mc.Error
+			info = state.MaskTargetIP(mc.Error)
 		}
-		rows = append(rows, row{name: mc.Name, state: stLabel, info: info})
+		rows = append(rows, row{name: fullLbl, state: stLabel, info: info})
 	}
 
 	sel := m.Selected

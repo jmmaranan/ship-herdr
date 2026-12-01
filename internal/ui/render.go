@@ -119,6 +119,11 @@ type ViewGeometry struct {
 	StatusNotifRect         layout.Rect
 	StatusUpdateRect        layout.Rect
 	InboxButtonRect      layout.Rect
+	TabMachineRect       layout.Rect
+	TabMachineLabel      string
+	TabMachineRemote     bool
+	TabMachineState      string
+	TabMachineSepX       int // -1 when no machine pill separator is rendered
 	TabHits              []TabHit
 	TabScrollLeftRect    layout.Rect
 	TabScrollRightRect   layout.Rect
@@ -607,13 +612,14 @@ func VisibleRowSlots(height, step int) int {
 }
 
 // sidebarSpaceRowHeight returns the vertical height in terminal rows occupied by space row idx:
-// nested tab rows are always 1 row tall (no blank spacing between sibling tabs),
+// sidebarSpaceRowHeight returns the vertical height in terminal rows occupied by rows[idx]:
+// machine headers and nested tab rows are always 1 row tall,
 // while workspace rows occupy step rows (2 in comfortable mode, 1 in compact mode).
 func sidebarSpaceRowHeight(rows []state.SidebarSpaceRow, idx, step int) int {
 	if step <= 1 || idx < 0 || idx >= len(rows) {
 		return 1
 	}
-	if rows[idx].Kind == state.SidebarSpaceRowTab {
+	if rows[idx].Kind == state.SidebarSpaceRowTab || rows[idx].Kind == state.SidebarSpaceRowMachineHeader {
 		return 1
 	}
 	return step
@@ -621,12 +627,15 @@ func sidebarSpaceRowHeight(rows []state.SidebarSpaceRow, idx, step int) int {
 
 // sidebarSpaceRowAdvance returns the vertical row delta from row (idx-1) to row idx in SPACES.
 // Nested tabs stack tightly with zero blank rows between siblings, and a 1-row breathing gap
-// separates the last tab of an expanded workspace from the next workspace (mirroring HERD).
+// separates the last item of a group/workspace from the next machine header or workspace.
 func sidebarSpaceRowAdvance(rows []state.SidebarSpaceRow, idx, step int) int {
 	if idx <= 0 || idx >= len(rows) {
 		return 1
 	}
 	prevH := sidebarSpaceRowHeight(rows, idx-1, step)
+	if rows[idx].Kind == state.SidebarSpaceRowMachineHeader && rows[idx-1].Kind != state.SidebarSpaceRowMachineHeader {
+		return prevH + 1
+	}
 	if rows[idx].Kind == state.SidebarSpaceRowWorkspace && rows[idx-1].Kind == state.SidebarSpaceRowTab {
 		return prevH + 1
 	}
@@ -918,17 +927,21 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 					})
 				}
 				if sr.HasTabs && wsRect.W >= 3 {
-					// Left chevron hitbox (accent bar + gap + ▸, 2-row tall on mobile) plus right `Nt` count badge.
+					// Left chevron hitbox (accent bar + gap + optional machine indent + ▸) plus right `Nt` count badge.
+					chevW := 3
+					if sr.Grouped && wsRect.W >= 8 {
+						chevW = 5
+					}
 					g.WorkspaceToggleRects = append(g.WorkspaceToggleRects, HitRow{
 						Index: sr.WorkspaceIdx,
-						Rect:  layout.Rect{X: wsRect.X, Y: y, W: minInt(3, wsRect.W), H: hitH},
+						Rect:  layout.Rect{X: wsRect.X, Y: y, W: minInt(chevW, wsRect.W), H: hitH},
 					})
 					if sr.WorkspaceIdx >= 0 && sr.WorkspaceIdx < len(st.Workspaces) {
 						ws := st.Workspaces[sr.WorkspaceIdx]
-						if ws.Machine == "" && len(ws.Tabs) > 1 {
+						if (ws.Machine == "" || sr.Grouped) && len(ws.Tabs) > 1 {
 							sufW := runewidth.StringWidth(fmt.Sprintf("%dt", len(ws.Tabs)))
 							sx := wsRect.X + wsRect.W - 1 - menuReserve - sufW
-							if sx > wsRect.X+4 && sufW > 0 {
+							if sx > wsRect.X+chevW && sufW > 0 {
 								g.WorkspaceToggleRects = append(g.WorkspaceToggleRects, HitRow{
 									Index: sr.WorkspaceIdx,
 									Rect:  layout.Rect{X: sx, Y: y, W: sufW, H: hitH},
@@ -1450,7 +1463,52 @@ func truncateRunewidth(s string, maxW int) string {
 	return string(out)
 }
 
+// tabBarMachinePill returns the prominent machine badge text shown at the left of the TabBar
+// whenever remote machines are configured/active (empty when local-only).
+func tabBarMachinePill(st *state.AppState, availW int, mobile bool) (label string, isRemote bool, stateStr string) {
+	if st == nil || !st.HasRemoteMachines() {
+		return "", false, ""
+	}
+	ws := st.CurrentWorkspace()
+	if ws == nil {
+		return "", false, ""
+	}
+	if ws.Machine == "" {
+		return " local ", false, st.MachineStateString("")
+	}
+	stateStr = st.MachineStateString(ws.Machine)
+	dot := "●"
+	switch stateStr {
+	case "connecting":
+		dot = "◐"
+	case "disconnected":
+		dot = "○"
+	}
+	fullLbl, compactLbl := st.MachineLabels(ws.Machine)
+	fullPill := " " + dot + " " + fullLbl + " "
+	compactPill := " " + dot + " " + compactLbl + " "
+	maxPillW := availW / 2
+	if mobile {
+		if runewidth.StringWidth(compactPill) <= maxPillW && availW >= 24 {
+			return compactPill, true, stateStr
+		}
+		if runewidth.StringWidth(compactPill) <= maxInt(10, availW-12) {
+			return compactPill, true, stateStr
+		}
+		short := " " + dot + " " + truncateRunewidth(compactLbl, maxInt(4, availW-16)) + " "
+		return short, true, stateStr
+	}
+	if runewidth.StringWidth(fullPill) <= maxPillW {
+		return fullPill, true, stateStr
+	}
+	if runewidth.StringWidth(compactPill) <= maxPillW {
+		return compactPill, true, stateStr
+	}
+	return " " + dot + " " + truncateRunewidth(compactLbl, maxInt(4, maxPillW-4)) + " ", true, stateStr
+}
+
 func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) {
+	g.TabMachineSepX = -1
 	if g.TabBarRect.Empty() {
 		return
 	}
@@ -1519,6 +1577,26 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) 
 	if ws == nil {
 		return
 	}
+
+	// Reserve prominent machine pill (` ● macos · a7f2.46 │ ` or ` local │ `) when remote machines exist.
+	if pillTxt, isRem, stStr := tabBarMachinePill(st, maxX-startX, g.IsMobile); pillTxt != "" {
+		pw := runewidth.StringWidth(pillTxt)
+		sepW := 2 // "│ "
+		sepOff := 0
+		if !g.IsMobile && maxX-startX >= pw+24 {
+			sepW = 3 // " │ "
+			sepOff = 1
+		}
+		if startX+pw+sepW+8 <= maxX {
+			g.TabMachineRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: pw, H: hitH}
+			g.TabMachineLabel = pillTxt
+			g.TabMachineRemote = isRem
+			g.TabMachineState = stStr
+			g.TabMachineSepX = startX + pw + sepOff
+			startX += pw + sepW
+		}
+	}
+
 	n := len(ws.Tabs)
 	if n == 0 {
 		if startX+3 <= maxX {
@@ -1854,11 +1932,36 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		lb.flush(screen, area.X, area.Y)
 		return
 	}
+	if !geom.TabMachineRect.Empty() && geom.TabMachineLabel != "" {
+		mx := geom.TabMachineRect.X - area.X
+		mw := geom.TabMachineRect.W
+		pillBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceHigh)
+		pillFg := pal.Subtext0
+		if geom.TabMachineRemote {
+			pillBg = pal.Mauve
+			pillFg = pal.AccentFg
+			switch geom.TabMachineState {
+			case "disconnected":
+				pillBg = pal.Red
+			case "connecting":
+				pillBg = pal.Yellow
+			}
+		}
+		pillStyle := tcell.StyleDefault.Background(pillBg).Foreground(pillFg).Bold(true)
+		lb.fillRange(mx, mw, " ", pillStyle)
+		lb.drawText(mx, mw, geom.TabMachineLabel, pillStyle)
+		if geom.TabMachineSepX >= area.X && geom.TabMachineSepX < area.X+area.W {
+			lb.setRune(geom.TabMachineSepX-area.X, '│', tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		}
+	}
 	maxNameW := 26
 	if geom.IsMobile {
 		leftReserve := geom.InboxButtonRect.W
 		if leftReserve == 0 && !geom.StatusModeRect.Empty() {
 			leftReserve = geom.StatusModeRect.W + geom.StatusUpdateRect.W
+		}
+		if !geom.TabMachineRect.Empty() {
+			leftReserve += geom.TabMachineRect.W + 2
 		}
 		rightReserve := 0
 		if !geom.DrawerButtonRect.Empty() {

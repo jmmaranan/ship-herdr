@@ -279,6 +279,14 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 			continue
 		}
 		sr := a.geom.SidebarSpaceRows[hit.Index]
+		if sr.Kind == state.SidebarSpaceRowMachineHeader {
+			a.state.SelectedSpaceHeaderKey = state.SpaceMachineGroupKey(sr.Machine)
+			a.state.SelectedSpaceTab = -1
+			focusSidebar(0)
+			a.activateSpaceMachineHeader(ctx, sr)
+			return
+		}
+		a.state.SelectedSpaceHeaderKey = ""
 		if sr.Kind == state.SidebarSpaceRowTab {
 			a.state.SwitchWorkspace(sr.WorkspaceIdx)
 			a.state.SwitchTab(sr.TabIdx)
@@ -404,7 +412,11 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// 6. Tab bar overflow scroll buttons & tab hits.
+	// 6. Tab bar machine pill, overflow scroll buttons & tab hits.
+	if !a.geom.TabMachineRect.Empty() && a.geom.TabMachineRect.Contains(x, y) {
+		a.executeBinding(ctx, config.Binding{Action: config.ActionOpenMachines})
+		return
+	}
 	if !a.geom.TabScrollLeftRect.Empty() && a.geom.TabScrollLeftRect.Contains(x, y) {
 		if ws := a.state.CurrentWorkspace(); ws != nil && ws.TabScroll > 0 {
 			ws.TabScroll--

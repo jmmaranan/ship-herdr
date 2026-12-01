@@ -316,7 +316,7 @@ func Load(path string) (Config, *Keymap, []string) {
 		cfg.PillStyle = "tonal"
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.SidebarGroupBy)) {
-	case "type", "agent", "none":
+	case "type", "agent", "machine", "none":
 		cfg.SidebarGroupBy = strings.ToLower(strings.TrimSpace(cfg.SidebarGroupBy))
 	default:
 		cfg.SidebarGroupBy = "type"

@@ -81,6 +81,8 @@ func sidebarHerdChips(st *state.AppState, compact bool) (groupChip, sortChip, fi
 	gLbl, sLbl, fLbl := "Group", "Sort", "Alert"
 	if compact {
 		gLbl, sLbl, fLbl = "G", "S", "A"
+	} else if st.SidebarGroupBy == "machine" {
+		gLbl = "Host"
 	}
 
 	gTone := ChipIdle
@@ -744,11 +746,96 @@ func drawSidebarSpaceRow(
 		return
 	}
 	sr := geom.SidebarSpaceRows[spaceRowIdx]
-	if sr.Kind == state.SidebarSpaceRowTab {
+	switch sr.Kind {
+	case state.SidebarSpaceRowMachineHeader:
+		drawSidebarMachineHeaderRow(lb, startCol, width, spaceRowIdx, sr, geom, st, cfg, pal)
+	case state.SidebarSpaceRowTab:
 		drawSidebarTabRow(lb, startCol, width, spaceRowIdx, sr, st, cfg, pal, now, geom.IsMobile)
-		return
+	default:
+		drawSidebarWorkspaceRow(lb, startCol, width, spaceRowIdx, sr, st, cfg, pal, now, geom.IsMobile)
 	}
-	drawSidebarWorkspaceRow(lb, startCol, width, spaceRowIdx, sr, st, cfg, pal, now, geom.IsMobile)
+}
+
+func drawSidebarMachineHeaderRow(
+	lb *lineBuf,
+	startCol, width, spaceRowIdx int,
+	sr state.SidebarSpaceRow,
+	geom ViewGeometry,
+	st *state.AppState,
+	cfg config.Config,
+	pal config.Palette,
+) {
+	endCol := startCol + width
+	gKey := state.SpaceMachineGroupKey(sr.Machine)
+	isNavSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == gKey
+	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	rowFg := pal.Subtext0
+	if isNavSelected {
+		rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
+		rowFg = pal.Text
+	} else if !sr.Collapsed {
+		rowFg = pal.Text
+	} else if EffectiveListRowStep(cfg, geom.IsMobile) == 1 && spaceRowIdx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+		rowBg = pal.AltRowBg
+	}
+	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
+	lb.fillRange(startCol, width, " ", rowStyle)
+	if isNavSelected && startCol < endCol {
+		drawActiveBarInto(lb, startCol, pal.Focus)
+	}
+	col := startCol + 1
+	if width >= 10 {
+		col = startCol + 2
+	}
+	chevron := '▾'
+	if sr.Collapsed {
+		chevron = '▸'
+	}
+	chevCol := pal.Overlay1
+	if isNavSelected {
+		chevCol = pal.Focus
+	} else if !sr.Collapsed {
+		chevCol = pal.Subtext0
+	}
+	if col < endCol {
+		lb.setRune(col, chevron, tcell.StyleDefault.Background(rowBg).Foreground(chevCol))
+	}
+	col += 2
+
+	// Live machine connection status dot (● green connected, ◐ yellow connecting, ○ red disconnected).
+	dot := '●'
+	dotCol := pal.Green
+	switch sr.MachineState {
+	case "connecting":
+		dot, dotCol = '◐', pal.Yellow
+	case "disconnected":
+		dot, dotCol = '○', pal.Red
+	}
+	if col < endCol {
+		lb.setRune(col, dot, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+		col += 2
+	}
+
+	title := sr.MachineTitle
+	if title == "" {
+		if sr.Machine == "" {
+			title = "LOCAL"
+		} else {
+			title = sr.Machine
+		}
+	}
+	hdrText := fmt.Sprintf("%s (%d)", title, sr.MachineCount)
+	hdrCol := rowFg
+	if sr.Machine != "" && !isNavSelected {
+		hdrCol = pal.Mauve
+	}
+	hdrStyle := tcell.StyleDefault.Background(rowBg).Foreground(hdrCol)
+	if isNavSelected || !sr.Collapsed {
+		hdrStyle = hdrStyle.Bold(true)
+	}
+	if endCol-col-1 > 0 {
+		lb.drawText(col, endCol-col-1, hdrText, hdrStyle)
+	}
 }
 
 func drawSidebarSpaceSubRow(
@@ -770,7 +857,7 @@ func drawSidebarSpaceSubRow(
 	}
 	ws := st.Workspaces[sr.WorkspaceIdx]
 	isActive := sr.WorkspaceIdx == st.ActiveWorkspace
-	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && sr.WorkspaceIdx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
+	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == "" && sr.WorkspaceIdx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
 	rowBg := baseBg
 	if isSelected {
 		rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
@@ -797,14 +884,18 @@ func drawSidebarSpaceSubRow(
 			parts = append(parts, br)
 		}
 	}
-	if ws.Machine != "" {
+	if ws.Machine != "" && !sr.Grouped {
 		parts = append(parts, "@"+ws.Machine)
 	} else if ws.Cwd != "" {
 		parts = append(parts, ws.Cwd)
 	}
 	sub := strings.Join(parts, " · ")
-	if sub != "" && width > 5 {
-		lb.drawText(startCol+4, width-5, sub, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+	subOff := 4
+	if sr.Grouped && width >= 12 {
+		subOff = 6
+	}
+	if sub != "" && width > subOff+1 {
+		lb.drawText(startCol+subOff, width-subOff-1, sub, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
 	}
 }
 
@@ -852,6 +943,9 @@ func drawSidebarWorkspaceRow(
 	} else {
 		col++
 	}
+	if sr.Grouped && col+2 < endCol-4 {
+		col += 2
+	}
 	if sr.HasTabs && col < endCol {
 		chev := '▸'
 		if sr.Expanded {
@@ -882,8 +976,9 @@ func drawSidebarWorkspaceRow(
 	col += 2
 
 	suffix := ""
-	if ws.Machine != "" {
-		suffix = "@" + ws.Machine
+	if ws.Machine != "" && !sr.Grouped {
+		_, compactM := st.MachineLabels(ws.Machine)
+		suffix = "@" + compactM
 	} else if len(ws.Tabs) > 1 {
 		suffix = fmt.Sprintf("%dt", len(ws.Tabs))
 	}
@@ -1029,9 +1124,13 @@ func drawSidebarTabRow(
 	}
 	col++
 
-	// Clean 3-col indentation matching HERD accordion children (no tree connector lines).
-	if col+3 < endCol-2 {
-		col += 3
+	// Clean indentation matching HERD accordion children (extra +2 when under a SPACES machine header).
+	tabIndent := 3
+	if sr.Grouped {
+		tabIndent = 5
+	}
+	if col+tabIndent < endCol-2 {
+		col += tabIndent
 	}
 
 	tabStatus, unseen := st.TabStatus(tab)
@@ -1387,6 +1486,14 @@ func drawSidebarLowerSubRow(
 			}
 		} else if entry.Workspace != "" {
 			sub = entry.Workspace
+		}
+	}
+	if entry.Machine != "" && st.SidebarGroupBy != "machine" {
+		_, compactM := st.MachineLabels(entry.Machine)
+		if sub != "" {
+			sub = "@" + compactM + " · " + sub
+		} else {
+			sub = "@" + compactM
 		}
 	}
 	switch entry.Status {

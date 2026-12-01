@@ -764,6 +764,8 @@ func sidebarGroupToast(groupBy string) string {
 	switch groupBy {
 	case "agent":
 		return "HERD group: Agent (by coding agent)"
+	case "machine":
+		return "HERD group: Machine (Local / Remote hosts)"
 	case "none":
 		return "HERD group: Flat (ungrouped)"
 	default:
@@ -892,6 +894,14 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 
 	setGroupCollapsed := func(collapse bool) {
 		if a.state.NavigateSection == 0 {
+			if a.state.SelectedSpaceHeaderKey != "" {
+				cur := a.state.SidebarCollapsedGroups != nil && a.state.SidebarCollapsedGroups[a.state.SelectedSpaceHeaderKey]
+				if cur != collapse {
+					a.state.ToggleSidebarGroupCollapse(a.state.SelectedSpaceHeaderKey)
+					a.recomputeAndSync(ctx)
+				}
+				return
+			}
 			if a.state.SelectedWorkspace < 0 || a.state.SelectedWorkspace >= len(a.state.Workspaces) {
 				return
 			}
@@ -982,6 +992,15 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 			a.state.MobileInboxOpen = false
 			a.recomputeAndSync(ctx)
 			return
+		}
+		if a.state.SelectedSpaceHeaderKey != "" {
+			srows := spaceRows()
+			idx := a.state.SelectedSpaceRowIndex(srows)
+			if idx >= 0 && idx < len(srows) && srows[idx].Kind == state.SidebarSpaceRowMachineHeader {
+				sr := srows[idx]
+				a.activateSpaceMachineHeader(ctx, sr)
+				return
+			}
 		}
 		a.state.SwitchWorkspace(a.state.SelectedWorkspace)
 		if a.state.SelectedSpaceTab >= 0 {
@@ -2079,7 +2098,7 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		a.state.SidebarWidth = a.cfg.SidebarWidth
 		a.recomputeAndSync(ctx)
 	case "sidebar_group_by":
-		modes := []string{"type", "agent", "none"}
+		modes := []string{"type", "agent", "machine", "none"}
 		cur := 0
 		for i, mode := range modes {
 			if mode == a.cfg.SidebarGroupBy {
@@ -2532,15 +2551,29 @@ func (a *App) machineAddPrompt() {
 	}
 }
 
-func (a *App) machineReconnectSelected(m *state.ModalState) {
-	if m.Selected <= 0 || m.Selected-1 >= len(a.state.Machines) {
+func (a *App) activateSpaceMachineHeader(ctx context.Context, sr state.SidebarSpaceRow) {
+	if sr.MachineCount > 0 || sr.Machine == "" {
+		a.state.ToggleSidebarGroupCollapse(state.SpaceMachineGroupKey(sr.Machine))
+		a.recomputeAndSync(ctx)
 		return
 	}
+	if sr.MachineState == "disconnected" {
+		a.reconnectMachineByName(sr.Machine)
+		return
+	}
+	// Connected remote machine with 0 open workspaces: open a workspace directly on it.
+	a.state.SelectedSpaceHeaderKey = ""
+	a.state.Mode = state.ModeNormal
+	a.state.MobileInboxOpen = false
+	a.createWorkspace(ctx, "", sr.Machine)
+}
+
+func (a *App) reconnectMachineByName(name string) {
 	c := a.currentClient()
-	if c == nil {
+	if c == nil || name == "" {
 		return
 	}
-	name := a.state.Machines[m.Selected-1].Name
+	fullLbl, _ := a.state.MachineLabels(name)
 	go func() {
 		cctx, cancel := context.WithTimeout(a.bgCtx(), 15*time.Second)
 		defer cancel()
@@ -2551,11 +2584,18 @@ func (a *App) machineReconnectSelected(m *state.ModalState) {
 			if err != nil {
 				a.state.SetToast("reconnect failed: "+err.Error(), true, 3*time.Second)
 			} else {
-				a.state.SetToast("Reconnected "+name, false, 2*time.Second)
+				a.state.SetToast("Reconnected "+fullLbl, false, 2*time.Second)
 			}
 			a.markDirty()
 		})
 	}()
+}
+
+func (a *App) machineReconnectSelected(m *state.ModalState) {
+	if m.Selected <= 0 || m.Selected-1 >= len(a.state.Machines) {
+		return
+	}
+	a.reconnectMachineByName(a.state.Machines[m.Selected-1].Name)
 }
 
 func (a *App) machineRemoveSelected(m *state.ModalState) {

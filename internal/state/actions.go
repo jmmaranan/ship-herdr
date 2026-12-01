@@ -1649,12 +1649,14 @@ func (s *AppState) TerminalLastUpdatedMs(t *hc.Terminal) uint64 {
 	return best
 }
 
-// CycleSidebarGroupBy cycles sidebar grouping: type -> agent -> none -> type.
+// CycleSidebarGroupBy cycles sidebar grouping: type -> agent -> machine -> none -> type.
 func (s *AppState) CycleSidebarGroupBy() string {
 	switch s.SidebarGroupBy {
 	case "type":
 		s.SidebarGroupBy = "agent"
 	case "agent":
+		s.SidebarGroupBy = "machine"
+	case "machine":
 		s.SidebarGroupBy = "none"
 	default:
 		s.SidebarGroupBy = "type"
@@ -1754,45 +1756,101 @@ func (s *AppState) ToggleWorkspaceExpanded(wsID string) bool {
 	return next
 }
 
-// SidebarSpaceRows returns the flattened SPACES accordion rows (each workspace plus its nested tabs
-// when expanded).
+// SidebarSpaceRows returns the flattened SPACES accordion rows.
+// When local-only, workspaces render flat with their expanded nested tabs.
+// When remote machines are configured or active, rows are grouped under collapsible
+// machine headers (LOCAL followed by each remote machine with masked IPv4 labels).
 func (s *AppState) SidebarSpaceRows() []SidebarSpaceRow {
-	if s == nil || len(s.Workspaces) == 0 {
+	if s == nil || (len(s.Workspaces) == 0 && len(s.Machines) == 0) {
 		return nil
 	}
-	rows := make([]SidebarSpaceRow, 0, len(s.Workspaces)*2)
-	for wi, ws := range s.Workspaces {
+	appendWorkspace := func(rows *[]SidebarSpaceRow, wi int, grouped bool) {
+		ws := s.Workspaces[wi]
 		expanded := s.IsWorkspaceExpanded(ws.ID) && len(ws.Tabs) > 0
-		rows = append(rows, SidebarSpaceRow{
+		*rows = append(*rows, SidebarSpaceRow{
 			Kind:         SidebarSpaceRowWorkspace,
 			WorkspaceIdx: wi,
 			TabIdx:       -1,
 			Expanded:     expanded,
 			HasTabs:      len(ws.Tabs) > 0,
+			Machine:      ws.Machine,
+			Grouped:      grouped,
 		})
 		if expanded {
 			for ti := range ws.Tabs {
-				rows = append(rows, SidebarSpaceRow{
+				*rows = append(*rows, SidebarSpaceRow{
 					Kind:         SidebarSpaceRowTab,
 					WorkspaceIdx: wi,
 					TabIdx:       ti,
 					IsLastTab:    ti == len(ws.Tabs)-1,
+					Machine:      ws.Machine,
+					Grouped:      grouped,
 				})
 			}
+		}
+	}
+
+	if !s.HasRemoteMachines() {
+		rows := make([]SidebarSpaceRow, 0, len(s.Workspaces)*2)
+		for wi := range s.Workspaces {
+			appendWorkspace(&rows, wi, false)
+		}
+		return rows
+	}
+
+	order := s.MachineOrder()
+	wsByMachine := make(map[string][]int, len(order))
+	for wi, ws := range s.Workspaces {
+		wsByMachine[ws.Machine] = append(wsByMachine[ws.Machine], wi)
+	}
+
+	rows := make([]SidebarSpaceRow, 0, len(s.Workspaces)*2+len(order))
+	for _, mName := range order {
+		indices := wsByMachine[mName]
+		gKey := SpaceMachineGroupKey(mName)
+		collapsed := s.SidebarCollapsedGroups != nil && s.SidebarCollapsedGroups[gKey]
+		fullLbl, _ := s.MachineLabels(mName)
+		title := fullLbl
+		if mName == "" {
+			title = "LOCAL"
+		}
+		rows = append(rows, SidebarSpaceRow{
+			Kind:         SidebarSpaceRowMachineHeader,
+			WorkspaceIdx: -1,
+			TabIdx:       -1,
+			Machine:      mName,
+			MachineTitle: title,
+			MachineState: s.MachineStateString(mName),
+			MachineCount: len(indices),
+			Collapsed:    collapsed,
+			Grouped:      true,
+		})
+		if collapsed {
+			continue
+		}
+		for _, wi := range indices {
+			appendWorkspace(&rows, wi, true)
 		}
 	}
 	return rows
 }
 
-// SelectedSpaceRowIndex returns the index into rows matching (SelectedWorkspace, SelectedSpaceTab),
-// falling back to the workspace row when the tab row is collapsed or out of range.
+// SelectedSpaceRowIndex returns the index into rows matching SelectedSpaceHeaderKey or
+// (SelectedWorkspace, SelectedSpaceTab), falling back to the workspace row when collapsed.
 func (s *AppState) SelectedSpaceRowIndex(rows []SidebarSpaceRow) int {
 	if len(rows) == 0 {
 		return 0
 	}
+	if s.SelectedSpaceHeaderKey != "" {
+		for i, r := range rows {
+			if r.Kind == SidebarSpaceRowMachineHeader && SpaceMachineGroupKey(r.Machine) == s.SelectedSpaceHeaderKey {
+				return i
+			}
+		}
+	}
 	wsMatch := -1
 	for i, r := range rows {
-		if r.WorkspaceIdx != s.SelectedWorkspace {
+		if r.Kind == SidebarSpaceRowMachineHeader || r.WorkspaceIdx != s.SelectedWorkspace {
 			continue
 		}
 		if r.Kind == SidebarSpaceRowWorkspace {
@@ -1810,9 +1868,10 @@ func (s *AppState) SelectedSpaceRowIndex(rows []SidebarSpaceRow) int {
 	return 0
 }
 
-// SelectSpaceRow updates SelectedWorkspace and SelectedSpaceTab from rows[idx].
+// SelectSpaceRow updates SelectedSpaceHeaderKey, SelectedWorkspace, and SelectedSpaceTab from rows[idx].
 func (s *AppState) SelectSpaceRow(rows []SidebarSpaceRow, idx int) {
 	if len(rows) == 0 {
+		s.SelectedSpaceHeaderKey = ""
 		s.SelectedWorkspace = 0
 		s.SelectedSpaceTab = -1
 		return
@@ -1824,6 +1883,12 @@ func (s *AppState) SelectSpaceRow(rows []SidebarSpaceRow, idx int) {
 		idx = len(rows) - 1
 	}
 	r := rows[idx]
+	if r.Kind == SidebarSpaceRowMachineHeader {
+		s.SelectedSpaceHeaderKey = SpaceMachineGroupKey(r.Machine)
+		s.SelectedSpaceTab = -1
+		return
+	}
+	s.SelectedSpaceHeaderKey = ""
 	s.SelectedWorkspace = r.WorkspaceIdx
 	if r.Kind == SidebarSpaceRowTab {
 		s.SelectedSpaceTab = r.TabIdx
@@ -2434,6 +2499,47 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 			appendGroup(b.key, b.title, b.prog, true, b.nodes)
 		}
 		appendGroup("terminals", "TERMINALS", programs.ShellInfo(), false, termNodes)
+
+	case "machine":
+		var pinnedNodes []topNode
+		byMachine := make(map[string][]topNode)
+		for _, n := range nodes {
+			if n.entry.Pinned {
+				pinnedNodes = append(pinnedNodes, n)
+				continue
+			}
+			byMachine[n.entry.Machine] = append(byMachine[n.entry.Machine], n)
+		}
+		appendGroup("pinned", "PINNED", programs.Info{}, false, pinnedNodes)
+		order := s.MachineOrder()
+		seen := make(map[string]bool, len(order))
+		for _, mName := range order {
+			seen[mName] = true
+			list := byMachine[mName]
+			if len(list) == 0 {
+				continue
+			}
+			title := "LOCAL"
+			gKey := "machine:local"
+			if mName != "" {
+				fullLbl, _ := s.MachineLabels(mName)
+				title = fullLbl
+				gKey = "machine:" + mName
+			}
+			appendGroup(gKey, title, programs.Info{}, false, list)
+		}
+		// Include any extra machine names present on live nodes not already in MachineOrder.
+		var extraMachines []string
+		for mName := range byMachine {
+			if !seen[mName] {
+				extraMachines = append(extraMachines, mName)
+			}
+		}
+		sort.Strings(extraMachines)
+		for _, mName := range extraMachines {
+			fullLbl, _ := s.MachineLabels(mName)
+			appendGroup("machine:"+mName, fullLbl, programs.Info{}, false, byMachine[mName])
+		}
 
 	default: // "type": PINNED (when non-empty) + AGENTS + TERMINALS
 		var pinnedNodes, agentNodes, termNodes []topNode

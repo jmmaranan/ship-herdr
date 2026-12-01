@@ -1388,7 +1388,7 @@ func TestRenderGitContextBadgesDesktopNarrowMobileAndSidebar(t *testing.T) {
 		t.Errorf("expected desktop collapsed Code rail on right edge")
 	}
 
-	// Verify SPACES rows preserve workspace names and suffixes while displaying git hints.
+	// Verify SPACES groups workspaces under LOCAL and prod machine headers while preserving names & git hints.
 	if len(geom.WorkspaceRows) != 3 {
 		t.Fatalf("expected 3 sidebar workspace rows, got %d", len(geom.WorkspaceRows))
 	}
@@ -1399,26 +1399,36 @@ func TestRenderGitContextBadgesDesktopNarrowMobileAndSidebar(t *testing.T) {
 		}
 		return string(r)
 	}
-	ws0Row := runePrefix(lines[geom.WorkspaceRows[0].Rect.Y], geom.SidebarRect.W)
-	ws1Row := runePrefix(lines[geom.WorkspaceRows[1].Rect.Y], geom.SidebarRect.W)
-	ws2Row := runePrefix(lines[geom.WorkspaceRows[2].Rect.Y], geom.SidebarRect.W)
-	if !strings.Contains(ws0Row, "api") || !strings.Contains(ws0Row, "±3") {
-		t.Errorf("ws0 sidebar row missing name or dirty count: %q", ws0Row)
+	wsByIdx := map[int]string{}
+	for _, hr := range geom.WorkspaceRows {
+		wsByIdx[hr.Index] = runePrefix(lines[hr.Rect.Y], geom.SidebarRect.W)
 	}
-	if !strings.Contains(ws1Row, "deploy") || !strings.Contains(ws1Row, "@prod") || !strings.Contains(ws1Row, "±4") {
-		t.Errorf("ws1 sidebar row missing name, @prod, or dirty count: %q", ws1Row)
+	if !strings.Contains(wsByIdx[0], "api") || !strings.Contains(wsByIdx[0], "±3") {
+		t.Errorf("ws0 sidebar row missing name or dirty count: %q", wsByIdx[0])
 	}
-	if !strings.Contains(ws2Row, "docs") || !strings.Contains(ws2Row, "2t") || !strings.Contains(ws2Row, "±1") {
-		t.Errorf("ws2 sidebar row missing name, 2t, or dirty count: %q", ws2Row)
+	if !strings.Contains(wsByIdx[1], "deploy") || !strings.Contains(wsByIdx[1], "±4") {
+		t.Errorf("ws1 sidebar row missing name or dirty count: %q", wsByIdx[1])
+	}
+	if !strings.Contains(wsByIdx[2], "docs") || !strings.Contains(wsByIdx[2], "2t") || !strings.Contains(wsByIdx[2], "±1") {
+		t.Errorf("ws2 sidebar row missing name, 2t, or dirty count: %q", wsByIdx[2])
+	}
+	sbAll := screenText(sim)
+	if !strings.Contains(sbAll, "LOCAL (2)") || !strings.Contains(sbAll, "prod (1)") {
+		t.Errorf("expected SPACES machine headers LOCAL (2) and prod (1):\n%s", sbAll)
 	}
 
-	// 2. Narrow sidebar (width 18): workspace name and @prod remain visible without crowding.
+	// 2. Narrow sidebar (width 18): workspace name remains visible without crowding.
 	st.SidebarWidth = 18
 	geomNarrowSB := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	linesNarrow := strings.Split(screenText(sim), "\n")
-	ws1Narrow := runePrefix(linesNarrow[geomNarrowSB.WorkspaceRows[1].Rect.Y], geomNarrowSB.SidebarRect.W)
-	if !strings.Contains(ws1Narrow, "dep") || !strings.Contains(ws1Narrow, "@prod") {
-		t.Errorf("narrow sidebar row crowded out workspace name or @prod: %q", ws1Narrow)
+	var ws1Narrow string
+	for _, hr := range geomNarrowSB.WorkspaceRows {
+		if hr.Index == 1 {
+			ws1Narrow = runePrefix(linesNarrow[hr.Rect.Y], geomNarrowSB.SidebarRect.W)
+		}
+	}
+	if !strings.Contains(ws1Narrow, "dep") {
+		t.Errorf("narrow sidebar row crowded out workspace name: %q", ws1Narrow)
 	}
 	st.SidebarWidth = 28
 
@@ -2873,5 +2883,89 @@ func TestZeroDangleActiveBarAndFilesPreviewBreathingGaps(t *testing.T) {
 	}
 	if gap := bEdit.Rect.X - (bAtRef.Rect.X + bAtRef.Rect.W); gap != 2 {
 		t.Errorf("expected 2-col gap between @Ref and Edit chips, got %d", gap)
+	}
+}
+
+func TestMachineGroupingSpacesHerdAndTabBarPill(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.SidebarVisible = true
+	st.SidebarPanelMode = "split"
+	st.SidebarWidth = 32
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/local", Foreground: &hc.Foreground{Name: "claude"}}
+	st.AddWorkspace("local-app", "/srv/local", "", "t1")
+
+	// 1. Local-only: TabBar has NO machine pill.
+	sim.SetSize(120, 34)
+	gLocalOnly := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if !gLocalOnly.TabMachineRect.Empty() {
+		t.Fatalf("expected no TabMachineRect when local-only, got %+v", gLocalOnly.TabMachineRect)
+	}
+
+	// 2. Add remote macOS machine with private IPv4 + disconnected VPS machine.
+	st.Machines = []hc.MachineView{
+		{Name: "macos", Target: "jm@100.64.12.46", State: "connected"},
+		{Name: "vps", Target: "root@10.0.0.18", State: "disconnected"},
+	}
+	st.Terminals["macos/t2"] = &hc.Terminal{Address: "macos/t2", State: "live", Cwd: "/Users/jm/code", Foreground: &hc.Foreground{Name: "gemini"}}
+	st.AddWorkspace("mac-app", "/Users/jm/code", "macos", "macos/t2")
+	st.SwitchWorkspace(1) // focus macos workspace
+	st.SidebarGroupBy = "machine"
+
+	maskedMac, _ := state.MaskIPv4("100.64.12.46")
+	maskedVPS, _ := state.MaskIPv4("10.0.0.18")
+
+	// Desktop render: SPACES + HERD machine sections + prominent desktop TabBar pill, zero raw IP leak.
+	gDesk := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtDesk := screenText(sim)
+	if gDesk.TabMachineRect.Empty() || !gDesk.TabMachineRemote {
+		t.Fatalf("expected remote TabMachineRect on desktop, got rect=%+v remote=%v", gDesk.TabMachineRect, gDesk.TabMachineRemote)
+	}
+	for _, want := range []string{"LOCAL (1)", "macos · " + maskedMac, maskedVPS, "● macos · " + maskedMac} {
+		if !strings.Contains(txtDesk, want) {
+			t.Errorf("desktop render missing %q:\n%s", want, txtDesk)
+		}
+	}
+	for _, secret := range []string{"100.64.12.46", "10.0.0.18"} {
+		if strings.Contains(txtDesk, secret) {
+			t.Errorf("raw IPv4 %q leaked onto desktop screen:\n%s", secret, txtDesk)
+		}
+	}
+
+	// Mobile render (44x28): compact prominent remote pill (`● <hash>.46`) next to Menu + tabs!
+	sim.SetSize(44, 28)
+	gMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtMob := screenText(sim)
+	if gMob.TabMachineRect.Empty() || !gMob.TabMachineRemote {
+		t.Fatalf("expected remote TabMachineRect on mobile, got rect=%+v remote=%v", gMob.TabMachineRect, gMob.TabMachineRemote)
+	}
+	if !strings.Contains(txtMob, "● "+maskedMac) {
+		t.Errorf("expected compact masked machine pill %q on mobile TabBar:\n%s", "● "+maskedMac, txtMob)
+	}
+
+	// Switch back to local workspace on mobile -> shows `local` pill!
+	st.SwitchWorkspace(0)
+	gMobLocal := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gMobLocal.TabMachineRect.Empty() || gMobLocal.TabMachineRemote || strings.TrimSpace(gMobLocal.TabMachineLabel) != "local" {
+		t.Fatalf("expected local TabBar pill on mobile when remote machines exist, got rect=%+v remote=%v label=%q", gMobLocal.TabMachineRect, gMobLocal.TabMachineRemote, gMobLocal.TabMachineLabel)
+	}
+
+	// Machines modal masks raw IPv4s too.
+	sim.SetSize(100, 30)
+	st.Modal = &state.ModalState{Kind: state.ModalMachines, Title: "Machines"}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtModal := screenText(sim)
+	if !strings.Contains(txtModal, maskedMac) || strings.Contains(txtModal, "100.64.12.46") {
+		t.Errorf("expected Machines modal to mask IPv4 to %q:\n%s", maskedMac, txtModal)
 	}
 }
