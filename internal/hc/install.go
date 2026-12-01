@@ -134,11 +134,25 @@ func EnsureInstalled(ctx context.Context, opts InstallOptions) (string, error) {
 	if !opts.AutoYes {
 		fmt.Fprintf(out, "ship-herdr requires herdr-core (hc), which was not found on your PATH.\n")
 		fmt.Fprintf(out, "Install herdr-core now from %s? [Y/n] ", installerURL)
-		reader := bufio.NewReader(in)
-		line, err := reader.ReadString('\n')
-		answer := strings.ToLower(strings.TrimSpace(line))
+		type readRes struct {
+			line string
+			err  error
+		}
+		ch := make(chan readRes, 1)
+		go func() {
+			line, err := bufio.NewReader(in).ReadString('\n')
+			ch <- readRes{line: line, err: err}
+		}()
+		var res readRes
+		select {
+		case <-ctx.Done():
+			fmt.Fprintln(out)
+			return "", fmt.Errorf("herdr-core installation cancelled; install manually with:\n  curl -fsSL %s | sh", installerURL)
+		case res = <-ch:
+		}
+		answer := strings.ToLower(strings.TrimSpace(res.line))
 		// Treat EOF with no input (e.g. Ctrl+D) as cancel so we never install unexpectedly.
-		if err != nil && answer == "" && !strings.Contains(line, "\n") {
+		if res.err != nil && answer == "" && !strings.Contains(res.line, "\n") {
 			fmt.Fprintln(out)
 			return "", fmt.Errorf("herdr-core installation cancelled; install manually with:\n  curl -fsSL %s | sh", installerURL)
 		}
@@ -148,9 +162,18 @@ func EnsureInstalled(ctx context.Context, opts InstallOptions) (string, error) {
 	}
 
 	fmt.Fprintf(out, "Installing herdr-core from %s...\n", installerURL)
-	client := opts.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+	var client *http.Client
+	if opts.HTTPClient == nil {
+		client = &http.Client{
+			Timeout:       30 * time.Second,
+			CheckRedirect: noHTTPSDowngradeCheckRedirect,
+		}
+	} else {
+		cp := *opts.HTTPClient
+		if cp.CheckRedirect == nil {
+			cp.CheckRedirect = noHTTPSDowngradeCheckRedirect
+		}
+		client = &cp
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, installerURL, nil)
 	if err != nil {
@@ -195,4 +218,14 @@ func EnsureInstalled(ctx context.Context, opts InstallOptions) (string, error) {
 		fmt.Fprintf(out, "Installed herdr-core at %s (tip: add %s to your PATH to run `hc` directly).\n", resolved, filepath.Dir(resolved))
 	}
 	return resolved, nil
+}
+
+func noHTTPSDowngradeCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+		return fmt.Errorf("refusing redirect from https to %s", req.URL.Scheme)
+	}
+	return nil
 }

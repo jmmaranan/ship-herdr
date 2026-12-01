@@ -125,4 +125,56 @@ func TestEnsureInstalledPromptedFlow(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("expected HTTP 500 error, got %v", err)
 	}
+
+	// 5. Context cancellation (Ctrl+C / SIGINT) unblocks the [Y/n] prompt immediately without installing.
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = pw.Close()
+		_ = pr.Close()
+	}()
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	var cancelOut bytes.Buffer
+	_, err = EnsureInstalled(cctx, InstallOptions{
+		HCBinary:     "hc",
+		Interactive:  true,
+		In:           pr,
+		Out:          &cancelOut,
+		lookPath:     missLookPath,
+		homeDir:      func() (string, error) { return emptyHome, nil },
+		fallbackDirs: []string{emptyBin},
+	})
+	if err == nil || !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("expected cancelled error on ctx.Done(), got %v", err)
+	}
+	if strings.Contains(cancelOut.String(), "Installing") {
+		t.Fatalf("must not print Installing after prompt cancellation, got %q", cancelOut.String())
+	}
+
+	// 6. HTTPS -> HTTP downgrade redirect is refused before executing any script.
+	httpTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "#!/bin/sh\necho should-not-run")
+	}))
+	defer httpTarget.Close()
+	tlsRedirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, httpTarget.URL, http.StatusFound)
+	}))
+	defer tlsRedirect.Close()
+	_, err = EnsureInstalled(ctx, InstallOptions{
+		HCBinary:     "hc",
+		Interactive:  true,
+		AutoYes:      true,
+		Out:          &bytes.Buffer{},
+		InstallerURL: tlsRedirect.URL,
+		HTTPClient:   tlsRedirect.Client(),
+		lookPath:     missLookPath,
+		homeDir:      func() (string, error) { return emptyHome, nil },
+		fallbackDirs: []string{emptyBin},
+	})
+	if err == nil || !strings.Contains(err.Error(), "refusing redirect from https to http") {
+		t.Fatalf("expected HTTPS->HTTP redirect refusal, got %v", err)
+	}
 }

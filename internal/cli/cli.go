@@ -2138,5 +2138,6 @@ Global Flags:
   --json                    Force JSON output on TTY (piped output is JSON automatically)
   --nested                  Allow launching TUI inside an existing ship pane
   --takeover                Claim the session control socket from an existing ship TUI
+  --no-install-hc           Do not offer to auto-install herdr-core (hc) when missing
 `)
 }
