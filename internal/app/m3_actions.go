@@ -215,6 +215,141 @@ func (a *App) openAgentRowActionsModal(entry state.AgentEntry) {
 	}
 }
 
+func (a *App) openLeftDrawerMenuModal() {
+	mode := ui.EffectiveSidebarPanelMode(a.state, a.geom.IsMobile)
+	flags := []string{"mode=" + mode}
+	if a.geom.IsMobile {
+		flags = append(flags, "mobile")
+	}
+	a.state.Modal = &state.ModalState{
+		Kind:          state.ModalRowActions,
+		Title:         "Spaces & Herd",
+		Extra:         strings.Join(flags, ","),
+		RowActionKind: "left_drawer",
+	}
+}
+
+func (a *App) openRightDrawerMenuModal() {
+	mode := ui.EffectiveDrawerPanelMode(a.state, a.geom.IsMobile)
+	flags := []string{"mode=" + mode}
+	if a.geom.IsMobile {
+		flags = append(flags, "mobile")
+	}
+	if a.state.Drawer.IncludeHidden {
+		flags = append(flags, "hidden=on")
+	}
+	if a.state.Drawer.PreviewWrap {
+		flags = append(flags, "wrap=on")
+	}
+	a.state.Modal = &state.ModalState{
+		Kind:          state.ModalRowActions,
+		Title:         "Files & Changes",
+		Extra:         strings.Join(flags, ","),
+		RowActionKind: "right_drawer",
+	}
+}
+
+func (a *App) openTabListModal() {
+	sel := 0
+	if ws := a.state.CurrentWorkspace(); ws != nil && len(ws.Tabs) > 0 {
+		sel = ws.ActiveTab
+		if sel < 0 || sel >= len(ws.Tabs) {
+			sel = 0
+		}
+	}
+	a.state.Modal = &state.ModalState{
+		Kind:     state.ModalTabList,
+		Title:    "Tabs",
+		Selected: sel,
+	}
+}
+
+func (a *App) handleTabListModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	ws := a.state.CurrentWorkspace()
+	n := 0
+	if ws != nil {
+		n = len(ws.Tabs)
+	}
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = nil
+	case tcell.KeyUp, tcell.KeyCtrlP:
+		if n > 0 {
+			m.Selected = (m.Selected - 1 + n) % n
+		}
+	case tcell.KeyDown:
+		if n > 0 {
+			m.Selected = (m.Selected + 1) % n
+		}
+	case tcell.KeyEnter, tcell.KeyCtrlS:
+		a.handleTabListModalAction(ctx, m, "tab:switch")
+	case tcell.KeyCtrlN:
+		a.handleTabListModalAction(ctx, m, "tab:new")
+	case tcell.KeyCtrlD, tcell.KeyCtrlC:
+		a.handleTabListModalAction(ctx, m, "tab:close")
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case 'q':
+			a.state.Modal = nil
+		case 'k':
+			if n > 0 {
+				m.Selected = (m.Selected - 1 + n) % n
+			}
+		case 'j':
+			if n > 0 {
+				m.Selected = (m.Selected + 1) % n
+			}
+		case 'n', 'c':
+			a.handleTabListModalAction(ctx, m, "tab:new")
+		case 'd', 'x':
+			a.handleTabListModalAction(ctx, m, "tab:close")
+		default:
+			if r := ev.Rune(); r >= '1' && r <= '9' {
+				idx := int(r - '1')
+				if idx < n {
+					m.Selected = idx
+					a.handleTabListModalAction(ctx, m, "tab:switch")
+				}
+			}
+		}
+	}
+}
+
+func (a *App) handleTabListModalAction(ctx context.Context, m *state.ModalState, action string) {
+	ws := a.state.CurrentWorkspace()
+	switch action {
+	case "tab:switch":
+		a.state.Modal = nil
+		if ws != nil && m.Selected >= 0 && m.Selected < len(ws.Tabs) {
+			a.state.Mode = state.ModeNormal
+			a.state.MobileInboxOpen = false
+			if a.geom.IsMobile {
+				a.state.Drawer.Open = false
+				a.state.Drawer.ShowDetail = false
+			}
+			a.state.SwitchTab(m.Selected)
+			a.recomputeAndSync(ctx)
+		}
+	case "tab:new":
+		a.state.Modal = nil
+		a.state.Mode = state.ModeNormal
+		a.state.MobileInboxOpen = false
+		if a.geom.IsMobile {
+			a.state.Drawer.Open = false
+			a.state.Drawer.ShowDetail = false
+		}
+		a.openLauncher(ctx)
+	case "tab:close":
+		if ws != nil && m.Selected >= 0 && m.Selected < len(ws.Tabs) {
+			a.state.SwitchTab(m.Selected)
+			a.state.Modal = nil
+			a.executeBinding(ctx, config.Binding{Action: config.ActionCloseTab})
+		} else {
+			a.state.Modal = nil
+		}
+	}
+}
+
 func (a *App) openWorkspaceRowActionsModal(wsIdx int) {
 	if wsIdx < 0 || wsIdx >= len(a.state.Workspaces) {
 		return
@@ -356,5 +491,40 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false
 		a.executeBinding(ctx, config.Binding{Action: config.ActionCloseWorkspace})
+	case "left:new_ws":
+		a.state.Mode = state.ModeNormal
+		a.state.MobileInboxOpen = false
+		a.executeBinding(ctx, config.Binding{Action: config.ActionNewWorkspace})
+	case "left:toggle_mode":
+		a.toggleSidebarPanelMode(ctx)
+	case "left:worktrees":
+		a.state.Mode = state.ModeNormal
+		a.state.MobileInboxOpen = false
+		a.openWorktreesModal(a.state.ActiveWorkspace)
+	case "left:machines":
+		a.state.Mode = state.ModeNormal
+		a.state.MobileInboxOpen = false
+		a.executeBinding(ctx, config.Binding{Action: config.ActionOpenMachines})
+	case "left:herd_group":
+		a.cfg.SidebarGroupBy = a.state.CycleSidebarGroupBy()
+		a.recomputeAndSync(ctx)
+		a.state.SetToast(sidebarGroupToast(a.cfg.SidebarGroupBy), false, 1800*time.Millisecond)
+	case "left:herd_sort":
+		a.cfg.SidebarSortBy, a.cfg.SidebarSortDir = a.state.CycleSidebarSort()
+		a.recomputeAndSync(ctx)
+		a.state.SetToast(sidebarSortToast(a.cfg.SidebarSortBy, a.cfg.SidebarSortDir), false, 1800*time.Millisecond)
+	case "left:herd_attn":
+		a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
+		a.recomputeAndSync(ctx)
+		a.state.SetToast(sidebarFilterToast(a.cfg.SidebarAttentionOnly), false, 1800*time.Millisecond)
+	case "right:toggle_mode":
+		a.toggleDrawerPanelMode(ctx)
+	case "right:refresh":
+		a.refreshDrawer(ctx, false)
+	case "right:hidden":
+		a.state.Drawer.IncludeHidden = !a.state.Drawer.IncludeHidden
+		a.refreshDrawer(ctx, false)
+	case "right:wrap":
+		a.toggleDrawerPreviewWrap()
 	}
 }

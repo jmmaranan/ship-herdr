@@ -1584,6 +1584,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleShipMenuModalKey(ctx, m, ev)
 	case state.ModalRowActions:
 		a.handleRowActionsModalKey(ctx, m, ev)
+	case state.ModalTabList:
+		a.handleTabListModalKey(ctx, m, ev)
 	}
 }
 
@@ -2792,7 +2794,7 @@ func (a *App) handleLauncherModalKey(ctx context.Context, m *state.ModalState, e
 
 	if m.PromptMode {
 		switch ev.Key() {
-		case tcell.KeyEscape, tcell.KeyTab, tcell.KeyBacktab:
+		case tcell.KeyEscape, tcell.KeyTab, tcell.KeyBacktab, tcell.KeyCtrlK:
 			m.PromptMode = false
 		case tcell.KeyBackspace, tcell.KeyBackspace2:
 			runes := []rune(m.TaskPrompt)
@@ -2803,6 +2805,8 @@ func (a *App) handleLauncherModalKey(ctx context.Context, m *state.ModalState, e
 			m.TaskPrompt = ""
 		case tcell.KeyEnter:
 			a.launchLauncherSelected(ctx, m, "")
+		case tcell.KeyCtrlT:
+			a.launchLauncherSelected(ctx, m, "tab")
 		case tcell.KeyCtrlV:
 			a.launchLauncherSelected(ctx, m, "split-v")
 		case tcell.KeyCtrlS:
@@ -2841,14 +2845,18 @@ func (a *App) handleLauncherModalKey(ctx context.Context, m *state.ModalState, e
 			m.Query = ""
 			rebuild()
 		}
-	case tcell.KeyTab:
+	case tcell.KeyTab, tcell.KeyCtrlK:
 		if it, ok := selectedItem(); ok && it.Installed && it.Kind != "shell" {
 			m.PromptMode = true
 			m.Extra = it.Name
 			m.TaskPrompt = ""
+		} else {
+			a.state.SetToast("Select an AI agent to enter a task prompt", false, 2*time.Second)
 		}
 	case tcell.KeyEnter:
 		a.launchLauncherSelected(ctx, m, "")
+	case tcell.KeyCtrlT:
+		a.launchLauncherSelected(ctx, m, "tab")
 	case tcell.KeyCtrlV:
 		a.launchLauncherSelected(ctx, m, "split-v")
 	case tcell.KeyCtrlS:

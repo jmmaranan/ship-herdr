@@ -243,6 +243,7 @@ const (
 	ModalUpdate
 	ModalShipMenu
 	ModalRowActions
+	ModalTabList
 )
 
 // InputAction identifies what a text input modal applies to on Enter.

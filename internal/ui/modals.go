@@ -77,6 +77,9 @@ func RenderModal(
 	case state.ModalRowActions:
 		mg = renderRowActionsModal(screen, full, m, isMobile, pal)
 		return 0, 0, false, mg
+	case state.ModalTabList:
+		mg = renderTabListModal(screen, full, st, m, cfg, pal)
+		return 0, 0, false, mg
 	}
 	return 0, 0, false, ModalGeometry{}
 }
@@ -168,18 +171,11 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 	}
 
 	// Title bar sits flush across the top edge of the dialog (no outer margin, no left accent bar),
-	// with 3 rows of breathing height when space allows and 2-cell horizontal padding so the
-	// centered title and top-right ✕ close button never look squished.
+	// 1 row tall with 1-cell horizontal padding so the centered title and ✕ close button look crisp.
 	hdrH := 1
 	titleY := r.Y
-	if r.H >= 9 {
-		hdrH = 3
-		titleY = r.Y + 1
-	}
 	hdrPadX := 0
-	if r.W >= 16 {
-		hdrPadX = 2
-	} else if r.W >= 8 {
+	if r.W >= 8 {
 		hdrPadX = 1
 	}
 
@@ -220,7 +216,7 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 		}
 	}
 
-	// Body inner rect with 2-cell horizontal padding and breathing gap below the title bar.
+	// Body inner rect with horizontal padding and breathing gap below the title bar + 1 row bottom pad.
 	_ = footer
 	padX := 0
 	if r.W >= 16 {
@@ -239,6 +235,57 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 	innerY := r.Y + hdrH + gapBelow
 	innerH := maxInt(0, r.H-hdrH-gapBelow-padBot)
 	return layout.Rect{X: r.X + padX, Y: innerY, W: maxInt(0, r.W-2*padX), H: innerH}, mg
+}
+
+type modalActionBtn struct {
+	id   string
+	chip HotkeyChip
+}
+
+// modalFooterBarLayout computes a vertically centered bottom action bar inside inner.
+// Because drawBox reserves padBot=1 row below inner, placing the horizontal divider at
+// barY-2 leaves 1 blank row above barY and 1 blank row below barY (vertically centered).
+func modalFooterBarLayout(inner layout.Rect, minBodyH int) (barH, ruleY, barY int) {
+	if inner.H >= minBodyH+3 {
+		barY = inner.Y + inner.H - 1
+		return 3, barY - 2, barY
+	}
+	if inner.H >= minBodyH+2 {
+		barY = inner.Y + inner.H - 1
+		return 2, barY - 1, barY
+	}
+	if inner.H >= minBodyH+1 {
+		return 1, -1, inner.Y + inner.H - 1
+	}
+	return 0, -1, -1
+}
+
+// drawModalActionBar draws the optional horizontal divider and left-aligned action buttons
+// with 1-cell spacing between buttons.
+func drawModalActionBar(
+	screen tcell.Screen,
+	inner layout.Rect,
+	ruleY, barY int,
+	pal config.Palette,
+	mg *ModalGeometry,
+	buttons []modalActionBtn,
+) {
+	bg := modalBodyBg(pal)
+	if ruleY >= inner.Y && ruleY < inner.Y+inner.H {
+		for x := inner.X; x < inner.X+inner.W; x++ {
+			screen.SetContent(x, ruleY, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+		}
+	}
+	if barY < inner.Y || barY >= inner.Y+inner.H {
+		return
+	}
+	bx := inner.X
+	maxX := inner.X + inner.W
+	for _, b := range buttons {
+		if cw := drawModalHotkeyChip(screen, bx, barY, maxX, b.chip, pal, b.id, mg); cw > 0 {
+			bx += cw + 1
+		}
+	}
 }
 
 func renderPaneTransferModal(
@@ -616,10 +663,7 @@ func renderHelpModal(
 	}
 
 	lines, entries := BuildHelpDisplay(km, m.Query)
-	actionBarH := 0
-	if inner.H >= 6 {
-		actionBarH = 2 // rule + action/capture bar
-	}
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 4)
 	listY := inner.Y + 2
 	listH := inner.H - 2 - actionBarH
 	if listH < 0 {
@@ -698,11 +742,12 @@ func renderHelpModal(
 		}
 	}
 
-	if actionBarH == 2 {
-		ruleY := inner.Y + inner.H - 2
-		barY := inner.Y + inner.H - 1
-		for x := inner.X; x < inner.X+inner.W; x++ {
-			screen.SetContent(x, ruleY, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+	if actionBarH > 0 {
+		barY := actionBarY
+		if actionRuleY >= inner.Y {
+			for x := inner.X; x < inner.X+inner.W; x++ {
+				screen.SetContent(x, actionRuleY, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+			}
 		}
 		maxX := inner.X + inner.W
 		if m.CaptureKey {
@@ -713,7 +758,7 @@ func renderHelpModal(
 				// Place Override / Cancel chips on the right, conflict message on the left.
 				overChip := modalChip(mg, HotkeyChip{Label: "Override", HotkeyIdx: 0, Tone: ChipDangerFill})
 				cancelChip := modalChip(mg, HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle})
-				btnStart := maxX - cancelChip.Width() - overChip.Width() - 2
+				btnStart := maxX - cancelChip.Width() - overChip.Width() - 1
 				if btnStart < inner.X+10 {
 					btnStart = inner.X + 10
 				}
@@ -742,7 +787,7 @@ func renderHelpModal(
 				if m.CaptureField != "prefix" && inner.W >= 44 {
 					directW = directChip.Width() + 1
 				}
-				btnStart := maxX - cancelChip.Width() - directW - 1
+				btnStart := maxX - cancelChip.Width() - directW
 				prompt := fmt.Sprintf(" Press key for %s (%s)…", m.CaptureLabel, modeTag)
 				drawText(screen, inner.X, barY, maxInt(4, btnStart-inner.X-1), prompt, tcell.StyleDefault.Background(barBg).Foreground(pal.Accent).Bold(true))
 				bx := btnStart
@@ -755,17 +800,16 @@ func renderHelpModal(
 			return 0, 0, false, mg
 		}
 
-		// Standard action chips: Rebind, Reset, Save / Save*
-		bx := inner.X + 1
-		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Rebind", HotkeyIdx: 0, Tone: ChipPrimary}, pal, "rebind", &mg)
-		bx++
-		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Reset", HotkeyIdx: 0, Tone: ChipIdle}, pal, "reset", &mg)
-		bx++
+		// Standard action chips: Rebind, Reset, Save / Save* (left-aligned, 1-cell spacing).
 		saveChip := HotkeyChip{Label: "Save", HotkeyIdx: 0, Tone: ChipSuccess}
 		if m.KeysDirty {
 			saveChip = HotkeyChip{Label: "Save*", HotkeyIdx: 0, Tone: ChipSuccessFill}
 		}
-		drawModalHotkeyChip(screen, bx, barY, maxX, saveChip, pal, "save", &mg)
+		drawModalActionBar(screen, inner, -1, barY, pal, &mg, []modalActionBtn{
+			{"rebind", HotkeyChip{Label: "Rebind", HotkeyIdx: 0, Tone: ChipPrimary}},
+			{"reset", HotkeyChip{Label: "Reset", HotkeyIdx: 0, Tone: ChipIdle}},
+			{"save", saveChip},
+		})
 	}
 	return curX, inner.Y, true, mg
 }
@@ -1035,17 +1079,11 @@ func renderInputModal(
 	if curX >= inner.X+inner.W {
 		curX = inner.X + inner.W - 1
 	}
-	if inner.H >= 5 {
-		btnY := inner.Y + inner.H - 1
-		okChip := modalChip(mg, HotkeyChip{Label: "OK", HotkeyIdx: 0, Tone: ChipPrimary})
-		cancelChip := modalChip(mg, HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle})
-		bx := inner.X + inner.W - cancelChip.Width() - okChip.Width() - 2
-		if bx < inner.X {
-			bx = inner.X
-		}
-		bx += drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, okChip, pal, "ok", &mg)
-		bx += 2
-		drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, cancelChip, pal, "cancel", &mg)
+	if barH, ruleY, barY := modalFooterBarLayout(inner, 3); barH > 0 {
+		drawModalActionBar(screen, inner, ruleY, barY, pal, &mg, []modalActionBtn{
+			{"ok", HotkeyChip{Label: "OK", HotkeyIdx: 0, Tone: ChipPrimary}},
+			{"cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle}},
+		})
 	}
 	return curX, fieldY, true, mg
 }
@@ -1160,13 +1198,8 @@ func renderNewWorkspaceModal(
 		listY = inner.Y + 4
 	}
 
-	// Reserve bottom action bar ([Cancel] [Open Here]).
-	actionBarH := 0
-	if inner.H >= 9 {
-		actionBarH = 2 // divider rule + chips
-	} else if inner.H >= 5 {
-		actionBarH = 1
-	}
+	// Reserve bottom action bar ([Open Here] [Cancel]).
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 6)
 	listH := (inner.Y + inner.H - actionBarH) - listY
 	if listH < 0 {
 		listH = 0
@@ -1312,32 +1345,16 @@ func renderNewWorkspaceModal(
 		}
 	}
 
-	// --- Bottom action buttons: [Cancel] [Open Here] ---
+	// --- Bottom action buttons: [Open Here] [Cancel] (left-aligned, vertically centered, 1-cell gap) ---
 	if actionBarH > 0 {
-		if actionBarH >= 2 {
-			ruleY := inner.Y + inner.H - 2
-			for x := inner.X; x < inner.X+inner.W; x++ {
-				screen.SetContent(x, ruleY, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
-			}
-		}
-		btnY := inner.Y + inner.H - 1
 		openLbl := "Open Here"
 		if fieldW < 28 {
 			openLbl = "Open"
 		}
-		cancelChip := HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}
-		openChip := HotkeyChip{Label: openLbl, HotkeyIdx: -1, Tone: ChipPrimary}
-		btnGap := 2
-		if inner.W < cancelChip.Width()+openChip.Width()+2 {
-			btnGap = 1
-		}
-		bx := inner.X + inner.W - cancelChip.Width() - openChip.Width() - btnGap
-		if bx < inner.X {
-			bx = inner.X
-		}
-		bx += drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, cancelChip, pal, "cancel", &mg)
-		bx += btnGap
-		drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, openChip, pal, "nw:create", &mg)
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{
+			{"nw:create", HotkeyChip{Label: openLbl, HotkeyIdx: -1, Tone: ChipPrimary}},
+			{"cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}},
+		})
 	}
 
 	return curX, fieldY, true, mg
@@ -1351,7 +1368,8 @@ func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalSta
 	}
 	bg := modalBodyBg(pal)
 	avail := inner.W
-	msgRows := maxInt(1, inner.H-2)
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 2)
+	msgRows := maxInt(1, inner.H-actionBarH)
 	lines := wrapTextLines(state.MaskTargetIP(m.ConfirmMessage), avail, msgRows)
 	startY := inner.Y
 	if len(lines) < msgRows {
@@ -1363,8 +1381,7 @@ func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalSta
 		}
 		drawText(screen, inner.X, startY+i, inner.W, line, tcell.StyleDefault.Background(bg).Foreground(pal.Text).Bold(true))
 	}
-	if inner.H >= 3 {
-		btnY := inner.Y + inner.H - 1
+	if actionBarH > 0 {
 		// Safe default: Selected == 0 focuses Cancel; Selected == 1 focuses Confirm.
 		cancelTone := ChipActive
 		confirmTone := ChipDanger
@@ -1372,15 +1389,10 @@ func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalSta
 			cancelTone = ChipIdle
 			confirmTone = ChipDangerFill
 		}
-		cancelChip := modalChip(mg, HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: cancelTone})
-		confirmChip := modalChip(mg, HotkeyChip{Label: "Confirm", HotkeyIdx: 0, Tone: confirmTone})
-		bx := inner.X + inner.W - cancelChip.Width() - confirmChip.Width() - 2
-		if bx < inner.X {
-			bx = inner.X
-		}
-		bx += drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, cancelChip, pal, "cancel", &mg)
-		bx += 2
-		drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, confirmChip, pal, "confirm", &mg)
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{
+			{"cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: cancelTone}},
+			{"confirm", HotkeyChip{Label: "Confirm", HotkeyIdx: 0, Tone: confirmTone}},
+		})
 	}
 	return mg
 }
@@ -1485,10 +1497,7 @@ func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppSta
 	}
 	m.Selected = sel
 
-	actionBarH := 0
-	if inner.H >= 5 {
-		actionBarH = 2
-	}
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 3)
 	listH := inner.H - actionBarH
 	rowH, yOff, visRows := dialogRowLayout(len(rows), listH)
 	top := m.Scroll
@@ -1557,29 +1566,24 @@ func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppSta
 		}
 	}
 
-	if actionBarH == 2 {
-		ruleY := inner.Y + inner.H - 2
-		barY := inner.Y + inner.H - 1
-		for x := inner.X; x < inner.X+inner.W; x++ {
-			screen.SetContent(x, ruleY, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+	if actionBarH > 0 {
+		btns := []modalActionBtn{
+			{"open", HotkeyChip{Label: "Open", HotkeyIdx: 0, Tone: ChipPrimary}},
+			{"add", HotkeyChip{Label: "Add", HotkeyIdx: 0, Tone: ChipIdle}},
 		}
-		maxX := inner.X + inner.W
-		bx := inner.X + 1
-		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Open", HotkeyIdx: 0, Tone: ChipPrimary}, pal, "open", &mg)
-		bx++
-		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Add", HotkeyIdx: 0, Tone: ChipIdle}, pal, "add", &mg)
 		if sel > 0 {
-			bx++
 			reconnChip := HotkeyChip{Label: "Reconnect", HotkeyIdx: 0, Tone: ChipWarn}
 			remChip := HotkeyChip{Label: "Delete", HotkeyIdx: 0, Tone: ChipDanger}
 			if inner.W < 46 {
 				reconnChip = HotkeyChip{Label: "Conn", HotkeyIdx: 0, Tone: ChipWarn}
 				remChip = HotkeyChip{Label: "Del", HotkeyIdx: 0, Tone: ChipDanger}
 			}
-			bx += drawModalHotkeyChip(screen, bx, barY, maxX, reconnChip, pal, "reconnect", &mg)
-			bx++
-			drawModalHotkeyChip(screen, bx, barY, maxX, remChip, pal, "remove", &mg)
+			btns = append(btns,
+				modalActionBtn{"reconnect", reconnChip},
+				modalActionBtn{"remove", remChip},
+			)
 		}
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 	return mg
 }
@@ -1710,12 +1714,12 @@ func renderLauncherModal(
 			target = "tab"
 		}
 		vLbl, hLbl := "Split V", "Split H"
-		vKey, hKey := 6, 6
+		vKey, hKey := 6, 0
 		if inner.W < 42 {
-			vLbl, hLbl = "V", "H"
+			vLbl, hLbl = "V", "S"
 			vKey, hKey = 0, 0
 		}
-		bx := inner.X + 1
+		bx := inner.X
 		maxX := inner.X + inner.W
 		drawTarget := func(lbl, val string, keyIdx int) {
 			tone := ChipIdle
@@ -1733,7 +1737,7 @@ func renderLauncherModal(
 		if m.PromptMode {
 			taskTone = ChipWarnFill
 		}
-		drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{Label: "Task", HotkeyIdx: 0, Tone: taskTone}, pal, "prompt", &mg)
+		drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{Label: "TasK", HotkeyIdx: 3, Tone: taskTone}, pal, "prompt", &mg)
 	}
 
 	if ruleY < inner.Y+inner.H {
@@ -2110,8 +2114,8 @@ func renderNotificationsModal(
 		sel = len(items) - 1
 	}
 
-	// Reserve bottom action chip row.
-	footerH := 1
+	// Reserve vertically centered bottom action bar.
+	footerH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 4)
 	listY := inner.Y + 2
 	listH := inner.H - 2 - footerH
 	if listH < 1 {
@@ -2231,52 +2235,27 @@ func renderNotificationsModal(
 		selNotif = &items[sel]
 	}
 
-	// Bottom action chips.
-	btnY := inner.Y + inner.H - 1
-	bx := inner.X + 1
-	if selNotif != nil {
-		// Check live status of the terminal in case it changed since notification arrived.
-		liveStatus, _, _ := st.NotificationLiveStatus(*selNotif)
-		chips := []struct {
-			id   string
-			chip HotkeyChip
-		}{
-			{"notif:jump", HotkeyChip{Label: "Jump", HotkeyIdx: 0, Tone: ChipPrimary, Compact: compact}},
-		}
-		if liveStatus == "blocked" {
-			chips = append(chips,
-				struct {
-					id   string
-					chip HotkeyChip
-				}{"notif:yes", HotkeyChip{Label: "Yes", HotkeyIdx: 0, Tone: ChipSuccess, Compact: compact}},
-				struct {
-					id   string
-					chip HotkeyChip
-				}{"notif:no", HotkeyChip{Label: "No", HotkeyIdx: 0, Tone: ChipDanger, Compact: compact}},
+	// Bottom action chips (left-aligned, vertically centered, 1-cell spacing).
+	if footerH > 0 {
+		var btns []modalActionBtn
+		if selNotif != nil {
+			liveStatus, _, _ := st.NotificationLiveStatus(*selNotif)
+			btns = append(btns, modalActionBtn{"notif:jump", HotkeyChip{Label: "Jump", HotkeyIdx: 0, Tone: ChipPrimary, Compact: compact}})
+			if liveStatus == "blocked" {
+				btns = append(btns,
+					modalActionBtn{"notif:yes", HotkeyChip{Label: "Yes", HotkeyIdx: 0, Tone: ChipSuccess, Compact: compact}},
+					modalActionBtn{"notif:no", HotkeyChip{Label: "No", HotkeyIdx: 0, Tone: ChipDanger, Compact: compact}},
+				)
+			}
+			btns = append(btns,
+				modalActionBtn{"notif:reply", HotkeyChip{Label: "Reply", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
+				modalActionBtn{"notif:dismiss", HotkeyChip{Label: "Dismiss", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}},
 			)
 		}
-		chips = append(chips,
-			struct {
-				id   string
-				chip HotkeyChip
-			}{"notif:reply", HotkeyChip{Label: "Reply", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
-			struct {
-				id   string
-				chip HotkeyChip
-			}{"notif:dismiss", HotkeyChip{Label: "Dismiss", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}},
-		)
-		for _, c := range chips {
-			if cw := drawModalHotkeyChip(screen, bx, btnY, maxX, c.chip, pal, c.id, &mg); cw > 0 {
-				bx += cw + 1
-			}
+		if len(st.Notifications) > 0 {
+			btns = append(btns, modalActionBtn{"notif:clear", HotkeyChip{Label: "Clear", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}})
 		}
-	}
-	if len(st.Notifications) > 0 {
-		clearChip := modalChip(mg, HotkeyChip{Label: "Clear", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact})
-		cw := clearChip.Width()
-		if maxX-cw >= bx {
-			drawModalHotkeyChip(screen, maxX-cw, btnY, maxX, clearChip, pal, "notif:clear", &mg)
-		}
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 	return curX, curY, curVis, mg
 }
@@ -2360,10 +2339,13 @@ func renderUpdateModal(
 		return mg
 	}
 	bg := modalBodyBg(pal)
-	maxX := inner.X + inner.W - 2
 	y := inner.Y
 	contentW := maxInt(1, inner.W-4)
-	btnY := inner.Y + inner.H - 1
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 4)
+	btnY := actionBarY
+	if btnY < inner.Y {
+		btnY = inner.Y + inner.H - 1
+	}
 
 	switch {
 	case st.UpdateChecking:
@@ -2422,40 +2404,28 @@ func renderUpdateModal(
 		}
 	}
 
-	// Bottom separator + clickable action chips.
-	if btnY-1 > inner.Y {
-		for sx := inner.X; sx < inner.X+inner.W; sx++ {
-			screen.SetContent(sx, btnY-1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+	// Bottom separator + clickable action chips (left-aligned, vertically centered, 1-cell spacing).
+	if actionBarH > 0 {
+		var btns []modalActionBtn
+		if !st.UpdateChecking && u != nil && u.HasUpdate {
+			if u.CanRunInTab {
+				btns = append(btns, modalActionBtn{"update:run", HotkeyChip{Label: "Run in tab", HotkeyIdx: 0, Tone: ChipSuccessFill, Compact: compact}})
+			}
+			btns = append(btns,
+				modalActionBtn{"update:copy", HotkeyChip{Label: "Copy", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
+				modalActionBtn{"update:notes", HotkeyChip{Label: "Notes", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+				modalActionBtn{"update:skip", HotkeyChip{Label: "Skip", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}},
+				modalActionBtn{"update:later", HotkeyChip{Label: "Later", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}},
+			)
+		} else if !st.UpdateChecking {
+			btns = append(btns,
+				modalActionBtn{"update:recheck", HotkeyChip{Label: "Recheck", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
+				modalActionBtn{"update:later", HotkeyChip{Label: "Close", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+			)
+		} else {
+			btns = append(btns, modalActionBtn{"update:later", HotkeyChip{Label: "Close", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}})
 		}
-	}
-	type updChip struct {
-		id   string
-		chip HotkeyChip
-	}
-	var chips []updChip
-	if !st.UpdateChecking && u != nil && u.HasUpdate {
-		if u.CanRunInTab {
-			chips = append(chips, updChip{"update:run", HotkeyChip{Label: "Run in tab", HotkeyIdx: 0, Tone: ChipSuccessFill, Compact: compact}})
-		}
-		chips = append(chips,
-			updChip{"update:copy", HotkeyChip{Label: "Copy", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
-			updChip{"update:notes", HotkeyChip{Label: "Notes", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
-			updChip{"update:skip", HotkeyChip{Label: "Skip", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}},
-			updChip{"update:later", HotkeyChip{Label: "Later", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}},
-		)
-	} else if !st.UpdateChecking {
-		chips = append(chips,
-			updChip{"update:recheck", HotkeyChip{Label: "Recheck", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
-			updChip{"update:later", HotkeyChip{Label: "Close", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
-		)
-	} else {
-		chips = append(chips, updChip{"update:later", HotkeyChip{Label: "Close", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}})
-	}
-	bx := inner.X + 1
-	for _, c := range chips {
-		if cw := drawModalHotkeyChip(screen, bx, btnY, maxX, c.chip, pal, c.id, &mg); cw > 0 {
-			bx += cw + 1
-		}
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 	return mg
 }
@@ -2765,5 +2735,160 @@ func renderMobileShipQuickSheet(
 		y += hitH
 	}
 
+	return mg
+}
+
+// renderTabListModal displays every tab in the active workspace in exact tab order
+// (tabs to the left of the active tab above, active tab highlighted, tabs to the right below),
+// opened by tapping the single active tab pill on mobile.
+func renderTabListModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	m *state.ModalState,
+	cfg config.Config,
+	pal config.Palette,
+) ModalGeometry {
+	ws := st.CurrentWorkspace()
+	title := "Tabs"
+	if ws != nil && ws.Name != "" {
+		title = "Tabs · " + state.MaskTargetIP(ws.Name)
+	}
+	box := centeredRect(full, 62, 22)
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter switch  n new  d close  esc close", "tap · n new · d close"), pal)
+	if inner.Empty() {
+		return mg
+	}
+	bg := modalBodyBg(pal)
+
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 3)
+	listH := inner.H - actionBarH
+	if listH < 0 {
+		listH = 0
+	}
+
+	if ws == nil || len(ws.Tabs) == 0 {
+		if listH > 0 {
+			drawText(screen, inner.X+2, inner.Y+listH/2, maxInt(1, inner.W-4), "No tabs open", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+		}
+	} else {
+		sel := m.Selected
+		if sel < 0 {
+			sel = 0
+		}
+		if sel >= len(ws.Tabs) {
+			sel = len(ws.Tabs) - 1
+		}
+		m.Selected = sel
+
+		rowH, yOff, visRows := dialogRowLayout(len(ws.Tabs), listH)
+		top := m.Scroll
+		if sel < top {
+			top = sel
+		}
+		if visRows > 0 && sel >= top+visRows {
+			top = sel - visRows + 1
+		}
+		if top > len(ws.Tabs)-visRows {
+			top = len(ws.Tabs) - visRows
+		}
+		if top < 0 {
+			top = 0
+		}
+		m.Scroll = top
+
+		iconStyle := programs.IconStyle(cfg.IconStyle)
+		for ri := 0; ri < visRows && top+ri < len(ws.Tabs); ri++ {
+			idx := top + ri
+			tab := ws.Tabs[idx]
+			y := inner.Y + yOff + ri*rowH
+			textY := y + rowH/2
+			isSel := idx == sel
+			isActive := idx == ws.ActiveTab
+
+			rowBg := bg
+			if isSel {
+				rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
+			}
+			rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: rowH}
+			mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: rowRect})
+			fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg))
+			if isSel {
+				for dy := 0; dy < rowH; dy++ {
+					putActiveBar(screen, inner.X, y+dy, pal.Focus)
+				}
+			} else if isActive {
+				for dy := 0; dy < rowH; dy++ {
+					putActiveBar(screen, inner.X, y+dy, pal.Accent)
+				}
+			}
+
+			col := inner.X + 2
+			rightX := inner.X + inner.W - 2
+			if rightX <= col {
+				rightX = inner.X + inner.W - 1
+			}
+
+			status, unseen := st.TabStatus(tab)
+			if status == "working" || status == "blocked" || status == "error" || status == "done" {
+				dot, dotCol := StatusDotForWordStyled(status, unseen, cfg.StatusIndicators, pal)
+				if rightX > col+4 {
+					screen.SetContent(rightX, textY, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+					rightX -= 2
+				}
+			}
+			if isActive {
+				badge := "current"
+				bw := runewidth.StringWidth(badge)
+				if rightX-bw > col+6 {
+					drawText(screen, rightX-bw, textY, bw, badge, tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
+					rightX -= bw + 2
+				}
+			} else if tab.Layout != nil && tab.Layout.PaneCount() > 1 {
+				badge := fmt.Sprintf("%dp", tab.Layout.PaneCount())
+				bw := runewidth.StringWidth(badge)
+				if rightX-bw > col+6 {
+					drawText(screen, rightX-bw, textY, bw, badge, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+					rightX -= bw + 2
+				}
+			}
+
+			numStr := fmt.Sprintf("%d: ", idx+1)
+			numW := runewidth.StringWidth(numStr)
+			drawText(screen, col, textY, numW, numStr, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1).Bold(isActive || isSel))
+			col += numW
+
+			_, _, prog := st.TabLeadPane(tab)
+			if ic := prog.Icon(iconStyle); ic != 0 && col+2 < rightX {
+				icCol := prog.Color
+				if icCol == tcell.ColorDefault {
+					icCol = pal.Accent
+				}
+				screen.SetContent(col, textY, ic, nil, tcell.StyleDefault.Background(rowBg).Foreground(icCol))
+				col += 2
+			}
+
+			if avail := rightX - col; avail > 0 {
+				name := state.MaskTargetIP(st.TabDisplayName(tab))
+				stLbl := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text)
+				if isSel || isActive {
+					stLbl = stLbl.Bold(true)
+				}
+				drawText(screen, col, textY, avail, name, stLbl)
+			}
+		}
+	}
+
+	if actionBarH > 0 {
+		var btns []modalActionBtn
+		if ws != nil && len(ws.Tabs) > 0 {
+			btns = append(btns, modalActionBtn{"tab:switch", HotkeyChip{Label: "Switch", HotkeyIdx: 0, Tone: ChipPrimary}})
+		}
+		btns = append(btns, modalActionBtn{"tab:new", HotkeyChip{Label: "New Tab", HotkeyIdx: 0, Tone: ChipIdle}})
+		if ws != nil && len(ws.Tabs) > 0 {
+			btns = append(btns, modalActionBtn{"tab:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
+		}
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
+	}
 	return mg
 }

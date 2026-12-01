@@ -1734,6 +1734,8 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int) bool {
 			d.ShowDetail = false
 		case "mode:toggle":
 			a.toggleDrawerPanelMode(ctx)
+		case "menu":
+			a.openRightDrawerMenuModal()
 		case "close":
 			a.closeDrawer(ctx)
 		case "refresh":

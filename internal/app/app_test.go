@@ -2527,37 +2527,35 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'f', tcell.ModNone)
-	waitFor("second ctrl+b f collapsed Code panel to right Code Rail", func() bool {
+	waitFor("second ctrl+b f collapsed Code panel to right TabBar expand button", func() bool {
 		ch := make(chan bool, 1)
 		a.post(func() {
-			ch <- !a.state.Drawer.Open && a.state.Mode == state.ModeNormal && !a.geom.CodeRailRect.Empty()
+			ch <- !a.state.Drawer.Open && a.state.Mode == state.ModeNormal && a.geom.CodeRailRect.Empty() && !a.geom.DrawerButtonRect.Empty()
 		})
 		return <-ch
 	})
-	// Click Changes icon on the Right Code Rail -> reopens Code drawer directly on Changes!
-	var codeRailChgPt, leftCollapsePt, leftRailExpPt, keysBtnPt [2]int
-	waitFor("right Code Rail Changes button ready", func() bool {
+	// Click right-edge [ « ] expand button on TabBar -> reopens Code drawer!
+	var codeExpandPt, leftCollapsePt, leftExpandPt, keysBtnPt [2]int
+	waitFor("right TabBar expand button ready", func() bool {
 		ch := make(chan bool, 1)
 		a.post(func() {
-			for _, b := range a.geom.CodeRailButtons {
-				if b.ID == "coderail:changes" {
-					codeRailChgPt = [2]int{b.Rect.X + 1, b.Rect.Y}
-					ch <- true
-					return
-				}
+			if !a.geom.DrawerButtonRect.Empty() {
+				codeExpandPt = [2]int{a.geom.DrawerButtonRect.X + 1, a.geom.DrawerButtonRect.Y}
+				ch <- true
+				return
 			}
 			ch <- false
 		})
 		return <-ch
 	})
-	click(codeRailChgPt[0], codeRailChgPt[1])
-	waitFor("clicking right Code Rail Changes reopened Code drawer on Changes", func() bool {
+	click(codeExpandPt[0], codeExpandPt[1])
+	waitFor("clicking right TabBar expand reopened Code drawer", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == int(ui.DrawerTabChanges)
+			return st.Drawer.Open && st.Mode == state.ModeDrawer
 		})
 	})
-	// Click top « collapse button on Left Drawer -> collapses to Left Rail; click top » expand -> restores Left Drawer!
-	waitFor("left drawer collapse button ready", func() bool {
+	// Click bottom-right « collapse button on Left Drawer -> collapses to first-left TabBar [ » ] button; click it -> restores Left Drawer!
+	waitFor("left drawer bottom-right collapse button ready", func() bool {
 		ch := make(chan bool, 1)
 		a.post(func() {
 			if !a.geom.SidebarCloseRect.Empty() {
@@ -2570,29 +2568,27 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 		return <-ch
 	})
 	click(leftCollapsePt[0], leftCollapsePt[1])
-	waitFor("clicking left drawer collapse button collapsed to Left Rail", func() bool {
+	waitFor("clicking left drawer collapse button collapsed to TabBar left expand button", func() bool {
 		ch := make(chan bool, 1)
 		a.post(func() {
-			ch <- !a.state.SidebarVisible && !a.geom.NavRailRect.Empty()
+			ch <- !a.state.SidebarVisible && a.geom.NavRailRect.Empty() && !a.geom.InboxButtonRect.Empty()
 		})
 		return <-ch
 	})
-	waitFor("left rail top expand button ready", func() bool {
+	waitFor("left TabBar expand button ready", func() bool {
 		ch := make(chan bool, 1)
 		a.post(func() {
-			for _, b := range a.geom.NavRailButtons {
-				if b.ID == "rail:expand" {
-					leftRailExpPt = [2]int{b.Rect.X + 1, b.Rect.Y}
-					ch <- true
-					return
-				}
+			if !a.geom.InboxButtonRect.Empty() {
+				leftExpandPt = [2]int{a.geom.InboxButtonRect.X + 1, a.geom.InboxButtonRect.Y}
+				ch <- true
+				return
 			}
 			ch <- false
 		})
 		return <-ch
 	})
-	click(leftRailExpPt[0], leftRailExpPt[1])
-	waitFor("clicking left rail expand restored desktop sidebar", func() bool {
+	click(leftExpandPt[0], leftExpandPt[1])
+	waitFor("clicking left TabBar expand restored desktop sidebar", func() bool {
 		return readState(func(st *state.AppState) bool { return st.SidebarVisible })
 	})
 	// Click KEYS chip beside SHIP in status bar -> opens Help / Keybindings modal; Esc closes it.
@@ -2680,7 +2676,9 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 		})
 		return <-ch
 	})
-	// Tap first row in mobile Changes list to drill into detail, then tap [← Back].
+	// Switch to Changes tab on mobile via ctrl+b d, then tap first row in mobile Changes list to drill into detail.
+	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
+	sim.InjectKey(tcell.KeyRune, 'd', tcell.ModNone)
 	var chgRowPt [2]int
 	waitFor("mobile changes list row hit rect", func() bool {
 		ch := make(chan bool, 1)

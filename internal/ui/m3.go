@@ -37,12 +37,59 @@ type RowActionItem struct {
 	Danger   bool
 }
 
-// BuildRowActionItems returns the contextual actions for a HERD agent or SPACES workspace row.
+// BuildRowActionItems returns the contextual actions for a HERD agent, SPACES workspace row,
+// or Left/Right drawer ⋮ overflow menu.
 func BuildRowActionItems(m *state.ModalState) []RowActionItem {
 	if m == nil {
 		return nil
 	}
-	if m.RowActionKind == "workspace" {
+	switch m.RowActionKind {
+	case "left_drawer":
+		isMobile := strings.Contains(m.Extra, "mobile")
+		isSplit := strings.Contains(m.Extra, "mode=split")
+		var items []RowActionItem
+		items = append(items, RowActionItem{ID: "left:new_ws", Label: "New Workspace", Sublabel: "Open a new project folder", Shortcut: "n"})
+		if !isMobile {
+			modeLbl := "Switch to Split View"
+			if isSplit {
+				modeLbl = "Switch to Tabbed View"
+			}
+			items = append(items, RowActionItem{ID: "left:toggle_mode", Label: modeLbl, Sublabel: "Toggle SPACES / HERD layout", Shortcut: "v"})
+		}
+		items = append(items,
+			RowActionItem{ID: "left:worktrees", Label: "Worktrees…", Sublabel: "List, create, or remove git worktrees", Shortcut: "w"},
+			RowActionItem{ID: "left:machines", Label: "Machines…", Sublabel: "Manage local and SSH machines", Shortcut: "m"},
+			RowActionItem{ID: "left:herd_group", Label: "Cycle HERD Group", Sublabel: "Change grouping mode", Shortcut: "g"},
+			RowActionItem{ID: "left:herd_sort", Label: "Cycle HERD Sort", Sublabel: "Change sort order", Shortcut: "s"},
+			RowActionItem{ID: "left:herd_attn", Label: "Toggle Attention Filter", Sublabel: "Show only agents needing attention", Shortcut: "f"},
+		)
+		return items
+	case "right_drawer":
+		isMobile := strings.Contains(m.Extra, "mobile")
+		isSplit := strings.Contains(m.Extra, "mode=split")
+		var items []RowActionItem
+		if !isMobile {
+			modeLbl := "Switch to Split View"
+			if isSplit {
+				modeLbl = "Switch to Tabbed View"
+			}
+			items = append(items, RowActionItem{ID: "right:toggle_mode", Label: modeLbl, Sublabel: "Toggle FILES / CHANGES layout", Shortcut: "v"})
+		}
+		hiddenLbl := "Show Hidden Files (.dot)"
+		if strings.Contains(m.Extra, "hidden=on") {
+			hiddenLbl = "Hide Hidden Files (.dot)"
+		}
+		wrapLbl := "Enable Diff / Preview Wrap"
+		if strings.Contains(m.Extra, "wrap=on") {
+			wrapLbl = "Disable Diff / Preview Wrap"
+		}
+		items = append(items,
+			RowActionItem{ID: "right:refresh", Label: "Refresh Files & Git", Sublabel: "Rescan directory tree and git status", Shortcut: "r"},
+			RowActionItem{ID: "right:hidden", Label: hiddenLbl, Sublabel: "Toggle dotfiles in FILES tree", Shortcut: "."},
+			RowActionItem{ID: "right:wrap", Label: wrapLbl, Sublabel: "Toggle soft-wrapping in code preview", Shortcut: "w"},
+		)
+		return items
+	case "workspace":
 		return []RowActionItem{
 			{ID: "row:ws_switch", Label: "Switch Workspace", Sublabel: "Focus active tab in this space", Shortcut: "Enter"},
 			{ID: "row:ws_new_tab", Label: "New Tab / Agent", Sublabel: "Launch shell or agent in this space", Shortcut: "c"},

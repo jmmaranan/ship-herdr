@@ -189,6 +189,11 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		a.recomputeAndSync(ctx)
 		return
 	}
+	if !a.geom.SidebarMenuRect.Empty() && a.geom.SidebarMenuRect.Contains(x, y) {
+		a.openLeftDrawerMenuModal()
+		a.modalMouseDown = true
+		return
+	}
 	if !a.geom.SidebarModeRect.Empty() && a.geom.SidebarModeRect.Contains(x, y) {
 		focusSidebar(a.state.NavigateSection)
 		a.toggleSidebarPanelMode(ctx)
@@ -415,7 +420,53 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// 6. Tab bar machine pill, overflow scroll buttons & tab hits.
+	// 6. Tab bar machine pill, mobile controls ([«][‹][tab][›][+][»]), overflow scroll buttons & tab hits.
+	if !a.geom.TabLeftDrawerRect.Empty() && a.geom.TabLeftDrawerRect.Contains(x, y) {
+		if a.state.MobileInboxOpen {
+			a.handleMobileNavButton(ctx, "nav:ship")
+		} else if a.state.SidebarActiveTab == 1 {
+			a.handleMobileNavButton(ctx, "nav:herd")
+		} else {
+			a.handleMobileNavButton(ctx, "nav:spaces")
+		}
+		return
+	}
+	if !a.geom.TabRightDrawerRect.Empty() && a.geom.TabRightDrawerRect.Contains(x, y) {
+		if a.state.Drawer.Open {
+			a.handleMobileNavButton(ctx, "nav:ship")
+		} else if a.state.Drawer.Tab == int(ui.DrawerTabChanges) {
+			a.handleMobileNavButton(ctx, "nav:changes")
+		} else {
+			a.handleMobileNavButton(ctx, "nav:files")
+		}
+		return
+	}
+	if !a.geom.TabPrevRect.Empty() && a.geom.TabPrevRect.Contains(x, y) {
+		if ws := a.state.CurrentWorkspace(); ws != nil && ws.ActiveTab > 0 {
+			a.state.Mode = state.ModeNormal
+			a.state.MobileInboxOpen = false
+			if a.geom.IsMobile {
+				a.state.Drawer.Open = false
+				a.state.Drawer.ShowDetail = false
+			}
+			a.state.SwitchTab(ws.ActiveTab - 1)
+			a.recomputeAndSync(ctx)
+		}
+		return
+	}
+	if !a.geom.TabNextRect.Empty() && a.geom.TabNextRect.Contains(x, y) {
+		if ws := a.state.CurrentWorkspace(); ws != nil && ws.ActiveTab+1 < len(ws.Tabs) {
+			a.state.Mode = state.ModeNormal
+			a.state.MobileInboxOpen = false
+			if a.geom.IsMobile {
+				a.state.Drawer.Open = false
+				a.state.Drawer.ShowDetail = false
+			}
+			a.state.SwitchTab(ws.ActiveTab + 1)
+			a.recomputeAndSync(ctx)
+		}
+		return
+	}
 	if !a.geom.TabMachineRect.Empty() && a.geom.TabMachineRect.Contains(x, y) {
 		a.executeBinding(ctx, config.Binding{Action: config.ActionOpenMachines})
 		a.modalMouseDown = true
@@ -439,12 +490,13 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	}
 	for _, hit := range a.geom.TabHits {
 		if hit.Rect.Contains(x, y) {
+			if a.geom.IsMobile {
+				a.openTabListModal()
+				a.modalMouseDown = true
+				return
+			}
 			a.state.Mode = state.ModeNormal
 			a.state.MobileInboxOpen = false
-			if a.geom.IsMobile {
-				a.state.Drawer.Open = false
-				a.state.Drawer.ShowDetail = false
-			}
 			a.state.SwitchTab(hit.TabIdx)
 			a.recomputeAndSync(ctx)
 			return
@@ -1002,6 +1054,10 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			maxIdx = len(ui.BuildShipMenuItemsForViewport(a.state, a.geom.IsMobile)) - 1
 		case state.ModalRowActions:
 			maxIdx = len(ui.BuildRowActionItems(m)) - 1
+		case state.ModalTabList:
+			if ws := a.state.CurrentWorkspace(); ws != nil {
+				maxIdx = len(ws.Tabs) - 1
+			}
 		case state.ModalNewWorkspace:
 			maxIdx = len(m.DirEntries) - 1
 		}
@@ -1127,6 +1183,8 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			m.WorktreeFocusField = 0
 		case "wt:field_base":
 			m.WorktreeFocusField = 1
+		case "tab:switch", "tab:new", "tab:close":
+			a.handleTabListModalAction(ctx, m, b.ID)
 		}
 		return
 	}
@@ -1188,6 +1246,9 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		case state.ModalRowActions:
 			m.Selected = hit.Index
 			a.executeRowAction(ctx, m, hit.Index)
+		case state.ModalTabList:
+			m.Selected = hit.Index
+			a.handleTabListModalAction(ctx, m, "tab:switch")
 		case state.ModalNewWorkspace:
 			if hit.Index >= 0 && hit.Index < len(m.DirEntries) {
 				m.Selected = hit.Index

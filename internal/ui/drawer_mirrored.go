@@ -67,7 +67,10 @@ func renderMirroredDrawer(
 		dock = DockRight
 	}
 
-	boxed, padX := panelBoxInsets(rect)
+	boxed, padX := false, 0
+	if !vm.Mobile {
+		boxed, padX = panelBoxInsets(rect)
+	}
 	inner := rect
 	switch dock {
 	case DockRight:
@@ -375,18 +378,9 @@ func renderMirroredDrawer(
 	if vm.PanelMode == "tabbed" {
 		drawBoxTopBottom(borderStyle, borderStyle)
 		bodyBounds := layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: bodyH}
-		deskHeader := !vm.Mobile && bodyH >= 8
 		tabRow := 0
 		ctxRow := 1
-		if deskHeader {
-			if bodyH >= 11 {
-				tabRow = 2
-				ctxRow = 4
-			} else {
-				tabRow = 1
-				ctxRow = 2
-			}
-		} else if bodyH >= 10 {
+		if bodyH >= 10 {
 			ctxRow = 2
 		}
 		hdrRows := ctxRow + 1
@@ -403,17 +397,13 @@ func renderMirroredDrawer(
 		for r := 0; r < bodyH; r++ {
 			y := inner.Y + r
 			lb.reset(rect.W, " ", baseStyle)
-			if deskHeader && r == 0 {
-				drawCodeDrawerTopBarInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom)
-				flushRow(y, borderStyle)
-			} else if r == tabRow {
-				if deskHeader {
-					drawCodeConnectedTabsInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom)
-					flushRow(y, borderStyle)
+			if r == tabRow {
+				if vm.Mobile {
+					drawMobileCodeSingleHeaderInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom)
 				} else {
-					drawTabbedHeaderInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom, true)
-					flushRow(y, borderStyle)
+					drawTabbedHeaderInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom, false)
 				}
+				flushRow(y, borderStyle)
 			} else if r == ctxRow {
 				cx, cy, cv := drawTabbedContextInto(&lb, colOff, inner.W, rect.X, y, bodyBounds, pal, vm, &geom)
 				if vm.Mobile && listRect.Y > y+1 {
@@ -428,7 +418,6 @@ func renderMirroredDrawer(
 				}
 				flushRow(y, borderStyle)
 			} else if r < hdrRows {
-				// Breathing gap row between header/tabs/context matching SPACES/HERD drawer rhythm.
 				flushRow(y, borderStyle)
 			} else {
 				drawMirroredListRowAtY(&lb, colOff, inner.W, y, fState, cState, pal, vm, &geom)
@@ -809,55 +798,15 @@ func drawSplitFilesHeaderInto(
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
-	chipGap := 2
-	if width < 32 {
-		chipGap = 1
-	}
 
 	if includePanelControls {
-		closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
-		if cw := closeChip.Width(); rightLimit-colStart >= cw {
-			cx := rightLimit - cw
-			if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
-				drawHotkeyChipInto(lb, cx, closeChip, pal)
-				rightLimit = cx - chipGap
-			}
-		}
-		modeKeyIdx := -1
-		if vm.PanelFocused {
-			modeKeyIdx = 0
-		}
-		modeChip := HotkeyChip{Label: "⊟", HotkeyIdx: modeKeyIdx, Tone: ChipIdle}
-		if mw := modeChip.Width(); rightLimit-colStart >= mw {
+		menuChip := HotkeyChip{Label: "⋮", HotkeyIdx: -1, Tone: ChipIdle}
+		if mw := menuChip.Width(); rightLimit-colStart >= mw {
 			mx := rightLimit - mw
-			if addDrawerButton(geom, "mode:toggle", rectX+mx, y, mw, bounds) {
-				drawHotkeyChipInto(lb, mx, modeChip, pal)
-				rightLimit = mx - chipGap
+			if addDrawerButton(geom, "menu", rectX+mx, y, mw, bounds) {
+				drawHotkeyChipInto(lb, mx, menuChip, pal)
+				rightLimit = mx - 1
 			}
-		}
-		refChip := HotkeyChip{Label: "↻", HotkeyIdx: -1, Tone: ChipIdle}
-		if vm.Loading {
-			refChip = HotkeyChip{Label: "↻", HotkeyIdx: 0, Tone: ChipWarn}
-		}
-		if rw := refChip.Width(); rightLimit-colStart >= rw {
-			rx := rightLimit - rw
-			if addDrawerButton(geom, "refresh", rectX+rx, y, rw, bounds) {
-				drawHotkeyChipInto(lb, rx, refChip, pal)
-				rightLimit = rx - chipGap
-			}
-		}
-	}
-
-	dotTone := ChipIdle
-	if vm.IncludeHidden {
-		dotTone = ChipActive
-	}
-	dotChip := HotkeyChip{Label: ".dot", HotkeyIdx: 0, Tone: dotTone, Compact: width < 32}
-	if dw := dotChip.Width(); rightLimit-colStart >= dw+7 {
-		dx := rightLimit - dw
-		if addDrawerButton(geom, "hidden", rectX+dx, y, dw, bounds) {
-			drawHotkeyChipInto(lb, dx, dotChip, pal)
-			rightLimit = dx - chipGap
 		}
 	}
 
@@ -958,46 +907,23 @@ func drawSplitChangesHeaderInto(
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
-	chipGap := 2
-	if width < 32 {
-		chipGap = 1
-	}
 
 	if includePanelControls {
-		closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
-		if cw := closeChip.Width(); rightLimit-colStart >= cw {
-			cx := rightLimit - cw
-			if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
-				drawHotkeyChipInto(lb, cx, closeChip, pal)
-				rightLimit = cx - chipGap
-			}
-		}
-		modeKeyIdx := -1
-		if vm.PanelFocused {
-			modeKeyIdx = 0
-		}
-		modeChip := HotkeyChip{Label: "⊟", HotkeyIdx: modeKeyIdx, Tone: ChipIdle}
-		if mw := modeChip.Width(); rightLimit-colStart >= mw {
+		menuChip := HotkeyChip{Label: "⋮", HotkeyIdx: -1, Tone: ChipIdle}
+		if mw := menuChip.Width(); rightLimit-colStart >= mw {
 			mx := rightLimit - mw
-			if addDrawerButton(geom, "mode:toggle", rectX+mx, y, mw, bounds) {
-				drawHotkeyChipInto(lb, mx, modeChip, pal)
-				rightLimit = mx - chipGap
-			}
-		}
-		refChip := HotkeyChip{Label: "↻", HotkeyIdx: -1, Tone: ChipIdle}
-		if vm.Loading {
-			refChip = HotkeyChip{Label: "↻", HotkeyIdx: 0, Tone: ChipWarn}
-		}
-		if rw := refChip.Width(); rightLimit-colStart >= rw {
-			rx := rightLimit - rw
-			if addDrawerButton(geom, "refresh", rectX+rx, y, rw, bounds) {
-				drawHotkeyChipInto(lb, rx, refChip, pal)
-				rightLimit = rx - chipGap
+			if addDrawerButton(geom, "menu", rectX+mx, y, mw, bounds) {
+				drawHotkeyChipInto(lb, mx, menuChip, pal)
+				rightLimit = mx - 1
 			}
 		}
 	}
 
 	if vm.Repo.IsRepo {
+		chipGap := 2
+		if width < 32 {
+			chipGap = 1
+		}
 		compact := rightLimit-colStart < 24
 		sChip := HotkeyChip{Label: "S", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
 		uChip := HotkeyChip{Label: "U", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
@@ -1233,6 +1159,36 @@ func drawCodeConnectedTabsInto(
 	drawSeg("tab:changes", segX+fw+segGap, cw, vm.Tab == DrawerTabChanges, chgLabel, chgBadge)
 }
 
+func drawMobileCodeSingleHeaderInto(
+	lb *lineBuf,
+	colStart, width, rectX, y int,
+	bounds layout.Rect,
+	pal config.Palette,
+	vm DrawerViewModel,
+	geom *DrawerGeometry,
+) {
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+	rightLimit := colStart + width
+
+	menuChip := HotkeyChip{Label: "⋮", HotkeyIdx: -1, Tone: ChipIdle}
+	if mw := menuChip.Width(); rightLimit-colStart >= mw {
+		mx := rightLimit - mw
+		if addDrawerButton(geom, "menu", rectX+mx, y, mw, bounds) {
+			drawHotkeyChipInto(lb, mx, menuChip, pal)
+			rightLimit = mx - 1
+		}
+	}
+
+	title := "FILES"
+	if vm.Tab == DrawerTabChanges {
+		title = fmt.Sprintf("CHANGES (%d)", len(vm.Repo.Files))
+	}
+	if avail := rightLimit - (colStart + 1); avail > 0 {
+		lb.drawText(colStart+1, avail, title, tcell.StyleDefault.Background(bg).Foreground(pal.Text).Bold(true))
+	}
+}
+
 func drawTabbedHeaderInto(
 	lb *lineBuf,
 	colStart, width, rectX, y int,
@@ -1242,46 +1198,18 @@ func drawTabbedHeaderInto(
 	geom *DrawerGeometry,
 	includeClose bool,
 ) {
+	_ = includeClose
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	segBg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
-	chipGap := 2
-	if width < 34 {
-		chipGap = 1
-	}
 
-	if includeClose {
-		closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
-		if cw := closeChip.Width(); rightLimit-colStart >= cw {
-			cx := rightLimit - cw
-			if addDrawerButton(geom, "close", rectX+cx, y, cw, bounds) {
-				drawHotkeyChipInto(lb, cx, closeChip, pal)
-				rightLimit = cx - chipGap
-			}
-		}
-	}
-	modeKeyIdx := -1
-	if vm.PanelFocused {
-		modeKeyIdx = 0
-	}
-	modeChip := HotkeyChip{Label: "◫", HotkeyIdx: modeKeyIdx, Tone: ChipIdle}
-	if mw := modeChip.Width(); rightLimit-colStart >= mw {
+	menuChip := HotkeyChip{Label: "⋮", HotkeyIdx: -1, Tone: ChipIdle}
+	if mw := menuChip.Width(); rightLimit-colStart >= mw+6 {
 		mx := rightLimit - mw
-		if addDrawerButton(geom, "mode:toggle", rectX+mx, y, mw, bounds) {
-			drawHotkeyChipInto(lb, mx, modeChip, pal)
-			rightLimit = mx - chipGap
-		}
-	}
-	refChip := HotkeyChip{Label: "↻", HotkeyIdx: -1, Tone: ChipIdle}
-	if vm.Loading {
-		refChip = HotkeyChip{Label: "↻", HotkeyIdx: 0, Tone: ChipWarn}
-	}
-	if rw := refChip.Width(); rightLimit-colStart >= rw {
-		rx := rightLimit - rw
-		if addDrawerButton(geom, "refresh", rectX+rx, y, rw, bounds) {
-			drawHotkeyChipInto(lb, rx, refChip, pal)
-			rightLimit = rx - chipGap
+		if addDrawerButton(geom, "menu", rectX+mx, y, mw, bounds) {
+			drawHotkeyChipInto(lb, mx, menuChip, pal)
+			rightLimit = mx - 1
 		}
 	}
 
@@ -1296,14 +1224,11 @@ func drawTabbedHeaderInto(
 	}
 	inactiveStyle := tcell.StyleDefault.Background(segBg).Foreground(pal.Subtext0)
 
-	// Equal-width connected tabs [ FILES ]  [ CHANGES (N) ] matching mobile SPACES / HERD header.
-	segX := colStart + 1
+	// Equal-width connected tabs [ FILES ] [ CHANGES (N) ] + trailing [ ⋮ ] matching Left drawer.
+	segX := colStart
 	segAvail := rightLimit - segX
 	if segAvail >= 8 {
-		segGap := 2
-		if segAvail < 12 {
-			segGap = 1
-		}
+		segGap := 1
 		half := (segAvail - segGap) / 2
 		fw := half
 		cw := segAvail - segGap - half
@@ -1651,19 +1576,29 @@ func renderMirroredDrawerFooter(
 			footerChip{id: "edit", chip: HotkeyChip{Label: "Edit", HotkeyIdx: -1, Tone: ChipIdle}},
 		)
 	}
-	cx := colStart + 1
-	endCol := colStart + width - 1
-	chipGap := 2
-	totalW := 0
-	for i, fc := range chips {
-		totalW += fc.chip.Width()
-		if i > 0 {
-			totalW += chipGap
+	cx := colStart
+	endCol := colStart + width
+
+	// Anchor collapse button (« or ») at bottom-inner corner facing the center Ship pane:
+	// bottom-left on Right-docked drawer (»); bottom-right on Left-docked/swapped drawer («).
+	if !vm.Mobile && width >= 4 {
+		closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
+		cw := closeChip.Width()
+		if vm.Dock == DockLeft {
+			closeX := endCol - cw
+			if addDrawerButton(geom, "close", rect.X+closeX, y, cw, bounds) {
+				drawHotkeyChipInto(lb, closeX, closeChip, pal)
+				endCol = closeX - 1
+			}
+		} else {
+			if addDrawerButton(geom, "close", rect.X+cx, y, cw, bounds) {
+				drawHotkeyChipInto(lb, cx, closeChip, pal)
+				cx += cw + 1
+			}
 		}
 	}
-	if totalW > endCol-cx {
-		chipGap = 1
-	}
+
+	chipGap := 1
 	for _, fc := range chips {
 		cw := fc.chip.Width()
 		if cx+cw > endCol {

@@ -73,6 +73,7 @@ type ViewGeometry struct {
 	SidebarResizeY         int
 	SidebarCloseRect       layout.Rect
 	SidebarModeRect        layout.Rect
+	SidebarMenuRect        layout.Rect
 	SidebarTabSpacesRect   layout.Rect
 	SidebarTabHerdRect     layout.Rect
 	NewWSRect              layout.Rect
@@ -126,6 +127,10 @@ type ViewGeometry struct {
 	TabMachineState      string
 	TabMachineSepX       int // -1 when no machine pill separator is rendered
 	TabHits              []TabHit
+	TabLeftDrawerRect    layout.Rect
+	TabPrevRect          layout.Rect
+	TabNextRect          layout.Rect
+	TabRightDrawerRect   layout.Rect
 	TabScrollLeftRect    layout.Rect
 	TabScrollRightRect   layout.Rect
 	TabHasLeft           bool
@@ -340,11 +345,11 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 				}
 			}
 		} else {
-			// Horizontal layout: SPACES/HERD (or collapsed 6-col Left Rail) and FILES/CHANGES (or collapsed 6-col Code Rail).
+			// Horizontal layout: expanded SPACES/HERD left and FILES/CHANGES right.
+			// When collapsed, omit periodic side rails completely so the center Ship pane
+			// gets 100% horizontal space and re-expands from the Ship TabBar outer edges.
 			wantSidebar := st.SidebarVisible && w >= 36
-			wantNavRail := !wantSidebar && !st.ZenMode && w >= 80 && bodyH >= 10
 			wantDrawer := st.Drawer.Open && w >= 54
-			wantCodeRail := !wantDrawer && !st.ZenMode && w >= 86 && bodyH >= 10
 
 			sw := 0
 			if wantSidebar {
@@ -355,8 +360,6 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 				if sw > w/2 {
 					sw = w / 2
 				}
-			} else if wantNavRail {
-				sw = 8
 			}
 			dw := 0
 			if wantDrawer {
@@ -371,18 +374,12 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 				} else if dw > availForDrawer {
 					dw = availForDrawer
 				}
-			} else if wantCodeRail {
-				dw = 8
 			}
 
 			if !g.PanelSwapped {
-				// Left = SPACES/HERD (or Left Rail), Center = TabBar + Terminal, Right = FILES/CHANGES (or Code Rail)
+				// Left = SPACES/HERD, Center = TabBar + Terminal, Right = FILES/CHANGES
 				if wantSidebar && sw > 0 {
 					g.computeSidebarLayout(st, cfg, layout.Rect{X: 0, Y: 0, W: sw, H: bodyH}, DockLeft)
-					mainX = sw
-					mainW -= sw
-				} else if wantNavRail && sw > 0 {
-					g.NavRailRect = layout.Rect{X: 0, Y: 0, W: sw, H: bodyH}
 					mainX = sw
 					mainW -= sw
 				}
@@ -391,28 +388,18 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 					g.DrawerDock = DockRight
 					g.DrawerRect = layout.Rect{X: w - dw, Y: 0, W: dw, H: bodyH}
 					mainW -= dw
-				} else if wantCodeRail && dw > 0 {
-					g.CodeRailRect = layout.Rect{X: w - dw, Y: 0, W: dw, H: bodyH}
-					mainW -= dw
 				}
 			} else {
-				// Swapped: Left = FILES/CHANGES (or Code Rail), Center = TabBar + Terminal, Right = SPACES/HERD (or Left Rail)
+				// Swapped: Left = FILES/CHANGES, Center = TabBar + Terminal, Right = SPACES/HERD
 				if wantDrawer && dw > 0 {
 					g.DrawerOpen = true
 					g.DrawerDock = DockLeft
 					g.DrawerRect = layout.Rect{X: 0, Y: 0, W: dw, H: bodyH}
 					mainX = dw
 					mainW -= dw
-				} else if wantCodeRail && dw > 0 {
-					g.CodeRailRect = layout.Rect{X: 0, Y: 0, W: dw, H: bodyH}
-					mainX = dw
-					mainW -= dw
 				}
 				if wantSidebar && sw > 0 {
 					g.computeSidebarLayout(st, cfg, layout.Rect{X: w - sw, Y: 0, W: sw, H: bodyH}, DockRight)
-					mainW -= sw
-				} else if wantNavRail && sw > 0 {
-					g.NavRailRect = layout.Rect{X: w - sw, Y: 0, W: sw, H: bodyH}
 					mainW -= sw
 				}
 			}
@@ -834,7 +821,11 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 	case DockBottom:
 		g.SidebarResizeY = area.Y
 	}
-	if boxed, padX := panelBoxInsets(area); boxed {
+	boxed, padX := false, 0
+	if !g.IsMobile {
+		boxed, padX = panelBoxInsets(area)
+	}
+	if boxed {
 		content = layout.Rect{
 			X: area.X + 1 + padX,
 			Y: area.Y + 1,
@@ -872,12 +863,6 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 	iconStyle := programs.IconStyle(cfg.IconStyle)
 
 	isTabbed := EffectiveSidebarPanelMode(st, g.IsMobile) == "tabbed"
-	modeLbl := "⊟"
-	if isTabbed {
-		modeLbl = "◫"
-	}
-	modeW := (HotkeyChip{Label: modeLbl, HotkeyIdx: -1, Tone: ChipIdle}).Width()
-
 	isHorizontalBand := dock == DockTop || dock == DockBottom
 
 	populateWSRows := func(wsRect layout.Rect) {
@@ -1045,75 +1030,90 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 
 	placeRightPanelControls := func(rowX, rowY, rowW int) int {
 		rx := rowX + rowW
-		closeW := (HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}).Width()
-		if rx-closeW >= rowX+1 {
-			rx -= closeW
-			g.SidebarCloseRect = layout.Rect{X: rx, Y: rowY, W: closeW, H: 1}
-			rx--
-		}
-		if rx-modeW >= rowX+1 {
-			rx -= modeW
-			g.SidebarModeRect = layout.Rect{X: rx, Y: rowY, W: modeW, H: 1}
+		menuW := 3 // " ⋮ "
+		if rx-menuW >= rowX+1 {
+			rx -= menuW
+			g.SidebarMenuRect = layout.Rect{X: rx, Y: rowY, W: menuW, H: 1}
 			rx--
 		}
 		return rx
 	}
 
+	// placeBottomCollapse anchors the desktop collapse button (« or ») at the bottom-inner
+	// corner facing the center Ship pane (bottom-right when Left-docked, bottom-left when Right-docked).
+	placeBottomCollapse := func(boxRect layout.Rect) (reservedRows int) {
+		if g.IsMobile || boxRect.H < 4 || boxRect.W < 4 {
+			return 0
+		}
+		cw := 3 // " « " / " » "
+		cy := boxRect.Y + boxRect.H - 1
+		cx := boxRect.X + boxRect.W - cw
+		if dock == DockRight {
+			cx = boxRect.X
+		}
+		g.SidebarCloseRect = layout.Rect{X: cx, Y: cy, W: cw, H: 1}
+		return 1
+	}
+
 	if isTabbed {
-		// M3 Navigation Drawer (Tabbed):
-		// Desktop (>= 8 rows):
-		//   Row 0: SHIP  [+ New] [◫] [«]
-		//   Row 1: Full-width M3 Connected Button Group [ ✓ Spaces ] [ Herd •N ]
-		//   Row 2 (HERD only): M3 Filter Chips [ ! / ✓ Attn ] [ T ] [ stat↓ ]
-		// Mobile (or short viewports):
-		//   Row 0: Connected Button Group [ ✓ Spaces ] [ Herd •N ] + controls
-		//   Row 1 (HERD when H >= 8): M3 Filter Chips row
-		deskHeader := !g.IsMobile && content.H >= 8
 		segY := content.Y
-		if deskHeader {
-			// Row 0: SHIP brand on left, [+ New]/[+], [◫], [«] on right.
-			rightX := placeRightPanelControls(content.X, content.Y, content.W)
-			newW := 7 // " + New "
-			if rightX-newW < content.X+6 {
-				newW = 3 // " + "
-			}
-			if rightX-newW >= content.X+5 {
-				rightX -= newW
-				g.NewWSRect = layout.Rect{X: rightX, Y: content.Y, W: newW, H: 1}
-			}
-			// 1-row breathing gap between SHIP header and SPACES/HERD tabs when height allows.
-			if content.H >= 11 {
-				segY = content.Y + 2
-			} else {
-				segY = content.Y + 1
-			}
-		}
-
-		// Connected Button Group row (equal-width halves on desktop, or left of right controls on mobile)
-		// with 2-col spacing between SPACES and HERD tabs when width permits.
-		segRight := content.X + content.W - 1
-		if !deskHeader {
+		if g.IsMobile {
+			// Mobile: bottom island bar acts as the tab switcher, so each panel shows a clean
+			// borderless single-title header (SPACES or HERD) with trailing ⋮ (+ button on Spaces).
 			rightX := placeRightPanelControls(content.X, segY, content.W)
-			if st.SidebarActiveTab == 0 {
-				if rightX-3 >= content.X+1 {
-					rightX -= 3
-					g.NewWSRect = layout.Rect{X: rightX, Y: segY, W: 3, H: 1}
-					rightX--
-				}
-			} else if content.H < 8 {
-				pad := (content.X + content.W) - rightX
-				rightX = placeHerdBadges(content.X, segY, content.W, pad) - 1
+			if st.SidebarActiveTab == 0 && rightX-3 >= content.X+8 {
+				rightX -= 3
+				g.NewWSRect = layout.Rect{X: rightX, Y: segY, W: 3, H: 1}
 			}
-			segRight = rightX
+			herdChipY := -1
+			if st.SidebarActiveTab == 1 && content.H >= 6 {
+				herdChipY = segY + 1
+				gChip, sChip, fChip := sidebarHerdChips(st, content.W < 24)
+				gw, sw2, fw := gChip.Width(), sChip.Width(), fChip.Width()
+				chipGap := 1
+				totalW := gw + sw2 + fw + chipGap*2
+				cx := content.X + maxInt(1, (content.W-totalW)/2)
+				maxX := content.X + content.W - 1
+				if cx+gw <= maxX {
+					g.SidebarGroupRect = layout.Rect{X: cx, Y: herdChipY, W: gw, H: 1}
+					cx += gw + chipGap
+				}
+				if cx+sw2 <= maxX {
+					g.SidebarSortRect = layout.Rect{X: cx, Y: herdChipY, W: sw2, H: 1}
+					cx += sw2 + chipGap
+				}
+				if cx+fw <= maxX {
+					g.SidebarFilterRect = layout.Rect{X: cx, Y: herdChipY, W: fw, H: 1}
+				}
+			}
+			if st.SidebarActiveTab == 0 {
+				g.SidebarWSRect = layout.Rect{X: content.X, Y: segY, W: content.W, H: content.H}
+				populateWSRows(g.SidebarWSRect)
+			} else {
+				agStartY := segY + 1
+				if herdChipY >= 0 {
+					agStartY = herdChipY + 1
+				}
+				g.SidebarAgentHeaderRect = layout.Rect{X: content.X, Y: content.Y, W: content.W, H: agStartY - content.Y}
+				g.SidebarAgentRect = layout.Rect{X: content.X, Y: agStartY, W: content.W, H: maxInt(0, content.Y+content.H-agStartY)}
+				populateAgentRows(g.SidebarAgentRect)
+			}
+			return
 		}
 
-		segX := content.X + 1
+		// Desktop Tabbed Drawer (symmetric with Right Code drawer):
+		//   Row 0: [ SPACES ] [ HERD •N ] [ ⋮ ]
+		//   Row 1 (HERD only): [ Group ] [ Sort ] [ Alert ]
+		//   Bottom row: [ « ] anchored bottom-right (bottom-left when swapped)
+		footerRows := placeBottomCollapse(content)
+		bodyH := maxInt(1, content.H-footerRows)
+
+		rightX := placeRightPanelControls(content.X, segY, content.W)
+		segX := content.X
+		segRight := rightX
 		segAvail := segRight - segX
 		if segAvail >= 8 {
-			segGap := 2
-			if segAvail < 12 {
-				segGap = 1
-			}
+			segGap := 1
 			half := (segAvail - segGap) / 2
 			spW := half
 			hdW := segAvail - segGap - half
@@ -1138,9 +1138,8 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		}
 
 		herdChipY := -1
-		if st.SidebarActiveTab == 1 && (deskHeader || content.H >= 8) {
-			// 1-row breathing gap between SPACES/HERD tabs and centered [Group]  [Sort]  [Alert] chips.
-			if content.H >= 11 {
+		if st.SidebarActiveTab == 1 && bodyH >= 6 {
+			if bodyH >= 10 {
 				herdChipY = segY + 2
 			} else {
 				herdChipY = segY + 1
@@ -1155,8 +1154,8 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 				chipGap = 1
 				totalW = gw + sw2 + fw + chipGap*2
 			}
-			cx := content.X + maxInt(1, (content.W-totalW)/2)
-			maxX := content.X + content.W - 1
+			cx := content.X + maxInt(0, (content.W-totalW)/2)
+			maxX := content.X + content.W
 			if cx+gw <= maxX {
 				g.SidebarGroupRect = layout.Rect{X: cx, Y: herdChipY, W: gw, H: 1}
 				cx += gw + chipGap
@@ -1170,25 +1169,8 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 			}
 		}
 
-		if g.IsMobile && content.H >= 5 && herdChipY < 0 {
-			expandHdr := func(r *layout.Rect) {
-				if !r.Empty() && r.Y == segY {
-					r.H = 2
-				}
-			}
-			expandHdr(&g.SidebarTabSpacesRect)
-			expandHdr(&g.SidebarTabHerdRect)
-			expandHdr(&g.NewWSRect)
-			expandHdr(&g.SidebarGroupRect)
-			expandHdr(&g.SidebarSortRect)
-			expandHdr(&g.SidebarFilterRect)
-			expandHdr(&g.SidebarModeRect)
-			expandHdr(&g.SidebarCloseRect)
-		}
-
 		if st.SidebarActiveTab == 0 {
-			wsStartY := segY
-			g.SidebarWSRect = layout.Rect{X: content.X, Y: wsStartY, W: content.W, H: content.Y + content.H - wsStartY}
+			g.SidebarWSRect = layout.Rect{X: content.X, Y: segY, W: content.W, H: bodyH}
 			populateWSRows(g.SidebarWSRect)
 		} else {
 			agStartY := segY + 1
@@ -1196,7 +1178,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 				agStartY = herdChipY + 1
 			}
 			g.SidebarAgentHeaderRect = layout.Rect{X: content.X, Y: content.Y, W: content.W, H: agStartY - content.Y}
-			g.SidebarAgentRect = layout.Rect{X: content.X, Y: agStartY, W: content.W, H: content.Y + content.H - agStartY}
+			g.SidebarAgentRect = layout.Rect{X: content.X, Y: agStartY, W: content.W, H: maxInt(0, content.Y+bodyH-agStartY)}
 			populateAgentRows(g.SidebarAgentRect)
 		}
 		return
@@ -1224,11 +1206,9 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		agInner := layout.Rect{X: agBox.X + 1 + agPadX, Y: agBox.Y + 1, W: agBox.W - 2 - 2*agPadX, H: agBox.H - 2}
 
 		g.SidebarWSRect = wsInner
-		if wsInner.W >= 5 {
-			g.NewWSRect = layout.Rect{X: wsInner.X + wsInner.W - 3, Y: wsInner.Y, W: 3, H: 1}
-		}
+		footerRows := placeBottomCollapse(agInner)
 		g.SidebarAgentHeaderRect = layout.Rect{X: agInner.X, Y: agInner.Y, W: agInner.W, H: 1}
-		g.SidebarAgentRect = layout.Rect{X: agInner.X, Y: agInner.Y + 1, W: agInner.W, H: maxInt(0, agInner.H-1)}
+		g.SidebarAgentRect = layout.Rect{X: agInner.X, Y: agInner.Y + 1, W: agInner.W, H: maxInt(0, agInner.H-1-footerRows)}
 
 		rightX := placeRightPanelControls(agInner.X, agInner.Y, agInner.W)
 		pad := (agInner.X + agInner.W) - rightX
@@ -1267,9 +1247,9 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		return
 	}
 
-	// Classic vertical split (Left, Right, or Mobile):
+	// Classic vertical split (Left or Right desktop):
 	// Two complete, independent 4-sided rounded boxes: SPACES top box + HERD bottom box.
-	if boxed, padX := panelBoxInsets(area); boxed && area.H >= 8 {
+	if boxed && area.H >= 8 {
 		wsBoxH := int(math.Round(float64(area.H) * st.SidebarSplitRatio))
 		if wsBoxH < 4 {
 			wsBoxH = 4
@@ -1286,14 +1266,11 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		agInner := layout.Rect{X: agBox.X + 1 + padX, Y: agBox.Y + 1, W: agBox.W - 2 - 2*padX, H: agBox.H - 2}
 
 		g.SidebarWSRect = wsInner
-		rightX := placeRightPanelControls(wsInner.X, wsInner.Y, wsInner.W)
-		if rightX-3 >= wsInner.X+1 {
-			rightX -= 3
-			g.NewWSRect = layout.Rect{X: rightX, Y: wsInner.Y, W: 3, H: 1}
-		}
+		placeRightPanelControls(wsInner.X, wsInner.Y, wsInner.W)
+		footerRows := placeBottomCollapse(agInner)
 		g.SidebarDividerRect = layout.Rect{X: agInner.X, Y: agInner.Y, W: agInner.W, H: 1}
 		g.SidebarAgentHeaderRect = g.SidebarDividerRect
-		g.SidebarAgentRect = layout.Rect{X: agInner.X, Y: agInner.Y + 1, W: agInner.W, H: maxInt(0, agInner.H-1)}
+		g.SidebarAgentRect = layout.Rect{X: agInner.X, Y: agInner.Y + 1, W: agInner.W, H: maxInt(0, agInner.H-1-footerRows)}
 
 		populateWSRows(g.SidebarWSRect)
 		placeHerdBadges(g.SidebarDividerRect.X, g.SidebarDividerRect.Y, g.SidebarDividerRect.W, 0)
@@ -1349,28 +1326,21 @@ func sidebarTabLabels(avail, herdCount int) (spLbl, hdLbl string) {
 
 func spacesToggleButtonParts(st *state.AppState, compact, rightSide bool) (text, prefix, badge string, attnCount int, attnStatus string) {
 	attnCount, attnStatus = st.AttentionSummary()
-	if compact {
-		if attnCount > 0 {
-			prefix = " ▤"
-			badge = fmt.Sprintf("•%d ", attnCount)
-			return prefix + badge, prefix, badge, attnCount, attnStatus
-		}
-		return " ▤ ", " ▤ ", "", 0, ""
-	}
+	_ = compact
 	if rightSide {
 		if attnCount > 0 {
-			prefix = " Spaces "
-			badge = fmt.Sprintf("•%d ▤ ", attnCount)
-			return prefix + badge, prefix, badge, attnCount, attnStatus
+			prefix = " "
+			badge = fmt.Sprintf("•%d ", attnCount)
+			return prefix + badge + "« ", prefix, badge + "« ", attnCount, attnStatus
 		}
-		return " Spaces ▤ ", " Spaces ▤ ", "", 0, ""
+		return " « ", " « ", "", 0, ""
 	}
 	if attnCount > 0 {
-		prefix = " ▤ Spaces "
+		prefix = " » "
 		badge = fmt.Sprintf("•%d ", attnCount)
 		return prefix + badge, prefix, badge, attnCount, attnStatus
 	}
-	return " ▤ Spaces ", " ▤ Spaces ", "", 0, ""
+	return " » ", " » ", "", 0, ""
 }
 
 func codeToggleButtonParts(st *state.AppState, compact, leftSide bool) (label string, dirtyCount int) {
@@ -1384,22 +1354,17 @@ func codeToggleButtonParts(st *state.AppState, compact, leftSide bool) (label st
 			}
 		}
 	}
-	if compact {
-		if dirtyCount > 0 {
-			return fmt.Sprintf(" ▤±%d ", dirtyCount), dirtyCount
-		}
-		return " ▤ ", 0
-	}
+	_ = compact
 	if leftSide {
 		if dirtyCount > 0 {
-			return fmt.Sprintf(" ▤ Code ±%d ", dirtyCount), dirtyCount
+			return fmt.Sprintf(" » ±%d ", dirtyCount), dirtyCount
 		}
-		return " ▤ Code ", 0
+		return " » ", 0
 	}
 	if dirtyCount > 0 {
-		return fmt.Sprintf(" Code ±%d ▤ ", dirtyCount), dirtyCount
+		return fmt.Sprintf(" ±%d « ", dirtyCount), dirtyCount
 	}
-	return " Code ▤ ", 0
+	return " « ", 0
 }
 
 func tabPillParts(st *state.AppState, tab *state.Tab, idx int, cfg config.Config, compact bool, maxNameW int) (prefix string, icon rune, prog programs.Info, name string, status string, unseen bool) {
@@ -1494,13 +1459,10 @@ func tabBarMachinePill(st *state.AppState, availW int, mobile bool) (label strin
 	compactPill := " " + dot + " " + compactLbl + " "
 	maxPillW := availW / 2
 	if mobile {
-		if runewidth.StringWidth(compactPill) <= maxPillW && availW >= 24 {
+		if runewidth.StringWidth(compactPill) <= maxInt(11, availW-10) {
 			return compactPill, true, stateStr
 		}
-		if runewidth.StringWidth(compactPill) <= maxInt(10, availW-12) {
-			return compactPill, true, stateStr
-		}
-		short := " " + dot + " " + truncateRunewidth(compactLbl, maxInt(4, availW-16)) + " "
+		short := " " + dot + " " + truncateRunewidth(compactLbl, maxInt(4, availW-14)) + " "
 		return short, true, stateStr
 	}
 	if runewidth.StringWidth(fullPill) <= maxPillW {
@@ -1538,20 +1500,73 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) 
 	hasSideRailOrDrawer := !g.SidebarRect.Empty() || !g.NavRailRect.Empty()
 	hasCodeRailOrDrawer := g.DrawerOpen || !g.CodeRailRect.Empty()
 	if g.IsMobile && !g.MobileNavRect.Empty() {
-		// Mobile Top App Bar: [ Menu ] button on left (+ optional ↑ update badge), clean tab/title center, [+] on right.
-		menuW := 6 // " Menu "
-		if maxX-startX < 20 {
-			menuW = 4 // "Menu"
+		// Mobile Top App Bar: [≡] [«] [‹] [Active Tab ▾] [›] [+] [»]
+		// Keeps Ship Menu (≡) 1 tap away, [«]/[»] focus Left/Right drawers,
+		// [‹]/[›] step previous/next tab, tapping [Active Tab] opens ModalTabList, [+] opens Launcher.
+		gap := 1
+		if maxX-startX < 34 {
+			gap = 0
 		}
-		if startX+menuW+6 <= maxX {
-			g.StatusModeRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: menuW, H: hitH}
-			startX += menuW
-			if st.Update != nil && st.Update.HasUpdate && !st.Update.Skipped && startX+2+6 <= maxX {
+		if startX+3 <= maxX {
+			g.StatusModeRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: 3, H: hitH}
+			startX += 3
+			if st.Update != nil && st.Update.HasUpdate && !st.Update.Skipped && startX+2+18 <= maxX {
 				g.StatusUpdateRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: 2, H: hitH}
 				startX += 2
 			}
-			startX++
+			startX += gap
 		}
+		// Right-side controls allocated right-to-left: [›] [+] [»]
+		if maxX-startX >= 3 {
+			maxX -= 3
+			g.TabRightDrawerRect = layout.Rect{X: maxX, Y: g.TabBarRect.Y, W: 3, H: hitH}
+			maxX -= gap
+		}
+		if maxX-startX >= 3 {
+			maxX -= 3
+			g.NewTabRect = layout.Rect{X: maxX, Y: g.TabBarRect.Y, W: 3, H: hitH}
+			maxX -= gap
+		}
+		if maxX-startX >= 3 {
+			maxX -= 3
+			g.TabNextRect = layout.Rect{X: maxX, Y: g.TabBarRect.Y, W: 3, H: hitH}
+			maxX -= gap
+		}
+		// Left-side drawer/prev controls: [«] [‹]
+		if startX+3 <= maxX {
+			g.TabLeftDrawerRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: 3, H: hitH}
+			startX += 3 + gap
+		}
+		if startX+3 <= maxX {
+			g.TabPrevRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: 3, H: hitH}
+			startX += 3 + gap
+		}
+
+		ws := st.CurrentWorkspace()
+		if ws == nil || len(ws.Tabs) == 0 {
+			return
+		}
+		activeIdx := ws.ActiveTab
+		if activeIdx < 0 || activeIdx >= len(ws.Tabs) {
+			activeIdx = 0
+		}
+		if pillTxt, isRem, stStr := tabBarMachinePill(st, maxX-startX, true); pillTxt != "" {
+			pw := runewidth.StringWidth(pillTxt)
+			if startX+pw+7 <= maxX {
+				g.TabMachineRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: pw, H: hitH}
+				g.TabMachineLabel = pillTxt
+				g.TabMachineRemote = isRem
+				g.TabMachineState = stStr
+				startX += pw + 1
+			}
+		}
+		if tabW := maxX - startX; tabW >= 3 {
+			g.TabHits = []TabHit{{
+				TabIdx: activeIdx,
+				Rect:   layout.Rect{X: startX, Y: g.TabBarRect.Y, W: tabW, H: hitH},
+			}}
+		}
+		return
 	} else if swappedBtns {
 		// Swapped desktop: omit redundant Code/Spaces pills beside tabs when Rails/Drawers own them.
 		if !hasCodeRailOrDrawer && cdW > 0 && startX+cdW+8 <= maxX {
@@ -1862,26 +1877,60 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 	codeFocused := geom.DrawerOpen && st.Mode == state.ModeDrawer
 	centerFocused := !spacesFocused && !codeFocused
 
-	if geom.IsMobile && !geom.MobileNavRect.Empty() && !geom.StatusModeRect.Empty() {
-		// Mobile Top App Bar left menu chip [☰] (+ optional ↑ update indicator).
-		mx := geom.StatusModeRect.X - area.X
-		menuBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceHigh)
-		menuFg := pal.Text
-		if st.Modal != nil && st.Modal.Kind == state.ModalShipMenu {
-			menuBg = m3SurfaceBg(pal, pal.Focus, pal.SecondaryContainer)
-			menuFg = pal.OnSecondaryContainer
-			if menuFg == tcell.ColorDefault {
-				menuFg = pal.FocusFg
+	if geom.IsMobile && !geom.MobileNavRect.Empty() {
+		// Mobile Top App Bar: [≡] [«] [‹] [Active Tab ▾] [›] [+] [»]
+		chipBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceHigh)
+		if !geom.StatusModeRect.Empty() {
+			mx := geom.StatusModeRect.X - area.X
+			menuBg := chipBg
+			menuFg := pal.Text
+			if st.Modal != nil && st.Modal.Kind == state.ModalShipMenu {
+				menuBg = m3SurfaceBg(pal, pal.Focus, pal.SecondaryContainer)
+				menuFg = pal.OnSecondaryContainer
+				if menuFg == tcell.ColorDefault {
+					menuFg = pal.FocusFg
+				}
+			}
+			lb.drawText(mx, geom.StatusModeRect.W, " ≡ ", tcell.StyleDefault.Background(menuBg).Foreground(menuFg).Bold(true))
+			if !geom.StatusUpdateRect.Empty() {
+				ux := geom.StatusUpdateRect.X - area.X
+				lb.drawText(ux, geom.StatusUpdateRect.W, "↑ ", tcell.StyleDefault.Background(menuBg).Foreground(pal.Yellow).Bold(true))
 			}
 		}
-		menuLbl := " Menu "
-		if geom.StatusModeRect.W < 6 {
-			menuLbl = "Menu"
+		if !geom.TabLeftDrawerRect.Empty() {
+			lx := geom.TabLeftDrawerRect.X - area.X
+			lStyle := tcell.StyleDefault.Background(chipBg).Foreground(pal.Subtext0).Bold(true)
+			if spacesFocused {
+				lStyle = tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
+			}
+			lb.drawText(lx, geom.TabLeftDrawerRect.W, " « ", lStyle)
 		}
-		lb.drawText(mx, geom.StatusModeRect.W, menuLbl, tcell.StyleDefault.Background(menuBg).Foreground(menuFg).Bold(true))
-		if !geom.StatusUpdateRect.Empty() {
-			ux := geom.StatusUpdateRect.X - area.X
-			lb.drawText(ux, geom.StatusUpdateRect.W, "↑ ", tcell.StyleDefault.Background(menuBg).Foreground(pal.Yellow).Bold(true))
+		ws := st.CurrentWorkspace()
+		canPrev := ws != nil && ws.ActiveTab > 0
+		canNext := ws != nil && ws.ActiveTab+1 < len(ws.Tabs)
+		if !geom.TabPrevRect.Empty() {
+			px := geom.TabPrevRect.X - area.X
+			pFg := pal.Overlay0
+			if canPrev {
+				pFg = pal.Text
+			}
+			lb.drawText(px, geom.TabPrevRect.W, " ‹ ", tcell.StyleDefault.Background(chipBg).Foreground(pFg).Bold(canPrev))
+		}
+		if !geom.TabNextRect.Empty() {
+			nx := geom.TabNextRect.X - area.X
+			nFg := pal.Overlay0
+			if canNext {
+				nFg = pal.Text
+			}
+			lb.drawText(nx, geom.TabNextRect.W, " › ", tcell.StyleDefault.Background(chipBg).Foreground(nFg).Bold(canNext))
+		}
+		if !geom.TabRightDrawerRect.Empty() {
+			rx := geom.TabRightDrawerRect.X - area.X
+			rStyle := tcell.StyleDefault.Background(chipBg).Foreground(pal.Subtext0).Bold(true)
+			if codeFocused {
+				rStyle = tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
+			}
+			lb.drawText(rx, geom.TabRightDrawerRect.W, " » ", rStyle)
 		}
 	} else if !geom.InboxButtonRect.Empty() {
 		inboxText, prefix, badge, attnCount, attnStatus := spacesToggleButtonParts(st, compactBtns, swappedBtns)
@@ -2035,6 +2084,9 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 				dotCol = pillFg
 			}
 			lb.setRune(col+1, dot, tcell.StyleDefault.Background(pillBg).Foreground(dotCol))
+		}
+		if geom.IsMobile && endCol-col >= 2 {
+			lb.setRune(endCol-2, '▾', baseStyle)
 		}
 	}
 	if geom.TabHasRight && !geom.TabScrollRightRect.Empty() {

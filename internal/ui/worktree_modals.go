@@ -37,10 +37,7 @@ func renderWorktreesModal(
 	}
 	bg := modalBodyBg(pal)
 
-	actionBarH := 0
-	if inner.H >= 5 {
-		actionBarH = 2
-	}
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 3)
 	listH := inner.H - actionBarH
 
 	if m.WorktreeLoading && len(m.Worktrees) == 0 {
@@ -230,31 +227,24 @@ func renderWorktreesModal(
 		}
 	}
 
-	if actionBarH == 2 {
-		ruleY := inner.Y + inner.H - 2
-		barY := inner.Y + inner.H - 1
-		for x := inner.X; x < inner.X+inner.W; x++ {
-			screen.SetContent(x, ruleY, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
-		}
-		maxX := inner.X + inner.W
-		bx := inner.X + 1
+	if actionBarH > 0 {
+		var btns []modalActionBtn
 		if len(m.Worktrees) > 0 {
 			openLbl := "Open"
 			if m.Selected >= 0 && m.Selected < len(m.Worktrees) && m.Worktrees[m.Selected].WorkspaceIdx >= 0 {
 				openLbl = "Switch"
 			}
-			bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: openLbl, HotkeyIdx: 0, Tone: ChipPrimary}, pal, "wt:open", &mg)
-			bx++
+			btns = append(btns, modalActionBtn{"wt:open", HotkeyChip{Label: openLbl, HotkeyIdx: 0, Tone: ChipPrimary}})
 		}
-		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "New", HotkeyIdx: 0, Tone: ChipIdle}, pal, "wt:new", &mg)
+		btns = append(btns, modalActionBtn{"wt:new", HotkeyChip{Label: "New", HotkeyIdx: 0, Tone: ChipIdle}})
 		if m.Selected >= 0 && m.Selected < len(m.Worktrees) && !m.Worktrees[m.Selected].Info.Main {
-			bx++
-			bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Delete", HotkeyIdx: 0, Tone: ChipDanger}, pal, "wt:remove", &mg)
+			btns = append(btns, modalActionBtn{"wt:remove", HotkeyChip{Label: "Delete", HotkeyIdx: 0, Tone: ChipDanger}})
 		}
-		bx++
-		bx += drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Prune", HotkeyIdx: 0, Tone: ChipIdle}, pal, "wt:prune", &mg)
-		bx++
-		drawModalHotkeyChip(screen, bx, barY, maxX, HotkeyChip{Label: "Refresh", HotkeyIdx: 0, Tone: ChipIdle}, pal, "wt:refresh", &mg)
+		btns = append(btns,
+			modalActionBtn{"wt:prune", HotkeyChip{Label: "Prune", HotkeyIdx: 0, Tone: ChipIdle}},
+			modalActionBtn{"wt:refresh", HotkeyChip{Label: "Refresh", HotkeyIdx: 0, Tone: ChipIdle}},
+		)
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 	return mg
 }
@@ -446,18 +436,12 @@ func renderNewWorktreeModal(
 		drawText(screen, inner.X, y, inner.W, state.MaskTargetIP(m.WorktreeError), tcell.StyleDefault.Background(bg).Foreground(pal.Red).Bold(true))
 	}
 
-	// Bottom action buttons.
-	if inner.H >= 4 {
-		btnY := inner.Y + inner.H - 1
-		createChip := modalChip(mg, HotkeyChip{Label: "Create & Open", HotkeyIdx: 0, Tone: ChipPrimary})
-		cancelChip := modalChip(mg, HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle})
-		bx := inner.X + inner.W - createChip.Width() - cancelChip.Width() - 2
-		if bx < inner.X {
-			bx = inner.X
-		}
-		bx += drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, createChip, pal, "wt:create", &mg)
-		bx += 2
-		drawModalHotkeyChip(screen, bx, btnY, inner.X+inner.W, cancelChip, pal, "wt:cancel", &mg)
+	// Bottom action buttons (left-aligned, vertically centered, 1-cell spacing).
+	if barH, ruleY, barY := modalFooterBarLayout(inner, 9); barH > 0 {
+		drawModalActionBar(screen, inner, ruleY, barY, pal, &mg, []modalActionBtn{
+			{"wt:create", HotkeyChip{Label: "Create & Open", HotkeyIdx: 0, Tone: ChipPrimary}},
+			{"wt:cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle}},
+		})
 	}
 
 	return curX, curY, showCur, mg

@@ -282,10 +282,10 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 		a.recomputeAndSync(ctx)
 		a.markDirty()
 	})
-	waitFor("second tab created", func() bool {
+	waitFor("second tab created with mobile single-tab bar", func() bool {
 		return readState(func() bool {
 			ws := a.state.CurrentWorkspace()
-			return ws != nil && len(ws.Tabs) >= 2 && len(a.geom.TabHits) >= 2
+			return ws != nil && len(ws.Tabs) >= 2 && len(a.geom.TabHits) == 1 && !a.geom.TabNextRect.Empty() && !a.geom.TabLeftDrawerRect.Empty() && !a.geom.TabRightDrawerRect.Empty()
 		})
 	})
 
@@ -378,17 +378,29 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 		})
 	})
 
-	// 3. While Files overlay is open on phone, tapping Tab 2 in the top tab bar closes Files and focuses Tab 2!
+	// 3. While Files overlay is open on phone, tapping the active tab pill opens ModalTabList;
+	//    tapping Tab 2 row closes ModalTabList & Files and focuses Tab 2!
 	a.post(func() {
-		r := a.geom.TabHits[1].Rect
+		r := a.geom.TabHits[0].Rect
 		posCh <- [2]int{r.X + 1, r.Y}
 	})
 	pos = <-posCh
 	clickAt(pos[0], pos[1])
-	waitFor("tapping top tab closed mobile Files overlay and switched to tab 1", func() bool {
+	waitFor("tapping mobile active tab pill opened ModalTabList with 2 tabs", func() bool {
+		return readState(func() bool {
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalTabList && len(a.geom.Modal.Rows) == 2
+		})
+	})
+	a.post(func() {
+		r := a.geom.Modal.Rows[1].Rect
+		posCh <- [2]int{r.X + 2, r.Y}
+	})
+	pos = <-posCh
+	clickAt(pos[0], pos[1])
+	waitFor("tapping Tab 2 in ModalTabList closed mobile Files overlay and switched to tab 1", func() bool {
 		return readState(func() bool {
 			ws := a.state.CurrentWorkspace()
-			return !a.state.Drawer.Open && a.state.Mode == state.ModeNormal && ws != nil && ws.ActiveTab == 1
+			return a.state.Modal == nil && !a.state.Drawer.Open && a.state.Mode == state.ModeNormal && ws != nil && ws.ActiveTab == 1
 		})
 	})
 
