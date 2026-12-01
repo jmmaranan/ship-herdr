@@ -3406,3 +3406,141 @@ func TestDialogFooterAlignmentLauncherTasKMobileTabListAndSymmetricDrawers(t *te
 		t.Errorf("unexpected right_drawer overflow items: %+v", rightItems)
 	}
 }
+
+func TestRound1ReviewRegressions(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1", State: "live", Cwd: "/srv/app", Argv: []string{"claude"},
+		Status: &hc.Status{State: "blocked", App: "claude", Message: "Allow?"},
+	}
+	st.AddWorkspace("app", "/srv/app", "", "t1")
+	st.Notifications = []state.Notification{
+		{ID: 1, Summary: "t1: blocked", Status: "blocked", Target: state.PaneLocation{WorkspaceIdx: 0, TabIdx: 0, TerminalAddr: "t1"}, CreatedAt: time.Now()},
+	}
+
+	// 1. Finding #3: Desktop ^ Ctrl chips have zero duplicate/unwired ^ labels across modals.
+	sim.SetSize(120, 34)
+	st.Modal = &state.ModalState{Kind: state.ModalConfirm, Title: "Confirm", ConfirmMessage: "Proceed?"}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if txt := screenText(sim); strings.Contains(txt, "^Cancel") || strings.Contains(txt, "^Confirm") {
+		t.Errorf("ModalConfirm must not render unwired duplicate ^C chips:\n%s", txt)
+	}
+
+	st.Modal = &state.ModalState{Kind: state.ModalInput, Title: "Rename", Prompt: "Name:"}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if txt := screenText(sim); strings.Contains(txt, "^OK") || strings.Contains(txt, "^Cancel") {
+		t.Errorf("ModalInput must not render unwired ^OK/^Cancel chips:\n%s", txt)
+	}
+
+	st.Modal = &state.ModalState{Kind: state.ModalNewWorktree, Title: "New Worktree", WorktreeRepoRoot: "/srv/app", WorktreeMainRoot: "/srv/app", WorktreeRepoName: "app"}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if txt := screenText(sim); strings.Contains(txt, "^Create") || strings.Contains(txt, "^Cancel") {
+		t.Errorf("ModalNewWorktree must not render unwired duplicate ^C chips:\n%s", txt)
+	}
+
+	st.Modal = &state.ModalState{Kind: state.ModalNotifications, Title: "Alert Inbox"}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if txt := screenText(sim); strings.Contains(txt, "^No") {
+		t.Errorf("ModalNotifications must not render misleading ^No chip (Ctrl+N moves down):\n%s", txt)
+	}
+
+	st.Modal = &state.ModalState{Kind: state.ModalHelp}
+	gHelp := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if txt := screenText(sim); strings.Contains(txt, "^Rebind") {
+		t.Errorf("ModalHelp must not render duplicate ^Rebind (^R resets):\n%s", txt)
+	}
+	if gHelp.Modal.ListH <= 0 {
+		t.Errorf("expected ModalHelp to populate ModalGeometry.ListH, got %d", gHelp.Modal.ListH)
+	}
+
+	// 2. Finding #5: ModalRowActions and ModalShipMenu honor m.Scroll on short screens (inner.H=3 < item count).
+	sim.SetSize(46, 7)
+	st.Modal = &state.ModalState{Kind: state.ModalRowActions, Title: "Actions", RowActionKind: "agent", Selected: 5, Scroll: 3}
+	gRow := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(gRow.Modal.Rows) == 0 || gRow.Modal.Rows[0].Index == 0 {
+		t.Errorf("expected ModalRowActions to respect scroll on short screen, got rows=%+v", gRow.Modal.Rows)
+	}
+	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship", Selected: 3, Scroll: 1}
+	gShip := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(gShip.Modal.Rows) == 0 || gShip.Modal.Rows[0].Index == 0 {
+		t.Errorf("expected ModalShipMenu to respect scroll on short screen, got rows=%+v", gShip.Modal.Rows)
+	}
+
+	// 3. Finding #6: Wide side-by-side Split Right Drawer shows ⋮ menu; vertical monitor shows ▴/▾ and stable collapse X.
+	st.Modal = nil
+	st.SidebarVisible = true
+	st.Drawer.Open = true
+	st.Drawer.PanelMode = "split"
+	st.Drawer.ShowDetail = true
+	st.Drawer.Width = 84
+	st.Drawer.Tab = int(DrawerTabFiles)
+	st.Drawer.TreeEntries = []workspace.TreeEntry{{Name: "main.go", RelPath: "main.go"}}
+	sim.SetSize(140, 36)
+	gWide := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	hasMenu := false
+	for _, b := range gWide.Drawer.Buttons {
+		if b.ID == "menu" {
+			hasMenu = true
+		}
+	}
+	if !hasMenu {
+		t.Errorf("expected wide side-by-side Split Right Drawer to include ⋮ menu button, got %+v", gWide.Drawer.Buttons)
+	}
+
+	// Vertical monitor (96x110): Top sidebar shows ▴, Bottom drawer shows ▾, and collapse X stays stable across Tab switches.
+	st.Drawer.ShowDetail = false
+	sim.SetSize(96, 110)
+	st.Drawer.Tab = int(DrawerTabFiles)
+	gVertF := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	vertTxt := screenText(sim)
+	if !strings.Contains(vertTxt, "▴") || !strings.Contains(vertTxt, "▾") {
+		t.Errorf("expected vertical-monitor ▴/▾ collapse glyphs in Top/Bottom drawers")
+	}
+	var closeXF, closeXC int
+	for _, b := range gVertF.Drawer.Buttons {
+		if b.ID == "close" {
+			closeXF = b.Rect.X
+		}
+	}
+	st.Drawer.Tab = int(DrawerTabChanges)
+	gVertC := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	for _, b := range gVertC.Drawer.Buttons {
+		if b.ID == "close" {
+			closeXC = b.Rect.X
+		}
+	}
+	if closeXF == 0 || closeXF != closeXC {
+		t.Errorf("expected stable vertical-monitor drawer collapse X across FILES (%d) and CHANGES (%d)", closeXF, closeXC)
+	}
+
+	// 4. Finding #7: Mobile active tab pill with long name + live status dot keeps BOTH dot and trailing ▾ intact.
+	st.Drawer.Open = false
+	st.SidebarVisible = false
+	st.CurrentWorkspace().Tabs[0].Name = "extremely-long-tab-name-that-would-overflow"
+	st.CurrentWorkspace().Tabs[0].CustomName = true
+	sim.SetSize(44, 28)
+	gMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(gMob.TabHits) != 1 {
+		t.Fatalf("expected 1 mobile active tab hit, got %+v", gMob.TabHits)
+	}
+	hit := gMob.TabHits[0].Rect
+	rDrop, _, _, _ := sim.GetContent(hit.X+hit.W-2, hit.Y)
+	if rDrop != '▾' {
+		t.Errorf("expected trailing '▾' dropdown glyph at mobile active tab right edge (%d,%d), got %q", hit.X+hit.W-2, hit.Y, rDrop)
+	}
+	tabRow := strings.Split(screenText(sim), "\n")[hit.Y]
+	if !strings.Contains(tabRow, "!") && !strings.Contains(tabRow, "●") {
+		t.Errorf("expected blocked status indicator alongside ▾ on mobile active tab row:\n%s", tabRow)
+	}
+}

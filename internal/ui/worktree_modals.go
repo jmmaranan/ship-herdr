@@ -441,8 +441,8 @@ func renderNewWorktreeModal(
 	// Bottom action buttons (left-aligned, vertically centered, 1-cell spacing).
 	if barH, ruleY, barY := modalFooterBarLayout(inner, 9); barH > 0 {
 		drawModalActionBar(screen, inner, ruleY, barY, pal, &mg, []modalActionBtn{
-			{"wt:create", HotkeyChip{Label: "Create & Open", HotkeyIdx: 0, Tone: ChipPrimary}},
-			{"wt:cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle}},
+			{"wt:create", HotkeyChip{Label: "Create & Open", HotkeyIdx: -1, Tone: ChipPrimary}},
+			{"wt:cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}},
 		})
 	}
 

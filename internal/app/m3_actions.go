@@ -238,7 +238,7 @@ func (a *App) openRightDrawerMenuModal() {
 	if a.state.Drawer.IncludeHidden {
 		flags = append(flags, "hidden=on")
 	}
-	if a.state.Drawer.PreviewWrap {
+	if a.state.Drawer.EffectivePreviewWrap(a.geom.IsMobile) {
 		flags = append(flags, "wrap=on")
 	}
 	a.state.Modal = &state.ModalState{

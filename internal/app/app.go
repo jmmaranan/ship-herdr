@@ -287,6 +287,7 @@ type App struct {
 	lastClickCount int
 	modalMouseDown  bool
 	modalDragActive bool
+	modalDragModal  *state.ModalState
 	modalDragLastY  int
 	modalDragMoved  bool
 	modalDragHitIdx int

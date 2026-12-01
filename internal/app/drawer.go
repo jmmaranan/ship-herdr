@@ -1693,7 +1693,7 @@ func (a *App) moveDrawerCursor(ctx context.Context, delta int) {
 	}
 }
 
-func (a *App) handleDrawerMouse(ctx context.Context, x, y int) bool {
+func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) bool {
 	if !a.geom.DrawerOpen || !a.geom.Drawer.Rect.Contains(x, y) {
 		return false
 	}
@@ -1701,13 +1701,15 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int) bool {
 	d := &a.state.Drawer
 
 	// 1. Desktop outer dock border drag resize (Left/Right width or Top/Bottom height).
-	if dg.ResizeX >= 0 && x == dg.ResizeX && y >= dg.Rect.Y && y < dg.Rect.Y+dg.Rect.H {
-		a.drag = mouseDragState{kind: dragDrawerWidth}
-		return true
-	}
-	if dg.ResizeY >= 0 && y == dg.ResizeY && x >= dg.Rect.X && x < dg.Rect.X+dg.Rect.W {
-		a.drag = mouseDragState{kind: dragDrawerHeight}
-		return true
+	if allowDrag {
+		if dg.ResizeX >= 0 && x == dg.ResizeX && y >= dg.Rect.Y && y < dg.Rect.Y+dg.Rect.H {
+			a.drag = mouseDragState{kind: dragDrawerWidth}
+			return true
+		}
+		if dg.ResizeY >= 0 && y == dg.ResizeY && x >= dg.Rect.X && x < dg.Rect.X+dg.Rect.W {
+			a.drag = mouseDragState{kind: dragDrawerHeight}
+			return true
+		}
 	}
 
 	wasDrawer := a.state.Mode == state.ModeDrawer
@@ -1736,6 +1738,7 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int) bool {
 			a.toggleDrawerPanelMode(ctx)
 		case "menu":
 			a.openRightDrawerMenuModal()
+			a.modalMouseDown = true
 		case "close":
 			a.closeDrawer(ctx)
 		case "refresh":
@@ -1789,7 +1792,9 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int) bool {
 	if !dg.HScrollRect.Empty() && dg.HScrollRect.Contains(x, y) {
 		d.Focus = int(ui.DrawerFocusDetail)
 		a.scrubDrawerPreviewHorizontal(x)
-		a.drag = mouseDragState{kind: dragDrawerHScroll}
+		if allowDrag {
+			a.drag = mouseDragState{kind: dragDrawerHScroll}
+		}
 		return true
 	}
 
@@ -1797,7 +1802,9 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int) bool {
 	if !dg.DividerRect.Empty() && dg.DividerRect.Contains(x, y) {
 		d.Tab = int(ui.DrawerTabChanges)
 		d.Focus = int(ui.DrawerFocusList)
-		a.drag = mouseDragState{kind: dragDrawerDivider}
+		if allowDrag {
+			a.drag = mouseDragState{kind: dragDrawerDivider}
+		}
 		return true
 	}
 

@@ -316,8 +316,13 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			return false
 		}
 		lbl := "«"
-		if dock == DockRight {
+		switch dock {
+		case DockRight:
 			lbl = "»"
+		case DockTop:
+			lbl = "▴"
+		case DockBottom:
+			lbl = "▾"
 		}
 		drawHotkeyChipInto(&lb, geom.SidebarCloseRect.X-area.X, HotkeyChip{Label: lbl, HotkeyIdx: -1, Tone: ChipIdle}, pal)
 		return true

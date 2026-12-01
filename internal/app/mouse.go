@@ -15,12 +15,20 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/ui"
 )
 
+func (a *App) resetModalDrag() {
+	a.modalDragActive = false
+	a.modalDragModal = nil
+	a.modalDragMoved = false
+	a.modalDragHitIdx = -1
+}
+
 func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
 		a.handleModalMouse(ctx, ev)
 		return
 	}
 	a.modalMouseDown = false
+	a.resetModalDrag()
 	x, y := ev.Position()
 	btn := ev.Buttons()
 
@@ -95,18 +103,35 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMask, skipTouchDrag bool) {
 	// On mobile, pressing inside a scrollable panel list body (Spaces, Herd, Files, Changes, Detail)
 	// starts a touch-drag scroll gesture; if released without dragging, the tap replays cleanly.
+	// Exclude interactive drawer controls (buttons, HScrollRect, DividerRect) so horizontal
+	// scrubbing and button taps work directly without entering touch-drag capture.
 	if a.geom.IsMobile && !skipTouchDrag {
 		var touchTarget string
+		dg := a.geom.Drawer
+		hitDrawerControl := false
+		if a.geom.DrawerOpen {
+			if (!dg.HScrollRect.Empty() && dg.HScrollRect.Contains(x, y)) ||
+				(!dg.DividerRect.Empty() && dg.DividerRect.Contains(x, y)) {
+				hitDrawerControl = true
+			} else {
+				for _, b := range dg.Buttons {
+					if b.Rect.Contains(x, y) {
+						hitDrawerControl = true
+						break
+					}
+				}
+			}
+		}
 		switch {
 		case a.geom.MobileInboxOpen && !a.geom.SidebarWSRect.Empty() && y > a.geom.SidebarWSRect.Y && a.geom.SidebarWSRect.Contains(x, y):
 			touchTarget = "spaces"
 		case a.geom.MobileInboxOpen && !a.geom.SidebarAgentRect.Empty() && a.geom.SidebarAgentRect.Contains(x, y):
 			touchTarget = "herd"
-		case a.geom.DrawerOpen && !a.geom.Drawer.DetailRect.Empty() && y > a.geom.Drawer.DetailRect.Y && a.geom.Drawer.DetailRect.Contains(x, y):
+		case !hitDrawerControl && a.geom.DrawerOpen && !dg.DetailRect.Empty() && y > dg.DetailRect.Y && dg.DetailRect.Contains(x, y):
 			touchTarget = "detail"
-		case a.geom.DrawerOpen && !a.geom.Drawer.FilesListRect.Empty() && a.geom.Drawer.FilesListRect.Contains(x, y):
+		case !hitDrawerControl && a.geom.DrawerOpen && !dg.FilesListRect.Empty() && dg.FilesListRect.Contains(x, y):
 			touchTarget = "files"
-		case a.geom.DrawerOpen && !a.geom.Drawer.ChangesListRect.Empty() && a.geom.Drawer.ChangesListRect.Contains(x, y):
+		case !hitDrawerControl && a.geom.DrawerOpen && !dg.ChangesListRect.Empty() && dg.ChangesListRect.Contains(x, y):
 			touchTarget = "changes"
 		}
 		if touchTarget != "" {
@@ -193,13 +218,15 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	}
 
 	// 1. Sidebar outer border drag (Left/Right width or Top/Bottom height).
-	if a.geom.SidebarResizeX >= 0 && x == a.geom.SidebarResizeX && y >= a.geom.SidebarRect.Y && y < a.geom.SidebarRect.Y+a.geom.SidebarRect.H {
-		a.drag = mouseDragState{kind: dragSidebarWidth}
-		return
-	}
-	if a.geom.SidebarResizeY >= 0 && y == a.geom.SidebarResizeY && x >= a.geom.SidebarRect.X && x < a.geom.SidebarRect.X+a.geom.SidebarRect.W {
-		a.drag = mouseDragState{kind: dragSidebarHeight}
-		return
+	if !skipTouchDrag {
+		if a.geom.SidebarResizeX >= 0 && x == a.geom.SidebarResizeX && y >= a.geom.SidebarRect.Y && y < a.geom.SidebarRect.Y+a.geom.SidebarRect.H {
+			a.drag = mouseDragState{kind: dragSidebarWidth}
+			return
+		}
+		if a.geom.SidebarResizeY >= 0 && y == a.geom.SidebarResizeY && x >= a.geom.SidebarRect.X && x < a.geom.SidebarRect.X+a.geom.SidebarRect.W {
+			a.drag = mouseDragState{kind: dragSidebarHeight}
+			return
+		}
 	}
 
 	// 1b. Sidebar close ✕, split/tabbed mode toggle, & SPACES/HERD tabs.
@@ -277,7 +304,9 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	}
 	if hitSidebarDivider {
 		focusSidebar(1)
-		a.drag = mouseDragState{kind: dragSidebarDivider}
+		if !skipTouchDrag {
+			a.drag = mouseDragState{kind: dragSidebarDivider}
+		}
 		return
 	}
 
@@ -433,21 +462,25 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	// 5c. Status-bar unread notification banner -> open Alert Inbox modal.
 	if !a.geom.StatusNotifRect.Empty() && a.geom.StatusNotifRect.Contains(x, y) {
 		a.openNotificationsModal(ctx)
+		a.modalMouseDown = true
 		return
 	}
 	// 5d. Status-bar update indicator (`ship 0.1.2 ↑0.1.3` or mobile `↑`) -> open Update Available modal.
 	if !a.geom.StatusUpdateRect.Empty() && a.geom.StatusUpdateRect.Contains(x, y) {
 		a.openUpdateModal()
+		a.modalMouseDown = true
 		return
 	}
 	// 5e. Mobile top-left ≡ hamburger button -> open mobile M3 Ship Quick Sheet (desktop status bar does not open it).
 	if a.geom.IsMobile && !a.geom.StatusModeRect.Empty() && a.geom.StatusModeRect.Contains(x, y) {
 		a.openShipMenuModal()
+		a.modalMouseDown = true
 		return
 	}
 	// 5f. Status-bar `KEYS` button beside SHIP -> toggle Help / Keybindings modal.
 	if !a.geom.StatusKeysRect.Empty() && a.geom.StatusKeysRect.Contains(x, y) {
 		a.executeBinding(ctx, config.Binding{Action: config.ActionHelp})
+		a.modalMouseDown = true
 		return
 	}
 
@@ -545,6 +578,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 			a.state.Drawer.ShowDetail = false
 		}
 		a.openLauncher(ctx)
+		a.modalMouseDown = true
 		return
 	}
 
@@ -554,7 +588,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	}
 
 	// 6a. Files & Changes drawer clicks (resize border, tabs, buttons, list rows, detail lines).
-	if a.handleDrawerMouse(ctx, x, y) {
+	if a.handleDrawerMouse(ctx, x, y, !skipTouchDrag) {
 		return
 	}
 
@@ -1099,7 +1133,11 @@ func (a *App) scrollModalBy(m *state.ModalState, delta int) {
 		if len(entries) == 0 {
 			return
 		}
-		maxScroll := len(lines) - vis
+		helpVis := a.geom.Modal.ListH
+		if helpVis < 1 {
+			helpVis = vis
+		}
+		maxScroll := len(lines) - helpVis
 		if maxScroll < 0 {
 			maxScroll = 0
 		}
@@ -1112,7 +1150,7 @@ func (a *App) scrollModalBy(m *state.ModalState, delta int) {
 		}
 		// Keep Selected on a visible entry inside the new scroll window so render doesn't snap back.
 		firstEntry, lastEntry := -1, -1
-		for i := m.Scroll; i < len(lines) && i < m.Scroll+vis; i++ {
+		for i := m.Scroll; i < len(lines) && i < m.Scroll+helpVis; i++ {
 			if !lines[i].Header {
 				if firstEntry < 0 {
 					firstEntry = lines[i].EntryIndex
@@ -1200,7 +1238,11 @@ func (a *App) scrollModalBy(m *state.ModalState, delta int) {
 func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 	m := a.state.Modal
 	if m == nil || m.Kind == state.ModalNone {
+		a.resetModalDrag()
 		return
+	}
+	if a.modalDragActive && a.modalDragModal != m {
+		a.resetModalDrag()
 	}
 	x, y := ev.Position()
 	btn := ev.Buttons()
@@ -1227,9 +1269,7 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		if a.modalDragActive {
 			moved := a.modalDragMoved
 			hitIdx := a.modalDragHitIdx
-			a.modalDragActive = false
-			a.modalDragMoved = false
-			a.modalDragHitIdx = -1
+			a.resetModalDrag()
 			if !moved && hitIdx >= 0 {
 				a.activateModalRow(ctx, m, hitIdx)
 			}
@@ -1364,6 +1404,7 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		}
 		if a.geom.IsMobile {
 			a.modalDragActive = true
+			a.modalDragModal = m
 			a.modalDragLastY = y
 			a.modalDragMoved = false
 			a.modalDragHitIdx = hit.Index
@@ -1375,6 +1416,7 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 	// Touch-drag anywhere inside the modal body on mobile still scrolls the list.
 	if a.geom.IsMobile && len(mg.Rows) > 0 && mg.Box.Contains(x, y) {
 		a.modalDragActive = true
+		a.modalDragModal = m
 		a.modalDragLastY = y
 		a.modalDragMoved = false
 		a.modalDragHitIdx = -1

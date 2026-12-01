@@ -746,6 +746,7 @@ func renderHelpModal(
 	if listH < 0 {
 		listH = 0
 	}
+	mg.ListH = listH
 
 	sel := m.Selected
 	if sel >= len(entries) {
@@ -833,8 +834,8 @@ func renderHelpModal(
 				barBg := pal.Surface0
 				fillRect(screen, layout.Rect{X: inner.X, Y: barY, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(barBg))
 				// Place Override / Cancel chips on the right, conflict message on the left.
-				overChip := modalChip(mg, HotkeyChip{Label: "Override", HotkeyIdx: 0, Tone: ChipDangerFill})
-				cancelChip := modalChip(mg, HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle})
+				overChip := modalChip(mg, HotkeyChip{Label: "Override", HotkeyIdx: -1, Tone: ChipDangerFill})
+				cancelChip := modalChip(mg, HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle})
 				btnStart := maxX - cancelChip.Width() - overChip.Width() - 1
 				if btnStart < inner.X+10 {
 					btnStart = inner.X + 10
@@ -854,7 +855,7 @@ func renderHelpModal(
 				} else if m.CaptureDirect {
 					modeTag = "direct"
 				}
-				cancelChip := modalChip(mg, HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle})
+				cancelChip := modalChip(mg, HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle})
 				dTone := ChipIdle
 				if m.CaptureDirect {
 					dTone = ChipPrimary
@@ -883,7 +884,7 @@ func renderHelpModal(
 			saveChip = HotkeyChip{Label: "Save*", HotkeyIdx: 0, Tone: ChipSuccessFill}
 		}
 		drawModalActionBar(screen, inner, -1, barY, pal, &mg, []modalActionBtn{
-			{"rebind", HotkeyChip{Label: "Rebind", HotkeyIdx: 0, Tone: ChipPrimary}},
+			{"rebind", HotkeyChip{Label: "Rebind", HotkeyIdx: -1, Tone: ChipPrimary}},
 			{"reset", HotkeyChip{Label: "Reset", HotkeyIdx: 0, Tone: ChipIdle}},
 			{"save", saveChip},
 		})
@@ -1175,8 +1176,8 @@ func renderInputModal(
 	}
 	if barH, ruleY, barY := modalFooterBarLayout(inner, 3); barH > 0 {
 		drawModalActionBar(screen, inner, ruleY, barY, pal, &mg, []modalActionBtn{
-			{"ok", HotkeyChip{Label: "OK", HotkeyIdx: 0, Tone: ChipPrimary}},
-			{"cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: ChipIdle}},
+			{"ok", HotkeyChip{Label: "OK", HotkeyIdx: -1, Tone: ChipPrimary}},
+			{"cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}},
 		})
 	}
 	return curX, fieldY, true, mg
@@ -1487,8 +1488,8 @@ func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalSta
 			confirmTone = ChipDangerFill
 		}
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{
-			{"cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: 0, Tone: cancelTone}},
-			{"confirm", HotkeyChip{Label: "Confirm", HotkeyIdx: 0, Tone: confirmTone}},
+			{"cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: cancelTone}},
+			{"confirm", HotkeyChip{Label: "Confirm", HotkeyIdx: -1, Tone: confirmTone}},
 		})
 	}
 	return mg
@@ -1674,7 +1675,7 @@ func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppSta
 			reconnChip := HotkeyChip{Label: "Reconnect", HotkeyIdx: 0, Tone: ChipWarn}
 			remChip := HotkeyChip{Label: "Delete", HotkeyIdx: 0, Tone: ChipDanger}
 			if inner.W < 46 {
-				reconnChip = HotkeyChip{Label: "Conn", HotkeyIdx: 0, Tone: ChipWarn}
+				reconnChip = HotkeyChip{Label: "Retry", HotkeyIdx: 0, Tone: ChipWarn}
 				remChip = HotkeyChip{Label: "Del", HotkeyIdx: 0, Tone: ChipDanger}
 			}
 			btns = append(btns,
@@ -2361,7 +2362,7 @@ func renderNotificationsModal(
 			if liveStatus == "blocked" {
 				btns = append(btns,
 					modalActionBtn{"notif:yes", HotkeyChip{Label: "Yes", HotkeyIdx: 0, Tone: ChipSuccess, Compact: compact}},
-					modalActionBtn{"notif:no", HotkeyChip{Label: "No", HotkeyIdx: 0, Tone: ChipDanger, Compact: compact}},
+					modalActionBtn{"notif:no", HotkeyChip{Label: "No", HotkeyIdx: -1, Tone: ChipDanger, Compact: compact}},
 				)
 			}
 			btns = append(btns,
@@ -2653,12 +2654,12 @@ func renderShipMenuModal(
 	}
 
 	if isMobile {
-		return renderMobileShipQuickSheet(screen, full, st, items, sel, pal)
+		return renderMobileShipQuickSheet(screen, full, st, m, items, sel, pal)
 	}
 
 	rowStep := 1
 	contentRows := len(items)*rowStep + 3
-	boxH := contentRows + 6
+	boxH := contentRows + modalChromeH
 	bottomDockH := 1
 	maxH := full.H - bottomDockH
 	if maxH < 7 {
@@ -2685,29 +2686,67 @@ func renderShipMenuModal(
 	}
 
 	bg := modalBodyBg(pal)
-	y := inner.Y
-	if contentRows < inner.H {
-		y = inner.Y + (inner.H-contentRows)/2
+	type shipLine struct {
+		isHeader bool
+		isBlank  bool
+		section  string
+		itemIdx  int
 	}
-	maxY := inner.Y + inner.H
+	var lines []shipLine
 	lastSection := ""
+	selLine := 0
 	for i, it := range items {
-		if y >= maxY {
-			break
-		}
 		if it.Section != lastSection {
-			if lastSection != "" && y < maxY {
-				y++
+			if lastSection != "" {
+				lines = append(lines, shipLine{isBlank: true})
 			}
-			if y < maxY {
-				drawText(screen, inner.X+1, y, inner.W-2, it.Section, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
-				y++
-			}
+			lines = append(lines, shipLine{isHeader: true, section: it.Section})
 			lastSection = it.Section
 		}
-		if y >= maxY {
-			break
+		if i == sel {
+			selLine = len(lines)
 		}
+		lines = append(lines, shipLine{itemIdx: i})
+	}
+	top := 0
+	if m != nil {
+		top = m.Scroll
+	}
+	if selLine < top {
+		top = selLine
+		if top > 0 && lines[top-1].isHeader {
+			top--
+		}
+	}
+	if inner.H > 0 && selLine >= top+inner.H {
+		top = selLine - inner.H + 1
+	}
+	if top > len(lines)-inner.H {
+		top = len(lines) - inner.H
+	}
+	if top < 0 {
+		top = 0
+	}
+	if m != nil {
+		m.Scroll = top
+	}
+	mg.ListH = inner.H
+
+	y := inner.Y
+	maxY := inner.Y + inner.H
+	for li := top; li < len(lines) && y < maxY; li++ {
+		ln := lines[li]
+		if ln.isBlank {
+			y++
+			continue
+		}
+		if ln.isHeader {
+			drawText(screen, inner.X+1, y, inner.W-2, ln.section, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+			y++
+			continue
+		}
+		i := ln.itemIdx
+		it := items[i]
 		isSel := i == sel
 		rowBg := bg
 		rowFg := pal.Text
@@ -2764,11 +2803,12 @@ func renderShipMenuModal(
 }
 
 // renderMobileShipQuickSheet draws the mobile hamburger popup opened from the top-left ≡ button,
-// filling the screen with a 4-cell margin on every side and clean, single-line vertically centered rows.
+// auto-fitted to content with 4-cell side margins and clean, vertically centered rows.
 func renderMobileShipQuickSheet(
 	screen tcell.Screen,
 	full layout.Rect,
 	st *state.AppState,
+	m *state.ModalState,
 	items []ShipMenuItem,
 	sel int,
 	pal config.Palette,
@@ -2787,13 +2827,33 @@ func renderMobileShipQuickSheet(
 
 	bg := modalBodyBg(pal)
 	rowH, yOff, visRows := dialogRowLayout(len(items), inner.H)
+	top := 0
+	if m != nil {
+		top = m.Scroll
+	}
+	if sel < top {
+		top = sel
+	}
+	if visRows > 0 && sel >= top+visRows {
+		top = sel - visRows + 1
+	}
+	if top > len(items)-visRows {
+		top = len(items) - visRows
+	}
+	if top < 0 {
+		top = 0
+	}
+	if m != nil {
+		m.Scroll = top
+	}
 	y := inner.Y + yOff
 	maxY := inner.Y + inner.H
 
-	for i := 0; i < visRows && i < len(items); i++ {
+	for ri := 0; ri < visRows && top+ri < len(items); ri++ {
 		if y >= maxY {
 			break
 		}
+		i := top + ri
 		it := items[i]
 		isSel := i == sel
 		rowBg := bg

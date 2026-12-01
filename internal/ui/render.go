@@ -38,6 +38,7 @@ type ModalGeometry struct {
 	Box         layout.Rect
 	Rows        []HitRow
 	Buttons     []ModalButtonHit
+	ListH       int // total visible list row slots (including non-selectable headers, e.g. ModalHelp)
 	DesktopCtrl bool
 }
 
@@ -1279,16 +1280,18 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 	}
 
 	// Ultra-compact fallback when vertical split height < 8 rows.
+	footerRows := placeBottomCollapse(content)
+	availH := maxInt(1, content.H-footerRows)
 	baseY := content.Y
-	wsH := int(math.Round(float64(content.H) * st.SidebarSplitRatio))
-	if content.H < 6 {
-		wsH = (content.H + 1) / 2
+	wsH := int(math.Round(float64(availH) * st.SidebarSplitRatio))
+	if availH < 6 {
+		wsH = (availH + 1) / 2
 	} else {
 		if wsH < 3 {
 			wsH = 3
 		}
-		if wsH > content.H-3 {
-			wsH = content.H - 3
+		if wsH > availH-3 {
+			wsH = availH - 3
 		}
 	}
 	g.SidebarWSRect = layout.Rect{X: content.X, Y: baseY, W: content.W, H: wsH}
@@ -1297,11 +1300,11 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		rightX -= 3
 		g.NewWSRect = layout.Rect{X: rightX, Y: baseY, W: 3, H: 1}
 	}
-	if content.H >= 6 {
+	if availH >= 6 {
 		g.SidebarDividerRect = layout.Rect{X: content.X, Y: baseY + wsH, W: content.W, H: 1}
-		g.SidebarAgentRect = layout.Rect{X: content.X, Y: baseY + wsH + 1, W: content.W, H: content.H - wsH - 1}
+		g.SidebarAgentRect = layout.Rect{X: content.X, Y: baseY + wsH + 1, W: content.W, H: maxInt(0, availH-wsH-1)}
 	} else {
-		g.SidebarAgentRect = layout.Rect{X: content.X, Y: baseY + wsH, W: content.W, H: content.H - wsH}
+		g.SidebarAgentRect = layout.Rect{X: content.X, Y: baseY + wsH, W: content.W, H: maxInt(0, availH-wsH)}
 	}
 
 	populateWSRows(g.SidebarWSRect)
@@ -2037,7 +2040,13 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 	for _, hit := range geom.TabHits {
 		tab := ws.Tabs[hit.TabIdx]
 		isActive := hit.TabIdx == ws.ActiveTab
-		prefix, icon, prog, name, status, unseen := tabPillParts(st, tab, hit.TabIdx, cfg, geom.IsMobile, maxNameW)
+		pillMaxName := maxNameW
+		if geom.IsMobile {
+			// Bound mobile active tab name width strictly to hit.Rect.W, reserving 2 cols
+			// for the trailing '▾' dropdown cue + prefix/icon/dot so '▾' never collides or disappears.
+			pillMaxName = maxInt(2, hit.Rect.W-8)
+		}
+		prefix, icon, prog, name, status, unseen := tabPillParts(st, tab, hit.TabIdx, cfg, geom.IsMobile, pillMaxName)
 
 		pillBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceLow)
 		pillFg := pal.Subtext0
@@ -2061,10 +2070,16 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		endCol := col + hit.Rect.W
 		lb.fillRange(col, hit.Rect.W, " ", baseStyle)
 
-		lb.drawText(col, endCol-col, prefix, baseStyle)
+		contentEnd := endCol
+		hasDropdown := geom.IsMobile && hit.Rect.W >= 4
+		if hasDropdown {
+			contentEnd = endCol - 2
+		}
+
+		lb.drawText(col, contentEnd-col, prefix, baseStyle)
 		col += runewidth.StringWidth(prefix)
 
-		if icon != 0 && col+1 < endCol {
+		if icon != 0 && col+1 < contentEnd {
 			iconFg := prog.Color
 			if isActive || iconFg == tcell.ColorDefault {
 				iconFg = pillFg
@@ -2073,19 +2088,28 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 			col += 2
 		}
 
-		if col < endCol {
-			lb.drawText(col, endCol-col, name, baseStyle)
-			col += runewidth.StringWidth(name)
+		hasDot := status == "working" || status == "blocked" || status == "error" || status == "done"
+		nameLimit := contentEnd - col
+		if hasDot && nameLimit > 3 {
+			nameLimit -= 2
+		}
+		if nameLimit > 0 {
+			shownName := name
+			if runewidth.StringWidth(shownName) > nameLimit {
+				shownName = truncateRunewidth(shownName, nameLimit)
+			}
+			lb.drawText(col, nameLimit, shownName, baseStyle)
+			col += runewidth.StringWidth(shownName)
 		}
 
-		if (status == "working" || status == "blocked" || status == "error" || status == "done") && col+1 < endCol {
+		if hasDot && col+1 < contentEnd {
 			dot, dotCol := StatusDotForWordAt(status, unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
 			if isActive {
 				dotCol = pillFg
 			}
 			lb.setRune(col+1, dot, tcell.StyleDefault.Background(pillBg).Foreground(dotCol))
 		}
-		if geom.IsMobile && endCol-col >= 2 {
+		if hasDropdown {
 			lb.setRune(endCol-2, '▾', baseStyle)
 		}
 	}

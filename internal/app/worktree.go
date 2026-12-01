@@ -896,7 +896,7 @@ func (a *App) handleWorktreesModalKey(ctx context.Context, m *state.ModalState, 
 		if m.Selected+1 < len(m.Worktrees) {
 			m.Selected++
 		}
-	case tcell.KeyEnter, tcell.KeyCtrlO:
+	case tcell.KeyEnter, tcell.KeyCtrlO, tcell.KeyCtrlS:
 		a.openSelectedWorktree(ctx, m)
 	case tcell.KeyCtrlN:
 		a.openNewWorktreeModalFrom(m)

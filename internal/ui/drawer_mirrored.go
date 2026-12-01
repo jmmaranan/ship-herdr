@@ -17,10 +17,16 @@ func drawerCloseGlyph(vm DrawerViewModel) string {
 	if vm.Mobile {
 		return "✕"
 	}
-	if vm.Dock == DockLeft {
+	switch vm.Dock {
+	case DockLeft:
 		return "«"
+	case DockTop:
+		return "▴"
+	case DockBottom:
+		return "▾"
+	default:
+		return "»"
 	}
-	return "»"
 }
 
 func insetListTopPad(r layout.Rect) layout.Rect {
@@ -342,7 +348,7 @@ func renderMirroredDrawer(
 					drawMirroredListRowAtY(&lb, leftCol, leftInner.W, y, fState, cState, pal, vm, &geom)
 				}
 			} else {
-				cx, cy, cv := drawSplitColumnRowAtY(&lb, leftCol, leftInner.W, rect.X, y, listBounds, fState, cState, pal, vm, &geom, false)
+				cx, cy, cv := drawSplitColumnRowAtY(&lb, leftCol, leftInner.W, rect.X, y, listBounds, fState, cState, pal, vm, &geom, true)
 				if cv {
 					curX, curY, curVisible = cx, cy, true
 				}
@@ -425,7 +431,7 @@ func renderMirroredDrawer(
 			}
 		}
 		if hasFooter {
-			renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, inner.Y+inner.H-1, inner, pal, vm, &geom, false)
+			renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, inner.Y+inner.H-1, inner, pal, vm, &geom, true)
 			flushRow(inner.Y+inner.H-1, headerBorderStyle)
 		}
 		return curX, curY, curVisible, geom
@@ -536,9 +542,18 @@ func renderMirroredDrawer(
 			fy := fInner.Y + fInner.H - 1
 			lb.reset(rect.W, " ", baseStyle)
 			if vm.Tab == DrawerTabChanges {
-				renderMirroredDrawerFooter(&lb, rect, cCol, cInner.W, fy, cInner, pal, vm, &geom, false)
+				renderMirroredDrawerFooter(&lb, rect, cCol, cInner.W, fy, cInner, pal, vm, &geom, true)
 			} else {
+				// Keep collapse button pinned stably at bottom-right of CHANGES box even when FILES is active.
 				renderMirroredDrawerFooter(&lb, rect, fCol, fInner.W, fy, fInner, pal, vm, &geom, false)
+				if !vm.Mobile && cInner.W >= 4 {
+					closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
+					cw := closeChip.Width()
+					closeX := cCol + cInner.W - cw
+					if addDrawerButton(&geom, "close", rect.X+closeX, fy, cw, cInner) {
+						drawHotkeyChipInto(&lb, closeX, closeChip, pal)
+					}
+				}
 			}
 			lb.setRune(0, '│', leftSt)
 			lb.setRune(fRightBorder, '│', leftSt)
@@ -637,7 +652,7 @@ func renderMirroredDrawer(
 		}
 		if cFooter {
 			fy := cInner.Y + cInner.H - 1
-			renderMirroredDrawerFooter(&lb, rect, colOff, cInner.W, fy, cInner, pal, vm, &geom, false)
+			renderMirroredDrawerFooter(&lb, rect, colOff, cInner.W, fy, cInner, pal, vm, &geom, true)
 			flushRow(fy, changesSt)
 		}
 		return curX, curY, curVisible, geom
@@ -673,7 +688,7 @@ func renderMirroredDrawer(
 	}
 
 	if hasFooter {
-		renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, inner.Y+inner.H-1, inner, pal, vm, &geom, false)
+		renderMirroredDrawerFooter(&lb, rect, colOff, inner.W, inner.Y+inner.H-1, inner, pal, vm, &geom, true)
 		flushRow(inner.Y+inner.H-1, headerBorderStyle)
 	}
 	return curX, curY, curVisible, geom
@@ -1538,7 +1553,7 @@ func renderMirroredDrawerFooter(
 	pal config.Palette,
 	vm DrawerViewModel,
 	geom *DrawerGeometry,
-	inDrillIn bool,
+	includeCollapse bool,
 ) {
 	panelBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	bg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
@@ -1579,12 +1594,12 @@ func renderMirroredDrawerFooter(
 	cx := colStart
 	endCol := colStart + width
 
-	// Anchor collapse button (« or ») at bottom-inner corner facing the center Ship pane:
-	// bottom-left on Right-docked drawer (»); bottom-right on Left-docked/swapped drawer («).
-	if !vm.Mobile && width >= 4 {
+	// Anchor collapse button at bottom-inner corner facing the center Ship pane:
+	// bottom-left on Right-docked drawer (»); bottom-right on Left-docked («) or Top/Bottom bands (▴/▾).
+	if includeCollapse && !vm.Mobile && width >= 4 {
 		closeChip := HotkeyChip{Label: drawerCloseGlyph(vm), HotkeyIdx: -1, Tone: ChipIdle}
 		cw := closeChip.Width()
-		if vm.Dock == DockLeft {
+		if vm.Dock == DockLeft || vm.Dock == DockTop || vm.Dock == DockBottom {
 			closeX := endCol - cw
 			if addDrawerButton(geom, "close", rect.X+closeX, y, cw, bounds) {
 				drawHotkeyChipInto(lb, closeX, closeChip, pal)
@@ -1609,5 +1624,4 @@ func renderMirroredDrawerFooter(
 		}
 		cx += cw + chipGap
 	}
-	_ = inDrillIn
 }

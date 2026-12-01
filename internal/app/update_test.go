@@ -13,7 +13,9 @@ import (
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/ui"
 	"github.com/jmmaranan/ship-herdr/internal/update"
 )
 
@@ -841,6 +843,7 @@ func TestRowActionsModalShortcutsAndOpenParent(t *testing.T) {
 		t.Fatalf("sim.Init: %v", err)
 	}
 	defer sim.Fini()
+	sim.SetSize(44, 28)
 
 	a := New(sim, nil, Options{})
 	a.state.AddWorkspace("ws1", "/tmp/ws1", "", "t1")
@@ -870,5 +873,85 @@ func TestRowActionsModalShortcutsAndOpenParent(t *testing.T) {
 	}
 	if _, _, ok := a.state.FindPaneByTerminal("t2"); !ok {
 		t.Errorf("expected row:agent_open to mount unmounted sub-agent t2 beside parent t1")
+	}
+}
+
+func TestRound1ReviewMouseAndShortcutRegressions(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(44, 28)
+
+	a := New(sim, nil, Options{})
+	a.state.AddWorkspace("ws1", "/tmp/ws1", "", "t1")
+	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/tmp/ws1"}
+	ctx := context.Background()
+
+	// 1. Finding #1: Pressing inside Drawer.HScrollRect on mobile enters dragDrawerHScroll (NOT dragMobileTouchScroll)
+	//    and releasing leaves a.drag.kind == dragNone (never stuck!).
+	a.geom.IsMobile = true
+	a.geom.DrawerOpen = true
+	a.geom.Drawer = ui.DrawerGeometry{
+		Rect:        layout.Rect{X: 0, Y: 1, W: 44, H: 22},
+		DetailRect:  layout.Rect{X: 0, Y: 1, W: 44, H: 22},
+		HScrollRect: layout.Rect{X: 4, Y: 22, W: 36, H: 1},
+	}
+	a.handleMouse(ctx, tcell.NewEventMouse(10, 22, tcell.Button1, tcell.ModNone))
+	if a.drag.kind != dragDrawerHScroll {
+		t.Fatalf("expected HScrollRect press on mobile to start dragDrawerHScroll, got %v", a.drag.kind)
+	}
+	a.handleMouse(ctx, tcell.NewEventMouse(10, 22, tcell.ButtonNone, tcell.ModNone))
+	if a.drag.kind != dragNone {
+		t.Fatalf("expected HScrollRect release to clear a.drag, got %v", a.drag.kind)
+	}
+
+	// 2. Finding #2: modalDragActive resets when modal closes or changes; Right drawer ⋮ sets modalMouseDown = true.
+	m1 := &state.ModalState{Kind: state.ModalPalette, PaletteItems: []state.PaletteItem{{ID: "a", Label: "A"}}}
+	a.state.Modal = m1
+	a.geom.Modal = ui.ModalGeometry{
+		Box:  layout.Rect{X: 4, Y: 4, W: 36, H: 12},
+		Rows: []ui.HitRow{{Index: 0, Rect: layout.Rect{X: 6, Y: 8, W: 32, H: 3}}},
+	}
+	a.handleMouse(ctx, tcell.NewEventMouse(10, 9, tcell.Button1, tcell.ModNone))
+	if !a.modalDragActive || a.modalDragModal != m1 {
+		t.Fatalf("expected modalDragActive bound to m1")
+	}
+	// Replace modal while drag is active -> release must NOT activate stale m1 row on m2!
+	m2 := &state.ModalState{Kind: state.ModalConfirm, Title: "Confirm", ConfirmMessage: "Keep?"}
+	a.state.Modal = m2
+	a.handleMouse(ctx, tcell.NewEventMouse(10, 9, tcell.ButtonNone, tcell.ModNone))
+	if a.modalDragActive || a.state.Modal != m2 {
+		t.Fatalf("expected stale modalDragActive reset on modal switch without closing m2 (drag=%v modal=%+v)", a.modalDragActive, a.state.Modal)
+	}
+	a.state.Modal = nil
+	a.state.Drawer.Open = true
+	a.geom.DrawerOpen = true
+	a.geom.Drawer.Rect = layout.Rect{X: 0, Y: 1, W: 44, H: 22}
+	a.geom.Drawer.Buttons = []ui.ModalButtonHit{{ID: "menu", Rect: layout.Rect{X: 40, Y: 1, W: 3, H: 1}}}
+	a.handleMouse(ctx, tcell.NewEventMouse(41, 1, tcell.Button1, tcell.ModNone))
+	if a.state.Modal == nil || a.state.Modal.RowActionKind != "right_drawer" || !a.modalMouseDown {
+		t.Fatalf("expected Right drawer ⋮ click to open right_drawer menu with modalMouseDown=true, got modal=%+v down=%v", a.state.Modal, a.modalMouseDown)
+	}
+
+	// 3. Finding #4: Right drawer ⋮ menu on mobile reflects EffectivePreviewWrap(true) == true ("Disable Diff / Preview Wrap").
+	items := ui.BuildRowActionItems(a.state.Modal)
+	foundDisableWrap := false
+	for _, it := range items {
+		if it.ID == "right:wrap" && strings.Contains(it.Label, "Disable") {
+			foundDisableWrap = true
+		}
+	}
+	if !foundDisableWrap {
+		t.Errorf("expected mobile right_drawer menu to reflect default-on EffectivePreviewWrap(true), got %+v", items)
+	}
+
+	// 4. Finding #3: ModalUpdate Ctrl+L / Ctrl+S work cleanly.
+	a.state.Update = &state.UpdateNotice{CurrentVersion: "0.2.4", LatestVersion: "0.2.5", HasUpdate: true}
+	a.state.Modal = &state.ModalState{Kind: state.ModalUpdate}
+	a.handleUpdateModalKey(ctx, tcell.NewEventKey(tcell.KeyCtrlL, 0, tcell.ModCtrl))
+	if a.state.Modal != nil || !a.state.Update.Dismissed {
+		t.Errorf("expected Ctrl+L in ModalUpdate to trigger Later and close modal")
 	}
 }

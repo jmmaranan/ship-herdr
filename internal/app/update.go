@@ -165,13 +165,27 @@ func (a *App) openUpdateModal() {
 func (a *App) handleUpdateModalKey(ctx context.Context, ev *tcell.EventKey) {
 	u := a.state.Update
 	switch ev.Key() {
-	case tcell.KeyEscape:
+	case tcell.KeyEscape, tcell.KeyCtrlL:
 		a.handleUpdateModalAction(ctx, "update:later")
 	case tcell.KeyEnter:
 		if u != nil && u.HasUpdate && u.CanRunInTab {
 			a.handleUpdateModalAction(ctx, "update:run")
 		} else {
 			a.handleUpdateModalAction(ctx, "update:later")
+		}
+	case tcell.KeyCtrlR:
+		if u != nil && u.HasUpdate && u.CanRunInTab {
+			a.handleUpdateModalAction(ctx, "update:run")
+		} else if u == nil || !u.HasUpdate {
+			a.handleUpdateModalAction(ctx, "update:recheck")
+		}
+	case tcell.KeyCtrlC:
+		if u != nil && u.HasUpdate {
+			a.handleUpdateModalAction(ctx, "update:copy")
+		}
+	case tcell.KeyCtrlS:
+		if u != nil && u.HasUpdate {
+			a.handleUpdateModalAction(ctx, "update:skip")
 		}
 	case tcell.KeyRune:
 		switch ev.Rune() {

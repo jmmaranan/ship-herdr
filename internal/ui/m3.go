@@ -684,12 +684,27 @@ func renderRowActionsModal(
 
 	bg := modalBodyBg(pal)
 	rowH, yOff, visRows := dialogRowLayout(len(items), inner.H)
+	top := m.Scroll
+	if sel < top {
+		top = sel
+	}
+	if visRows > 0 && sel >= top+visRows {
+		top = sel - visRows + 1
+	}
+	if top > len(items)-visRows {
+		top = len(items) - visRows
+	}
+	if top < 0 {
+		top = 0
+	}
+	m.Scroll = top
 	y := inner.Y + yOff
 	maxY := inner.Y + inner.H
-	for i := 0; i < visRows && i < len(items); i++ {
+	for ri := 0; ri < visRows && top+ri < len(items); ri++ {
 		if y >= maxY {
 			break
 		}
+		i := top + ri
 		it := items[i]
 		isSel := i == sel
 		rowBg := bg
