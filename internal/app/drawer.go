@@ -1718,7 +1718,11 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) b
 
 	// 1. Desktop outer dock border drag resize (Left/Right width or Top/Bottom height).
 	if allowDrag {
-		if dg.ResizeX >= 0 && x == dg.ResizeX && y >= dg.Rect.Y && y < dg.Rect.Y+dg.Rect.H {
+		resizeMinY := dg.ResizeMinY
+		if resizeMinY < dg.Rect.Y {
+			resizeMinY = dg.Rect.Y
+		}
+		if dg.ResizeX >= 0 && x == dg.ResizeX && y >= resizeMinY && y < dg.Rect.Y+dg.Rect.H {
 			a.drag = mouseDragState{kind: dragDrawerWidth}
 			return true
 		}

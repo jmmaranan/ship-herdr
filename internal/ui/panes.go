@@ -783,8 +783,8 @@ func renderPaneBoxFrame(
 	// --- Top border: [stat icon][agent icon]  <centered title ▾>  [pane id] [x/y] ---
 	var topLB lineBuf
 	topLB.reset(r.W, "─", borderStyle)
-	topLB.setRune(0, '╭', borderStyle)
-	topLB.setRune(r.W-1, '╮', borderStyle)
+	topLB.setRune(0, '┌', borderStyle)
+	topLB.setRune(r.W-1, '┐', borderStyle)
 
 	if pane != nil && r.W >= 8 {
 		leftCol := 2 // leave "╭─" before icons
@@ -908,8 +908,8 @@ func renderPaneBoxFrame(
 	// --- Bottom border ---
 	var botLB lineBuf
 	botLB.reset(r.W, "─", borderStyle)
-	botLB.setRune(0, '╰', borderStyle)
-	botLB.setRune(r.W-1, '╯', borderStyle)
+	botLB.setRune(0, '└', borderStyle)
+	botLB.setRune(r.W-1, '┘', borderStyle)
 	botLB.flush(screen, r.X, r.Y+r.H-1)
 	_ = pvt
 }

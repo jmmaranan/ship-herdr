@@ -34,7 +34,11 @@ func assertButtonsValid(t *testing.T, geom DrawerGeometry) {
 			btn.Rect.X+btn.Rect.W > b.X+b.W || btn.Rect.Y+btn.Rect.H > b.Y+b.H {
 			t.Fatalf("button %q rect %+v escapes drawer bounds %+v", btn.ID, btn.Rect, b)
 		}
-		if geom.ResizeX >= 0 && btn.Rect.X <= geom.ResizeX {
+		resizeMinY := geom.ResizeMinY
+		if resizeMinY < b.Y {
+			resizeMinY = b.Y
+		}
+		if geom.ResizeX >= 0 && btn.Rect.Y >= resizeMinY && btn.Rect.X <= geom.ResizeX {
 			t.Fatalf("button %q rect %+v overlaps desktop resize border at x=%d", btn.ID, btn.Rect, geom.ResizeX)
 		}
 		for j := i + 1; j < len(geom.Buttons); j++ {

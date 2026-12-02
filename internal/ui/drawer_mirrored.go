@@ -174,13 +174,13 @@ func renderMirroredDrawer(
 			return
 		}
 		lb.reset(rect.W, "─", topSt)
-		lb.setRune(0, '╭', topSt)
-		lb.setRune(rect.W-1, '╮', topSt)
+		lb.setRune(0, '┌', topSt)
+		lb.setRune(rect.W-1, '┐', topSt)
 		lb.flush(screen, rect.X, rect.Y)
 
 		lb.reset(rect.W, "─", botSt)
-		lb.setRune(0, '╰', botSt)
-		lb.setRune(rect.W-1, '╯', botSt)
+		lb.setRune(0, '└', botSt)
+		lb.setRune(rect.W-1, '┘', botSt)
 		lb.flush(screen, rect.X, rect.Y+rect.H-1)
 	}
 
@@ -189,18 +189,31 @@ func renderMirroredDrawer(
 			return
 		}
 		lb.reset(r.W, "─", st)
-		lb.setRune(0, '╭', st)
-		lb.setRune(r.W-1, '╮', st)
+		lb.setRune(0, '┌', st)
+		lb.setRune(r.W-1, '┐', st)
 		lb.flush(screen, r.X, r.Y)
 
 		lb.reset(r.W, "─", st)
-		lb.setRune(0, '╰', st)
-		lb.setRune(r.W-1, '╯', st)
+		lb.setRune(0, '└', st)
+		lb.setRune(r.W-1, '┘', st)
 		lb.flush(screen, r.X, r.Y+r.H-1)
 	}
 
+	isNarrowDetail := vm.ShowDetail && (vm.Mobile || inner.W < 72)
+	headerAboveBox := boxed && (dock == DockLeft || dock == DockRight) && rect.H >= 5 && (vm.PanelMode == "tabbed" || isNarrowDetail)
+	if headerAboveBox {
+		geom.ResizeMinY = rect.Y + 1
+	} else {
+		geom.ResizeMinY = rect.Y
+	}
+	tabStripBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
 	colOff := inner.X - rect.X
 	flushRowSides := func(y int, leftSt, rightSt tcell.Style) {
+		if headerAboveBox && y == rect.Y {
+			// Unboxed Row-0 header/tab strip sits above the box top border on Row 1.
+			lb.flush(screen, rect.X, y)
+			return
+		}
 		if boxed {
 			lb.setRune(0, '│', leftSt)
 			lb.setRune(rect.W-1, '│', rightSt)
@@ -228,6 +241,40 @@ func renderMirroredDrawer(
 	// Desktop keeps action chips in the top bar (no duplicate footer); mobile uses the bottom
 	// thumb action bar (MobileActionBarRect) so the top bar stays a clean title/metadata header.
 	if vm.ShowDetail && (vm.Mobile || inner.W < 72) {
+		if headerAboveBox {
+			drawRectBoxTopBottom(layout.Rect{X: rect.X, Y: rect.Y + 1, W: rect.W, H: rect.H - 1}, borderStyle)
+			boxInner := layout.Rect{X: inner.X, Y: rect.Y + 2, W: inner.W, H: rect.H - 3}
+			geom.DetailRect = boxInner
+			ds := prepareDetailState(vm, boxInner.W, maxInt(0, boxInner.H))
+			// Unboxed desktop detail action bar above the box, flush edge-to-edge with box width.
+			lb.reset(rect.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
+			hdrBounds := layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}
+			barW := rect.W
+			closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
+			cw := closeChip.Width()
+			closeGap := 2
+			if rect.W < 40 {
+				closeGap = 1
+			}
+			if barW >= cw+6 {
+				cx := rect.W - cw
+				if addDrawerButton(&geom, "close", rect.X+cx, rect.Y, cw, hdrBounds) {
+					lb.fillRange(0, rect.W, " ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0))
+					drawHotkeyChipInto(&lb, cx, closeChip, pal)
+					barW = rect.W - cw - closeGap
+				}
+			}
+			drawDetailActionBarInto(&lb, 0, barW, rect.X, rect.Y, hdrBounds, pal, vm, &geom)
+			flushRow(rect.Y, borderStyle)
+			// Rows inside box (Row 2..H-2).
+			for r := 0; r < boxInner.H; r++ {
+				y := boxInner.Y + r
+				lb.reset(rect.W, " ", baseStyle)
+				drawDetailBodyRowInto(&lb, colOff, boxInner.W, boxInner.X, y, r, ds, pal, vm, &geom)
+				flushRow(y, borderStyle)
+			}
+			return curX, curY, curVisible, geom
+		}
 		drawBoxTopBottom(borderStyle, borderStyle)
 		detailH := inner.H
 		geom.DetailRect = layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: detailH}
@@ -382,6 +429,49 @@ func renderMirroredDrawer(
 
 	// --- Case 3: Tabbed List Only (!ShowDetail && PanelMode == "tabbed") ---
 	if vm.PanelMode == "tabbed" {
+		if headerAboveBox {
+			drawRectBoxTopBottom(layout.Rect{X: rect.X, Y: rect.Y + 1, W: rect.W, H: rect.H - 1}, borderStyle)
+			boxInner := layout.Rect{X: inner.X, Y: rect.Y + 2, W: inner.W, H: rect.H - 3}
+			boxBodyH := boxInner.H
+			boxHasFooter := boxInner.H >= 4 && !vm.Mobile
+			if boxHasFooter {
+				boxBodyH--
+			}
+			hdrBounds := layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}
+			lb.reset(rect.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
+			drawTabbedHeaderInto(&lb, 0, rect.W, rect.X, rect.Y, hdrBounds, pal, vm, &geom, true)
+			flushRow(rect.Y, borderStyle)
+
+			bodyBounds := layout.Rect{X: boxInner.X, Y: boxInner.Y, W: boxInner.W, H: boxBodyH}
+			listRect := insetListTopPad(layout.Rect{X: boxInner.X, Y: boxInner.Y + 1, W: boxInner.W, H: maxInt(0, boxBodyH-1)})
+			geom.ListRect = listRect
+			if vm.Tab == DrawerTabFiles {
+				geom.FilesListRect = listRect
+			} else {
+				geom.ChangesListRect = listRect
+			}
+			fState := prepareFilesListState(vm, geom.FilesListRect.H)
+			cState := prepareChangesListState(vm, geom.ChangesListRect.H)
+
+			for r := 0; r < boxBodyH; r++ {
+				y := boxInner.Y + r
+				lb.reset(rect.W, " ", baseStyle)
+				if r == 0 {
+					cx, cy, cv := drawTabbedContextInto(&lb, colOff, boxInner.W, rect.X, y, bodyBounds, pal, vm, &geom)
+					if cv {
+						curX, curY, curVisible = cx, cy, true
+					}
+				} else {
+					drawMirroredListRowAtY(&lb, colOff, boxInner.W, y, fState, cState, pal, vm, &geom)
+				}
+				flushRow(y, borderStyle)
+			}
+			if boxHasFooter {
+				renderMirroredDrawerFooter(&lb, rect, colOff, boxInner.W, boxInner.Y+boxInner.H-1, boxInner, pal, vm, &geom, true)
+				flushRow(boxInner.Y+boxInner.H-1, borderStyle)
+			}
+			return curX, curY, curVisible, geom
+		}
 		drawBoxTopBottom(borderStyle, borderStyle)
 		bodyBounds := layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: bodyH}
 		tabRow := 0
@@ -565,7 +655,8 @@ func renderMirroredDrawer(
 	}
 
 	// 4b. Vertical column split (Left, Right, or Mobile):
-	// Two complete, independent 4-sided rounded boxes: FILES top box + CHANGES bottom box.
+	// Two complete, independent 4-sided square boxes: FILES top box + CHANGES bottom box.
+	// Both FILES and CHANGES headers live inside their respective boxes.
 	if boxed && rect.H >= 8 {
 		ratio := vm.SplitRatio
 		if ratio < 0.15 || ratio > 0.85 {
@@ -590,7 +681,7 @@ func renderMirroredDrawer(
 			fHdrRows = fFilterOff + 1
 		}
 		if fFilterOff < 0 {
-			geom.FilesListRect = layout.Rect{X: fInner.X, Y: fInner.Y + 1, W: fInner.W, H: maxInt(0, fInner.H-1)}
+			geom.FilesListRect = layout.Rect{X: fInner.X, Y: fInner.Y + fHdrRows, W: fInner.W, H: maxInt(0, fInner.H-fHdrRows)}
 		} else {
 			geom.FilesListRect = insetListTopPad(layout.Rect{X: fInner.X, Y: fInner.Y + fHdrRows, W: fInner.W, H: maxInt(0, fInner.H-fHdrRows)})
 		}
@@ -620,7 +711,7 @@ func renderMirroredDrawer(
 			}
 		}
 
-		// Draw FILES complete 4-sided box (╭───╮ top, │ ... │ sides, ╰───╯ bottom).
+		// Draw FILES complete 4-sided box (┌───┐ top, │ ... │ sides, └───┘ bottom).
 		drawRectBoxTopBottom(filesBox, filesSt)
 		for r := 0; r < fInner.H; r++ {
 			y := fInner.Y + r
@@ -1211,10 +1302,12 @@ func drawTabbedHeaderInto(
 	pal config.Palette,
 	vm DrawerViewModel,
 	geom *DrawerGeometry,
-	includeClose bool,
+	unboxedStrip bool,
 ) {
-	_ = includeClose
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	if unboxedStrip {
+		bg = m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
+	}
 	segBg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width

@@ -901,7 +901,7 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 	st.SidebarPanelMode = "split"
 	sim.SetSize(120, 36)
 	g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	if !g.DrawerOpen || g.DrawerDock != DockRight || g.DrawerRect.Y != 0 || g.DrawerRect.H != g.SidebarRect.H {
+	if !g.DrawerOpen || g.DrawerDock != DockRight || g.DrawerRect.Y != g.SidebarRect.Y || g.DrawerRect.H != g.SidebarRect.H {
 		t.Fatalf("expected full-height right-docked drawer mirroring sidebar, got dock=%v drw=%+v sb=%+v", g.DrawerDock, g.DrawerRect, g.SidebarRect)
 	}
 	if !g.DrawerButtonRect.Empty() || !g.InboxButtonRect.Empty() {
@@ -968,17 +968,19 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 	if gTab.SidebarTabSpacesRect.Empty() || gTab.SidebarTabHerdRect.Empty() || gTab.SidebarMenuRect.Empty() || gTab.SidebarCloseRect.Empty() {
 		t.Fatalf("expected tabbed sidebar headers, got sp=%+v hd=%+v menu=%+v close=%+v", gTab.SidebarTabSpacesRect, gTab.SidebarTabHerdRect, gTab.SidebarMenuRect, gTab.SidebarCloseRect)
 	}
-	if gTab.SidebarMenuRect.X != splitSbMenuX || gTab.SidebarCloseRect.X != splitSbCloseX {
-		t.Fatalf("Spaces controls shifted between split and tabbed! split=(menu:%d close:%d) tabbed=(menu:%d close:%d)",
-			splitSbMenuX, splitSbCloseX, gTab.SidebarMenuRect.X, gTab.SidebarCloseRect.X)
+	if gTab.SidebarCloseRect.X != splitSbCloseX {
+		t.Fatalf("Spaces bottom collapse button shifted between split (%d) and tabbed (%d)", splitSbCloseX, gTab.SidebarCloseRect.X)
 	}
-	if _, ok := findButton(gTab.Drawer, "tab:files"); !ok {
-		t.Fatalf("expected tab:files in tabbed drawer mode: %+v", gTab.Drawer.Buttons)
+	if gTab.SidebarMenuRect.X+gTab.SidebarMenuRect.W != gTab.SidebarRect.X+gTab.SidebarRect.W {
+		t.Fatalf("expected tabbed Spaces ⋮ flush with right edge (%d), got %+v (split was X=%d)", gTab.SidebarRect.X+gTab.SidebarRect.W, gTab.SidebarMenuRect, splitSbMenuX)
+	}
+	if tabFilesBtn, ok := findButton(gTab.Drawer, "tab:files"); !ok || tabFilesBtn.Rect.X != gTab.DrawerRect.X {
+		t.Fatalf("expected tab:files flush with drawer left edge (%d): %+v", gTab.DrawerRect.X, gTab.Drawer.Buttons)
 	}
 	tabDrwMenuBtn, okDrwTab := findButton(gTab.Drawer, "menu")
 	tabDrwCloseBtn, okDrwCloseTab := findButton(gTab.Drawer, "close")
-	if !okDrwTab || tabDrwMenuBtn.Rect.X != splitDrwMenuBtn.Rect.X {
-		t.Fatalf("Code upper-right ⋮ menu shifted between split (%+v) and tabbed (%+v)", splitDrwMenuBtn.Rect, tabDrwMenuBtn.Rect)
+	if !okDrwTab || tabDrwMenuBtn.Rect.X+tabDrwMenuBtn.Rect.W != gTab.DrawerRect.X+gTab.DrawerRect.W {
+		t.Fatalf("expected tabbed Code ⋮ flush with right edge (%d), got %+v (split was %+v)", gTab.DrawerRect.X+gTab.DrawerRect.W, tabDrwMenuBtn.Rect, splitDrwMenuBtn.Rect)
 	}
 	if !okDrwCloseTab || tabDrwCloseBtn.Rect.X != splitDrwCloseBtn.Rect.X {
 		t.Fatalf("Code bottom-left collapse button shifted between split (%+v) and tabbed (%+v)", splitDrwCloseBtn.Rect, tabDrwCloseBtn.Rect)
@@ -1688,8 +1690,14 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 		t.Fatalf("expected rows 1..2 to be nested tabs, got %+v", gExpanded.SidebarSpaceRows)
 	}
 	txt := screenText(sim)
-	if strings.Contains(txt, "├─") || strings.Contains(txt, "└─") {
-		t.Fatalf("SPACES nested tabs should use clean indentation without tree connector lines:\n%s", txt)
+	wsLines := strings.Split(txt, "\n")
+	for _, hr := range gExpanded.SidebarSpaceVisibleRows {
+		if hr.Rect.Y >= 0 && hr.Rect.Y < len(wsLines) {
+			rowTxt := wsLines[hr.Rect.Y]
+			if strings.Contains(rowTxt, "├─") || strings.Contains(rowTxt, "└─") {
+				t.Fatalf("SPACES nested tabs should use clean indentation without tree connector lines:\n%s", txt)
+			}
+		}
 	}
 	if !strings.Contains(txt, "shell") {
 		t.Fatalf("expected nested tab name in SPACES:\n%s", txt)
@@ -2110,8 +2118,8 @@ func TestM3DesignSystemDesktopRailMobileNavTilesAndSheets(t *testing.T) {
 	if gRail.TerminalArea.Y != gRail.TabBarRect.Y+1 {
 		t.Fatalf("expected boxed Ship pane directly below desktop tab bar, got tabY=%d termY=%d", gRail.TabBarRect.Y, gRail.TerminalArea.Y)
 	}
-	if rTop, _, _, _ := sim.GetContent(gRail.MainRect.X, gRail.TerminalArea.Y); rTop != '╭' {
-		t.Errorf("expected Ship pane top-left rounded corner '╭' at Y=%d, got %q", gRail.TerminalArea.Y, rTop)
+	if rTop, _, _, _ := sim.GetContent(gRail.MainRect.X, gRail.TerminalArea.Y); rTop != '┌' {
+		t.Errorf("expected Ship pane top-left square corner '┌' at Y=%d, got %q", gRail.TerminalArea.Y, rTop)
 	}
 	if gRail.StatusKeysRect.Empty() {
 		t.Errorf("expected clickable KEYS chip beside SHIP in desktop status bar")
@@ -2328,8 +2336,8 @@ func TestM3BorderlessDialogStackedRailsAndLightThemeHerdHeaders(t *testing.T) {
 	st.SidebarPanelMode = "tabbed"
 	st.SidebarActiveTab = 1
 	g3 := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	if g3.SidebarTabSpacesRect.Y != g3.SidebarRect.Y+1 {
-		t.Errorf("expected SPACES/HERD tabs on top inner row (Y=%d), got tabs Y=%d", g3.SidebarRect.Y+1, g3.SidebarTabSpacesRect.Y)
+	if g3.SidebarTabSpacesRect.Y != g3.SidebarRect.Y {
+		t.Errorf("expected SPACES/HERD tabs on unboxed Row 0 above box (Y=%d), got tabs Y=%d", g3.SidebarRect.Y, g3.SidebarTabSpacesRect.Y)
 	}
 	if tabGap := g3.SidebarTabHerdRect.X - (g3.SidebarTabSpacesRect.X + g3.SidebarTabSpacesRect.W); tabGap != 1 {
 		t.Errorf("expected 1-col gap between SPACES and HERD tabs, got %d", tabGap)
@@ -2545,10 +2553,10 @@ func TestFocusedPaneBoxBordersPaddingAndMobileWrapAction(t *testing.T) {
 			x, y int
 			ch   rune
 		}{
-			{r.X, r.Y, '╭'},
-			{r.X + r.W - 1, r.Y, '╮'},
-			{r.X, r.Y + r.H - 1, '╰'},
-			{r.X + r.W - 1, r.Y + r.H - 1, '╯'},
+			{r.X, r.Y, '┌'},
+			{r.X + r.W - 1, r.Y, '┐'},
+			{r.X, r.Y + r.H - 1, '└'},
+			{r.X + r.W - 1, r.Y + r.H - 1, '┘'},
 		}
 		for _, c := range corners {
 			gotCh, gotFg := cellAt(c.x, c.y)
@@ -2585,8 +2593,11 @@ func TestFocusedPaneBoxBordersPaddingAndMobileWrapAction(t *testing.T) {
 	if focusedPane.Inner.Y != focusedPane.Rect.Y+1 || focusedPane.Inner.H != focusedPane.Rect.H-2 {
 		t.Errorf("expected 1-row top/bottom box border on Ship pane: rect=%+v inner=%+v", focusedPane.Rect, focusedPane.Inner)
 	}
-	assertBoxFrame("unfocused Spaces panel", g.SidebarRect, pal.OutlineVariant)
-	assertBoxFrame("unfocused Files panel", g.DrawerRect, pal.OutlineVariant)
+	boxBelowHeader := func(r layout.Rect) layout.Rect {
+		return layout.Rect{X: r.X, Y: r.Y + 1, W: r.W, H: r.H - 1}
+	}
+	assertBoxFrame("unfocused Spaces panel", boxBelowHeader(g.SidebarRect), pal.OutlineVariant)
+	assertBoxFrame("unfocused Files panel", boxBelowHeader(g.DrawerRect), pal.OutlineVariant)
 	// Confirm 1-col split gutter between boxed Ship panes is clean space (no redundant third │ line).
 	if len(g.SplitBorders) == 1 {
 		sb := g.SplitBorders[0]
@@ -2598,8 +2609,8 @@ func TestFocusedPaneBoxBordersPaddingAndMobileWrapAction(t *testing.T) {
 	// 2. Focus Spaces/Herd -> Sidebar box lights up with pal.Focus; Ship pane becomes muted.
 	st.Mode = state.ModeNavigate
 	gSpaces := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	assertBoxFrame("focused Spaces/Herd panel", gSpaces.SidebarRect, pal.Focus)
-	assertBoxFrame("unfocused Files panel", gSpaces.DrawerRect, pal.OutlineVariant)
+	assertBoxFrame("focused Spaces/Herd panel", boxBelowHeader(gSpaces.SidebarRect), pal.Focus)
+	assertBoxFrame("unfocused Files panel", boxBelowHeader(gSpaces.DrawerRect), pal.OutlineVariant)
 	for _, p := range gSpaces.Panes {
 		if p.IsFocused {
 			assertBoxFrame("active Ship pane while Spaces focused", p.Rect, pal.Overlay1)
@@ -2609,15 +2620,15 @@ func TestFocusedPaneBoxBordersPaddingAndMobileWrapAction(t *testing.T) {
 	// 3. Focus Files/Changes -> Drawer box lights up with pal.Focus; Sidebar becomes muted.
 	st.Mode = state.ModeDrawer
 	gFiles := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	assertBoxFrame("focused Files/Changes panel", gFiles.DrawerRect, pal.Focus)
-	assertBoxFrame("unfocused Spaces panel", gFiles.SidebarRect, pal.OutlineVariant)
+	assertBoxFrame("focused Files/Changes panel", boxBelowHeader(gFiles.DrawerRect), pal.Focus)
+	assertBoxFrame("unfocused Spaces panel", boxBelowHeader(gFiles.SidebarRect), pal.OutlineVariant)
 
 	// 4. Mobile file detail: soft-wrap defaults to ON, Wrap button appears after Edit in MobileActionBarRect,
-	//    and mobile Files panel renders borderless (no rounded box corners / border highlight).
+	//    and mobile Files panel renders borderless (no box corners / border highlight).
 	sim.SetSize(46, 30)
 	gMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	if ch, _ := cellAt(gMob.DrawerRect.X, gMob.DrawerRect.Y); ch == '╭' {
-		t.Errorf("expected borderless mobile Files detail panel (no '╭' corner), got %q", ch)
+	if ch, _ := cellAt(gMob.DrawerRect.X, gMob.DrawerRect.Y); ch == '╭' || ch == '┌' {
+		t.Errorf("expected borderless mobile Files detail panel (no box corner), got %q", ch)
 	}
 	var editX, wrapX int
 	for _, b := range gMob.MobileActionButtons {
@@ -2662,11 +2673,11 @@ func TestFocusedPaneBoxBordersPaddingAndMobileWrapAction(t *testing.T) {
 	if topP.Rect.Y+topP.Rect.H != botP.Rect.Y {
 		t.Fatalf("expected zero blank row gap between stacked panes, top=%+v bot=%+v", topP.Rect, botP.Rect)
 	}
-	if ch, _ := cellAt(topP.Rect.X, topP.Rect.Y+topP.Rect.H-1); ch != '╰' {
-		t.Errorf("expected intact top pane bottom-left corner '╰', got %q", ch)
+	if ch, _ := cellAt(topP.Rect.X, topP.Rect.Y+topP.Rect.H-1); ch != '└' {
+		t.Errorf("expected intact top pane bottom-left corner '└', got %q", ch)
 	}
-	if ch, _ := cellAt(botP.Rect.X, botP.Rect.Y); ch != '╭' {
-		t.Errorf("expected intact bottom pane top-left corner '╭', got %q", ch)
+	if ch, _ := cellAt(botP.Rect.X, botP.Rect.Y); ch != '┌' {
+		t.Errorf("expected intact bottom pane top-left corner '┌', got %q", ch)
 	}
 
 	// 6. Round 1 High #2 regression: short terminal where a SplitHorizontal child pane is too small to be boxed
@@ -2815,8 +2826,8 @@ func TestZeroDangleActiveBarAndFilesPreviewBreathingGaps(t *testing.T) {
 	if len(gPrev.Drawer.DetailRows) == 0 {
 		t.Fatalf("expected visible detail preview rows")
 	}
-	if vGap := gPrev.Drawer.DetailRows[0].Rect.Y - gPrev.Drawer.DetailRect.Y; vGap != 2 {
-		t.Errorf("expected 1-row vertical breathing gap below preview action bar (DetailRect.Y=%d, first row Y=%d)", gPrev.Drawer.DetailRect.Y, gPrev.Drawer.DetailRows[0].Rect.Y)
+	if vGap := gPrev.Drawer.DetailRows[0].Rect.Y - gPrev.DrawerRect.Y; vGap != 2 {
+		t.Errorf("expected 1-row border separator between Row-0 preview action bar and first row (DrawerRect.Y=%d, first row Y=%d)", gPrev.DrawerRect.Y, gPrev.Drawer.DetailRows[0].Rect.Y)
 	}
 	rCur, _, stCur, _ := sim.GetContent(gPrev.Drawer.DetailRows[0].Rect.X, gPrev.Drawer.DetailRows[0].Rect.Y)
 	_, bgCur, _ := stCur.Decompose()
@@ -3254,7 +3265,7 @@ func TestDialogTitleCenteringDesktopCtrlChipsMobileMarginsAndBorderlessPanes(t *
 		t.Fatalf("expected mobile single pane borderless with 1-row header, got %+v", gMob.Panes)
 	}
 	txtMobPane := screenText(sim)
-	for _, ch := range []string{"╭", "╮", "╰", "╯"} {
+	for _, ch := range []string{"╭", "╮", "╰", "╯", "┌", "┐", "└", "┘"} {
 		if strings.Contains(txtMobPane, ch) {
 			t.Errorf("expected no pane box border char %q on mobile:\n%s", ch, txtMobPane)
 		}
@@ -3572,16 +3583,39 @@ func TestAlwaysVisibleCenteredPaneTitleAndPaneListModal(t *testing.T) {
 
 	// 1. Desktop single-pane: [stat icon][agent icon] left-aligned, centered title + ▾, pane ID right-aligned, no status text.
 	//    Active desktop tab pill hosts the '▾' dropdown arrow at its right edge (TabMenuRect).
-	//    When sidebars are collapsed TabBar sits at Y=0; when a boxed sidebar/drawer is open TabBar aligns to Y=1.
+	//    Row 0 is the desktop breathing strip; Row 1 holds TabBar + tabbed sidebars (flush with box edges);
+	//    Row 2 holds ┌───┐ box tops for panes and tabbed sidebars; split sidebars keep SPACES/FILES inside their Row-1 ┌───┐ box.
 	sim.SetSize(100, 28)
 	gDesk := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	if gDesk.TabBarRect.Y != 0 {
-		t.Errorf("expected desktop TabBar at Y=0 when both sidebars are collapsed, got Y=%d", gDesk.TabBarRect.Y)
+	if gDesk.TabBarRect.Y != 1 {
+		t.Errorf("expected desktop TabBar at Y=1 below Row-0 breathing strip, got Y=%d", gDesk.TabBarRect.Y)
 	}
 	st.SidebarVisible = true
-	gDeskWithSide := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	if gDeskWithSide.TabBarRect.Y != 1 || gDeskWithSide.SidebarWSRect.Y != 1 {
-		t.Errorf("expected desktop TabBar (Y=%d) aligned with boxed left sidebar header (Y=%d) on row 1", gDeskWithSide.TabBarRect.Y, gDeskWithSide.SidebarWSRect.Y)
+	st.SidebarPanelMode = "tabbed"
+	gDeskTabbed := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gDeskTabbed.TabBarRect.Y != 1 || gDeskTabbed.SidebarTabSpacesRect.Y != 1 {
+		t.Errorf("expected desktop TabBar (Y=%d) and tabbed sidebar tabs (Y=%d) aligned on Row 1", gDeskTabbed.TabBarRect.Y, gDeskTabbed.SidebarTabSpacesRect.Y)
+	}
+	if gDeskTabbed.SidebarTabSpacesRect.X != gDeskTabbed.SidebarRect.X {
+		t.Errorf("expected tabbed SPACES flush with sidebar left edge (%d), got X=%d", gDeskTabbed.SidebarRect.X, gDeskTabbed.SidebarTabSpacesRect.X)
+	}
+	if gDeskTabbed.SidebarMenuRect.X+gDeskTabbed.SidebarMenuRect.W != gDeskTabbed.SidebarRect.X+gDeskTabbed.SidebarRect.W {
+		t.Errorf("expected tabbed ⋮ flush with sidebar right edge (%d), got rect=%+v", gDeskTabbed.SidebarRect.X+gDeskTabbed.SidebarRect.W, gDeskTabbed.SidebarMenuRect)
+	}
+	if rBox, _, _, _ := sim.GetContent(gDeskTabbed.SidebarRect.X, 2); rBox != '┌' {
+		t.Errorf("expected tabbed left sidebar box top-left '┌' on Row 2 aligned with panes, got %q", rBox)
+	}
+	if rPane, _, _, _ := sim.GetContent(gDeskTabbed.MainRect.X, 2); rPane != '┌' {
+		t.Errorf("expected center pane box top-left '┌' on Row 2, got %q", rPane)
+	}
+	// Split sidebar keeps SPACES + ⋮ inside its Row-1 ┌───┐ box.
+	st.SidebarPanelMode = "split"
+	gDeskSplit := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if rSplitBox, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X, 1); rSplitBox != '┌' {
+		t.Errorf("expected split left sidebar box top-left '┌' on Row 1, got %q", rSplitBox)
+	}
+	if gDeskSplit.SidebarWSRect.Y != 2 || gDeskSplit.SidebarMenuRect.Y != 2 {
+		t.Errorf("expected split SPACES (Y=%d) and ⋮ (Y=%d) inside box on Row 2", gDeskSplit.SidebarWSRect.Y, gDeskSplit.SidebarMenuRect.Y)
 	}
 	st.SidebarVisible = false
 	gDesk = Render(sim, st, mapVT{}, cfg, pal, km, time.Now())

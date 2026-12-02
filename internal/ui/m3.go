@@ -438,8 +438,8 @@ func drawPeriodicRailTile(
 	// Row 0: ╭────╮ (with optional alert/dirty dot in top-right corner like an atomic badge)
 	var topLB lineBuf
 	topLB.reset(tileW, "─", borderStyle)
-	topLB.setRune(0, '╭', borderStyle)
-	topLB.setRune(tileW-1, '╮', borderStyle)
+	topLB.setRune(0, '┌', borderStyle)
+	topLB.setRune(tileW-1, '┐', borderStyle)
 	if badge && tileW >= 5 {
 		topLB.setRune(tileW-2, '•', tcell.StyleDefault.Background(paneBg).Foreground(badgeCol).Bold(true))
 	}
@@ -463,8 +463,8 @@ func drawPeriodicRailTile(
 	// Row 2: ╰────╯
 	var botLB lineBuf
 	botLB.reset(tileW, "─", borderStyle)
-	botLB.setRune(0, '╰', borderStyle)
-	botLB.setRune(tileW-1, '╯', borderStyle)
+	botLB.setRune(0, '└', borderStyle)
+	botLB.setRune(tileW-1, '┘', borderStyle)
 	botLB.flush(screen, tileX, y+2)
 
 	return rect

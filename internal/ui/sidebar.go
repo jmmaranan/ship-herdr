@@ -163,6 +163,11 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	isTabbed := EffectiveSidebarPanelMode(st, geom.IsMobile) == "tabbed"
 	splitBoxes := !isTabbed && !geom.SidebarWSBoxRect.Empty() && !geom.SidebarAgentBoxRect.Empty()
 	isHorizSplit := !isTabbed && geom.SidebarDividerVertical && !geom.SidebarDividerRect.Empty()
+	headerAboveBox := boxed && (dock == DockLeft || dock == DockRight) && isTabbed && area.H >= 5
+	if headerAboveBox {
+		contentY = area.Y + 2
+		contentH = area.H - 3
+	}
 
 	wsBorderStyle := mutedBorderStyle
 	agBorderStyle := mutedBorderStyle
@@ -179,23 +184,28 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			return
 		}
 		lb.reset(r.W, "─", st)
-		lb.setRune(0, '╭', st)
-		lb.setRune(r.W-1, '╮', st)
+		lb.setRune(0, '┌', st)
+		lb.setRune(r.W-1, '┐', st)
 		lb.flush(screen, r.X, r.Y)
 
 		lb.reset(r.W, "─", st)
-		lb.setRune(0, '╰', st)
-		lb.setRune(r.W-1, '╯', st)
+		lb.setRune(0, '└', st)
+		lb.setRune(r.W-1, '┘', st)
 		lb.flush(screen, r.X, r.Y+r.H-1)
 	}
 
 	if splitBoxes {
-		// Two complete, independent 4-sided rounded boxes: SPACES + HERD.
+		// Two complete, independent 4-sided boxes: SPACES + HERD.
 		drawBoxTopBot(geom.SidebarWSBoxRect, wsBorderStyle)
 		drawBoxTopBot(geom.SidebarAgentBoxRect, agBorderStyle)
 	} else if boxed {
-		// Single rounded box (tabbed SPACES/HERD or compact fallback).
-		drawBoxTopBot(area, borderStyle)
+		// Single box (tabbed SPACES/HERD or compact fallback). On horizontal desktop,
+		// the tab strip sits unboxed on Row 0 and the box starts on Row 1 aligned with panes.
+		boxRect := area
+		if headerAboveBox {
+			boxRect = layout.Rect{X: area.X, Y: area.Y + 1, W: area.W, H: area.H - 1}
+		}
+		drawBoxTopBot(boxRect, borderStyle)
 	} else {
 		// Draw outer horizontal border when docked Top or Bottom on tiny viewports.
 		if dock == DockTop && area.H >= 1 {
@@ -248,6 +258,11 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	}
 
 	flushSidebarRow := func(y int) {
+		if headerAboveBox && y == area.Y {
+			// Unboxed Row-0 tab/header row sits cleanly above the box top border (Row 1).
+			lb.flush(screen, area.X, y)
+			return
+		}
 		if splitBoxes && isHorizSplit {
 			// Two side-by-side complete rounded boxes: SPACES left + HERD right.
 			wsBox := geom.SidebarWSBoxRect
@@ -446,7 +461,11 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		}
 
 		segY := contentY
-		lb.reset(area.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+		tabStripBg := bg
+		if headerAboveBox {
+			tabStripBg = m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
+		}
+		lb.reset(area.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
 		if geom.IsMobile {
 			// Mobile: bottom island bar acts as tabs; draw a clean single-title header.
 			hdrCol := pal.Text

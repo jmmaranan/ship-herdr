@@ -78,6 +78,7 @@ type ViewGeometry struct {
 	SidebarAgentRect       layout.Rect
 	SidebarAgentHeaderRect layout.Rect
 	SidebarResizeX         int
+	SidebarResizeMinY      int
 	SidebarResizeY         int
 	SidebarCloseRect       layout.Rect
 	SidebarModeRect        layout.Rect
@@ -386,17 +387,26 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 				}
 			}
 
+			// Reserve a clean 1-row top breathing strip on horizontal desktop so unboxed
+			// Row-1 tabs and boxes never look clipped against the top terminal window edge.
+			topPad := 0
+			if bodyH >= 8 {
+				topPad = 1
+			}
+			mainY = topPad
+			mainH = bodyH - topPad
+
 			if !g.PanelSwapped {
 				// Left = SPACES/HERD, Center = TabBar + Terminal, Right = FILES/CHANGES
 				if wantSidebar && sw > 0 {
-					g.computeSidebarLayout(st, cfg, layout.Rect{X: 0, Y: 0, W: sw, H: bodyH}, DockLeft)
+					g.computeSidebarLayout(st, cfg, layout.Rect{X: 0, Y: topPad, W: sw, H: bodyH - topPad}, DockLeft)
 					mainX = sw
 					mainW -= sw
 				}
 				if wantDrawer && dw > 0 {
 					g.DrawerOpen = true
 					g.DrawerDock = DockRight
-					g.DrawerRect = layout.Rect{X: w - dw, Y: 0, W: dw, H: bodyH}
+					g.DrawerRect = layout.Rect{X: w - dw, Y: topPad, W: dw, H: bodyH - topPad}
 					mainW -= dw
 				}
 			} else {
@@ -404,12 +414,12 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 				if wantDrawer && dw > 0 {
 					g.DrawerOpen = true
 					g.DrawerDock = DockLeft
-					g.DrawerRect = layout.Rect{X: 0, Y: 0, W: dw, H: bodyH}
+					g.DrawerRect = layout.Rect{X: 0, Y: topPad, W: dw, H: bodyH - topPad}
 					mainX = dw
 					mainW -= dw
 				}
 				if wantSidebar && sw > 0 {
-					g.computeSidebarLayout(st, cfg, layout.Rect{X: w - sw, Y: 0, W: sw, H: bodyH}, DockRight)
+					g.computeSidebarLayout(st, cfg, layout.Rect{X: w - sw, Y: topPad, W: sw, H: bodyH - topPad}, DockRight)
 					mainW -= sw
 				}
 			}
@@ -420,24 +430,9 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 	termY := mainY
 	termH := mainH
 	if st.TabBarVisible && mainH >= 3 {
-		tabY := mainY
-		// When a horizontally docked desktop sidebar or right drawer is open with a 4-sided
-		// box border (top border at Y=0, header/tabs at Y=1), align the center Ship TabBar
-		// onto Y=1 so SPACES/HERD, Ship tabs, and FILES/CHANGES sit on the exact same row.
-		if !g.IsMobile && !g.PanelVertical && mainH >= 4 {
-			leftBoxed := !g.SidebarRect.Empty() &&
-				(g.SidebarWSRect.Y > g.SidebarRect.Y || g.SidebarAgentRect.Y > g.SidebarRect.Y)
-			rightBoxed := false
-			if g.DrawerOpen && g.DrawerDock != DockNone {
-				rightBoxed, _ = panelBoxInsets(g.DrawerRect)
-			}
-			if leftBoxed || rightBoxed {
-				tabY = mainY + 1
-			}
-		}
-		g.TabBarRect = layout.Rect{X: mainX, Y: tabY, W: mainW, H: 1}
-		termY = tabY + 1
-		termH = mainY + mainH - termY
+		g.TabBarRect = layout.Rect{X: mainX, Y: mainY, W: mainW, H: 1}
+		termY = mainY + 1
+		termH = mainH - 1
 	}
 	g.TerminalArea = layout.Rect{X: mainX, Y: termY, W: mainW, H: termH}
 	if !g.TabBarRect.Empty() {
@@ -861,6 +856,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 	g.SidebarRect = area
 	g.SidebarDock = dock
 	g.SidebarResizeX = -1
+	g.SidebarResizeMinY = area.Y
 	g.SidebarResizeY = -1
 	g.SidebarDividerVertical = false
 
@@ -1156,14 +1152,29 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		}
 
 		// Desktop Tabbed Drawer (symmetric with Right Code drawer):
-		//   Row 0: [ SPACES ] [ HERD •N ] [ ⋮ ]
-		//   Row 1 (HERD only): [ Group ] [ Sort ] [ Alert ]
-		//   Bottom row: [ « ] anchored bottom-right (bottom-left when swapped)
-		footerRows := placeBottomCollapse(content)
-		bodyH := maxInt(1, content.H-footerRows)
+		//   Row 0 (above box on horizontal desktop): [ SPACES ] [ HERD •N ] [ ⋮ ]
+		//   Row 1: ┌───────────────────┐
+		//   Row 2 (HERD only): [ Group ] [ Sort ] [ Alert ]
+		//   Bottom row inside box: [ « ] anchored bottom-right (bottom-left when swapped)
+		headerAboveBox := boxed && (dock == DockLeft || dock == DockRight) && area.H >= 5
+		boxInner := content
+		hdrX, hdrW := boxInner.X, boxInner.W
+		if headerAboveBox {
+			segY = area.Y
+			g.SidebarResizeMinY = area.Y + 1
+			hdrX, hdrW = area.X, area.W
+			boxInner = layout.Rect{
+				X: area.X + 1 + padX,
+				Y: area.Y + 2,
+				W: area.W - 2 - 2*padX,
+				H: area.H - 3,
+			}
+		}
+		footerRows := placeBottomCollapse(boxInner)
+		bodyH := maxInt(1, boxInner.H-footerRows)
 
-		rightX := placeRightPanelControls(content.X, segY, content.W)
-		segX := content.X
+		rightX := placeRightPanelControls(hdrX, segY, hdrW)
+		segX := hdrX
 		segRight := rightX
 		segAvail := segRight - segX
 		if segAvail >= 8 {
@@ -1192,24 +1203,26 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		}
 
 		herdChipY := -1
-		if st.SidebarActiveTab == 1 && bodyH >= 6 {
-			if bodyH >= 10 {
+		if st.SidebarActiveTab == 1 && bodyH >= 5 {
+			if headerAboveBox {
+				herdChipY = boxInner.Y
+			} else if bodyH >= 10 {
 				herdChipY = segY + 2
 			} else {
 				herdChipY = segY + 1
 			}
-			gChip, sChip, fChip := sidebarHerdChips(st, content.W < 24)
+			gChip, sChip, fChip := sidebarHerdChips(st, boxInner.W < 24)
 			gw := gChip.Width()
 			sw2 := sChip.Width()
 			fw := fChip.Width()
 			chipGap := 2
 			totalW := gw + sw2 + fw + chipGap*2
-			if totalW > content.W-2 {
+			if totalW > boxInner.W-2 {
 				chipGap = 1
 				totalW = gw + sw2 + fw + chipGap*2
 			}
-			cx := content.X + maxInt(0, (content.W-totalW)/2)
-			maxX := content.X + content.W
+			cx := boxInner.X + maxInt(0, (boxInner.W-totalW)/2)
+			maxX := boxInner.X + boxInner.W
 			if cx+gw <= maxX {
 				g.SidebarGroupRect = layout.Rect{X: cx, Y: herdChipY, W: gw, H: 1}
 				cx += gw + chipGap
@@ -1224,15 +1237,22 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		}
 
 		if st.SidebarActiveTab == 0 {
-			g.SidebarWSRect = layout.Rect{X: content.X, Y: segY, W: content.W, H: bodyH}
+			if headerAboveBox {
+				g.SidebarWSRect = layout.Rect{X: boxInner.X, Y: area.Y, W: boxInner.W, H: 2 + bodyH}
+			} else {
+				g.SidebarWSRect = layout.Rect{X: boxInner.X, Y: segY, W: boxInner.W, H: bodyH}
+			}
 			populateWSRows(g.SidebarWSRect)
 		} else {
 			agStartY := segY + 1
+			if headerAboveBox {
+				agStartY = boxInner.Y
+			}
 			if herdChipY >= 0 {
 				agStartY = herdChipY + 1
 			}
-			g.SidebarAgentHeaderRect = layout.Rect{X: content.X, Y: content.Y, W: content.W, H: agStartY - content.Y}
-			g.SidebarAgentRect = layout.Rect{X: content.X, Y: agStartY, W: content.W, H: maxInt(0, content.Y+bodyH-agStartY)}
+			g.SidebarAgentHeaderRect = layout.Rect{X: boxInner.X, Y: segY, W: boxInner.W, H: agStartY - segY}
+			g.SidebarAgentRect = layout.Rect{X: boxInner.X, Y: agStartY, W: boxInner.W, H: maxInt(0, boxInner.Y+bodyH-agStartY)}
 			populateAgentRows(g.SidebarAgentRect)
 		}
 		return
@@ -1302,7 +1322,8 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 	}
 
 	// Classic vertical split (Left or Right desktop):
-	// Two complete, independent 4-sided rounded boxes: SPACES top box + HERD bottom box.
+	// Two complete, independent 4-sided square boxes: SPACES top box + HERD bottom box.
+	// Both SPACES and HERD headers live inside their respective boxes.
 	if boxed && area.H >= 8 {
 		wsBoxH := int(math.Round(float64(area.H) * st.SidebarSplitRatio))
 		if wsBoxH < 4 {
@@ -1628,6 +1649,8 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) 
 		if !hasCodeRailOrDrawer && cdW > 0 && startX+cdW+8 <= maxX {
 			g.DrawerButtonRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: cdW, H: hitH}
 			startX += cdW + 1
+		} else if !g.IsMobile {
+			startX++
 		}
 		if !hasSideRailOrDrawer && spW > 0 && (maxX-startX) >= spW+8 {
 			sx := maxX - spW
@@ -1828,11 +1851,17 @@ func Render(
 	geom := ComputeGeometryWithConfig(w, h, st, cfg)
 
 	clearTabBarGap := func() {
+		gapBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
+		var lb lineBuf
+		if !geom.IsMobile && !geom.PanelVertical && geom.MainRect.Y > 0 && w > 0 {
+			lb.reset(w, " ", tcell.StyleDefault.Background(gapBg).Foreground(pal.Text))
+			for y := 0; y < geom.MainRect.Y; y++ {
+				lb.flush(screen, 0, y)
+			}
+		}
 		if geom.TabBarRect.Empty() || geom.MainRect.W <= 0 {
 			return
 		}
-		gapBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
-		var lb lineBuf
 		lb.reset(geom.MainRect.W, " ", tcell.StyleDefault.Background(gapBg).Foreground(pal.Text))
 		for y := geom.MainRect.Y; y < geom.TabBarRect.Y; y++ {
 			lb.flush(screen, geom.MainRect.X, y)
@@ -1940,6 +1969,10 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		return
 	}
 	bg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
+	if !geom.IsMobile {
+		// Match Left/Right Row-0 unboxed tab strip background (SurfaceLowest) on desktop.
+		bg = m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
+	}
 	var lb lineBuf
 	lb.reset(area.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 

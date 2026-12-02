@@ -221,7 +221,11 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 
 	// 1. Sidebar outer border drag (Left/Right width or Top/Bottom height).
 	if !skipTouchDrag {
-		if a.geom.SidebarResizeX >= 0 && x == a.geom.SidebarResizeX && y >= a.geom.SidebarRect.Y && y < a.geom.SidebarRect.Y+a.geom.SidebarRect.H {
+		sbResizeMinY := a.geom.SidebarResizeMinY
+		if sbResizeMinY < a.geom.SidebarRect.Y {
+			sbResizeMinY = a.geom.SidebarRect.Y
+		}
+		if a.geom.SidebarResizeX >= 0 && x == a.geom.SidebarResizeX && y >= sbResizeMinY && y < a.geom.SidebarRect.Y+a.geom.SidebarRect.H {
 			a.drag = mouseDragState{kind: dragSidebarWidth}
 			return
 		}
