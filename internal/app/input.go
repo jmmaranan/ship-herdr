@@ -2482,7 +2482,7 @@ func (a *App) confirmInterruptAgentModal(addr, displayName string) *state.ModalS
 
 func (a *App) confirmModalAction(ctx context.Context, m *state.ModalState, confirm bool) {
 	action := m.ConfirmAction
-	targetWS, targetTab, targetAddr, extra := m.TargetWS, m.TargetTab, m.TargetAddr, m.Extra
+	targetWS, targetTab, targetPane, targetAddr, extra := m.TargetWS, m.TargetTab, m.TargetPane, m.TargetAddr, m.Extra
 	a.state.Modal = nil
 	if !confirm {
 		return
@@ -2493,6 +2493,11 @@ func (a *App) confirmModalAction(ctx context.Context, m *state.ModalState, confi
 	case state.ConfirmCloseTab:
 		a.closeTabNow(ctx, targetWS, targetTab, true, true)
 	case state.ConfirmClosePane:
+		if targetPane != 0 {
+			if tab := a.state.CurrentTab(); tab != nil && tab.Layout != nil {
+				tab.Layout.SetFocus(targetPane)
+			}
+		}
 		a.closeFocusedPaneNow(ctx, true)
 	case state.ConfirmRemoveMachine:
 		if targetAddr != "" {

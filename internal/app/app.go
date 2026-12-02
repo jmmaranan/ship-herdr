@@ -3594,7 +3594,8 @@ func (a *App) editScrollback() {
 		a.state.SetToast("suspend error: "+err.Error(), true, 3*time.Second)
 		return
 	}
-	cmd := exec.Command(parts[0], append(parts[1:], "--", path)...)
+	argv := buildEditorArgv(parts, path, 0)
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

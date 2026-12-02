@@ -147,8 +147,61 @@ func TestSplitEditorCommandAndSafeFileArg(t *testing.T) {
 	if got := safeEditorFileArg("-weird.txt"); got != "./-weird.txt" {
 		t.Fatalf("safeEditorFileArg(-weird.txt) = %q, want ./-weird.txt", got)
 	}
+	if got := safeEditorFileArg("+cmd.txt"); got != "./+cmd.txt" {
+		t.Fatalf("safeEditorFileArg(+cmd.txt) = %q, want ./+cmd.txt", got)
+	}
 	if got := safeEditorFileArg("src/main.go"); got != "src/main.go" {
 		t.Fatalf("safeEditorFileArg(src/main.go) = %q, want src/main.go", got)
+	}
+
+	argvCases := []struct {
+		parts []string
+		file  string
+		line  int
+		want  []string
+	}{
+		{
+			parts: []string{"omarchy-launch-editor", "--inline"},
+			file:  "ship-herdr/AGENTS.md",
+			line:  0,
+			want:  []string{"omarchy-launch-editor", "--inline", "ship-herdr/AGENTS.md"},
+		},
+		{
+			parts: []string{"omarchy-launch-editor", "--inline"},
+			file:  "ship-herdr/AGENTS.md",
+			line:  42,
+			want:  []string{"omarchy-launch-editor", "--inline", "ship-herdr/AGENTS.md"},
+		},
+		{
+			parts: []string{"nvim"},
+			file:  "src/main.go",
+			line:  42,
+			want:  []string{"nvim", "+42", "src/main.go"},
+		},
+		{
+			parts: []string{"nvim"},
+			file:  "-weird.go",
+			line:  0,
+			want:  []string{"nvim", "./-weird.go"},
+		},
+		{
+			parts: []string{"code", "--wait"},
+			file:  "src/main.go",
+			line:  12,
+			want:  []string{"code", "--wait", "--goto", "src/main.go:12"},
+		},
+		{
+			parts: []string{"hx"},
+			file:  "src/main.go",
+			line:  12,
+			want:  []string{"hx", "src/main.go:12"},
+		},
+	}
+	for _, tc := range argvCases {
+		got := buildEditorArgv(tc.parts, tc.file, tc.line)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("buildEditorArgv(%v, %q, %d) = %#v, want %#v", tc.parts, tc.file, tc.line, got, tc.want)
+		}
 	}
 }
 

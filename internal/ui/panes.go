@@ -627,9 +627,11 @@ func focusedPaneTitleHit(
 		leftCol := 2
 		maxCol := r.W - 2
 		if pr.IsFocused && !cycleRect.Empty() && cycleRect.Y == r.Y {
-			cx := cycleRect.X - r.X
-			if cx >= leftCol && cx+cycleRect.W <= r.W-1 {
-				maxCol = cx - 1
+			if cycleRect.W > 0 && leftCol+cycleRect.W+2 < maxCol {
+				cx := cycleRect.X - r.X
+				if cx >= leftCol && cx+cycleRect.W <= r.W-1 {
+					maxCol = cx - 1
+				}
 			}
 		}
 		if leftCol+3 < maxCol {

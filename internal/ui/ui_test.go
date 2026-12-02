@@ -3640,11 +3640,27 @@ func TestAlwaysVisibleCenteredPaneTitleAndPaneListModal(t *testing.T) {
 	if len(gPanes.Modal.Rows) != 2 {
 		t.Fatalf("expected ModalPaneList to render 2 pane rows, got %d", len(gPanes.Modal.Rows))
 	}
-	for _, want := range []string{"ship-herdr", "agy-review", "^Focus", "^V-Split", "H-^Split", "^Zoom", "^Rename", "^Close Pane"} {
+	for _, want := range []string{"ship-herdr", "agy-review", "^Focus", "^V-Split", "H-^Split", "^Zoom", "Break", "^Rename", "^Close Pane"} {
 		if !strings.Contains(txtPanes, want) {
 			t.Errorf("ModalPaneList missing %q:\n%s", want, txtPanes)
 		}
 	}
+	// Verify pane:close is NEVER dropped on tablet (66w -> inner.W=54) or ultra-narrow phone (36w -> inner.W=24).
+	for _, w := range []int{66, 70, 36} {
+		sim.SetSize(w, 26)
+		gW := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		hasClose := false
+		for _, b := range gW.Modal.Buttons {
+			if b.ID == "pane:close" {
+				hasClose = true
+				break
+			}
+		}
+		if !hasClose {
+			t.Errorf("expected ModalPaneList at width=%d to render pane:close button, got %+v", w, gW.Modal.Buttons)
+		}
+	}
+	sim.SetSize(120, 32)
 
 	// 4. ModalTabList includes Rename on both desktop (^Rename + ^Close Tab) and mobile (Switch/New/Rename/Close).
 	//    When anchored on desktop, it pops open directly beneath the anchor row near AnchorX.

@@ -3136,11 +3136,11 @@ func renderTabListModal(
 			}
 		} else {
 			if hasTabs {
-				swLbl := "Switch"
+				swLbl, swIdx := "Switch", 0
 				if inner.W < 31 {
-					swLbl = "Go"
+					swLbl, swIdx = "Go", -1
 				}
-				btns = append(btns, modalActionBtn{"tab:switch", HotkeyChip{Label: swLbl, HotkeyIdx: 0, Tone: ChipPrimary}})
+				btns = append(btns, modalActionBtn{"tab:switch", HotkeyChip{Label: swLbl, HotkeyIdx: swIdx, Tone: ChipPrimary}})
 			}
 			btns = append(btns, modalActionBtn{"tab:new", HotkeyChip{Label: "New", HotkeyIdx: 0, Tone: ChipIdle}})
 			if hasTabs {
@@ -3180,8 +3180,8 @@ func renderPaneListModal(
 		paneCount = 1
 	}
 	desiredH := modalChromeH + paneCount*modalRowPitch(full, paneCount) + 3
-	box := anchoredModalRect(full, 68, minInt(22, desiredH), m)
-	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter focus  v/s split  z zoom  r rename  d close pane  esc close", "tap · v split · r rename · d close"), pal)
+	box := anchoredModalRect(full, 76, minInt(22, desiredH), m)
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter focus  v/s split  z zoom  ! break  r rename  d close pane  esc close", "tap · v split · r rename · d close"), pal)
 	if inner.Empty() {
 		return mg
 	}
@@ -3337,13 +3337,35 @@ func renderPaneListModal(
 	if actionBarH > 0 {
 		var btns []modalActionBtn
 		hasPanes := tab != nil && len(paneIDs) > 0
-		if hasPanes {
-			btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{Label: "Focus", HotkeyIdx: 0, Tone: ChipPrimary}})
-		}
-		if inner.W >= 54 {
+		multiOrZoomed := tab != nil && (len(paneIDs) > 1 || tab.Zoomed)
+		switch {
+		case inner.W >= 72:
+			if hasPanes {
+				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{Label: "Focus", HotkeyIdx: 0, Tone: ChipPrimary}})
+			}
 			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{Label: "V-Split", HotkeyIdx: 0, Tone: ChipIdle}})
 			btns = append(btns, modalActionBtn{"pane:split_h", HotkeyChip{Label: "H-Split", HotkeyIdx: 2, Tone: ChipIdle}})
-			if tab != nil && (len(paneIDs) > 1 || tab.Zoomed) {
+			if multiOrZoomed {
+				zoomLbl, zoomIdx := "Zoom", 0
+				if tab.Zoomed {
+					zoomLbl, zoomIdx = "Unzoom", 2
+				}
+				btns = append(btns, modalActionBtn{"pane:zoom", HotkeyChip{Label: zoomLbl, HotkeyIdx: zoomIdx, Tone: ChipIdle}})
+			}
+			if tab != nil && len(paneIDs) > 1 {
+				btns = append(btns, modalActionBtn{"pane:break", HotkeyChip{Label: "Break", HotkeyIdx: -1, Tone: ChipIdle}})
+			}
+			if hasPanes {
+				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{Label: "Rename", HotkeyIdx: 0, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close Pane", HotkeyIdx: 0, Tone: ChipDanger}})
+			}
+		case inner.W >= 60:
+			if hasPanes {
+				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{Label: "Focus", HotkeyIdx: 0, Tone: ChipPrimary}})
+			}
+			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{Label: "V-Split", HotkeyIdx: 0, Tone: ChipIdle}})
+			btns = append(btns, modalActionBtn{"pane:split_h", HotkeyChip{Label: "H-Split", HotkeyIdx: 2, Tone: ChipIdle}})
+			if multiOrZoomed {
 				zoomLbl, zoomIdx := "Zoom", 0
 				if tab.Zoomed {
 					zoomLbl, zoomIdx = "Unzoom", 2
@@ -3352,12 +3374,32 @@ func renderPaneListModal(
 			}
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{Label: "Rename", HotkeyIdx: 0, Tone: ChipIdle}})
-				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close Pane", HotkeyIdx: 0, Tone: ChipDanger}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
 			}
-		} else {
+		case inner.W >= 32:
+			if hasPanes {
+				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{Label: "Focus", HotkeyIdx: 0, Tone: ChipPrimary}})
+			}
 			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{Label: "Rename", HotkeyIdx: 0, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
+			}
+		case inner.W >= 26:
+			if hasPanes {
+				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
+			}
+			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
+			if hasPanes {
+				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{Label: "Ren", HotkeyIdx: -1, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
+			}
+		default:
+			if hasPanes {
+				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
+			}
+			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
+			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
 			}
 		}

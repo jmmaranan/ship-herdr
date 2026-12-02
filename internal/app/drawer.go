@@ -1276,10 +1276,40 @@ func splitEditorCommand(raw string) []string {
 }
 
 func safeEditorFileArg(relPath string) string {
-	if strings.HasPrefix(relPath, "-") {
+	if strings.HasPrefix(relPath, "-") || strings.HasPrefix(relPath, "+") {
 		return "./" + relPath
 	}
 	return relPath
+}
+
+// buildEditorArgv builds the argv to open filePath (optionally at 1-based line) using an
+// $EDITOR / $VISUAL command split into parts. It avoids injecting "--" or "+line" into
+// wrapper scripts (such as omarchy-launch-editor --inline, which injects its own "--")
+// where extra option markers become literal blank filenames in the underlying editor.
+func buildEditorArgv(parts []string, filePath string, line int) []string {
+	if len(parts) == 0 {
+		parts = []string{"vi"}
+	}
+	argv := make([]string, 0, len(parts)+2)
+	argv = append(argv, parts...)
+	safePath := safeEditorFileArg(filePath)
+	if line <= 0 || parts[len(parts)-1] == "--" {
+		return append(argv, safePath)
+	}
+	base := strings.ToLower(filepath.Base(parts[0]))
+	switch base {
+	case "code", "cursor", "codium":
+		return append(argv, "--goto", fmt.Sprintf("%s:%d", safePath, line))
+	case "zed", "subl", "hx", "helix":
+		return append(argv, fmt.Sprintf("%s:%d", safePath, line))
+	case "nvim", "vim", "vi", "view", "nano", "micro", "emacs", "emacsclient", "kak", "less":
+		return append(argv, fmt.Sprintf("+%d", line), safePath)
+	default:
+		// Wrapper scripts (e.g. omarchy-launch-editor, sensible-editor) often forward
+		// arguments after their own "--", so pass only the file path to avoid opening
+		// a blank buffer named "+N" or "--".
+		return append(argv, safePath)
+	}
 }
 
 func (a *App) openPathInEditorTab(ctx context.Context, rootDir, relPath, machine string, line int) {
@@ -1295,21 +1325,7 @@ func (a *App) openPathInEditorTab(ctx context.Context, rootDir, relPath, machine
 		editor = strings.TrimSpace(os.Getenv("EDITOR"))
 	}
 	parts := splitEditorCommand(editor)
-	base := strings.ToLower(filepath.Base(parts[0]))
-	var argv []string
-	argv = append(argv, parts...)
-	if line > 0 {
-		switch base {
-		case "code", "cursor", "codium":
-			argv = append(argv, "--goto", fmt.Sprintf("%s:%d", safeEditorFileArg(relPath), line))
-		case "zed", "subl", "hx", "helix":
-			argv = append(argv, "--", fmt.Sprintf("%s:%d", safeEditorFileArg(relPath), line))
-		default:
-			argv = append(argv, fmt.Sprintf("+%d", line), "--", relPath)
-		}
-	} else {
-		argv = append(argv, "--", relPath)
-	}
+	argv := buildEditorArgv(parts, relPath, line)
 
 	if ws.SourceSpaceID == "" {
 		ws.SourceSpaceID = a.state.NewSharedSpaceID(machine)

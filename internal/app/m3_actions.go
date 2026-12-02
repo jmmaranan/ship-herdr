@@ -355,17 +355,31 @@ func (a *App) handleTabListModalAction(ctx context.Context, m *state.ModalState,
 		a.openLauncher(ctx)
 	case "tab:rename":
 		if ws != nil && m.Selected >= 0 && m.Selected < len(ws.Tabs) {
-			a.state.SwitchTab(m.Selected)
-			a.state.Modal = nil
-			a.executeBinding(ctx, config.Binding{Action: config.ActionRenameTab})
+			tab := ws.Tabs[m.Selected]
+			initial := ""
+			if tab.CustomName {
+				initial = tab.Name
+			}
+			a.state.Modal = &state.ModalState{
+				Kind:        state.ModalInput,
+				Title:       "Rename Tab",
+				Prompt:      "Tab name (leave empty to auto-inherit from agent/title):",
+				Query:       initial,
+				InputAction: state.InputRenameTab,
+				TargetWS:    a.state.ActiveWorkspace,
+				TargetTab:   m.Selected,
+			}
 		} else {
 			a.state.Modal = nil
 		}
 	case "tab:close":
 		if ws != nil && m.Selected >= 0 && m.Selected < len(ws.Tabs) {
-			a.state.SwitchTab(m.Selected)
-			a.state.Modal = nil
-			a.executeBinding(ctx, config.Binding{Action: config.ActionCloseTab})
+			if a.cfg.ConfirmClose {
+				a.state.Modal = a.confirmCloseTabModal(a.state.ActiveWorkspace, m.Selected)
+			} else {
+				a.state.Modal = nil
+				a.closeTabNow(ctx, a.state.ActiveWorkspace, m.Selected, true, true)
+			}
 		} else {
 			a.state.Modal = nil
 		}
@@ -481,6 +495,13 @@ func (a *App) handlePaneListModalAction(ctx context.Context, m *state.ModalState
 		return true
 	}
 
+	selectedPane := func() *state.Pane {
+		if tab == nil || m.Selected < 0 || m.Selected >= len(paneIDs) {
+			return nil
+		}
+		return tab.Panes[paneIDs[m.Selected]]
+	}
+
 	switch action {
 	case "pane:focus":
 		a.state.Modal = nil
@@ -496,21 +517,44 @@ func (a *App) handlePaneListModalAction(ctx context.Context, m *state.ModalState
 		a.state.Modal = nil
 		a.executeBinding(ctx, config.Binding{Action: config.ActionSplitHorizontal})
 	case "pane:zoom":
-		focusSelected()
-		a.state.Modal = nil
-		a.executeBinding(ctx, config.Binding{Action: config.ActionZoom})
-	case "pane:rename":
-		focusSelected()
-		a.state.Modal = nil
-		a.executeBinding(ctx, config.Binding{Action: config.ActionRenamePane})
-	case "pane:break":
-		focusSelected()
-		a.state.Modal = nil
-		a.executeBinding(ctx, config.Binding{Action: config.ActionBreakPane})
-	case "pane:close":
-		if focusSelected() {
+		if tab != nil && (len(paneIDs) > 1 || tab.Zoomed) {
+			focusSelected()
 			a.state.Modal = nil
-			a.executeBinding(ctx, config.Binding{Action: config.ActionClosePane})
+			a.executeBinding(ctx, config.Binding{Action: config.ActionZoom})
+		} else {
+			a.state.Modal = nil
+		}
+	case "pane:rename":
+		if pane := selectedPane(); pane != nil {
+			t := a.state.Terminals[pane.TerminalAddr]
+			a.state.Modal = &state.ModalState{
+				Kind:        state.ModalInput,
+				Title:       "Rename Pane",
+				Prompt:      "Pane / agent name (empty resets to auto):",
+				Query:       state.TerminalCustomName(t, pane),
+				InputAction: state.InputRenamePane,
+				TargetPane:  pane.ID,
+				TargetAddr:  pane.TerminalAddr,
+			}
+		} else {
+			a.state.Modal = nil
+		}
+	case "pane:break":
+		if tab != nil && len(paneIDs) > 1 {
+			focusSelected()
+			a.state.Modal = nil
+			a.executeBinding(ctx, config.Binding{Action: config.ActionBreakPane})
+		} else {
+			a.state.Modal = nil
+		}
+	case "pane:close":
+		if pane := selectedPane(); pane != nil {
+			if a.cfg.ConfirmClose {
+				a.state.Modal = a.confirmClosePaneModal(pane)
+			} else if focusSelected() {
+				a.state.Modal = nil
+				a.closeFocusedPaneNow(ctx, true)
+			}
 		} else {
 			a.state.Modal = nil
 		}

@@ -1042,4 +1042,38 @@ func TestPaneHeaderClickOpensPaneListAndClosesOnlyPane(t *testing.T) {
 	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInput || a.state.Modal.InputAction != state.InputRenameTab {
 		t.Fatalf("expected Ctrl+R in ModalTabList to open InputRenameTab modal, got %+v", a.state.Modal)
 	}
+
+	// Regression checks (Round 1 review):
+	// (a) pane:zoom on 1-pane tab must NOT set tab.Zoomed = true.
+	a.openPaneListModal(p1.ID)
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyCtrlZ, 0, tcell.ModCtrl))
+	if tab.Zoomed {
+		t.Errorf("expected Ctrl+Z in ModalPaneList on 1-pane tab NOT to set tab.Zoomed")
+	}
+
+	// (b) ConfirmClose=true: tab:close & tab:rename on non-active tab must NOT pre-mutate ActiveTab;
+	//     pane:close on unfocused pane must NOT pre-mutate tab.Layout.Focus before confirmation.
+	a.cfg.ConfirmClose = true
+	a.state.AddTabWithFocus(0, "tab2", "t3", false)
+	ws := a.state.CurrentWorkspace()
+	if ws.ActiveTab != 0 {
+		t.Fatalf("expected ActiveTab=0 before non-active tab actions, got %d", ws.ActiveTab)
+	}
+	a.state.Modal = &state.ModalState{Kind: state.ModalTabList, Selected: 1}
+	a.handleTabListModalAction(ctx, a.state.Modal, "tab:close")
+	if ws.ActiveTab != 0 || a.state.Modal == nil || a.state.Modal.Kind != state.ModalConfirm || a.state.Modal.TargetTab != 1 {
+		t.Errorf("expected tab:close confirm for tab 1 without mutating ActiveTab=0, got active=%d modal=%+v", ws.ActiveTab, a.state.Modal)
+	}
+	a.state.Modal = &state.ModalState{Kind: state.ModalTabList, Selected: 1}
+	a.handleTabListModalAction(ctx, a.state.Modal, "tab:rename")
+	if ws.ActiveTab != 0 || a.state.Modal == nil || a.state.Modal.Kind != state.ModalInput || a.state.Modal.TargetTab != 1 {
+		t.Errorf("expected tab:rename modal for tab 1 without mutating ActiveTab=0, got active=%d modal=%+v", ws.ActiveTab, a.state.Modal)
+	}
+	p3 := a.state.SplitFocusedPane(layout.SplitVertical, "t4")
+	tab.Layout.SetFocus(p1.ID)
+	a.state.Modal = &state.ModalState{Kind: state.ModalPaneList, Selected: 1}
+	a.handlePaneListModalAction(ctx, a.state.Modal, "pane:close")
+	if tab.Layout.Focus != p1.ID || a.state.Modal == nil || a.state.Modal.Kind != state.ModalConfirm || a.state.Modal.TargetPane != p3.ID {
+		t.Errorf("expected pane:close confirm for p3 without mutating focus=p1, got focus=%v modal=%+v", tab.Layout.Focus, a.state.Modal)
+	}
 }
