@@ -8,6 +8,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/state"
 	"github.com/jmmaranan/ship-herdr/internal/ui"
 )
@@ -215,6 +216,15 @@ func (a *App) openAgentRowActionsModal(entry state.AgentEntry) {
 	}
 }
 
+func (a *App) anchorModalDesktop(x, y int) {
+	if a.state.Modal == nil || a.geom.IsMobile {
+		return
+	}
+	a.state.Modal.HasAnchor = true
+	a.state.Modal.AnchorX = x
+	a.state.Modal.AnchorY = y
+}
+
 func (a *App) openLeftDrawerMenuModal() {
 	mode := ui.EffectiveSidebarPanelMode(a.state, a.geom.IsMobile)
 	flags := []string{"mode=" + mode}
@@ -285,6 +295,8 @@ func (a *App) handleTabListModalKey(ctx context.Context, m *state.ModalState, ev
 		a.handleTabListModalAction(ctx, m, "tab:switch")
 	case tcell.KeyCtrlN:
 		a.handleTabListModalAction(ctx, m, "tab:new")
+	case tcell.KeyCtrlR:
+		a.handleTabListModalAction(ctx, m, "tab:rename")
 	case tcell.KeyCtrlD, tcell.KeyCtrlC:
 		a.handleTabListModalAction(ctx, m, "tab:close")
 	case tcell.KeyRune:
@@ -301,6 +313,8 @@ func (a *App) handleTabListModalKey(ctx context.Context, m *state.ModalState, ev
 			}
 		case 'n', 'c':
 			a.handleTabListModalAction(ctx, m, "tab:new")
+		case 'r':
+			a.handleTabListModalAction(ctx, m, "tab:rename")
 		case 'd', 'x':
 			a.handleTabListModalAction(ctx, m, "tab:close")
 		default:
@@ -339,11 +353,164 @@ func (a *App) handleTabListModalAction(ctx context.Context, m *state.ModalState,
 			a.state.Drawer.ShowDetail = false
 		}
 		a.openLauncher(ctx)
+	case "tab:rename":
+		if ws != nil && m.Selected >= 0 && m.Selected < len(ws.Tabs) {
+			a.state.SwitchTab(m.Selected)
+			a.state.Modal = nil
+			a.executeBinding(ctx, config.Binding{Action: config.ActionRenameTab})
+		} else {
+			a.state.Modal = nil
+		}
 	case "tab:close":
 		if ws != nil && m.Selected >= 0 && m.Selected < len(ws.Tabs) {
 			a.state.SwitchTab(m.Selected)
 			a.state.Modal = nil
 			a.executeBinding(ctx, config.Binding{Action: config.ActionCloseTab})
+		} else {
+			a.state.Modal = nil
+		}
+	}
+}
+
+func (a *App) openPaneListModal(preselectPane layout.PaneID) {
+	sel := 0
+	if tab := a.state.CurrentTab(); tab != nil && tab.Layout != nil {
+		ids := tab.Layout.PaneIDs()
+		target := preselectPane
+		if target == 0 {
+			target = tab.Layout.Focus
+		}
+		for i, id := range ids {
+			if id == target {
+				sel = i
+				break
+			}
+		}
+	}
+	a.state.Modal = &state.ModalState{
+		Kind:     state.ModalPaneList,
+		Title:    "Panes",
+		Selected: sel,
+	}
+}
+
+func (a *App) handlePaneListModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	var paneIDs []layout.PaneID
+	if tab := a.state.CurrentTab(); tab != nil && tab.Layout != nil {
+		paneIDs = tab.Layout.PaneIDs()
+	}
+	n := len(paneIDs)
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = nil
+	case tcell.KeyUp, tcell.KeyCtrlP:
+		if n > 0 {
+			m.Selected = (m.Selected - 1 + n) % n
+		}
+	case tcell.KeyDown, tcell.KeyCtrlN:
+		if n > 0 {
+			m.Selected = (m.Selected + 1) % n
+		}
+	case tcell.KeyEnter, tcell.KeyCtrlF:
+		a.handlePaneListModalAction(ctx, m, "pane:focus")
+	case tcell.KeyCtrlV:
+		a.handlePaneListModalAction(ctx, m, "pane:split_v")
+	case tcell.KeyCtrlS:
+		a.handlePaneListModalAction(ctx, m, "pane:split_h")
+	case tcell.KeyCtrlZ:
+		a.handlePaneListModalAction(ctx, m, "pane:zoom")
+	case tcell.KeyCtrlR:
+		a.handlePaneListModalAction(ctx, m, "pane:rename")
+	case tcell.KeyCtrlD, tcell.KeyCtrlC:
+		a.handlePaneListModalAction(ctx, m, "pane:close")
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case 'q':
+			a.state.Modal = nil
+		case 'k':
+			if n > 0 {
+				m.Selected = (m.Selected - 1 + n) % n
+			}
+		case 'j':
+			if n > 0 {
+				m.Selected = (m.Selected + 1) % n
+			}
+		case 'v':
+			a.handlePaneListModalAction(ctx, m, "pane:split_v")
+		case 's', '-':
+			a.handlePaneListModalAction(ctx, m, "pane:split_h")
+		case 'z':
+			a.handlePaneListModalAction(ctx, m, "pane:zoom")
+		case 'r':
+			a.handlePaneListModalAction(ctx, m, "pane:rename")
+		case '!':
+			a.handlePaneListModalAction(ctx, m, "pane:break")
+		case 'd', 'x':
+			a.handlePaneListModalAction(ctx, m, "pane:close")
+		default:
+			if r := ev.Rune(); r >= '1' && r <= '9' {
+				idx := int(r - '1')
+				if idx < n {
+					m.Selected = idx
+					a.handlePaneListModalAction(ctx, m, "pane:focus")
+				}
+			}
+		}
+	}
+}
+
+func (a *App) handlePaneListModalAction(ctx context.Context, m *state.ModalState, action string) {
+	tab := a.state.CurrentTab()
+	var paneIDs []layout.PaneID
+	if tab != nil && tab.Layout != nil {
+		paneIDs = tab.Layout.PaneIDs()
+	}
+	focusSelected := func() bool {
+		if tab == nil || tab.Layout == nil || m.Selected < 0 || m.Selected >= len(paneIDs) {
+			return false
+		}
+		a.state.Mode = state.ModeNormal
+		a.state.MobileInboxOpen = false
+		if a.geom.IsMobile {
+			a.state.Drawer.Open = false
+			a.state.Drawer.ShowDetail = false
+		}
+		tab.Layout.SetFocus(paneIDs[m.Selected])
+		a.state.MarkFocusedSeen()
+		a.state.StateDirty = true
+		return true
+	}
+
+	switch action {
+	case "pane:focus":
+		a.state.Modal = nil
+		if focusSelected() {
+			a.recomputeAndSync(ctx)
+		}
+	case "pane:split_v":
+		focusSelected()
+		a.state.Modal = nil
+		a.executeBinding(ctx, config.Binding{Action: config.ActionSplitVertical})
+	case "pane:split_h":
+		focusSelected()
+		a.state.Modal = nil
+		a.executeBinding(ctx, config.Binding{Action: config.ActionSplitHorizontal})
+	case "pane:zoom":
+		focusSelected()
+		a.state.Modal = nil
+		a.executeBinding(ctx, config.Binding{Action: config.ActionZoom})
+	case "pane:rename":
+		focusSelected()
+		a.state.Modal = nil
+		a.executeBinding(ctx, config.Binding{Action: config.ActionRenamePane})
+	case "pane:break":
+		focusSelected()
+		a.state.Modal = nil
+		a.executeBinding(ctx, config.Binding{Action: config.ActionBreakPane})
+	case "pane:close":
+		if focusSelected() {
+			a.state.Modal = nil
+			a.executeBinding(ctx, config.Binding{Action: config.ActionClosePane})
 		} else {
 			a.state.Modal = nil
 		}

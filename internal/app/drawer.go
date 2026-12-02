@@ -1738,6 +1738,7 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) b
 			a.toggleDrawerPanelMode(ctx)
 		case "menu":
 			a.openRightDrawerMenuModal()
+			a.anchorModalDesktop(b.Rect.X+b.Rect.W/2, b.Rect.Y)
 			a.modalMouseDown = true
 		case "close":
 			a.closeDrawer(ctx)

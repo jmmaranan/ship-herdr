@@ -75,6 +75,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 				if row.Kind == state.SidebarRowEntry && row.Entry.TerminalAddr != "" {
 					a.state.SelectAgentRow(a.geom.SidebarLowerRows, hit.Index)
 					a.openAgentRowActionsModal(row.Entry)
+					a.anchorModalDesktop(x, y)
 					a.modalMouseDown = true
 					return
 				}
@@ -86,6 +87,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 				a.state.SelectedWorkspace = hit.Index
 				a.state.SelectedSpaceTab = -1
 				a.openWorkspaceRowActionsModal(hit.Index)
+				a.anchorModalDesktop(x, y)
 				a.modalMouseDown = true
 				return
 			}
@@ -249,6 +251,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	}
 	if !a.geom.SidebarMenuRect.Empty() && a.geom.SidebarMenuRect.Contains(x, y) {
 		a.openLeftDrawerMenuModal()
+		a.anchorModalDesktop(a.geom.SidebarMenuRect.X+a.geom.SidebarMenuRect.W/2, a.geom.SidebarMenuRect.Y)
 		a.modalMouseDown = true
 		return
 	}
@@ -326,6 +329,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 			a.state.SelectedWorkspace = hit.Index
 			a.state.SelectedSpaceTab = -1
 			a.openWorkspaceRowActionsModal(hit.Index)
+			a.anchorModalDesktop(hit.Rect.X+hit.Rect.W/2, hit.Rect.Y)
 			a.modalMouseDown = true
 			return
 		}
@@ -391,6 +395,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 			if row.Kind == state.SidebarRowEntry && row.Entry.TerminalAddr != "" {
 				a.state.SelectAgentRow(a.geom.SidebarLowerRows, hit.Index)
 				a.openAgentRowActionsModal(row.Entry)
+				a.anchorModalDesktop(hit.Rect.X+hit.Rect.W/2, hit.Rect.Y)
 				a.modalMouseDown = true
 				return
 			}
@@ -556,6 +561,12 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		}
 		return
 	}
+	if !a.geom.TabMenuRect.Empty() && a.geom.TabMenuRect.Contains(x, y) {
+		a.openTabListModal()
+		a.anchorModalDesktop(a.geom.TabMenuRect.X+a.geom.TabMenuRect.W-2, a.geom.TabMenuRect.Y)
+		a.modalMouseDown = true
+		return
+	}
 	for _, hit := range a.geom.TabHits {
 		if hit.Rect.Contains(x, y) {
 			if a.geom.IsMobile {
@@ -631,6 +642,16 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 				splitDir:  sb.Dir,
 				splitArea: sb.Area,
 			}
+			return
+		}
+	}
+
+	// 7b. Click/tap focused pane's title / '▾' arrow -> open Pane List / Menu modal near '▾'.
+	for _, hit := range a.geom.PaneHeaderHits {
+		if hit.Rect.Contains(x, y) {
+			a.openPaneListModal(hit.PaneID)
+			a.anchorModalDesktop(hit.ArrowX, hit.Rect.Y)
+			a.modalMouseDown = true
 			return
 		}
 	}
@@ -1196,6 +1217,10 @@ func (a *App) scrollModalBy(m *state.ModalState, delta int) {
 		if ws := a.state.CurrentWorkspace(); ws != nil {
 			count = len(ws.Tabs)
 		}
+	case state.ModalPaneList:
+		if tab := a.state.CurrentTab(); tab != nil && tab.Layout != nil {
+			count = tab.Layout.PaneCount()
+		}
 	case state.ModalNewWorkspace:
 		count = len(m.DirEntries)
 	}
@@ -1390,8 +1415,10 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			m.WorktreeFocusField = 0
 		case "wt:field_base":
 			m.WorktreeFocusField = 1
-		case "tab:switch", "tab:new", "tab:close":
+		case "tab:switch", "tab:new", "tab:rename", "tab:close":
 			a.handleTabListModalAction(ctx, m, b.ID)
+		case "pane:focus", "pane:split_v", "pane:split_h", "pane:zoom", "pane:rename", "pane:break", "pane:close":
+			a.handlePaneListModalAction(ctx, m, b.ID)
 		}
 		return
 	}
@@ -1482,6 +1509,9 @@ func (a *App) activateModalRow(ctx context.Context, m *state.ModalState, rowIdx 
 	case state.ModalTabList:
 		m.Selected = rowIdx
 		a.handleTabListModalAction(ctx, m, "tab:switch")
+	case state.ModalPaneList:
+		m.Selected = rowIdx
+		a.handlePaneListModalAction(ctx, m, "pane:focus")
 	case state.ModalNewWorkspace:
 		if rowIdx >= 0 && rowIdx < len(m.DirEntries) {
 			m.Selected = rowIdx

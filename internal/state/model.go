@@ -244,6 +244,7 @@ const (
 	ModalShipMenu
 	ModalRowActions
 	ModalTabList
+	ModalPaneList
 )
 
 // InputAction identifies what a text input modal applies to on Enter.
@@ -366,6 +367,9 @@ type ModalState struct {
 	Extra           string // secondary field (e.g. machine name or selected launcher key)
 	RowActionKind   string // "agent" or "workspace" (for ModalRowActions)
 	RowActionPinned bool   // current pin state for ModalRowActions
+	HasAnchor       bool   // desktop popover positioning near clicked control (e.g. ▾)
+	AnchorX         int
+	AnchorY         int
 
 	// New Workspace folder tree & autocomplete state (ModalNewWorkspace)
 	DirBrowsePath string

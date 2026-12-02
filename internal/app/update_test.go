@@ -955,3 +955,91 @@ func TestRound1ReviewMouseAndShortcutRegressions(t *testing.T) {
 		t.Errorf("expected Ctrl+L in ModalUpdate to trigger Later and close modal")
 	}
 }
+
+func TestPaneHeaderClickOpensPaneListAndClosesOnlyPane(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 32)
+
+	ctx := context.Background()
+	a := New(sim, nil, Options{})
+	a.cfg.ConfirmClose = false
+	a.state.CoreConnected = true
+	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Labels: map[string]string{"ship.name": "main-agent"}}
+	a.state.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Labels: map[string]string{"ship.name": "agy-review"}}
+	_, tab, p1 := a.state.AddWorkspace("repo", "/tmp/repo", "", "t1")
+	p2 := a.state.SplitFocusedPane(layout.SplitVertical, "t2")
+	tab.Layout.SetFocus(p1.ID)
+
+	a.geom = ui.ComputeGeometryWithConfig(120, 32, a.state, a.cfg)
+	if len(a.geom.PaneHeaderHits) != 1 || a.geom.PaneHeaderHits[0].PaneID != p1.ID {
+		t.Fatalf("expected 1 PaneHeaderHit (focused pane p1 only), got %+v", a.geom.PaneHeaderHits)
+	}
+	// Clicking unfocused p2's top border focuses p2 WITHOUT opening ModalPaneList.
+	var p2Rect layout.Rect
+	for _, pr := range a.geom.Panes {
+		if pr.ID == p2.ID {
+			p2Rect = pr.Rect
+			break
+		}
+	}
+	a.handleMouse(ctx, tcell.NewEventMouse(p2Rect.X+p2Rect.W/2, p2Rect.Y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(ctx, tcell.NewEventMouse(p2Rect.X+p2Rect.W/2, p2Rect.Y, tcell.ButtonNone, tcell.ModNone))
+	if a.state.Modal != nil || tab.Layout.Focus != p2.ID {
+		t.Fatalf("expected clicking unfocused pane p2 to focus p2 without opening modal, got focus=%v modal=%+v", tab.Layout.Focus, a.state.Modal)
+	}
+
+	// Now p2 is focused -> clicking p2's '▾' opens anchored ModalPaneList with p2 pre-selected and modalMouseDown=true.
+	a.geom = ui.ComputeGeometryWithConfig(120, 32, a.state, a.cfg)
+	if len(a.geom.PaneHeaderHits) != 1 || a.geom.PaneHeaderHits[0].PaneID != p2.ID {
+		t.Fatalf("expected 1 PaneHeaderHit for newly focused pane p2, got %+v", a.geom.PaneHeaderHits)
+	}
+	hit2 := a.geom.PaneHeaderHits[0]
+	a.handleMouse(ctx, tcell.NewEventMouse(hit2.ArrowX, hit2.Rect.Y, tcell.Button1, tcell.ModNone))
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalPaneList || !a.modalMouseDown || !a.state.Modal.HasAnchor || a.state.Modal.AnchorX != hit2.ArrowX {
+		t.Fatalf("expected clicking focused pane '▾' to open anchored ModalPaneList at ArrowX=%d, got modal=%+v down=%v", hit2.ArrowX, a.state.Modal, a.modalMouseDown)
+	}
+	if a.state.Modal.Selected != 1 {
+		t.Fatalf("expected focused pane p2 (idx 1) to be pre-selected, got %d", a.state.Modal.Selected)
+	}
+	// Release mouse button.
+	a.handleMouse(ctx, tcell.NewEventMouse(hit2.ArrowX, hit2.Rect.Y, tcell.ButtonNone, tcell.ModNone))
+
+	// Pressing Up + Enter focuses p1 and closes ModalPaneList.
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyUp, 0, tcell.ModNone))
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if a.state.Modal != nil || tab.Layout.Focus != p1.ID {
+		t.Fatalf("expected Up+Enter in ModalPaneList to focus p1 (%v), got focus=%v modal=%+v", p1.ID, tab.Layout.Focus, a.state.Modal)
+	}
+
+	// Re-open ModalPaneList and press Ctrl+D (pane:close) -> closes ONLY p2, leaving tab and p1 alive!
+	a.openPaneListModal(p2.ID)
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyCtrlD, 0, tcell.ModCtrl))
+	if a.state.Modal != nil {
+		t.Fatalf("expected ModalPaneList to close after Ctrl+D, got %+v", a.state.Modal)
+	}
+	if ws := a.state.CurrentWorkspace(); ws == nil || len(ws.Tabs) != 1 {
+		t.Fatalf("expected tab to remain open after closing pane from ModalPaneList")
+	}
+	if tab.Layout.PaneCount() != 1 || tab.Layout.Focus != p1.ID {
+		t.Fatalf("expected only p2 closed and p1 focused, got count=%d focus=%v", tab.Layout.PaneCount(), tab.Layout.Focus)
+	}
+
+	// Desktop TabBar [▾] opens ModalTabList, and Ctrl+R opens Rename Tab input modal.
+	a.geom = ui.ComputeGeometryWithConfig(120, 32, a.state, a.cfg)
+	if a.geom.TabMenuRect.Empty() {
+		t.Fatalf("expected desktop TabMenuRect to be populated")
+	}
+	a.handleMouse(ctx, tcell.NewEventMouse(a.geom.TabMenuRect.X+1, a.geom.TabMenuRect.Y, tcell.Button1, tcell.ModNone))
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalTabList || !a.modalMouseDown || !a.state.Modal.HasAnchor {
+		t.Fatalf("expected desktop [▾] click to open anchored ModalTabList with modalMouseDown=true, got modal=%+v down=%v", a.state.Modal, a.modalMouseDown)
+	}
+	a.handleMouse(ctx, tcell.NewEventMouse(a.geom.TabMenuRect.X+1, a.geom.TabMenuRect.Y, tcell.ButtonNone, tcell.ModNone))
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyCtrlR, 0, tcell.ModCtrl))
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInput || a.state.Modal.InputAction != state.InputRenameTab {
+		t.Fatalf("expected Ctrl+R in ModalTabList to open InputRenameTab modal, got %+v", a.state.Modal)
+	}
+}

@@ -3240,14 +3240,18 @@ func TestDialogTitleCenteringDesktopCtrlChipsMobileMarginsAndBorderlessPanes(t *
 		t.Errorf("expected no Focus accent bar on dialog title bar")
 	}
 
-	// 2. Mobile single-pane: ZERO pane borders (Inner == Rect, no ╭/╮/╰/╯).
+	// 2. Mobile single-pane: ZERO pane borders (full width, no ╭/╮/╰/╯), with 1-row pane status header at top.
 	sim.SetSize(48, 30)
 	st.Modal = nil
 	st.SidebarVisible = false
 	st.MobileInboxOpen = false
 	gMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	if len(gMob.Panes) != 1 || gMob.Panes[0].Inner != gMob.Panes[0].Rect {
-		t.Fatalf("expected mobile single pane to have zero borders (Inner==Rect), got %+v", gMob.Panes)
+	if len(gMob.Panes) != 1 ||
+		gMob.Panes[0].Inner.X != gMob.Panes[0].Rect.X ||
+		gMob.Panes[0].Inner.W != gMob.Panes[0].Rect.W ||
+		gMob.Panes[0].Inner.Y != gMob.Panes[0].Rect.Y+1 ||
+		gMob.Panes[0].Inner.H != gMob.Panes[0].Rect.H-1 {
+		t.Fatalf("expected mobile single pane borderless with 1-row header, got %+v", gMob.Panes)
 	}
 	txtMobPane := screenText(sim)
 	for _, ch := range []string{"╭", "╮", "╰", "╯"} {
@@ -3542,5 +3546,147 @@ func TestRound1ReviewRegressions(t *testing.T) {
 	tabRow := strings.Split(screenText(sim), "\n")[hit.Y]
 	if !strings.Contains(tabRow, "!") && !strings.Contains(tabRow, "●") {
 		t.Errorf("expected blocked status indicator alongside ▾ on mobile active tab row:\n%s", tabRow)
+	}
+}
+
+func TestAlwaysVisibleCenteredPaneTitleAndPaneListModal(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.SidebarVisible = false
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1", State: "live",
+		Labels: map[string]string{"ship.name": "ship-herdr"},
+		Status: &hc.Status{State: "working", App: "agy", Message: "Building UI"},
+	}
+	_, _, p1 := st.AddWorkspace("repo", "/tmp/repo", "", "t1")
+
+	// 1. Desktop single-pane: [stat icon][agent icon] left-aligned, centered title + ▾, pane ID right-aligned, no status text.
+	//    Active desktop tab pill hosts the '▾' dropdown arrow at its right edge (TabMenuRect).
+	sim.SetSize(100, 28)
+	gDesk := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gDesk.TabMenuRect.Empty() || len(gDesk.TabHits) != 1 || !gDesk.TabHits[0].Rect.Contains(gDesk.TabMenuRect.X, gDesk.TabMenuRect.Y) {
+		t.Fatalf("expected active desktop tab pill to host TabMenuRect '▾', got tabs=%+v menu=%+v", gDesk.TabHits, gDesk.TabMenuRect)
+	}
+	rTabDrop, _, _, _ := sim.GetContent(gDesk.TabMenuRect.X+gDesk.TabMenuRect.W-2, gDesk.TabMenuRect.Y)
+	if rTabDrop != '▾' {
+		t.Errorf("expected '▾' at active desktop tab TabMenuRect, got %q", rTabDrop)
+	}
+	if len(gDesk.PaneHeaderHits) != 1 || gDesk.PaneHeaderHits[0].PaneID != p1.ID {
+		t.Fatalf("expected 1 PaneHeaderHit for focused desktop pane, got %+v", gDesk.PaneHeaderHits)
+	}
+	rPaneDrop, _, _, _ := sim.GetContent(gDesk.PaneHeaderHits[0].ArrowX, gDesk.PaneHeaderHits[0].Rect.Y)
+	if rPaneDrop != '▾' {
+		t.Errorf("expected '▾' at focused pane ArrowX=%d, got %q", gDesk.PaneHeaderHits[0].ArrowX, rPaneDrop)
+	}
+	topLine := strings.Split(screenText(sim), "\n")[gDesk.Panes[0].Rect.Y]
+	idxTitle := strings.Index(topLine, "ship-herdr")
+	if idxTitle < 0 {
+		t.Fatalf("expected single-pane desktop top border to show pane title:\n%s", topLine)
+	}
+	if !strings.Contains(topLine, "t1") || !strings.Contains(topLine, "▾") {
+		t.Errorf("expected desktop single-pane top border to show pane ID and ▾ hint:\n%s", topLine)
+	}
+	if strings.Contains(topLine, "working") {
+		t.Errorf("expected status text removed from pane title bar:\n%s", topLine)
+	}
+	// Verify title is roughly centered and pane ID is to its right.
+	if idxTitle < 20 || strings.Index(topLine, "t1") <= idxTitle {
+		t.Errorf("expected desktop single-pane title centered and pane ID right-aligned, got titleCol=%d in:\n%s", idxTitle, topLine)
+	}
+
+	// 2. Mobile single-pane: always shows 1-row pane header bar with left icons, centered title, pane ID right, no status text.
+	sim.SetSize(44, 26)
+	gMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(gMob.PaneHeaderHits) != 1 || gMob.PaneHeaderHits[0].PaneID != p1.ID {
+		t.Fatalf("expected 1 PaneHeaderHit for mobile single pane, got %+v", gMob.PaneHeaderHits)
+	}
+	mobHeader := strings.Split(screenText(sim), "\n")[gMob.Panes[0].Rect.Y]
+	if !strings.Contains(mobHeader, "ship-herdr") || !strings.Contains(mobHeader, "t1") {
+		t.Errorf("expected mobile single-pane header to show title and pane ID:\n%s", mobHeader)
+	}
+	if strings.Contains(mobHeader, "working") {
+		t.Errorf("expected status text removed from mobile pane header:\n%s", mobHeader)
+	}
+
+	// 3. Focused-only '▾' in split panes + ModalPaneList displays all panes with desktop Ctrl chips.
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2", State: "live",
+		Labels: map[string]string{"ship.name": "agy-review"},
+		Status: &hc.Status{State: "idle", App: "agy"},
+	}
+	p2 := st.SplitFocusedPane(layout.SplitVertical, "t2")
+	sim.SetSize(120, 32)
+	gSplit := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if len(gSplit.PaneHeaderHits) != 1 || gSplit.PaneHeaderHits[0].PaneID != p2.ID {
+		t.Fatalf("expected PaneHeaderHits ONLY for focused split pane p2 (%v), got %+v", p2.ID, gSplit.PaneHeaderHits)
+	}
+	splitTopLine := strings.Split(screenText(sim), "\n")[gSplit.Panes[0].Rect.Y]
+	if strings.Count(splitTopLine, "▾") != 1 {
+		t.Errorf("expected exactly 1 '▾' arrow (on focused pane only) across split panes:\n%s", splitTopLine)
+	}
+	st.Modal = &state.ModalState{Kind: state.ModalPaneList, Title: "Panes", Selected: 1}
+	gPanes := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtPanes := screenText(sim)
+	if len(gPanes.Modal.Rows) != 2 {
+		t.Fatalf("expected ModalPaneList to render 2 pane rows, got %d", len(gPanes.Modal.Rows))
+	}
+	for _, want := range []string{"ship-herdr", "agy-review", "^Focus", "^V-Split", "H-^Split", "^Zoom", "^Rename", "^Close Pane"} {
+		if !strings.Contains(txtPanes, want) {
+			t.Errorf("ModalPaneList missing %q:\n%s", want, txtPanes)
+		}
+	}
+
+	// 4. ModalTabList includes Rename on both desktop (^Rename + ^Close Tab) and mobile (Switch/New/Rename/Close).
+	//    When anchored on desktop, it pops open directly beneath the anchor row near AnchorX.
+	st.Modal = &state.ModalState{
+		Kind: state.ModalTabList, Title: "Tabs", Selected: 0,
+		HasAnchor: true, AnchorX: 25, AnchorY: 0,
+	}
+	gTabsDesk := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gTabsDesk.Modal.Box.Y != 1 || gTabsDesk.Modal.Box.X > 25 || gTabsDesk.Modal.Box.X+gTabsDesk.Modal.Box.W < 25 {
+		t.Errorf("expected desktop anchored ModalTabList directly beneath Y=0 spanning AnchorX=25, got %+v", gTabsDesk.Modal.Box)
+	}
+	txtTabsDesk := screenText(sim)
+	for _, want := range []string{"^Switch", "^New Tab", "^Rename", "^Close Tab"} {
+		if !strings.Contains(txtTabsDesk, want) {
+			t.Errorf("desktop ModalTabList missing %q:\n%s", want, txtTabsDesk)
+		}
+	}
+	// Bottom-anchored pane menu flips above AnchorY instead of clipping off the bottom edge.
+	st.Modal = &state.ModalState{
+		Kind: state.ModalPaneList, Title: "Panes", Selected: 0,
+		HasAnchor: true, AnchorX: 90, AnchorY: 29,
+	}
+	gPaneFlip := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gPaneFlip.Modal.Box.Y+gPaneFlip.Modal.Box.H > 29 {
+		t.Errorf("expected bottom-anchored desktop ModalPaneList to flip above Y=29, got %+v", gPaneFlip.Modal.Box)
+	}
+	// Anchored SPACES/HERD & FILES/CHANGES ⋮ menus open directly beneath their ⋮ anchor on desktop.
+	st.Modal = &state.ModalState{
+		Kind: state.ModalRowActions, Title: "Spaces & Herd", RowActionKind: "left_drawer",
+		HasAnchor: true, AnchorX: 28, AnchorY: 1,
+	}
+	gLeftMenu := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gLeftMenu.Modal.Box.Y != 2 || gLeftMenu.Modal.Box.X > 28 || gLeftMenu.Modal.Box.X+gLeftMenu.Modal.Box.W < 28 {
+		t.Errorf("expected desktop anchored left_drawer menu directly beneath (28,1), got %+v", gLeftMenu.Modal.Box)
+	}
+	st.Modal = &state.ModalState{Kind: state.ModalTabList, Title: "Tabs", Selected: 0}
+	sim.SetSize(44, 26)
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtTabsMob := screenText(sim)
+	for _, want := range []string{"Switch", "New", "Rename", "Close"} {
+		if !strings.Contains(txtTabsMob, want) {
+			t.Errorf("mobile ModalTabList missing %q:\n%s", want, txtTabsMob)
+		}
 	}
 }

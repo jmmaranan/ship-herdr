@@ -551,6 +551,197 @@ func renderSinglePane(
 	_ = multiPane
 }
 
+// buildPaneTitleInfo builds the pane display title, status word (for the left-aligned
+// status indicator dot/spinner), and masked terminal address (pane ID) for the right side.
+func buildPaneTitleInfo(
+	st *state.AppState,
+	tab *state.Tab,
+	pane *state.Pane,
+	isFocused, broadcasting, isMobile bool,
+) (prog programs.Info, title string, word string, addr string) {
+	word, _, _, _ = st.TerminalStatus(pane.TerminalAddr)
+	t := st.Terminals[pane.TerminalAddr]
+	prog = programs.Resolve(t)
+	name := state.TerminalCustomName(t, pane)
+	if name == "" {
+		if prog.Name != "" {
+			name = prog.Name
+		} else if t != nil {
+			name = t.DisplayName()
+		}
+	}
+	if name == "" {
+		name = pane.TerminalAddr
+	}
+	name = state.MaskTargetIP(name)
+	title = name
+	if t != nil {
+		if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok {
+			live = state.MaskTargetIP(live)
+			if live != name {
+				title += " · " + live
+			}
+		}
+	}
+	if t != nil && t.Keep && !isMobile {
+		title += " [keep]"
+	}
+	if tab.Zoomed && isFocused {
+		if isMobile {
+			title += " [Z]"
+		} else {
+			title += " [ZOOM]"
+		}
+	}
+	if broadcasting {
+		title += " [SYNC]"
+	}
+
+	addr = state.MaskTargetIP(pane.TerminalAddr)
+	return prog, title, word, addr
+}
+
+// focusedPaneTitleHit computes the clickable rect around the focused pane's centered
+// "title ▾" segment and the exact screen X of the '▾' glyph for anchored popover placement.
+func focusedPaneTitleHit(
+	st *state.AppState,
+	tab *state.Tab,
+	pane *state.Pane,
+	pr layout.PaneRect,
+	cycleRect layout.Rect,
+	boxed, isMobile bool,
+	cfg config.Config,
+) (layout.Rect, int) {
+	r := pr.Rect
+	if pane == nil || r.W < 4 {
+		return layout.Rect{}, 0
+	}
+	broadcasting := tab != nil && tab.Broadcast && !tab.Zoomed && tab.Layout != nil && tab.Layout.PaneCount() > 1
+	prog, title, _, addr := buildPaneTitleInfo(st, tab, pane, pr.IsFocused, broadcasting, isMobile)
+	icon := prog.Icon(programs.IconStyle(cfg.IconStyle))
+
+	if boxed {
+		if r.W < 8 {
+			return layout.Rect{}, 0
+		}
+		leftCol := 2
+		maxCol := r.W - 2
+		if pr.IsFocused && !cycleRect.Empty() && cycleRect.Y == r.Y {
+			cx := cycleRect.X - r.X
+			if cx >= leftCol && cx+cycleRect.W <= r.W-1 {
+				maxCol = cx - 1
+			}
+		}
+		if leftCol+3 < maxCol {
+			leftCol += 2
+			if icon != 0 && leftCol+3 < maxCol {
+				leftCol += 2
+			}
+			leftCol++
+		}
+		rw := 0
+		if addr != "" {
+			cand := " " + addr + " "
+			if cw := runewidth.StringWidth(cand); cw > 0 && maxCol-leftCol-cw-2 >= 6 {
+				rw = cw
+			}
+		}
+		titleLimit := maxCol
+		if rw > 0 {
+			titleLimit = maxCol - rw - 1
+		}
+		leftMin := leftCol + 1
+		availSeg := titleLimit - leftMin
+		if availSeg < 4 {
+			return layout.Rect{}, 0
+		}
+		prefixW := 1
+		suffixW := 3 // " ▾ "
+		if availSeg < prefixW+suffixW+2 {
+			suffixW = 1
+		}
+		availName := availSeg - prefixW - suffixW
+		if availName <= 0 {
+			return layout.Rect{}, 0
+		}
+		shown := title
+		if runewidth.StringWidth(shown) > availName {
+			shown = truncateRunewidth(shown, availName)
+		}
+		shownW := runewidth.StringWidth(shown)
+		segW := prefixW + shownW + suffixW
+		startX := (r.W - segW) / 2
+		if startX+segW > titleLimit {
+			startX = titleLimit - segW
+		}
+		if startX < leftMin {
+			startX = leftMin
+		}
+		arrowX := r.X + startX + prefixW + shownW
+		if suffixW >= 3 {
+			arrowX = r.X + startX + prefixW + shownW + 1
+		}
+		return layout.Rect{X: r.X + startX, Y: r.Y, W: segW, H: 1}, arrowX
+	}
+
+	// Unboxed / compact header bar.
+	maxCol := r.W
+	if pr.IsFocused && !cycleRect.Empty() && cycleRect.Y == r.Y && cycleRect.W > 0 && cycleRect.W < maxCol {
+		maxCol -= cycleRect.W
+	}
+	leftCol := 1
+	if 2 < maxCol {
+		leftCol = 2
+	}
+	if leftCol+2 <= maxCol {
+		leftCol += 2
+		if icon != 0 && leftCol+2 <= maxCol {
+			leftCol += 2
+		}
+	}
+	rw := 0
+	if addr != "" {
+		cand := " " + addr + " "
+		if cw := runewidth.StringWidth(cand); cw > 0 && maxCol-leftCol-cw >= 6 {
+			rw = cw
+		}
+	}
+	titleLimit := maxCol
+	if rw > 0 {
+		titleLimit = maxCol - rw
+	}
+	availSeg := titleLimit - leftCol
+	if availSeg < 2 {
+		return layout.Rect{}, 0
+	}
+	suffixW := 2 // " ▾"
+	if availSeg < suffixW+2 {
+		suffixW = 0
+	}
+	availName := availSeg - suffixW
+	if availName <= 0 {
+		return layout.Rect{}, 0
+	}
+	shown := title
+	if runewidth.StringWidth(shown) > availName {
+		shown = truncateRunewidth(shown, availName)
+	}
+	shownW := runewidth.StringWidth(shown)
+	segW := shownW + suffixW
+	startX := (r.W - segW) / 2
+	if startX+segW > titleLimit {
+		startX = titleLimit - segW
+	}
+	if startX < leftCol {
+		startX = leftCol
+	}
+	arrowX := r.X + startX + shownW
+	if suffixW >= 2 {
+		arrowX = r.X + startX + shownW + 1
+	}
+	return layout.Rect{X: r.X + startX, Y: r.Y, W: segW, H: 1}, arrowX
+}
+
 func renderPaneBoxFrame(
 	screen tcell.Screen,
 	st *state.AppState,
@@ -587,144 +778,116 @@ func renderPaneBoxFrame(
 	}
 	padStyle := tcell.StyleDefault.Background(paneBg)
 
-	// --- Top border with embedded pane title/status when multi-pane, zoomed, or copy mode ---
+	// --- Top border: [stat icon][agent icon]  <centered title ▾>  [pane id] [x/y] ---
 	var topLB lineBuf
 	topLB.reset(r.W, "─", borderStyle)
 	topLB.setRune(0, '╭', borderStyle)
 	topLB.setRune(r.W-1, '╮', borderStyle)
 
-	effectiveZoom := tab.Zoomed || (geom.IsMobile && geom.PaneCount > 1)
-	showTitle := (multiPane || effectiveZoom || st.Mode == state.ModeCopy) && pane != nil
-	if showTitle && r.W >= 8 {
-		word, _, msg, progress := st.TerminalStatus(pane.TerminalAddr)
-		dot, dotColor := StatusDotForWordAt(word, false, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
-
-		col := 2 // leave "╭─" before title
+	if pane != nil && r.W >= 8 {
+		leftCol := 2 // leave "╭─" before icons
 		maxCol := r.W - 2
 
 		// Reserve clickable [1/N] pane-cycle badge before "─╮".
-		cycleW := 0
-		cycleBadge := ""
 		if pr.IsFocused && !geom.PaneCycleRect.Empty() && geom.PaneCycleRect.Y == r.Y {
-			cycleBadge = paneCycleBadgeText(geom.PaneIndex, geom.PaneCount, r.W-2, geom.IsMobile)
-			cycleW = geom.PaneCycleRect.W
-			if cycleW > 0 && col+cycleW+2 < maxCol {
+			cycleBadge := paneCycleBadgeText(geom.PaneIndex, geom.PaneCount, r.W-2, geom.IsMobile)
+			cycleW := geom.PaneCycleRect.W
+			if cycleW > 0 && leftCol+cycleW+2 < maxCol {
 				cx := geom.PaneCycleRect.X - r.X
-				if cx >= col && cx+cycleW <= r.W-1 {
+				if cx >= leftCol && cx+cycleW <= r.W-1 {
 					drawHotkeyChipInto(&topLB, cx, HotkeyChip{Label: strings.TrimSpace(cycleBadge), HotkeyIdx: -1, Tone: ChipActive}, pal)
 					maxCol = cx - 1
 				}
 			}
 		}
 
-		// Right-aligned address + status label inside top border.
-		var rightParts []string
-		if !geom.IsMobile || maxCol >= 36 {
-			rightParts = append(rightParts, state.MaskTargetIP(pane.TerminalAddr))
-		}
-		if word != "" {
-			stText := word
-			if progress != nil {
-				stText = fmt.Sprintf("%s %d%%", word, *progress)
-			}
-			if msg != "" && maxCol >= 46 {
-				maxMsg := maxCol / 3
-				if maxMsg > 28 {
-					maxMsg = 28
-				}
-				if maxMsg >= 8 {
-					stText += " — " + truncateRunewidth(state.MaskTargetIP(msg), maxMsg)
-				}
-			}
-			rightParts = append(rightParts, stText)
-		}
-		rightText := ""
-		if len(rightParts) > 0 {
-			rightText = " " + strings.Join(rightParts, " · ") + " "
-		}
-		rw := runewidth.StringWidth(rightText)
+		prog, title, word, addr := buildPaneTitleInfo(st, tab, pane, pr.IsFocused, broadcasting, geom.IsMobile)
+		dot, dotColor := StatusDotForWordAt(word, false, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
 
-		// Build left title: " ● ✦ Name "
-		t := st.Terminals[pane.TerminalAddr]
-		prog := programs.Resolve(t)
-		name := state.TerminalCustomName(t, pane)
-		if name == "" {
-			if prog.Name != "" {
-				name = prog.Name
-			} else if t != nil {
-				name = t.DisplayName()
-			}
-		}
-		if name == "" {
-			name = pane.TerminalAddr
-		}
-		name = state.MaskTargetIP(name)
-		title := name
-		if t != nil {
-			if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok {
-				live = state.MaskTargetIP(live)
-				if live != name {
-					title += " · " + live
-				}
-			}
-		}
-		if t != nil && t.Keep && !geom.IsMobile {
-			title += " [keep]"
-		}
-		if tab.Zoomed && pr.IsFocused {
-			if geom.IsMobile {
-				title += " [Z]"
-			} else {
-				title += " [ZOOM]"
-			}
-		}
-		if broadcasting {
-			title += " [SYNC]"
-		}
-
-		titleLimit := maxCol
-		showRight := rw > 0 && maxCol-rw > col+8
-		if showRight {
-			titleLimit = maxCol - rw - 1
-		}
-
-		if col+3 < titleLimit {
-			topLB.setRune(col, ' ', padStyle)
-			col++
-			topLB.setRune(col, dot, tcell.StyleDefault.Background(paneBg).Foreground(dotColor))
-			col++
-			topLB.setRune(col, ' ', padStyle)
-			col++
-			if icon := prog.Icon(programs.IconStyle(cfg.IconStyle)); icon != 0 && col+3 < titleLimit {
+		// Left-aligned: [stat icon][agent icon].
+		if leftCol+3 < maxCol {
+			topLB.setRune(leftCol, ' ', padStyle)
+			leftCol++
+			topLB.setRune(leftCol, dot, tcell.StyleDefault.Background(paneBg).Foreground(dotColor))
+			leftCol++
+			if icon := prog.Icon(programs.IconStyle(cfg.IconStyle)); icon != 0 && leftCol+3 < maxCol {
+				topLB.setRune(leftCol, ' ', padStyle)
+				leftCol++
 				iconCol := prog.Color
 				if iconCol == tcell.ColorDefault {
 					iconCol = pal.Overlay1
 				}
-				topLB.setRune(col, icon, tcell.StyleDefault.Background(paneBg).Foreground(iconCol))
-				col++
-				topLB.setRune(col, ' ', padStyle)
-				col++
+				topLB.setRune(leftCol, icon, tcell.StyleDefault.Background(paneBg).Foreground(iconCol))
+				leftCol++
 			}
-			availName := titleLimit - col - 1 // leave 1 trailing space before "─"
+			topLB.setRune(leftCol, ' ', padStyle)
+			leftCol++
+		}
+
+		// Right-aligned: pane ID (no status text).
+		rightText := ""
+		if addr != "" {
+			cand := " " + addr + " "
+			if runewidth.StringWidth(cand) > 0 && maxCol-leftCol-runewidth.StringWidth(cand)-2 >= 6 {
+				rightText = cand
+			}
+		}
+		rw := runewidth.StringWidth(rightText)
+		titleLimit := maxCol
+		if rw > 0 {
+			titleLimit = maxCol - rw - 1
+		}
+
+		// Centered title segment: " <title> ▾ " on focused pane, " <title> " on unfocused panes.
+		leftMin := leftCol + 1
+		availSeg := titleLimit - leftMin
+		if availSeg >= 4 {
+			prefixW := 1 // leading space
+			suffix := " "
+			if pr.IsFocused {
+				suffix = " ▾ "
+			}
+			suffixW := runewidth.StringWidth(suffix)
+			if availSeg < prefixW+suffixW+2 {
+				suffix = " "
+				suffixW = 1
+			}
+			availName := availSeg - prefixW - suffixW
 			if availName > 0 {
 				shown := title
 				if runewidth.StringWidth(shown) > availName {
 					shown = truncateRunewidth(shown, availName)
 				}
+				shownW := runewidth.StringWidth(shown)
+				segW := prefixW + shownW + suffixW
+
+				startX := (r.W - segW) / 2
+				if startX+segW > titleLimit {
+					startX = titleLimit - segW
+				}
+				if startX < leftMin {
+					startX = leftMin
+				}
+
+				col := startX
+				topLB.setRune(col, ' ', padStyle)
+				col++
 				nameStyle := tcell.StyleDefault.Background(paneBg).Foreground(pal.Subtext0)
 				if paneFocused && pal.Focus != tcell.ColorDefault {
 					nameStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Focus).Bold(true)
 				} else if pr.IsFocused {
 					nameStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Text).Bold(true)
 				}
-				topLB.drawText(col, availName, shown, nameStyle)
-				col += runewidth.StringWidth(shown)
-				if col < titleLimit {
-					topLB.setRune(col, ' ', padStyle)
+				topLB.drawText(col, shownW, shown, nameStyle)
+				col += shownW
+				caretStyle := tcell.StyleDefault.Background(paneBg).Foreground(pal.Overlay1)
+				if paneFocused && pal.Focus != tcell.ColorDefault {
+					caretStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Focus)
 				}
+				topLB.drawText(col, suffixW, suffix, caretStyle)
 			}
 		}
-		if showRight {
+		if rw > 0 {
 			topLB.drawText(maxCol-rw, rw, rightText, tcell.StyleDefault.Background(paneBg).Foreground(pal.Overlay1))
 		}
 	}
@@ -783,12 +946,9 @@ func renderPaneHeader(
 		lb.flush(screen, pr.Rect.X, pr.Rect.Y)
 		return
 	}
-	word, _, msg, progress := st.TerminalStatus(pane.TerminalAddr)
-	dot, dotColor := StatusDotForWordAt(word, false, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
-	col := 0
 	maxCol := pr.Rect.W
 
-	// Reserve clickable [1/N] pane-cycle badge at the right edge when multi-pane is zoomed/auto-zoomed.
+	// Reserve clickable [1/N] / [‹ 1/N ›] pane-cycle badge at the right edge when multi-pane is zoomed/auto-zoomed.
 	cycleW := 0
 	cycleBadge := ""
 	if pr.IsFocused && !geom.PaneCycleRect.Empty() && geom.PaneCycleRect.Y == pr.Rect.Y {
@@ -802,114 +962,101 @@ func renderPaneHeader(
 		}
 	}
 
-	// Focus / broadcast bar indicator.
+	// Focus / broadcast bar indicator on the far left.
 	if broadcasting {
 		barCol := pal.Yellow
 		if paneFocused {
 			barCol = pal.Focus
 		}
-		drawActiveBarInto(&lb, col, barCol)
+		drawActiveBarInto(&lb, 0, barCol)
 	} else if paneFocused {
-		drawActiveBarInto(&lb, col, pal.Focus)
+		drawActiveBarInto(&lb, 0, pal.Focus)
 	} else if pr.IsFocused {
-		drawActiveBarInto(&lb, col, pal.Overlay1)
+		drawActiveBarInto(&lb, 0, pal.Overlay1)
 	}
-	if col+2 < maxCol {
-		col += 2
-	} else {
-		col++
-	}
-
-	// Status dot.
-	lb.setRune(col, dot, tcell.StyleDefault.Background(bg).Foreground(dotColor))
-	col += 2
-
-	// Agent / program icon.
-	t := st.Terminals[pane.TerminalAddr]
-	prog := programs.Resolve(t)
-	if icon := prog.Icon(programs.IconStyle(cfg.IconStyle)); icon != 0 && col+2 < maxCol {
-		iconCol := prog.Color
-		if iconCol == tcell.ColorDefault {
-			iconCol = pal.Overlay1
-		}
-		lb.setRune(col, icon, tcell.StyleDefault.Background(bg).Foreground(iconCol))
-		col += 2
+	leftCol := 1
+	if 2 < maxCol {
+		leftCol = 2
 	}
 
-	// Pane name / title.
-	name := state.TerminalCustomName(t, pane)
-	if name == "" {
-		if prog.Name != "" {
-			name = prog.Name
-		} else if t != nil {
-			name = t.DisplayName()
-		}
-	}
-	if name == "" {
-		name = pane.TerminalAddr
-	}
-	name = state.MaskTargetIP(name)
-	title := name
-	if t != nil {
-		if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok {
-			live = state.MaskTargetIP(live)
-			if live != name {
-				title += " · " + live
+	prog, title, word, addr := buildPaneTitleInfo(st, tab, pane, pr.IsFocused, broadcasting, geom.IsMobile)
+	dot, dotColor := StatusDotForWordAt(word, false, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
+
+	// Left-aligned: [stat icon][agent icon].
+	if leftCol+2 <= maxCol {
+		lb.setRune(leftCol, dot, tcell.StyleDefault.Background(bg).Foreground(dotColor))
+		leftCol += 2
+		if icon := prog.Icon(programs.IconStyle(cfg.IconStyle)); icon != 0 && leftCol+2 <= maxCol {
+			iconCol := prog.Color
+			if iconCol == tcell.ColorDefault {
+				iconCol = pal.Overlay1
 			}
+			lb.setRune(leftCol, icon, tcell.StyleDefault.Background(bg).Foreground(iconCol))
+			leftCol += 2
 		}
-	}
-	if t != nil && t.Keep && !geom.IsMobile {
-		title += " [keep]"
-	}
-	if tab.Zoomed && pr.IsFocused {
-		if geom.IsMobile {
-			title += " [Z]"
-		} else {
-			title += " [ZOOM]"
-		}
-	}
-	if broadcasting {
-		title += " [SYNC]"
 	}
 
-	// Right-aligned address + status label (+ truncated OSC 7501 msg when space allows).
-	var rightParts []string
-	if !geom.IsMobile || maxCol >= 38 {
-		rightParts = append(rightParts, state.MaskTargetIP(pane.TerminalAddr))
-	}
-	if word != "" {
-		stText := word
-		if progress != nil {
-			stText = fmt.Sprintf("%s %d%%", word, *progress)
-		}
-		if msg != "" && maxCol >= 46 {
-			maxMsg := maxCol / 3
-			if maxMsg > 32 {
-				maxMsg = 32
-			}
-			if maxMsg >= 8 {
-				stText += " — " + truncateRunewidth(state.MaskTargetIP(msg), maxMsg)
-			}
-		}
-		rightParts = append(rightParts, stText)
-	}
+	// Right-aligned: pane ID (no status text).
 	rightText := ""
-	if len(rightParts) > 0 {
-		rightText = " " + strings.Join(rightParts, " · ") + " "
+	if addr != "" {
+		cand := " " + addr + " "
+		if runewidth.StringWidth(cand) > 0 && maxCol-leftCol-runewidth.StringWidth(cand) >= 6 {
+			rightText = cand
+		}
 	}
 	rw := runewidth.StringWidth(rightText)
-
-	availLeft := (maxCol - col) - rw
-	if availLeft > 0 {
-		nameStyle := baseStyle
-		if paneFocused && pal.Focus != tcell.ColorDefault {
-			nameStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Focus).Bold(true)
-		} else if pr.IsFocused {
-			nameStyle = nameStyle.Bold(true)
-		}
-		lb.drawText(col, availLeft, title, nameStyle)
+	titleLimit := maxCol
+	if rw > 0 {
+		titleLimit = maxCol - rw
 	}
-	if rw > 0 && maxCol-rw >= col {
+
+	// Centered title segment: "<title> ▾" on focused pane, "<title>" on unfocused panes.
+	availSeg := titleLimit - leftCol
+	if availSeg >= 2 {
+		suffix := ""
+		if pr.IsFocused {
+			suffix = " ▾"
+		}
+		suffixW := runewidth.StringWidth(suffix)
+		if availSeg < suffixW+2 {
+			suffix = ""
+			suffixW = 0
+		}
+		availName := availSeg - suffixW
+		if availName > 0 {
+			shown := title
+			if runewidth.StringWidth(shown) > availName {
+				shown = truncateRunewidth(shown, availName)
+			}
+			shownW := runewidth.StringWidth(shown)
+			segW := shownW + suffixW
+
+			startX := (pr.Rect.W - segW) / 2
+			if startX+segW > titleLimit {
+				startX = titleLimit - segW
+			}
+			if startX < leftCol {
+				startX = leftCol
+			}
+
+			nameStyle := baseStyle
+			if paneFocused && pal.Focus != tcell.ColorDefault {
+				nameStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Focus).Bold(true)
+			} else if pr.IsFocused {
+				nameStyle = nameStyle.Bold(true)
+			}
+			lb.drawText(startX, shownW, shown, nameStyle)
+			if suffixW > 0 {
+				caretStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1)
+				if paneFocused && pal.Focus != tcell.ColorDefault {
+					caretStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Focus)
+				}
+				lb.drawText(startX+shownW, suffixW, suffix, caretStyle)
+			}
+		}
+	}
+
+	if rw > 0 && maxCol-rw >= leftCol {
 		lb.drawText(maxCol-rw, rw, rightText, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 	}
 	if cycleW > 0 && cycleBadge != "" {

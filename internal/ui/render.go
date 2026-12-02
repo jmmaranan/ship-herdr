@@ -27,6 +27,13 @@ type TabHit struct {
 	Rect   layout.Rect
 }
 
+// PaneHeaderHit maps a clickable focused pane title / ▾ arrow to its pane ID and screen rect.
+type PaneHeaderHit struct {
+	PaneID layout.PaneID
+	Rect   layout.Rect
+	ArrowX int // screen X of the '▾' dropdown glyph for popover anchoring
+}
+
 // ModalButtonHit maps an interactive button or chip inside a modal to its ID and screen rect.
 type ModalButtonHit struct {
 	ID   string
@@ -92,11 +99,12 @@ type ViewGeometry struct {
 	MobileNavButtons    []ModalButtonHit
 	StatusBarRect       layout.Rect
 
-	Panes         []layout.PaneRect
-	SplitBorders  []layout.SplitBorder
-	PaneIndex     int
-	PaneCount     int
-	PaneCycleRect layout.Rect
+	Panes          []layout.PaneRect
+	PaneHeaderHits []PaneHeaderHit
+	SplitBorders   []layout.SplitBorder
+	PaneIndex      int
+	PaneCount      int
+	PaneCycleRect  layout.Rect
 
 	WorkspaceRows           []HitRow
 	SidebarSpaceRows        []state.SidebarSpaceRow
@@ -137,6 +145,7 @@ type ViewGeometry struct {
 	TabHasLeft           bool
 	TabHasRight          bool
 	NewTabRect           layout.Rect
+	TabMenuRect          layout.Rect
 	DrawerButtonRect     layout.Rect
 	DrawerOpen           bool
 	DrawerDock           PanelDockEdge
@@ -463,7 +472,6 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 		} else {
 			rawPanes = tab.Layout.ComputePanesWithGap(g.TerminalArea, effectiveZoom, 1, 1)
 		}
-		multi := len(rawPanes) > 1
 		for i := range rawPanes {
 			r := rawPanes[i].Rect
 			boxed, padX := false, 0
@@ -477,6 +485,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 					W: r.W - 2 - 2*padX,
 					H: r.H - 2,
 				}
+				hitEndX := r.X + r.W - 1
 				if rawPanes[i].IsFocused && g.PaneCount > 1 && (g.IsMobile || tab.Zoomed) {
 					badge := paneCycleBadgeText(g.PaneIndex, g.PaneCount, r.W-2, g.IsMobile)
 					bw := runewidth.StringWidth(badge)
@@ -487,10 +496,23 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 							W: bw,
 							H: 1,
 						}
+						hitEndX = g.PaneCycleRect.X
+					}
+				}
+				if rawPanes[i].IsFocused && r.W >= 8 && hitEndX > r.X+1 {
+					hitRect, arrowX := focusedPaneTitleHit(st, tab, tab.Panes[rawPanes[i].ID], rawPanes[i], g.PaneCycleRect, true, g.IsMobile, cfg)
+					if !hitRect.Empty() {
+						g.PaneHeaderHits = append(g.PaneHeaderHits, PaneHeaderHit{
+							PaneID: rawPanes[i].ID,
+							Rect:   hitRect,
+							ArrowX: arrowX,
+						})
 					}
 				}
 			} else {
-				showHeader := (multi || effectiveZoom || st.Mode == state.ModeCopy) && r.H >= 3
+				// Always show the 1-row pane header bar when height permits so pane status
+				// and the clickable pane menu are visible even in single-pane tabs.
+				showHeader := r.H >= 3
 				if showHeader {
 					rawPanes[i].Inner = layout.Rect{
 						X: r.X,
@@ -498,6 +520,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 						W: r.W,
 						H: r.H - 1,
 					}
+					hitEndX := r.X + r.W
 					if rawPanes[i].IsFocused && g.PaneCount > 1 && (g.IsMobile || tab.Zoomed) {
 						badge := paneCycleBadgeText(g.PaneIndex, g.PaneCount, r.W, g.IsMobile)
 						bw := runewidth.StringWidth(badge)
@@ -508,6 +531,21 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 								W: bw,
 								H: 1,
 							}
+							hitEndX = g.PaneCycleRect.X
+						}
+					}
+					if rawPanes[i].IsFocused && hitEndX > r.X {
+						hitRect, arrowX := focusedPaneTitleHit(st, tab, tab.Panes[rawPanes[i].ID], rawPanes[i], g.PaneCycleRect, false, g.IsMobile, cfg)
+						if g.IsMobile {
+							// Full header bar (left of cycle badge) stays tappable on mobile.
+							hitRect = layout.Rect{X: r.X, Y: r.Y, W: hitEndX - r.X, H: 1}
+						}
+						if !hitRect.Empty() {
+							g.PaneHeaderHits = append(g.PaneHeaderHits, PaneHeaderHit{
+								PaneID: rawPanes[i].ID,
+								Rect:   hitRect,
+								ArrowX: arrowX,
+							})
 						}
 					}
 				} else {
@@ -1645,6 +1683,10 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) 
 	for i, tab := range ws.Tabs {
 		prefix, icon, _, name, status, _ := tabPillParts(st, tab, i, cfg, g.IsMobile, maxNameW)
 		widths[i] = tabPillWidth(prefix, icon, name, status)
+		// Reserve 2 cols for the trailing '▾' dropdown arrow on the active desktop tab pill.
+		if !g.IsMobile && i == ws.ActiveTab {
+			widths[i] += 2
+		}
 	}
 
 	// Clamp ws.TabScroll and (unless manually scrolled) ensure ActiveTab stays within visible window.
@@ -1724,10 +1766,19 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) 
 		if x >= limit {
 			break
 		}
+		hitRect := layout.Rect{X: x, Y: g.TabBarRect.Y, W: w, H: hitH}
 		g.TabHits = append(g.TabHits, TabHit{
 			TabIdx: i,
-			Rect:   layout.Rect{X: x, Y: g.TabBarRect.Y, W: w, H: hitH},
+			Rect:   hitRect,
 		})
+		// On desktop, the active tab pill hosts the '▾' dropdown arrow at its right edge.
+		if !g.IsMobile && i == ws.ActiveTab && w >= 4 {
+			arrowW := 3
+			if w < 5 {
+				arrowW = 2
+			}
+			g.TabMenuRect = layout.Rect{X: x + w - arrowW, Y: g.TabBarRect.Y, W: arrowW, H: hitH}
+		}
 		x += w
 	}
 	if g.TabHasRight {
@@ -2071,7 +2122,7 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		lb.fillRange(col, hit.Rect.W, " ", baseStyle)
 
 		contentEnd := endCol
-		hasDropdown := geom.IsMobile && hit.Rect.W >= 4
+		hasDropdown := (geom.IsMobile || isActive) && hit.Rect.W >= 4
 		if hasDropdown {
 			contentEnd = endCol - 2
 		}
@@ -2164,6 +2215,11 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 	// Right-aligned git context badge + workspace cwd / machine info (omitted on compact/mobile viewports).
 	if !geom.IsMobile {
 		minCol := (geom.NewTabRect.X - area.X) + geom.NewTabRect.W + 1
+		if !geom.TabMenuRect.Empty() {
+			if end := (geom.TabMenuRect.X - area.X) + geom.TabMenuRect.W + 1; end > minCol {
+				minCol = end
+			}
+		}
 		rCursor := rightLimit
 
 		cwdText := ws.Cwd

@@ -9,6 +9,7 @@ import (
 	"github.com/mattn/go-runewidth"
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/programs"
 	"github.com/jmmaranan/ship-herdr/internal/state"
@@ -80,6 +81,9 @@ func RenderModal(
 	case state.ModalTabList:
 		mg = renderTabListModal(screen, full, st, m, cfg, pal)
 		return 0, 0, false, mg
+	case state.ModalPaneList:
+		mg = renderPaneListModal(screen, full, st, m, cfg, pal)
+		return 0, 0, false, mg
 	}
 	return 0, 0, false, ModalGeometry{}
 }
@@ -124,6 +128,50 @@ func mobileModalRect(full layout.Rect, desiredH int) layout.Rect {
 		W: w,
 		H: h,
 	}
+}
+
+// anchoredModalRect positions a desktop popover modal near (AnchorX, AnchorY) — directly
+// below the clicked dropdown arrow (flipping above if it would overflow the bottom edge)
+// and clamped inside full. Falls back to centeredRect on mobile or when unanchored.
+func anchoredModalRect(full layout.Rect, maxW, desiredH int, m *state.ModalState) layout.Rect {
+	if m == nil || !m.HasAnchor || (full.W > 0 && full.W < 80) {
+		return centeredRect(full, maxW, desiredH)
+	}
+	w := minInt(maxW, maxInt(20, full.W-2))
+	if w > full.W {
+		w = full.W
+	}
+	maxH := maxInt(6, full.H-2)
+	h := desiredH
+	if h <= 0 || h > maxH {
+		h = maxH
+	}
+	if h > full.H {
+		h = full.H
+	}
+	x := m.AnchorX - w/2
+	if x+w > full.X+full.W-1 {
+		x = full.X + full.W - 1 - w
+	}
+	if x < full.X+1 {
+		x = full.X + 1
+	}
+	y := m.AnchorY + 1
+	maxBottom := full.Y + full.H - 1 // keep status bar visible
+	if maxBottom <= full.Y {
+		maxBottom = full.Y + full.H
+	}
+	if y+h > maxBottom {
+		if m.AnchorY-h >= full.Y {
+			y = m.AnchorY - h
+		} else {
+			y = maxBottom - h
+		}
+	}
+	if y < full.Y {
+		y = full.Y
+	}
+	return layout.Rect{X: x, Y: y, W: w, H: h}
 }
 
 func centeredRect(full layout.Rect, maxW, desiredH int) layout.Rect {
@@ -2945,8 +2993,12 @@ func renderTabListModal(
 		tabCount = len(ws.Tabs)
 	}
 	desiredH := modalChromeH + tabCount*modalRowPitch(full, tabCount) + 3
-	box := centeredRect(full, 62, minInt(22, desiredH))
-	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter switch  n new  d close  esc close", "tap · n new · d close"), pal)
+	maxW := 62
+	if m.HasAnchor {
+		maxW = 54
+	}
+	box := anchoredModalRect(full, maxW, minInt(22, desiredH), m)
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter switch  n new  r rename  d close tab  esc close", "tap · n new · r rename · d close"), pal)
 	if inner.Empty() {
 		return mg
 	}
@@ -3072,12 +3124,242 @@ func renderTabListModal(
 
 	if actionBarH > 0 {
 		var btns []modalActionBtn
-		if ws != nil && len(ws.Tabs) > 0 {
-			btns = append(btns, modalActionBtn{"tab:switch", HotkeyChip{Label: "Switch", HotkeyIdx: 0, Tone: ChipPrimary}})
+		hasTabs := ws != nil && len(ws.Tabs) > 0
+		if inner.W >= 46 {
+			if hasTabs {
+				btns = append(btns, modalActionBtn{"tab:switch", HotkeyChip{Label: "Switch", HotkeyIdx: 0, Tone: ChipPrimary}})
+			}
+			btns = append(btns, modalActionBtn{"tab:new", HotkeyChip{Label: "New Tab", HotkeyIdx: 0, Tone: ChipIdle}})
+			if hasTabs {
+				btns = append(btns, modalActionBtn{"tab:rename", HotkeyChip{Label: "Rename", HotkeyIdx: 0, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"tab:close", HotkeyChip{Label: "Close Tab", HotkeyIdx: 0, Tone: ChipDanger}})
+			}
+		} else {
+			if hasTabs {
+				swLbl := "Switch"
+				if inner.W < 31 {
+					swLbl = "Go"
+				}
+				btns = append(btns, modalActionBtn{"tab:switch", HotkeyChip{Label: swLbl, HotkeyIdx: 0, Tone: ChipPrimary}})
+			}
+			btns = append(btns, modalActionBtn{"tab:new", HotkeyChip{Label: "New", HotkeyIdx: 0, Tone: ChipIdle}})
+			if hasTabs {
+				btns = append(btns, modalActionBtn{"tab:rename", HotkeyChip{Label: "Rename", HotkeyIdx: 0, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"tab:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
+			}
 		}
-		btns = append(btns, modalActionBtn{"tab:new", HotkeyChip{Label: "New Tab", HotkeyIdx: 0, Tone: ChipIdle}})
-		if ws != nil && len(ws.Tabs) > 0 {
-			btns = append(btns, modalActionBtn{"tab:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
+	}
+	return mg
+}
+
+// renderPaneListModal displays every pane in the active tab in layout order alongside live
+// status indicators and pane actions (focus, split, zoom, rename, close pane), opened by
+// clicking or tapping any pane's title bar.
+func renderPaneListModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	m *state.ModalState,
+	cfg config.Config,
+	pal config.Palette,
+) ModalGeometry {
+	tab := st.CurrentTab()
+	title := "Panes"
+	if tab != nil {
+		if tn := state.MaskTargetIP(st.TabDisplayName(tab)); tn != "" {
+			title = "Panes · " + tn
+		}
+	}
+	var paneIDs []layout.PaneID
+	if tab != nil && tab.Layout != nil {
+		paneIDs = tab.Layout.PaneIDs()
+	}
+	paneCount := len(paneIDs)
+	if paneCount < 1 {
+		paneCount = 1
+	}
+	desiredH := modalChromeH + paneCount*modalRowPitch(full, paneCount) + 3
+	box := anchoredModalRect(full, 68, minInt(22, desiredH), m)
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter focus  v/s split  z zoom  r rename  d close pane  esc close", "tap · v split · r rename · d close"), pal)
+	if inner.Empty() {
+		return mg
+	}
+	bg := modalBodyBg(pal)
+
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 3)
+	listH := inner.H - actionBarH
+	if listH < 0 {
+		listH = 0
+	}
+	mg.ListH = listH
+
+	if tab == nil || len(paneIDs) == 0 {
+		if listH > 0 {
+			drawText(screen, inner.X+2, inner.Y+listH/2, maxInt(1, inner.W-4), "No panes open", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+		}
+	} else {
+		sel := m.Selected
+		if sel < 0 {
+			sel = 0
+		}
+		if sel >= len(paneIDs) {
+			sel = len(paneIDs) - 1
+		}
+		m.Selected = sel
+
+		rowH, yOff, visRows := dialogRowLayout(len(paneIDs), listH)
+		top := m.Scroll
+		if sel < top {
+			top = sel
+		}
+		if visRows > 0 && sel >= top+visRows {
+			top = sel - visRows + 1
+		}
+		if top > len(paneIDs)-visRows {
+			top = len(paneIDs) - visRows
+		}
+		if top < 0 {
+			top = 0
+		}
+		m.Scroll = top
+
+		iconStyle := programs.IconStyle(cfg.IconStyle)
+		for ri := 0; ri < visRows && top+ri < len(paneIDs); ri++ {
+			idx := top + ri
+			pid := paneIDs[idx]
+			pane := tab.Panes[pid]
+			y := inner.Y + yOff + ri*rowH
+			textY := y + rowH/2
+			isSel := idx == sel
+			isFocused := tab.Layout != nil && tab.Layout.Focus == pid
+
+			rowBg := bg
+			if isSel {
+				rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
+			}
+			rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: rowH}
+			mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: rowRect})
+			fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg))
+			if isSel {
+				for dy := 0; dy < rowH; dy++ {
+					putActiveBar(screen, inner.X, y+dy, pal.Focus)
+				}
+			} else if isFocused {
+				for dy := 0; dy < rowH; dy++ {
+					putActiveBar(screen, inner.X, y+dy, pal.Accent)
+				}
+			}
+
+			col := inner.X + 2
+			rightX := inner.X + inner.W - 2
+			if rightX <= col {
+				rightX = inner.X + inner.W - 1
+			}
+
+			var addr, word string
+			var t *hc.Terminal
+			if pane != nil {
+				addr = state.MaskTargetIP(pane.TerminalAddr)
+				t = st.Terminals[pane.TerminalAddr]
+				word, _, _, _ = st.TerminalStatus(pane.TerminalAddr)
+			}
+
+			dot, dotCol := StatusDotForWordStyled(word, false, cfg.StatusIndicators, pal)
+			if rightX > col+4 {
+				screen.SetContent(rightX, textY, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
+				rightX -= 2
+			}
+			var rightMeta []string
+			if word != "" {
+				rightMeta = append(rightMeta, word)
+			}
+			if addr != "" && inner.W >= 42 {
+				rightMeta = append(rightMeta, addr)
+			}
+			if isFocused {
+				if tab.Zoomed {
+					rightMeta = append(rightMeta, "zoomed")
+				} else if len(paneIDs) > 1 {
+					rightMeta = append(rightMeta, "focused")
+				}
+			}
+			if len(rightMeta) > 0 {
+				metaStr := strings.Join(rightMeta, " · ")
+				mw := runewidth.StringWidth(metaStr)
+				if rightX-mw > col+8 {
+					metaStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1)
+					if isFocused {
+						metaStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true)
+					}
+					drawText(screen, rightX-mw, textY, mw, metaStr, metaStyle)
+					rightX -= mw + 2
+				}
+			}
+
+			numStr := fmt.Sprintf("%d: ", idx+1)
+			numW := runewidth.StringWidth(numStr)
+			drawText(screen, col, textY, numW, numStr, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1).Bold(isFocused || isSel))
+			col += numW
+
+			prog := programs.Resolve(t)
+			if ic := prog.Icon(iconStyle); ic != 0 && col+2 < rightX {
+				icCol := prog.Color
+				if icCol == tcell.ColorDefault {
+					icCol = pal.Accent
+				}
+				screen.SetContent(col, textY, ic, nil, tcell.StyleDefault.Background(rowBg).Foreground(icCol))
+				col += 2
+			}
+
+			if avail := rightX - col; avail > 0 {
+				name := state.TerminalCustomName(t, pane)
+				if name == "" {
+					if prog.Name != "" {
+						name = prog.Name
+					} else if t != nil {
+						name = t.DisplayName()
+					}
+				}
+				if name == "" {
+					name = addr
+				}
+				name = state.MaskTargetIP(name)
+				stLbl := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text)
+				if isSel || isFocused {
+					stLbl = stLbl.Bold(true)
+				}
+				drawText(screen, col, textY, avail, name, stLbl)
+			}
+		}
+	}
+
+	if actionBarH > 0 {
+		var btns []modalActionBtn
+		hasPanes := tab != nil && len(paneIDs) > 0
+		if hasPanes {
+			btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{Label: "Focus", HotkeyIdx: 0, Tone: ChipPrimary}})
+		}
+		if inner.W >= 54 {
+			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{Label: "V-Split", HotkeyIdx: 0, Tone: ChipIdle}})
+			btns = append(btns, modalActionBtn{"pane:split_h", HotkeyChip{Label: "H-Split", HotkeyIdx: 2, Tone: ChipIdle}})
+			if tab != nil && (len(paneIDs) > 1 || tab.Zoomed) {
+				zoomLbl, zoomIdx := "Zoom", 0
+				if tab.Zoomed {
+					zoomLbl, zoomIdx = "Unzoom", 2
+				}
+				btns = append(btns, modalActionBtn{"pane:zoom", HotkeyChip{Label: zoomLbl, HotkeyIdx: zoomIdx, Tone: ChipIdle}})
+			}
+			if hasPanes {
+				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{Label: "Rename", HotkeyIdx: 0, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close Pane", HotkeyIdx: 0, Tone: ChipDanger}})
+			}
+		} else {
+			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
+			if hasPanes {
+				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{Label: "Rename", HotkeyIdx: 0, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
+			}
 		}
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}

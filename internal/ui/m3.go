@@ -665,11 +665,15 @@ func renderRowActionsModal(
 			boxH = full.H
 		}
 		boxW := minInt(48, maxInt(32, full.W-4))
-		box = layout.Rect{
-			X: full.X + (full.W-boxW)/2,
-			Y: full.Y + (full.H-boxH)/2,
-			W: boxW,
-			H: boxH,
+		if m.HasAnchor {
+			box = anchoredModalRect(full, boxW, boxH, m)
+		} else {
+			box = layout.Rect{
+				X: full.X + (full.W-boxW)/2,
+				Y: full.Y + (full.H-boxH)/2,
+				W: boxW,
+				H: boxH,
+			}
 		}
 	}
 

@@ -1586,6 +1586,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleRowActionsModalKey(ctx, m, ev)
 	case state.ModalTabList:
 		a.handleTabListModalKey(ctx, m, ev)
+	case state.ModalPaneList:
+		a.handlePaneListModalKey(ctx, m, ev)
 	}
 }
 
