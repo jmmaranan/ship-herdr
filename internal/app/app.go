@@ -256,8 +256,9 @@ type App struct {
 	batchingKeys        bool
 	pendingKeyBuf       []byte
 	omarchyThemeSig     string
-	hostDisplay         hc.Display // outer terminal display facts probed at startup (fallback for "terminal" theme + cell px)
-	displayFacts        hc.Display // current effective Display facts reported to herdr-core (guarded by runtimesMu)
+	hostDisplayOmarchySig string     // Omarchy signature active when hostDisplay was last probed/refreshed
+	hostDisplay           hc.Display // outer terminal display facts probed at startup (fallback for "terminal" theme + cell px)
+	displayFacts          hc.Display // current effective Display facts reported to herdr-core (guarded by runtimesMu)
 	gitCtx       *gitContextTracker
 	startedAt    time.Time
 	ctrlMu       sync.Mutex
@@ -359,32 +360,34 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 
 	pal := config.PaletteForConfig(cfg)
 	hostDisp := cloneDisplay(opts.HostDisplay)
+	initOmarchySig := config.OmarchyThemeSignature()
 	initFacts := DisplayFactsForPalette(pal, hostDisp)
 
 	return &App{
-		opts:            opts,
-		screen:          screen,
-		client:          client,
-		state:           st,
-		cfg:             cfg,
-		keymap:          km,
-		palette:         pal,
-		hostDisplay:     hostDisp,
-		displayFacts:    initFacts,
-		runtimes:        make(map[layout.PaneID]*paneRuntime),
-		herdrAppDocs:    make(map[string]json.RawMessage),
-		lookedTurn:      make(map[string]uint64),
-		writtenSeen:     make(map[string]uint64),
-		writtenWhere:    make(map[string]string),
-		closingAddrs:    make(map[string]bool),
-		detachingAddrs:  make(map[string]int),
-		windowFocused:   true,
-		installedAgents: make(map[string]map[string]bool),
-		lastAlertAt:     make(map[string]time.Time),
-		alertFn:         ui.SendHostAlert,
-		openURLFn:       defaultOpenURL,
-		openPathFn:      defaultOpenPath,
-		omarchyThemeSig: config.OmarchyThemeSignature(),
+		opts:                  opts,
+		screen:                screen,
+		client:                client,
+		state:                 st,
+		cfg:                   cfg,
+		keymap:                km,
+		palette:               pal,
+		hostDisplay:           hostDisp,
+		hostDisplayOmarchySig: initOmarchySig,
+		displayFacts:          initFacts,
+		runtimes:              make(map[layout.PaneID]*paneRuntime),
+		herdrAppDocs:          make(map[string]json.RawMessage),
+		lookedTurn:            make(map[string]uint64),
+		writtenSeen:           make(map[string]uint64),
+		writtenWhere:          make(map[string]string),
+		closingAddrs:          make(map[string]bool),
+		detachingAddrs:        make(map[string]int),
+		windowFocused:         true,
+		installedAgents:       make(map[string]map[string]bool),
+		lastAlertAt:           make(map[string]time.Time),
+		alertFn:               ui.SendHostAlert,
+		openURLFn:             defaultOpenURL,
+		openPathFn:            defaultOpenPath,
+		omarchyThemeSig:       initOmarchySig,
 		startedAt:       time.Now(),
 		postWake:        make(chan struct{}, 1),
 		renderWake:      make(chan struct{}, 1),
@@ -3652,10 +3655,32 @@ func (a *App) currentDisplayFacts() hc.Display {
 	return d
 }
 
+// refreshHostDisplayForTerminalTheme updates hostDisplay from Omarchy when running
+// on theme="terminal" and Omarchy's active theme has changed since hostDisplay was
+// last probed/refreshed (or if startup probing produced no host colors).
+func (a *App) refreshHostDisplayForTerminalTheme() {
+	if a.cfg.Theme != "terminal" {
+		return
+	}
+	sig := config.OmarchyThemeSignature()
+	if sig == "" {
+		return
+	}
+	if sig == a.hostDisplayOmarchySig && (a.hostDisplay.Fg != nil || a.hostDisplay.Bg != nil) {
+		return
+	}
+	if omPal, _, ok := config.LoadOmarchyPalette(); ok {
+		omPal = config.ApplyFocusColor(omPal, "theme")
+		a.hostDisplay = DisplayFactsForPalette(omPal, hc.Display{Cell: a.hostDisplay.Cell})
+		a.hostDisplayOmarchySig = sig
+	}
+}
+
 // syncDisplayFacts recomputes effective Display facts from the active palette/host display
 // and sends herdr-core FACTS frames to every attached pane stream whose facts changed,
 // allowing herdr-core to emit authoritative DEC mode 2031 (CSI ?997;1|2n) notifications.
 func (a *App) syncDisplayFacts() {
+	a.refreshHostDisplayForTerminalTheme()
 	facts := DisplayFactsForPalette(a.palette, a.hostDisplay)
 	type factsTarget struct {
 		rt     *paneRuntime
@@ -3696,10 +3721,7 @@ func (a *App) checkOmarchyThemeReload() bool {
 	}
 	a.omarchyThemeSig = sig
 	if isTerm {
-		if omPal, _, ok := config.LoadOmarchyPalette(); ok {
-			a.hostDisplay = DisplayFactsForPalette(omPal, hc.Display{Cell: a.hostDisplay.Cell})
-			a.syncDisplayFacts()
-		}
+		a.syncDisplayFacts()
 		return false
 	}
 	a.palette = config.PaletteForConfig(a.cfg)

@@ -72,6 +72,9 @@ func ProbeHostDisplay() hc.Display {
 			break
 		}
 		nr, rerr := unix.Read(inFd, buf)
+		if rerr == syscall.EINTR {
+			continue
+		}
 		if nr > 0 {
 			carry = append(carry, buf[:nr]...)
 			cut := incompleteDisplayTail(carry)

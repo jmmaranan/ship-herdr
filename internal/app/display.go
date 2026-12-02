@@ -34,6 +34,12 @@ func DisplayFactsForPalette(pal config.Palette, host hc.Display) hc.Display {
 		}
 		bgCol := pal.SurfaceLowest
 		if bgCol == tcell.ColorDefault {
+			bgCol = pal.SurfaceDim
+		}
+		if bgCol == tcell.ColorDefault {
+			bgCol = pal.PanelBg
+		}
+		if bgCol == tcell.ColorDefault {
 			bgCol = pal.SidebarBg
 		}
 		if bg := colorToHex(bgCol); bg != "" {
@@ -227,30 +233,46 @@ func parseX11RGB(body []byte) string {
 // incompleteDisplayTail returns the index where a trailing incomplete ESC/CSI/OSC sequence
 // begins (or len(buf) if complete) so chunked reads never split a display reply.
 func incompleteDisplayTail(buf []byte) int {
+	trailingEsc := -1
 	for i := len(buf) - 1; i >= 0 && len(buf)-i <= 64; i-- {
 		if buf[i] != 0x1b {
 			continue
 		}
 		tail := buf[i:]
 		if len(tail) == 1 {
-			return i
+			// A lone trailing ESC may be the first byte of an ST (\x1b\\) closing an earlier
+			// OSC sequence — keep scanning backward for an unclosed \x1b] before settling on i.
+			trailingEsc = i
+			continue
 		}
 		switch tail[1] {
 		case ']':
 			if _, seqLen := findOSCEnd(tail); seqLen == 0 {
 				return i
 			}
+			if trailingEsc >= 0 {
+				return trailingEsc
+			}
 			return len(buf)
 		case '[':
 			for j := 2; j < len(tail); j++ {
 				if tail[j] >= 0x40 && tail[j] <= 0x7e {
+					if trailingEsc >= 0 {
+						return trailingEsc
+					}
 					return len(buf)
 				}
 			}
 			return i
 		default:
+			if trailingEsc >= 0 {
+				return trailingEsc
+			}
 			return len(buf)
 		}
+	}
+	if trailingEsc >= 0 {
+		return trailingEsc
 	}
 	return len(buf)
 }

@@ -705,17 +705,27 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		}
 		lb.reset(area.W, " ", tcell.StyleDefault.Background(divBg).Foreground(pal.Text))
 
+		hasBadge := false
 		if !geom.SidebarGroupRect.Empty() {
+			hasBadge = true
 			if splitHeadersAbove {
 				badgeStart = (geom.SidebarGroupRect.X - (area.X + lblX)) - 1
 			} else {
 				badgeStart = (geom.SidebarGroupRect.X - contentX) - 1
 			}
 		} else if !geom.SidebarSortRect.Empty() {
+			hasBadge = true
 			if splitHeadersAbove {
 				badgeStart = (geom.SidebarSortRect.X - (area.X + lblX)) - 1
 			} else {
 				badgeStart = (geom.SidebarSortRect.X - contentX) - 1
+			}
+		} else if !geom.SidebarFilterRect.Empty() {
+			hasBadge = true
+			if splitHeadersAbove {
+				badgeStart = (geom.SidebarFilterRect.X - (area.X + lblX)) - 1
+			} else {
+				badgeStart = (geom.SidebarFilterRect.X - contentX) - 1
 			}
 		}
 
@@ -728,7 +738,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		if splitHeadersAbove {
 			lblMax = badgeStart
 		}
-		if lblMax < 1 {
+		if lblMax < 1 && !hasBadge {
 			lblMax = div.W - 1
 		}
 		hdrCol := pal.Overlay1
