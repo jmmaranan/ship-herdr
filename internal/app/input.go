@@ -32,6 +32,7 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 		_ = a.flushPendingKeys()
 		a.windowFocused = e.Focused
 		if e.Focused {
+			a.checkOmarchyThemeReload()
 			a.syncSeenLabels()
 			a.maybeBackgroundUpdateCheck(ctx, true)
 		}
@@ -1991,6 +1992,7 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		a.cfg.Theme = config.BuiltinThemes[next]
 		a.palette = config.PaletteForConfig(a.cfg)
 		a.omarchyThemeSig = config.OmarchyThemeSignature()
+		a.syncDisplayFacts()
 	case "focus_color":
 		cur := -1
 		for i, name := range config.BuiltinFocusColors {
@@ -2010,6 +2012,7 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		next := (cur + delta + len(config.BuiltinFocusColors)) % len(config.BuiltinFocusColors)
 		a.cfg.FocusColor = config.BuiltinFocusColors[next]
 		a.palette = config.PaletteForConfig(a.cfg)
+		a.syncDisplayFacts()
 	case "row_density":
 		if a.cfg.RowDensity == "compact" {
 			a.cfg.RowDensity = "comfortable"
@@ -3074,6 +3077,7 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		a.cfg.Theme = it.Value
 		a.palette = config.PaletteForConfig(a.cfg)
 		a.omarchyThemeSig = config.OmarchyThemeSignature()
+		a.syncDisplayFacts()
 		lbl := it.Value
 		if a.palette.SourceName != "" {
 			lbl += " (" + a.palette.SourceName + ")"
@@ -3082,6 +3086,7 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 	case strings.HasPrefix(it.ID, "focus:"):
 		a.cfg.FocusColor = config.NormalizeFocusColor(it.Value)
 		a.palette = config.PaletteForConfig(a.cfg)
+		a.syncDisplayFacts()
 		a.state.SetToast("Focus color: "+a.cfg.FocusColor, false, 1500*time.Millisecond)
 	case strings.HasPrefix(it.ID, "layout:"):
 		a.cfg.LayoutMode = it.Value

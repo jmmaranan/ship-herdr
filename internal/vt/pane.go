@@ -72,13 +72,15 @@ type PaneVT struct {
 	freezeCursorVisible bool
 	freezeCursorStyle   xvt.CursorStyle
 
-	// Kitty keyboard protocol stacks (main & alt screen), xterm modifyOtherKeys, and Mode 2048 in-band resize.
-	kittyMain       []uint8
-	kittyAlt        []uint8
-	kittyInAlt      bool
-	modifyOtherKeys uint8
-	inBandResize    bool
-	csiCarry        []byte
+	// Kitty keyboard protocol stacks (main & alt screen), xterm modifyOtherKeys,
+	// Mode 2031 color scheme updates, and Mode 2048 in-band resize.
+	kittyMain          []uint8
+	kittyAlt           []uint8
+	kittyInAlt         bool
+	modifyOtherKeys    uint8
+	colorSchemeUpdates bool
+	inBandResize       bool
+	csiCarry           []byte
 
 	// Active mouse drag selection in absolute line coordinates (0..TotalLines-1).
 	SelActive   bool
@@ -859,6 +861,14 @@ func (p *PaneVT) InBandResizeEnabled() bool {
 	return p.inBandResize
 }
 
+// ColorSchemeUpdatesEnabled reports whether the terminal application has enabled DEC private mode 2031
+// (color preference / dark-light notifications via CSI ? 997 ; 1|2 n).
+func (p *PaneVT) ColorSchemeUpdatesEnabled() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.colorSchemeUpdates
+}
+
 func (p *PaneVT) activeKittyStackPtr() *[]uint8 {
 	if p.kittyInAlt {
 		return &p.kittyAlt
@@ -953,6 +963,8 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 						switch v {
 						case 1049, 1047, 47:
 							p.kittyInAlt = final == 'h'
+						case 2031:
+							p.colorSchemeUpdates = final == 'h'
 						case 2048:
 							p.inBandResize = final == 'h'
 						}
@@ -962,6 +974,7 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 		case 'p':
 			// DECSTR (CSI ! p) soft terminal reset emitted by herdr-core before replacement paints.
 			if len(params) == 1 && params[0] == '!' {
+				p.colorSchemeUpdates = false
 				p.inBandResize = false
 				p.kittyInAlt = false
 				p.kittyMain = nil

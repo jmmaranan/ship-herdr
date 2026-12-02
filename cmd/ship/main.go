@@ -140,6 +140,10 @@ func main() {
 	}
 	defer client.Close()
 
+	// Probe host terminal colors/cell size (for "terminal" theme & CSI 16t/Mode 2031 FACTS)
+	// before tcell takes ownership of stdin/stdout.
+	hostDisplay := app.ProbeHostDisplay()
+
 	screen, err := tcell.NewScreen()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ship-herdr: failed to create terminal screen: %v\n", err)
@@ -158,6 +162,7 @@ func main() {
 
 	application := app.New(screen, client, app.Options{
 		Version:        version,
+		HostDisplay:    hostDisplay,
 		Session:        *sessionFlag,
 		Socket:         *socketFlag,
 		ControlSocket:  *controlSockFlag,

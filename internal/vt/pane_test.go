@@ -123,22 +123,22 @@ func TestKittyKeyboardStackModifyOtherKeysAndQueryReply(t *testing.T) {
 		t.Fatalf("alt screen push 3: got %d, want 3", kf)
 	}
 
-	// Mode 2048 in-band resize tracking and DECSTR soft reset.
-	if p.InBandResizeEnabled() {
-		t.Fatalf("expected Mode 2048 initially disabled")
+	// Mode 2031 color scheme updates & Mode 2048 in-band resize tracking + DECSTR soft reset.
+	if p.InBandResizeEnabled() || p.ColorSchemeUpdatesEnabled() {
+		t.Fatalf("expected Modes 2031/2048 initially disabled")
 	}
-	p.Write([]byte("\x1b[?2026h\x1b[?2048h"))
-	if !p.InBandResizeEnabled() {
-		t.Fatalf("expected Mode 2048 enabled after CSI ? 2048 h")
+	p.Write([]byte("\x1b[?2026h\x1b[?2031;2048h"))
+	if !p.InBandResizeEnabled() || !p.ColorSchemeUpdatesEnabled() {
+		t.Fatalf("expected Modes 2031 & 2048 enabled after CSI ? 2031;2048 h (2031=%v 2048=%v)", p.ColorSchemeUpdatesEnabled(), p.InBandResizeEnabled())
 	}
-	p.Write([]byte("\x1b[?2048l"))
-	if p.InBandResizeEnabled() {
-		t.Fatalf("expected Mode 2048 disabled after CSI ? 2048 l")
+	p.Write([]byte("\x1b[?2031l\x1b[?2048l"))
+	if p.InBandResizeEnabled() || p.ColorSchemeUpdatesEnabled() {
+		t.Fatalf("expected Modes 2031 & 2048 disabled after l (2031=%v 2048=%v)", p.ColorSchemeUpdatesEnabled(), p.InBandResizeEnabled())
 	}
-	p.Write([]byte("\x1b[?2048h"))
+	p.Write([]byte("\x1b[?2031h\x1b[?2048h"))
 	p.Write([]byte("\x1b[!p"))
-	if p.InBandResizeEnabled() {
-		t.Fatalf("expected DECSTR (CSI ! p) to reset Mode 2048")
+	if p.InBandResizeEnabled() || p.ColorSchemeUpdatesEnabled() {
+		t.Fatalf("expected DECSTR (CSI ! p) to reset Modes 2031 & 2048 (2031=%v 2048=%v)", p.ColorSchemeUpdatesEnabled(), p.InBandResizeEnabled())
 	}
 	if kf, mok := p.KeyboardState(); kf != 0 || mok != 0 {
 		t.Fatalf("expected DECSTR to reset keyboard modes, got (%d, %d)", kf, mok)

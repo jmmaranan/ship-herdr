@@ -46,6 +46,7 @@ type Options struct {
 	ThemeOverride  string
 	LayoutOverride string
 	InitialCwd     string
+	HostDisplay    hc.Display
 }
 
 type sentResizeRecord struct {
@@ -79,6 +80,7 @@ type paneRuntime struct {
 	ownedByOther     bool               // true if another viewer (e.g. herdr-app) resized this PTY
 	last2048Cols     int                // last Mode 2048 in-band resize cols sent via AutomaticInput
 	last2048Rows     int                // last Mode 2048 in-band resize rows sent via AutomaticInput
+	lastDisplayFacts hc.Display         // last Display facts sent via Attach or FACTS frame
 	lastTouchSec     atomic.Int64
 	resizeFreezeWake chan struct{} // signals readStreamLoop to arm fallback unfreeze timer
 	resizeMu         sync.Mutex    // serializes vt.Resize calls outside App.runtimesMu to prevent stale-dim rewinds
@@ -254,6 +256,8 @@ type App struct {
 	batchingKeys        bool
 	pendingKeyBuf       []byte
 	omarchyThemeSig     string
+	hostDisplay         hc.Display // outer terminal display facts probed at startup (fallback for "terminal" theme + cell px)
+	displayFacts        hc.Display // current effective Display facts reported to herdr-core (guarded by runtimesMu)
 	gitCtx       *gitContextTracker
 	startedAt    time.Time
 	ctrlMu       sync.Mutex
@@ -353,6 +357,10 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		opts.InitialCwd, _ = os.Getwd()
 	}
 
+	pal := config.PaletteForConfig(cfg)
+	hostDisp := cloneDisplay(opts.HostDisplay)
+	initFacts := DisplayFactsForPalette(pal, hostDisp)
+
 	return &App{
 		opts:            opts,
 		screen:          screen,
@@ -360,7 +368,9 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		state:           st,
 		cfg:             cfg,
 		keymap:          km,
-		palette:         config.PaletteForConfig(cfg),
+		palette:         pal,
+		hostDisplay:     hostDisp,
+		displayFacts:    initFacts,
 		runtimes:        make(map[layout.PaneID]*paneRuntime),
 		herdrAppDocs:    make(map[string]json.RawMessage),
 		lookedTurn:      make(map[string]uint64),
@@ -665,7 +675,7 @@ func (a *App) Run(ctx context.Context) error {
 			}
 		case <-elapsedTicker.C:
 			elapsedTicks++
-			if config.IsDynamicOmarchyTheme(a.cfg.Theme) {
+			if config.IsDynamicOmarchyTheme(a.cfg.Theme) || (a.cfg.Theme == "terminal" && a.omarchyThemeSig != "") {
 				omarchyEvery := 15
 				if a.omarchyThemeSig != "" {
 					omarchyEvery = 3
@@ -1308,6 +1318,7 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 	if historyLines < 100 {
 		historyLines = vt.DefaultScrollbackLines
 	}
+	attachDisplay := a.currentDisplayFacts()
 	// Open attach stream asynchronously to avoid blocking UI loop.
 	go func() {
 		attachCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -1317,6 +1328,7 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 			History:             historyLines,
 			Cols:                uint16(cols),
 			Rows:                uint16(rows),
+			Display:             attachDisplay,
 			ResizeNotifications: true,
 			Resumed:             !focused,
 		})
@@ -1356,6 +1368,13 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 		rt.ptyRows = actualRows
 		rt.last2048Cols = 0
 		rt.last2048Rows = 0
+		rt.lastDisplayFacts = attachDisplay
+		var pendingFacts *hc.Display
+		if !displayEqual(rt.lastDisplayFacts, a.displayFacts) {
+			latest := cloneDisplay(a.displayFacts)
+			rt.lastDisplayFacts = latest
+			pendingFacts = &latest
+		}
 		attachVT := rt.vt
 		wantFocused := rt.focused
 		wantCols, wantRows := rt.cols, rt.rows
@@ -1382,6 +1401,10 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 			rt.resizeMu.Unlock()
 		}
 
+		if pendingFacts != nil && !displayEmpty(*pendingFacts) {
+			f := cloneDisplay(*pendingFacts)
+			rt.enqueueStreamOp(func() { _ = stream.SendFacts(f) })
+		}
 		if wantFocused {
 			rt.enqueueStreamOp(func() {
 				_ = stream.Focus(true)
@@ -3011,6 +3034,9 @@ func (a *App) spawnTerminalFor(ctx context.Context, cwd, machine, spaceID, tabID
 		Labels: labels,
 		Size:   &hc.InitialSize{Cols: uint16(cols), Rows: uint16(rows)},
 	}
+	if disp := a.currentDisplayFacts(); !displayEmpty(disp) {
+		params.Display = &disp
+	}
 	t, err := c.RunTerminal(ctx, params)
 	if err != nil {
 		return hc.Terminal{}, err
@@ -3619,8 +3645,49 @@ func (a *App) rebuildKeymap() {
 	}
 }
 
+func (a *App) currentDisplayFacts() hc.Display {
+	a.runtimesMu.RLock()
+	d := cloneDisplay(a.displayFacts)
+	a.runtimesMu.RUnlock()
+	return d
+}
+
+// syncDisplayFacts recomputes effective Display facts from the active palette/host display
+// and sends herdr-core FACTS frames to every attached pane stream whose facts changed,
+// allowing herdr-core to emit authoritative DEC mode 2031 (CSI ?997;1|2n) notifications.
+func (a *App) syncDisplayFacts() {
+	facts := DisplayFactsForPalette(a.palette, a.hostDisplay)
+	type factsTarget struct {
+		rt     *paneRuntime
+		stream *hc.Stream
+	}
+	var targets []factsTarget
+	a.runtimesMu.Lock()
+	a.displayFacts = cloneDisplay(facts)
+	if !displayEmpty(facts) {
+		for _, rt := range a.runtimes {
+			if rt == nil || rt.stream == nil {
+				continue
+			}
+			if !displayEqual(rt.lastDisplayFacts, facts) {
+				rt.lastDisplayFacts = cloneDisplay(facts)
+				targets = append(targets, factsTarget{rt: rt, stream: rt.stream})
+			}
+		}
+	}
+	a.runtimesMu.Unlock()
+
+	for _, tg := range targets {
+		s := tg.stream
+		f := cloneDisplay(facts)
+		tg.rt.enqueueStreamOp(func() { _ = s.SendFacts(f) })
+	}
+}
+
 func (a *App) checkOmarchyThemeReload() bool {
-	if !config.IsDynamicOmarchyTheme(a.cfg.Theme) {
+	isDyn := config.IsDynamicOmarchyTheme(a.cfg.Theme)
+	isTerm := a.cfg.Theme == "terminal" && a.omarchyThemeSig != ""
+	if !isDyn && !isTerm {
 		return false
 	}
 	sig := config.OmarchyThemeSignature()
@@ -3628,8 +3695,16 @@ func (a *App) checkOmarchyThemeReload() bool {
 		return false
 	}
 	a.omarchyThemeSig = sig
+	if isTerm {
+		if omPal, _, ok := config.LoadOmarchyPalette(); ok {
+			a.hostDisplay = DisplayFactsForPalette(omPal, hc.Display{Cell: a.hostDisplay.Cell})
+			a.syncDisplayFacts()
+		}
+		return false
+	}
 	a.palette = config.PaletteForConfig(a.cfg)
 	a.paneCache.Clear()
+	a.syncDisplayFacts()
 	if a.palette.SourceName != "" {
 		a.state.SetToast("Omarchy theme: "+a.palette.SourceName, false, 2200*time.Millisecond)
 	}
@@ -3648,6 +3723,7 @@ func (a *App) reloadConfig() {
 	a.keymap = km
 	a.palette = config.PaletteForConfig(cfg)
 	a.omarchyThemeSig = config.OmarchyThemeSignature()
+	a.syncDisplayFacts()
 	a.state.LayoutMode = cfg.LayoutMode
 	a.state.SidebarVisible = cfg.SidebarVisible
 	a.state.SidebarWidth = cfg.SidebarWidth
