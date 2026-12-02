@@ -420,9 +420,24 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 	termY := mainY
 	termH := mainH
 	if st.TabBarVisible && mainH >= 3 {
-		g.TabBarRect = layout.Rect{X: mainX, Y: mainY, W: mainW, H: 1}
-		termY = mainY + 1
-		termH = mainH - 1
+		tabY := mainY
+		// When a horizontally docked desktop sidebar or right drawer is open with a 4-sided
+		// box border (top border at Y=0, header/tabs at Y=1), align the center Ship TabBar
+		// onto Y=1 so SPACES/HERD, Ship tabs, and FILES/CHANGES sit on the exact same row.
+		if !g.IsMobile && !g.PanelVertical && mainH >= 4 {
+			leftBoxed := !g.SidebarRect.Empty() &&
+				(g.SidebarWSRect.Y > g.SidebarRect.Y || g.SidebarAgentRect.Y > g.SidebarRect.Y)
+			rightBoxed := false
+			if g.DrawerOpen && g.DrawerDock != DockNone {
+				rightBoxed, _ = panelBoxInsets(g.DrawerRect)
+			}
+			if leftBoxed || rightBoxed {
+				tabY = mainY + 1
+			}
+		}
+		g.TabBarRect = layout.Rect{X: mainX, Y: tabY, W: mainW, H: 1}
+		termY = tabY + 1
+		termH = mainY + mainH - termY
 	}
 	g.TerminalArea = layout.Rect{X: mainX, Y: termY, W: mainW, H: termH}
 	if !g.TabBarRect.Empty() {
@@ -1813,12 +1828,15 @@ func Render(
 	geom := ComputeGeometryWithConfig(w, h, st, cfg)
 
 	clearTabBarGap := func() {
-		if geom.TabBarRect.Empty() || geom.TerminalArea.Y <= geom.TabBarRect.Y+1 || geom.MainRect.W <= 0 {
+		if geom.TabBarRect.Empty() || geom.MainRect.W <= 0 {
 			return
 		}
 		gapBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
 		var lb lineBuf
 		lb.reset(geom.MainRect.W, " ", tcell.StyleDefault.Background(gapBg).Foreground(pal.Text))
+		for y := geom.MainRect.Y; y < geom.TabBarRect.Y; y++ {
+			lb.flush(screen, geom.MainRect.X, y)
+		}
 		for y := geom.TabBarRect.Y + 1; y < geom.TerminalArea.Y; y++ {
 			lb.flush(screen, geom.MainRect.X, y)
 		}

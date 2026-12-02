@@ -3572,8 +3572,19 @@ func TestAlwaysVisibleCenteredPaneTitleAndPaneListModal(t *testing.T) {
 
 	// 1. Desktop single-pane: [stat icon][agent icon] left-aligned, centered title + ▾, pane ID right-aligned, no status text.
 	//    Active desktop tab pill hosts the '▾' dropdown arrow at its right edge (TabMenuRect).
+	//    When sidebars are collapsed TabBar sits at Y=0; when a boxed sidebar/drawer is open TabBar aligns to Y=1.
 	sim.SetSize(100, 28)
 	gDesk := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gDesk.TabBarRect.Y != 0 {
+		t.Errorf("expected desktop TabBar at Y=0 when both sidebars are collapsed, got Y=%d", gDesk.TabBarRect.Y)
+	}
+	st.SidebarVisible = true
+	gDeskWithSide := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gDeskWithSide.TabBarRect.Y != 1 || gDeskWithSide.SidebarWSRect.Y != 1 {
+		t.Errorf("expected desktop TabBar (Y=%d) aligned with boxed left sidebar header (Y=%d) on row 1", gDeskWithSide.TabBarRect.Y, gDeskWithSide.SidebarWSRect.Y)
+	}
+	st.SidebarVisible = false
+	gDesk = Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if gDesk.TabMenuRect.Empty() || len(gDesk.TabHits) != 1 || !gDesk.TabHits[0].Rect.Contains(gDesk.TabMenuRect.X, gDesk.TabMenuRect.Y) {
 		t.Fatalf("expected active desktop tab pill to host TabMenuRect '▾', got tabs=%+v menu=%+v", gDesk.TabHits, gDesk.TabMenuRect)
 	}
