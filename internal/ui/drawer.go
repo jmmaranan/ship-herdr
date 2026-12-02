@@ -75,7 +75,8 @@ type DrawerViewModel struct {
 type DrawerGeometry struct {
 	Rect            layout.Rect
 	ResizeX         int // desktop horizontal resize border X (-1 if none)
-	ResizeMinY      int // minimum Y where ResizeX border drag is active (below unboxed Row-1 tab strip)
+	ResizeMinY      int // minimum Y where ResizeX border drag is active (below unboxed Row-1 tab/title strip)
+	SplitHeaderY    int // optional unboxed lower split title strip Y excluded from ResizeX (-1 if none)
 	ResizeY         int // desktop vertical resize border Y (-1 if none)
 	ListRect        layout.Rect
 	FilesListRect   layout.Rect

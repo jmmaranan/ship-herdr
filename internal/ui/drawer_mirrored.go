@@ -60,9 +60,10 @@ func renderMirroredDrawer(
 	vm DrawerViewModel,
 ) (curX, curY int, curVisible bool, geom DrawerGeometry) {
 	geom = DrawerGeometry{
-		Rect:    rect,
-		ResizeX: -1,
-		ResizeY: -1,
+		Rect:         rect,
+		ResizeX:      -1,
+		SplitHeaderY: -1,
+		ResizeY:      -1,
 	}
 	if screen == nil || rect.Empty() {
 		return 0, 0, false, geom
@@ -200,7 +201,9 @@ func renderMirroredDrawer(
 	}
 
 	isNarrowDetail := vm.ShowDetail && (vm.Mobile || inner.W < 72)
-	headerAboveBox := boxed && (dock == DockLeft || dock == DockRight) && rect.H >= 5 && (vm.PanelMode == "tabbed" || isNarrowDetail)
+	isSplitVertical := !vm.ShowDetail && vm.PanelMode != "tabbed" && boxed && (dock == DockLeft || dock == DockRight) && rect.H >= 10
+	headerAboveBox := boxed && (dock == DockLeft || dock == DockRight) &&
+		((rect.H >= 5 && (vm.PanelMode == "tabbed" || isNarrowDetail)) || isSplitVertical)
 	if headerAboveBox {
 		geom.ResizeMinY = rect.Y + 1
 	} else {
@@ -209,8 +212,8 @@ func renderMirroredDrawer(
 	tabStripBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
 	colOff := inner.X - rect.X
 	flushRowSides := func(y int, leftSt, rightSt tcell.Style) {
-		if headerAboveBox && y == rect.Y {
-			// Unboxed Row-0 header/tab strip sits above the box top border on Row 1.
+		if headerAboveBox && (y == rect.Y || (geom.SplitHeaderY >= 0 && y == geom.SplitHeaderY)) {
+			// Unboxed flush title/tab strip sits cleanly above its ┌───┐ content box.
 			lb.flush(screen, rect.X, y)
 			return
 		}
@@ -599,7 +602,7 @@ func renderMirroredDrawer(
 			lb.reset(rect.W, " ", baseStyle)
 
 			if r == 0 {
-				drawSplitFilesHeaderInto(&lb, fCol, fInner.W, rect.X, y, filesBounds, pal, vm, &geom, false)
+				drawSplitFilesHeaderInto(&lb, fCol, fInner.W, rect.X, y, filesBounds, pal, vm, &geom, false, false)
 			} else if fFilterOff >= 0 && r == fFilterOff {
 				cx, cy, cv := drawFilesFilterBarInto(&lb, fCol, fInner.W, rect.X, y, filesBounds, pal, vm, &geom, false)
 				if cv {
@@ -610,7 +613,7 @@ func renderMirroredDrawer(
 			}
 
 			if r == 0 {
-				drawSplitChangesHeaderInto(&lb, cCol, cInner.W, rect.X, y, changesBounds, pal, vm, &geom, true)
+				drawSplitChangesHeaderInto(&lb, cCol, cInner.W, rect.X, y, changesBounds, pal, vm, &geom, true, false)
 			} else {
 				drawChangesRowAtY(&lb, cCol, cInner.W, y, cState, pal, vm, &geom)
 			}
@@ -656,28 +659,52 @@ func renderMirroredDrawer(
 
 	// 4b. Vertical column split (Left, Right, or Mobile):
 	// Two complete, independent 4-sided square boxes: FILES top box + CHANGES bottom box.
-	// Both FILES and CHANGES headers live inside their respective boxes.
+	// On horizontal desktop (rect.H >= 10), each box has its own unboxed flush title strip
+	// directly above its ┌───┐ border (FILES on Row 1 aligned with Ship tabs; CHANGES above its box).
 	if boxed && rect.H >= 8 {
+		splitHeadersAbove := isSplitVertical
 		ratio := vm.SplitRatio
 		if ratio < 0.15 || ratio > 0.85 {
 			ratio = 0.55
 		}
 		filesBoxH := int(math.Round(float64(rect.H) * ratio))
-		if filesBoxH < 4 {
-			filesBoxH = 4
+		minSectionH := 4
+		if splitHeadersAbove {
+			minSectionH = 5 // 1-row unboxed title strip + >=4-row box
 		}
-		if filesBoxH > rect.H-4 {
-			filesBoxH = rect.H - 4
+		if filesBoxH < minSectionH {
+			filesBoxH = minSectionH
 		}
-		filesBox := layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: filesBoxH}
-		changesBox := layout.Rect{X: rect.X, Y: rect.Y + filesBoxH, W: rect.W, H: rect.H - filesBoxH}
+		if filesBoxH > rect.H-minSectionH {
+			filesBoxH = rect.H - minSectionH
+		}
+
+		var filesBox, changesBox layout.Rect
+		changesHdrY := -1
+		if splitHeadersAbove {
+			filesBox = layout.Rect{X: rect.X, Y: rect.Y + 1, W: rect.W, H: filesBoxH - 1}
+			changesHdrY = rect.Y + filesBoxH
+			geom.SplitHeaderY = changesHdrY
+			changesBox = layout.Rect{X: rect.X, Y: changesHdrY + 1, W: rect.W, H: rect.H - filesBoxH - 1}
+		} else {
+			filesBox = layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: filesBoxH}
+			changesBox = layout.Rect{X: rect.X, Y: rect.Y + filesBoxH, W: rect.W, H: rect.H - filesBoxH}
+		}
 
 		fInner := layout.Rect{X: filesBox.X + 1 + padX, Y: filesBox.Y + 1, W: filesBox.W - 2 - 2*padX, H: filesBox.H - 2}
 		cInner := layout.Rect{X: changesBox.X + 1 + padX, Y: changesBox.Y + 1, W: changesBox.W - 2 - 2*padX, H: changesBox.H - 2}
 
 		fFilterOff := splitFilesFilterOffset(fInner.H)
 		fHdrRows := 1
-		if fFilterOff >= 0 {
+		if splitHeadersAbove {
+			if fInner.H >= 2 {
+				fFilterOff = 0
+				fHdrRows = 1
+			} else {
+				fFilterOff = -1
+				fHdrRows = 0
+			}
+		} else if fFilterOff >= 0 {
 			fHdrRows = fFilterOff + 1
 		}
 		if fFilterOff < 0 {
@@ -691,8 +718,13 @@ func renderMirroredDrawer(
 		if cFooter {
 			cBodyH--
 		}
-		geom.DividerRect = layout.Rect{X: rect.X, Y: filesBox.Y + filesBox.H - 1, W: rect.W, H: 3}
-		geom.ChangesListRect = insetListTopPad(layout.Rect{X: cInner.X, Y: cInner.Y + 1, W: cInner.W, H: maxInt(0, cBodyH-1)})
+		if splitHeadersAbove {
+			geom.DividerRect = layout.Rect{X: rect.X, Y: changesHdrY, W: rect.W, H: 1}
+			geom.ChangesListRect = insetListTopPad(layout.Rect{X: cInner.X, Y: cInner.Y, W: cInner.W, H: maxInt(0, cBodyH)})
+		} else {
+			geom.DividerRect = layout.Rect{X: rect.X, Y: filesBox.Y + filesBox.H - 1, W: rect.W, H: 3}
+			geom.ChangesListRect = insetListTopPad(layout.Rect{X: cInner.X, Y: cInner.Y + 1, W: cInner.W, H: maxInt(0, cBodyH-1)})
+		}
 		if vm.Tab == DrawerTabChanges {
 			geom.ListRect = geom.ChangesListRect
 		} else {
@@ -711,13 +743,19 @@ func renderMirroredDrawer(
 			}
 		}
 
-		// Draw FILES complete 4-sided box (┌───┐ top, │ ... │ sides, └───┘ bottom).
+		// Draw FILES unboxed title strip (when horizontal desktop) + 4-sided box.
+		if splitHeadersAbove {
+			hdrBounds := layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}
+			lb.reset(rect.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
+			drawSplitFilesHeaderInto(&lb, 0, rect.W, rect.X, rect.Y, hdrBounds, pal, vm, &geom, true, true)
+			flushRow(rect.Y, filesSt)
+		}
 		drawRectBoxTopBottom(filesBox, filesSt)
 		for r := 0; r < fInner.H; r++ {
 			y := fInner.Y + r
 			lb.reset(rect.W, " ", baseStyle)
-			if r == 0 {
-				drawSplitFilesHeaderInto(&lb, colOff, fInner.W, rect.X, y, fInner, pal, vm, &geom, true)
+			if !splitHeadersAbove && r == 0 {
+				drawSplitFilesHeaderInto(&lb, colOff, fInner.W, rect.X, y, fInner, pal, vm, &geom, true, false)
 			} else if fFilterOff >= 0 && r == fFilterOff {
 				cx, cy, cv := drawFilesFilterBarInto(&lb, colOff, fInner.W, rect.X, y, fInner, pal, vm, &geom, false)
 				if cv {
@@ -729,13 +767,19 @@ func renderMirroredDrawer(
 			flushRow(y, filesSt)
 		}
 
-		// Draw CHANGES complete 4-sided box (╭───╮ top, │ ... │ sides, ╰───╯ bottom).
+		// Draw CHANGES unboxed title strip (when horizontal desktop) + 4-sided box.
+		if splitHeadersAbove {
+			cHdrBounds := layout.Rect{X: rect.X, Y: changesHdrY, W: rect.W, H: 1}
+			lb.reset(rect.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
+			drawSplitChangesHeaderInto(&lb, 0, rect.W, rect.X, changesHdrY, cHdrBounds, pal, vm, &geom, false, true)
+			flushRow(changesHdrY, changesSt)
+		}
 		drawRectBoxTopBottom(changesBox, changesSt)
 		for r := 0; r < cBodyH; r++ {
 			y := cInner.Y + r
 			lb.reset(rect.W, " ", baseStyle)
-			if r == 0 {
-				drawSplitChangesHeaderInto(&lb, colOff, cInner.W, rect.X, y, cInner, pal, vm, &geom, false)
+			if !splitHeadersAbove && r == 0 {
+				drawSplitChangesHeaderInto(&lb, colOff, cInner.W, rect.X, y, cInner, pal, vm, &geom, false, false)
 			} else {
 				drawChangesRowAtY(&lb, colOff, cInner.W, y, cState, pal, vm, &geom)
 			}
@@ -867,7 +911,7 @@ func drawSplitColumnRowAtY(
 	includeClose bool,
 ) (int, int, bool) {
 	if y == bounds.Y {
-		drawSplitFilesHeaderInto(lb, colStart, width, rectX, y, bounds, pal, vm, geom, includeClose)
+		drawSplitFilesHeaderInto(lb, colStart, width, rectX, y, bounds, pal, vm, geom, includeClose, false)
 		return 0, 0, false
 	}
 	if !geom.DividerRect.Empty() && y == geom.DividerRect.Y {
@@ -900,8 +944,12 @@ func drawSplitFilesHeaderInto(
 	vm DrawerViewModel,
 	geom *DrawerGeometry,
 	includePanelControls bool,
+	unboxedStrip bool,
 ) {
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	if unboxedStrip {
+		bg = m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
+	}
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
 
@@ -924,13 +972,17 @@ func drawSplitFilesHeaderInto(
 			hdrCol = pal.Subtext0
 		}
 	}
-	avail := rightLimit - (colStart + 1)
+	textStart := colStart + 1
+	if unboxedStrip {
+		textStart = colStart
+	}
+	avail := rightLimit - textStart
 	if avail > 0 {
 		title := "FILES"
 		if vm.FilesTruncated && avail >= 10 {
 			title = "FILES+"
 		}
-		lb.drawText(colStart+1, avail, title, tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
+		lb.drawText(textStart, avail, title, tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
 	}
 }
 
@@ -1009,8 +1061,12 @@ func drawSplitChangesHeaderInto(
 	vm DrawerViewModel,
 	geom *DrawerGeometry,
 	includePanelControls bool,
+	unboxedStrip bool,
 ) {
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	if unboxedStrip {
+		bg = m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
+	}
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width
 
@@ -1062,15 +1118,19 @@ func drawSplitChangesHeaderInto(
 			hdrCol = pal.Subtext0
 		}
 	}
+	textStart := colStart + 1
+	if unboxedStrip {
+		textStart = colStart
+	}
 	lbl := fmt.Sprintf("CHANGES (%d)", len(vm.Repo.Files))
 	if vm.Repo.IsRepo && vm.Repo.Branch != "" {
 		cand := fmt.Sprintf("CHANGES (%d) · %s", len(vm.Repo.Files), vm.Repo.Branch)
-		if runewidth.StringWidth(cand) < rightLimit-colStart-1 {
+		if runewidth.StringWidth(cand) < rightLimit-textStart {
 			lbl = cand
 		}
 	}
-	if avail := rightLimit - (colStart + 1); avail > 0 {
-		lb.drawText(colStart+1, avail, lbl, tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
+	if avail := rightLimit - textStart; avail > 0 {
+		lb.drawText(textStart, avail, lbl, tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
 	}
 }
 

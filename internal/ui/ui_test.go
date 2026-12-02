@@ -3608,14 +3608,24 @@ func TestAlwaysVisibleCenteredPaneTitleAndPaneListModal(t *testing.T) {
 	if rPane, _, _, _ := sim.GetContent(gDeskTabbed.MainRect.X, 2); rPane != '┌' {
 		t.Errorf("expected center pane box top-left '┌' on Row 2, got %q", rPane)
 	}
-	// Split sidebar keeps SPACES + ⋮ inside its Row-1 ┌───┐ box.
+	// Split sidebar (Option A): unboxed flush SPACES ... [⋮] strip on Row 1 aligned with Ship tabs,
+	// SPACES ┌───┐ box on Row 2 aligned with Ship pane, and unboxed HERD strip above HERD ┌───┐ box.
 	st.SidebarPanelMode = "split"
 	gDeskSplit := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	if rSplitBox, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X, 1); rSplitBox != '┌' {
-		t.Errorf("expected split left sidebar box top-left '┌' on Row 1, got %q", rSplitBox)
+	if gDeskSplit.SidebarWSRect.Y != 1 || gDeskSplit.SidebarMenuRect.Y != 1 {
+		t.Errorf("expected split SPACES (Y=%d) and ⋮ (Y=%d) unboxed on Row 1 aligned with TabBar", gDeskSplit.SidebarWSRect.Y, gDeskSplit.SidebarMenuRect.Y)
 	}
-	if gDeskSplit.SidebarWSRect.Y != 2 || gDeskSplit.SidebarMenuRect.Y != 2 {
-		t.Errorf("expected split SPACES (Y=%d) and ⋮ (Y=%d) inside box on Row 2", gDeskSplit.SidebarWSRect.Y, gDeskSplit.SidebarMenuRect.Y)
+	if rSplitTitle, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X, 1); rSplitTitle != 'S' {
+		t.Errorf("expected split SPACES title flush at left edge on Row 1, got %q", rSplitTitle)
+	}
+	if rSplitBox, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X, 2); rSplitBox != '┌' {
+		t.Errorf("expected split SPACES box top-left '┌' on Row 2 aligned with Ship pane, got %q", rSplitBox)
+	}
+	if rHerdHdr, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X, gDeskSplit.SidebarDividerRect.Y); rHerdHdr != 'H' {
+		t.Errorf("expected unboxed HERD title flush at left edge on divider row Y=%d, got %q", gDeskSplit.SidebarDividerRect.Y, rHerdHdr)
+	}
+	if rHerdBox, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X, gDeskSplit.SidebarAgentBoxRect.Y); rHerdBox != '┌' || gDeskSplit.SidebarAgentBoxRect.Y != gDeskSplit.SidebarDividerRect.Y+1 {
+		t.Errorf("expected HERD box top-left '┌' directly below HERD strip (divY=%d boxY=%d ch=%q)", gDeskSplit.SidebarDividerRect.Y, gDeskSplit.SidebarAgentBoxRect.Y, rHerdBox)
 	}
 	st.SidebarVisible = false
 	gDesk = Render(sim, st, mapVT{}, cfg, pal, km, time.Now())

@@ -163,7 +163,9 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	isTabbed := EffectiveSidebarPanelMode(st, geom.IsMobile) == "tabbed"
 	splitBoxes := !isTabbed && !geom.SidebarWSBoxRect.Empty() && !geom.SidebarAgentBoxRect.Empty()
 	isHorizSplit := !isTabbed && geom.SidebarDividerVertical && !geom.SidebarDividerRect.Empty()
-	headerAboveBox := boxed && (dock == DockLeft || dock == DockRight) && isTabbed && area.H >= 5
+	splitHeadersAbove := splitBoxes && !isHorizSplit && geom.SidebarWSBoxRect.Y > area.Y
+	headerAboveBox := boxed && (dock == DockLeft || dock == DockRight) &&
+		((isTabbed && area.H >= 5) || splitHeadersAbove)
 	if headerAboveBox {
 		contentY = area.Y + 2
 		contentH = area.H - 3
@@ -258,8 +260,8 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	}
 
 	flushSidebarRow := func(y int) {
-		if headerAboveBox && y == area.Y {
-			// Unboxed Row-0 tab/header row sits cleanly above the box top border (Row 1).
+		if headerAboveBox && (y == area.Y || (splitHeadersAbove && !geom.SidebarDividerRect.Empty() && y == geom.SidebarDividerRect.Y)) {
+			// Unboxed flush title/tab strip sits cleanly above its ┌───┐ content box.
 			lb.flush(screen, area.X, y)
 			return
 		}
@@ -648,17 +650,28 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 
 	// Workspaces header
 	if wsRect.H > 0 {
-		lb.reset(area.W, " ", baseStyle)
+		hdrBg := bg
+		hdrX := colOff + 1
+		hdrMax := contentW - 5
+		if splitHeadersAbove {
+			hdrBg = m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
+			hdrX = 0
+			hdrMax = area.W - 4
+		}
+		lb.reset(area.W, " ", tcell.StyleDefault.Background(hdrBg).Foreground(pal.Text))
 		hdrCol := pal.Overlay1
 		if panelFocused && st.NavigateSection == 0 {
 			hdrCol = pal.Focus
 		}
-		hdrMax := contentW - 5
 		if !geom.SidebarMenuRect.Empty() {
-			hdrMax = (geom.SidebarMenuRect.X - contentX) - 2
+			if splitHeadersAbove {
+				hdrMax = (geom.SidebarMenuRect.X - area.X) - 1
+			} else {
+				hdrMax = (geom.SidebarMenuRect.X - contentX) - 2
+			}
 		}
 		if hdrMax > 0 {
-			lb.drawText(colOff+1, hdrMax, "SPACES", tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
+			lb.drawText(hdrX, hdrMax, "SPACES", tcell.StyleDefault.Background(hdrBg).Foreground(hdrCol).Bold(true))
 		}
 		drawSidebarMenuBtn()
 		flushSidebarRow(wsRect.Y)
@@ -679,16 +692,31 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		}
 	}
 
-	// Section header between SPACES and HERD (matches ▤ SPACES cleanly without leading dash).
+	// Section header between SPACES and HERD (unboxed flush strip above HERD box on desktop split).
 	div := geom.SidebarDividerRect
 	if !div.Empty() {
-		lb.reset(area.W, " ", baseStyle)
-
+		divBg := bg
+		lblX := colOff + 1
 		badgeStart := contentW
+		if splitHeadersAbove {
+			divBg = m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
+			lblX = 0
+			badgeStart = area.W
+		}
+		lb.reset(area.W, " ", tcell.StyleDefault.Background(divBg).Foreground(pal.Text))
+
 		if !geom.SidebarGroupRect.Empty() {
-			badgeStart = (geom.SidebarGroupRect.X - contentX) - 1
+			if splitHeadersAbove {
+				badgeStart = (geom.SidebarGroupRect.X - area.X) - 1
+			} else {
+				badgeStart = (geom.SidebarGroupRect.X - contentX) - 1
+			}
 		} else if !geom.SidebarSortRect.Empty() {
-			badgeStart = (geom.SidebarSortRect.X - contentX) - 1
+			if splitHeadersAbove {
+				badgeStart = (geom.SidebarSortRect.X - area.X) - 1
+			} else {
+				badgeStart = (geom.SidebarSortRect.X - contentX) - 1
+			}
 		}
 
 		lblPrefix := "HERD"
@@ -697,6 +725,9 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		}
 		label := fmt.Sprintf("%s (%d)", lblPrefix, geom.HerdTotalCount)
 		lblMax := badgeStart - 1
+		if splitHeadersAbove {
+			lblMax = badgeStart
+		}
 		if lblMax < 1 {
 			lblMax = div.W - 1
 		}
@@ -705,9 +736,9 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 			hdrCol = pal.Focus
 		}
 		if lblMax > 0 {
-			lb.drawText(colOff+1, lblMax, label, tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
+			lb.drawText(lblX, lblMax, label, tcell.StyleDefault.Background(divBg).Foreground(hdrCol).Bold(true))
 		}
-		drawHerdBadges(bg)
+		drawHerdBadges(divBg)
 		flushSidebarRow(div.Y)
 		markRow(div.Y)
 	}

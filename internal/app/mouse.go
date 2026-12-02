@@ -225,7 +225,13 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		if sbResizeMinY < a.geom.SidebarRect.Y {
 			sbResizeMinY = a.geom.SidebarRect.Y
 		}
-		if a.geom.SidebarResizeX >= 0 && x == a.geom.SidebarResizeX && y >= sbResizeMinY && y < a.geom.SidebarRect.Y+a.geom.SidebarRect.H {
+		onSidebarBoxY := y >= sbResizeMinY && y < a.geom.SidebarRect.Y+a.geom.SidebarRect.H
+		if !a.geom.SidebarWSBoxRect.Empty() && !a.geom.SidebarAgentBoxRect.Empty() {
+			wsB := a.geom.SidebarWSBoxRect
+			agB := a.geom.SidebarAgentBoxRect
+			onSidebarBoxY = (y >= wsB.Y && y < wsB.Y+wsB.H) || (y >= agB.Y && y < agB.Y+agB.H)
+		}
+		if a.geom.SidebarResizeX >= 0 && x == a.geom.SidebarResizeX && onSidebarBoxY {
 			a.drag = mouseDragState{kind: dragSidebarWidth}
 			return
 		}

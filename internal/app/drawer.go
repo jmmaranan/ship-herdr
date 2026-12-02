@@ -1722,7 +1722,7 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) b
 		if resizeMinY < dg.Rect.Y {
 			resizeMinY = dg.Rect.Y
 		}
-		if dg.ResizeX >= 0 && x == dg.ResizeX && y >= resizeMinY && y < dg.Rect.Y+dg.Rect.H {
+		if dg.ResizeX >= 0 && x == dg.ResizeX && y >= resizeMinY && y < dg.Rect.Y+dg.Rect.H && y != dg.SplitHeaderY {
 			a.drag = mouseDragState{kind: dragDrawerWidth}
 			return true
 		}

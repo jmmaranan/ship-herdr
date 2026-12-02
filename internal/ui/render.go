@@ -1323,15 +1323,47 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 
 	// Classic vertical split (Left or Right desktop):
 	// Two complete, independent 4-sided square boxes: SPACES top box + HERD bottom box.
-	// Both SPACES and HERD headers live inside their respective boxes.
+	// On horizontal desktop (area.H >= 10), each box has its own unboxed flush title strip
+	// directly above its ┌───┐ border (SPACES on Row 1 aligned with Ship tabs; HERD above its box).
 	if boxed && area.H >= 8 {
+		splitHeadersAbove := (dock == DockLeft || dock == DockRight) && area.H >= 10
 		wsBoxH := int(math.Round(float64(area.H) * st.SidebarSplitRatio))
-		if wsBoxH < 4 {
-			wsBoxH = 4
+		minSectionH := 4
+		if splitHeadersAbove {
+			minSectionH = 5 // 1-row unboxed title strip + >=4-row box
 		}
-		if wsBoxH > area.H-4 {
-			wsBoxH = area.H - 4
+		if wsBoxH < minSectionH {
+			wsBoxH = minSectionH
 		}
+		if wsBoxH > area.H-minSectionH {
+			wsBoxH = area.H - minSectionH
+		}
+
+		if splitHeadersAbove {
+			g.SidebarResizeMinY = area.Y + 1
+			wsBox := layout.Rect{X: area.X, Y: area.Y + 1, W: area.W, H: wsBoxH - 1}
+			agHdrY := area.Y + wsBoxH
+			agBox := layout.Rect{X: area.X, Y: agHdrY + 1, W: area.W, H: area.H - wsBoxH - 1}
+			g.SidebarWSBoxRect = wsBox
+			g.SidebarAgentBoxRect = agBox
+
+			wsInner := layout.Rect{X: wsBox.X + 1 + padX, Y: wsBox.Y + 1, W: wsBox.W - 2 - 2*padX, H: wsBox.H - 2}
+			agInner := layout.Rect{X: agBox.X + 1 + padX, Y: agBox.Y + 1, W: agBox.W - 2 - 2*padX, H: agBox.H - 2}
+
+			// Row 1 = unboxed flush SPACES ... [⋮] strip, Row 2 = ┌───┐, Row 3.. = workspace rows (SidebarWSHeaderRows == 2).
+			g.SidebarWSRect = layout.Rect{X: wsInner.X, Y: area.Y, W: wsInner.W, H: 2 + wsInner.H}
+			placeRightPanelControls(area.X, area.Y, area.W)
+			footerRows := placeBottomCollapse(agInner)
+			g.SidebarDividerRect = layout.Rect{X: area.X, Y: agHdrY, W: area.W, H: 1}
+			g.SidebarAgentHeaderRect = g.SidebarDividerRect
+			g.SidebarAgentRect = layout.Rect{X: agInner.X, Y: agInner.Y, W: agInner.W, H: maxInt(0, agInner.H-footerRows)}
+
+			populateWSRows(g.SidebarWSRect)
+			placeHerdBadges(area.X, agHdrY, area.W, 0)
+			populateAgentRows(g.SidebarAgentRect)
+			return
+		}
+
 		wsBox := layout.Rect{X: area.X, Y: area.Y, W: area.W, H: wsBoxH}
 		agBox := layout.Rect{X: area.X, Y: area.Y + wsBoxH, W: area.W, H: area.H - wsBoxH}
 		g.SidebarWSBoxRect = wsBox
