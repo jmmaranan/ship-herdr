@@ -848,6 +848,9 @@ func (a *App) drawerDetailBodySize() (detailW, bodyH int) {
 	if detailW < 10 {
 		detailW = 40
 	}
+	if a.geom.Drawer.DetailBodyH > 0 {
+		return detailW, a.geom.Drawer.DetailBodyH
+	}
 	headerRows := ui.DrawerDetailHeaderRows(dr.H)
 	bodyH = dr.H - headerRows
 	if bodyH < 1 {

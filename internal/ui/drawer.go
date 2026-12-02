@@ -84,6 +84,7 @@ type DrawerGeometry struct {
 	DividerRect     layout.Rect
 	DividerVertical bool
 	DetailRect      layout.Rect
+	DetailBodyH     int // exact visible detail body row height passed to prepareDetailState
 	HScrollRect     layout.Rect // horizontal scrollbar track rect inside DetailRect when unwrapped & overflowing
 	HScrollMax      int         // max horizontal scroll column offset (0 when no overflow)
 	HScrollOffset   int         // clamped horizontal scroll offset
@@ -657,7 +658,8 @@ func renderDrawerSideBySide(
 
 	listState := prepareListState(vm, listRect.H)
 	detailHdrRows := DrawerDetailHeaderRows(detailRect.H)
-	detailState := prepareDetailState(vm, detailRect.W, maxInt(0, detailRect.H-detailHdrRows))
+	geom.DetailBodyH = maxInt(0, detailRect.H-detailHdrRows)
+	detailState := prepareDetailState(vm, detailRect.W, geom.DetailBodyH)
 
 	splitCol := leftCol + listRect.W
 	detailStartCol := splitCol + 1
@@ -691,7 +693,7 @@ func renderDrawerSideBySide(
 		// Right half: Detail action bar (r == 0), breathing gap (r < detailHdrRows), or detail body row.
 		if !detailRect.Empty() && r < detailRect.H && detailStartCol < rect.W {
 			if r == 0 {
-				drawDetailActionBarInto(lb, detailStartCol, detailRect.W, rect.X+detailStartCol, y, bounds, pal, vm, geom)
+				drawDetailActionBarInto(lb, detailStartCol, detailRect.W, rect.X+detailStartCol, y, bounds, pal, vm, geom, false)
 			} else if r >= detailHdrRows {
 				drawDetailBodyRowInto(lb, detailStartCol, detailRect.W, rect.X+detailStartCol, y, r-detailHdrRows, detailState, pal, vm, geom)
 			}
@@ -747,13 +749,14 @@ func renderDrawerDetailSection(
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
 	detailHdrRows := DrawerDetailHeaderRows(detailRect.H)
-	ds := prepareDetailState(vm, detailRect.W, maxInt(0, detailRect.H-detailHdrRows))
+	geom.DetailBodyH = maxInt(0, detailRect.H-detailHdrRows)
+	ds := prepareDetailState(vm, detailRect.W, geom.DetailBodyH)
 
 	for r := 0; r < detailRect.H; r++ {
 		y := detailRect.Y + r
 		lb.reset(rect.W, " ", baseStyle)
 		if r == 0 {
-			drawDetailActionBarInto(lb, leftCol, detailRect.W, detailRect.X, y, bounds, pal, vm, geom)
+			drawDetailActionBarInto(lb, leftCol, detailRect.W, detailRect.X, y, bounds, pal, vm, geom, false)
 		} else if r >= detailHdrRows {
 			drawDetailBodyRowInto(lb, leftCol, detailRect.W, detailRect.X, y, r-detailHdrRows, ds, pal, vm, geom)
 		}
@@ -1812,11 +1815,15 @@ func drawDetailActionBarInto(
 	pal config.Palette,
 	vm DrawerViewModel,
 	geom *DrawerGeometry,
+	unboxedStrip bool,
 ) {
 	if width <= 0 {
 		return
 	}
 	bg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
+	if unboxedStrip {
+		bg = m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
+	}
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0)
 	lb.fillRange(colStart, width, " ", baseStyle)
 

@@ -201,9 +201,11 @@ func renderMirroredDrawer(
 	}
 
 	isNarrowDetail := vm.ShowDetail && (vm.Mobile || inner.W < 72)
+	isWideDetail := vm.ShowDetail && !vm.Mobile && inner.W >= 72
+	isTabbedList := !vm.ShowDetail && vm.PanelMode == "tabbed"
 	isSplitVertical := !vm.ShowDetail && vm.PanelMode != "tabbed" && boxed && (dock == DockLeft || dock == DockRight) && rect.H >= 10
 	headerAboveBox := boxed && (dock == DockLeft || dock == DockRight) &&
-		((rect.H >= 5 && (vm.PanelMode == "tabbed" || isNarrowDetail)) || isSplitVertical)
+		((rect.H >= 5 && (isTabbedList || isNarrowDetail || isWideDetail)) || isSplitVertical)
 	if headerAboveBox {
 		geom.ResizeMinY = rect.Y + 1
 	} else {
@@ -248,7 +250,8 @@ func renderMirroredDrawer(
 			drawRectBoxTopBottom(layout.Rect{X: rect.X, Y: rect.Y + 1, W: rect.W, H: rect.H - 1}, borderStyle)
 			boxInner := layout.Rect{X: inner.X, Y: rect.Y + 2, W: inner.W, H: rect.H - 3}
 			geom.DetailRect = boxInner
-			ds := prepareDetailState(vm, boxInner.W, maxInt(0, boxInner.H))
+			geom.DetailBodyH = maxInt(0, boxInner.H)
+			ds := prepareDetailState(vm, boxInner.W, geom.DetailBodyH)
 			// Unboxed desktop detail action bar above the box, flush edge-to-edge with box width.
 			lb.reset(rect.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
 			hdrBounds := layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}
@@ -262,12 +265,12 @@ func renderMirroredDrawer(
 			if barW >= cw+6 {
 				cx := rect.W - cw
 				if addDrawerButton(&geom, "close", rect.X+cx, rect.Y, cw, hdrBounds) {
-					lb.fillRange(0, rect.W, " ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0))
+					lb.fillRange(0, rect.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
 					drawHotkeyChipInto(&lb, cx, closeChip, pal)
 					barW = rect.W - cw - closeGap
 				}
 			}
-			drawDetailActionBarInto(&lb, 0, barW, rect.X, rect.Y, hdrBounds, pal, vm, &geom)
+			drawDetailActionBarInto(&lb, 0, barW, rect.X, rect.Y, hdrBounds, pal, vm, &geom, true)
 			flushRow(rect.Y, borderStyle)
 			// Rows inside box (Row 2..H-2).
 			for r := 0; r < boxInner.H; r++ {
@@ -282,7 +285,8 @@ func renderMirroredDrawer(
 		detailH := inner.H
 		geom.DetailRect = layout.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: detailH}
 		detailHeaderRows := DrawerDetailHeaderRows(detailH)
-		ds := prepareDetailState(vm, inner.W, maxInt(0, detailH-detailHeaderRows))
+		geom.DetailBodyH = maxInt(0, detailH-detailHeaderRows)
+		ds := prepareDetailState(vm, inner.W, geom.DetailBodyH)
 
 		for r := 0; r < detailH; r++ {
 			y := inner.Y + r
@@ -307,7 +311,7 @@ func renderMirroredDrawer(
 							barW = inner.W - cw - closeGap
 						}
 					}
-					drawDetailActionBarInto(&lb, colOff, barW, inner.X, y, inner, pal, vm, &geom)
+					drawDetailActionBarInto(&lb, colOff, barW, inner.X, y, inner, pal, vm, &geom, false)
 				}
 				flushRow(y, headerBorderStyle)
 			} else if r < detailHeaderRows {
@@ -321,7 +325,7 @@ func renderMirroredDrawer(
 	}
 
 	// --- Case 2: Wide Side-by-Side (Detail open on wide desktop or wide vertical band >= 72 cols) ---
-	if vm.ShowDetail && !vm.Mobile && inner.W >= 72 {
+	if isWideDetail {
 		leftBoxW := int(math.Round(float64(rect.W) * 0.38))
 		if leftBoxW < 30 {
 			leftBoxW = 30
@@ -329,8 +333,13 @@ func renderMirroredDrawer(
 		if maxLeftW := rect.W - 30; leftBoxW > maxLeftW {
 			leftBoxW = maxLeftW
 		}
-		leftBox := layout.Rect{X: rect.X, Y: rect.Y, W: leftBoxW, H: rect.H}
-		rightBox := layout.Rect{X: rect.X + leftBoxW, Y: rect.Y, W: rect.W - leftBoxW, H: rect.H}
+		boxY, boxH := rect.Y, rect.H
+		if headerAboveBox {
+			boxY = rect.Y + 1
+			boxH = rect.H - 1
+		}
+		leftBox := layout.Rect{X: rect.X, Y: boxY, W: leftBoxW, H: boxH}
+		rightBox := layout.Rect{X: rect.X + leftBoxW, Y: boxY, W: rect.W - leftBoxW, H: boxH}
 		_, lPadX := panelBoxInsets(leftBox)
 		_, rPadX := panelBoxInsets(rightBox)
 		leftInner := layout.Rect{X: leftBox.X + 1 + lPadX, Y: leftBox.Y + 1, W: leftBox.W - 2 - 2*lPadX, H: leftBox.H - 2}
@@ -343,20 +352,28 @@ func renderMirroredDrawer(
 		geom.DetailRect = detailBounds
 
 		if vm.PanelMode == "tabbed" {
-			geom.ListRect = insetListTopPad(layout.Rect{X: listBounds.X, Y: listBounds.Y + 2, W: listBounds.W, H: maxInt(0, listBounds.H-2)})
+			listTopOff := 2
+			if headerAboveBox {
+				listTopOff = 1
+			}
+			geom.ListRect = insetListTopPad(layout.Rect{X: listBounds.X, Y: listBounds.Y + listTopOff, W: listBounds.W, H: maxInt(0, listBounds.H-listTopOff)})
 			if vm.Tab == DrawerTabFiles {
 				geom.FilesListRect = geom.ListRect
 			} else {
 				geom.ChangesListRect = geom.ListRect
 			}
 		} else {
-			computeSplitColumnRects(listBounds, vm, &geom)
+			computeSplitColumnRects(listBounds, vm, &geom, headerAboveBox)
 		}
 
 		fState := prepareFilesListState(vm, geom.FilesListRect.H)
 		cState := prepareChangesListState(vm, geom.ChangesListRect.H)
 		detailHeaderRows := DrawerDetailHeaderRows(detailBounds.H)
-		dState := prepareDetailState(vm, detailBounds.W, maxInt(0, detailBounds.H-detailHeaderRows))
+		if headerAboveBox {
+			detailHeaderRows = 0
+		}
+		geom.DetailBodyH = maxInt(0, detailBounds.H-detailHeaderRows)
+		dState := prepareDetailState(vm, detailBounds.W, geom.DetailBodyH)
 
 		leftSt, rightSt := mutedBorderStyle, mutedBorderStyle
 		if vm.PanelFocused {
@@ -365,6 +382,40 @@ func renderMirroredDrawer(
 			} else {
 				leftSt = focusBorderStyle
 			}
+		}
+		if headerAboveBox {
+			// Unboxed Row-1 header strips for both left list box and right detail box, aligned with Ship tabs.
+			lb.reset(rect.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
+			leftHdrW := leftBoxW - 1
+			if leftHdrW < 1 {
+				leftHdrW = leftBoxW
+			}
+			leftHdrBounds := layout.Rect{X: rect.X, Y: rect.Y, W: leftHdrW, H: 1}
+			if vm.PanelMode == "tabbed" {
+				drawTabbedHeaderInto(&lb, 0, leftHdrW, rect.X, rect.Y, leftHdrBounds, pal, vm, &geom, true)
+			} else {
+				drawSplitFilesHeaderInto(&lb, 0, leftHdrW, rect.X, rect.Y, leftHdrBounds, pal, vm, &geom, true, true)
+			}
+			rightHdrStart := leftBoxW
+			rightHdrW := rect.W - rightHdrStart
+			rightHdrBounds := layout.Rect{X: rect.X + rightHdrStart, Y: rect.Y, W: rightHdrW, H: 1}
+			barW := rightHdrW
+			closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
+			cw := closeChip.Width()
+			closeGap := 2
+			if rightHdrW < 40 {
+				closeGap = 1
+			}
+			if barW >= cw+6 {
+				cx := rightHdrStart + rightHdrW - cw
+				if addDrawerButton(&geom, "close", rect.X+cx, rect.Y, cw, rightHdrBounds) {
+					lb.fillRange(rightHdrStart, rightHdrW, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
+					drawHotkeyChipInto(&lb, cx, closeChip, pal)
+					barW = rightHdrW - cw - closeGap
+				}
+			}
+			drawDetailActionBarInto(&lb, rightHdrStart, barW, rightHdrBounds.X, rect.Y, rightHdrBounds, pal, vm, &geom, true)
+			lb.flush(screen, rect.X, rect.Y)
 		}
 		drawRectBoxTopBottom(leftBox, leftSt)
 		drawRectBoxTopBottom(rightBox, rightSt)
@@ -387,7 +438,16 @@ func renderMirroredDrawer(
 			lb.reset(rect.W, " ", baseStyle)
 
 			if vm.PanelMode == "tabbed" {
-				if r == 0 {
+				if headerAboveBox {
+					if r == 0 {
+						cx, cy, cv := drawTabbedContextInto(&lb, leftCol, leftInner.W, rect.X, y, listBounds, pal, vm, &geom)
+						if cv {
+							curX, curY, curVisible = cx, cy, true
+						}
+					} else {
+						drawMirroredListRowAtY(&lb, leftCol, leftInner.W, y, fState, cState, pal, vm, &geom)
+					}
+				} else if r == 0 {
 					drawTabbedHeaderInto(&lb, leftCol, leftInner.W, rect.X, y, listBounds, pal, vm, &geom, false)
 				} else if r == 1 {
 					cx, cy, cv := drawTabbedContextInto(&lb, leftCol, leftInner.W, rect.X, y, listBounds, pal, vm, &geom)
@@ -398,13 +458,13 @@ func renderMirroredDrawer(
 					drawMirroredListRowAtY(&lb, leftCol, leftInner.W, y, fState, cState, pal, vm, &geom)
 				}
 			} else {
-				cx, cy, cv := drawSplitColumnRowAtY(&lb, leftCol, leftInner.W, rect.X, y, listBounds, fState, cState, pal, vm, &geom, true)
+				cx, cy, cv := drawSplitColumnRowAtY(&lb, leftCol, leftInner.W, rect.X, y, listBounds, fState, cState, pal, vm, &geom, true, headerAboveBox)
 				if cv {
 					curX, curY, curVisible = cx, cy, true
 				}
 			}
 
-			if r == 0 {
+			if !headerAboveBox && r == 0 {
 				barW := detailBounds.W
 				closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
 				cw := closeChip.Width()
@@ -420,7 +480,7 @@ func renderMirroredDrawer(
 						barW = detailBounds.W - cw - closeGap
 					}
 				}
-				drawDetailActionBarInto(&lb, detailStart, barW, detailBounds.X, y, detailBounds, pal, vm, &geom)
+				drawDetailActionBarInto(&lb, detailStart, barW, detailBounds.X, y, detailBounds, pal, vm, &geom, false)
 			} else if r >= detailHeaderRows {
 				drawDetailBodyRowInto(&lb, detailStart, detailBounds.W, detailBounds.X, y, r-detailHeaderRows, dState, pal, vm, &geom)
 			}
@@ -794,7 +854,7 @@ func renderMirroredDrawer(
 	}
 
 	// Compact fallback when vertical split height < 8 rows.
-	computeSplitColumnRects(bodyBounds, vm, &geom)
+	computeSplitColumnRects(bodyBounds, vm, &geom, false)
 	fState := prepareFilesListState(vm, geom.FilesListRect.H)
 	cState := prepareChangesListState(vm, geom.ChangesListRect.H)
 
@@ -811,7 +871,7 @@ func renderMirroredDrawer(
 	for r := 0; r < bodyH; r++ {
 		y := inner.Y + r
 		lb.reset(rect.W, " ", baseStyle)
-		cx, cy, cv := drawSplitColumnRowAtY(&lb, colOff, inner.W, rect.X, y, bodyBounds, fState, cState, pal, vm, &geom, true)
+		cx, cy, cv := drawSplitColumnRowAtY(&lb, colOff, inner.W, rect.X, y, bodyBounds, fState, cState, pal, vm, &geom, true, false)
 		if cv {
 			curX, curY, curVisible = cx, cy, true
 		}
@@ -829,7 +889,7 @@ func renderMirroredDrawer(
 	return curX, curY, curVisible, geom
 }
 
-func computeSplitColumnRects(bounds layout.Rect, vm DrawerViewModel, geom *DrawerGeometry) {
+func computeSplitColumnRects(bounds layout.Rect, vm DrawerViewModel, geom *DrawerGeometry, headerLifted bool) {
 	if bounds.Empty() {
 		return
 	}
@@ -837,9 +897,12 @@ func computeSplitColumnRects(bounds layout.Rect, vm DrawerViewModel, geom *Drawe
 	if ratio < 0.15 || ratio > 0.85 {
 		ratio = 0.55
 	}
-	// Reserve row 0 (FILES header) + row 1 (filter bar).
 	if bounds.H < 6 {
-		geom.FilesListRect = layout.Rect{X: bounds.X, Y: bounds.Y + 1, W: bounds.W, H: maxInt(0, bounds.H-1)}
+		topOff := 1
+		if headerLifted {
+			topOff = 0
+		}
+		geom.FilesListRect = layout.Rect{X: bounds.X, Y: bounds.Y + topOff, W: bounds.W, H: maxInt(0, bounds.H-topOff)}
 		geom.ListRect = geom.FilesListRect
 		return
 	}
@@ -852,7 +915,15 @@ func computeSplitColumnRects(bounds layout.Rect, vm DrawerViewModel, geom *Drawe
 	}
 	fFilterOff := splitFilesFilterOffset(filesTotalH)
 	fHdrRows := 1
-	if fFilterOff >= 0 {
+	if headerLifted {
+		if filesTotalH >= 2 {
+			fFilterOff = 0
+			fHdrRows = 1
+		} else {
+			fFilterOff = -1
+			fHdrRows = 0
+		}
+	} else if fFilterOff >= 0 {
 		fHdrRows = fFilterOff + 1
 	}
 	geom.FilesListRect = insetListTopPad(layout.Rect{X: bounds.X, Y: bounds.Y + fHdrRows, W: bounds.W, H: maxInt(0, filesTotalH-fHdrRows)})
@@ -909,8 +980,9 @@ func drawSplitColumnRowAtY(
 	vm DrawerViewModel,
 	geom *DrawerGeometry,
 	includeClose bool,
+	headerLifted bool,
 ) (int, int, bool) {
-	if y == bounds.Y {
+	if !headerLifted && y == bounds.Y {
 		drawSplitFilesHeaderInto(lb, colStart, width, rectX, y, bounds, pal, vm, geom, includeClose, false)
 		return 0, 0, false
 	}
@@ -922,7 +994,15 @@ func drawSplitColumnRowAtY(
 	if !geom.DividerRect.Empty() {
 		filesTotalH = geom.DividerRect.Y - bounds.Y
 	}
-	if fFilterOff := splitFilesFilterOffset(filesTotalH); fFilterOff >= 0 && y == bounds.Y+fFilterOff && !geom.FilesListRect.Empty() && geom.FilesListRect.Y >= bounds.Y+fFilterOff+1 {
+	fFilterOff := splitFilesFilterOffset(filesTotalH)
+	if headerLifted {
+		if filesTotalH >= 2 {
+			fFilterOff = 0
+		} else {
+			fFilterOff = -1
+		}
+	}
+	if fFilterOff >= 0 && y == bounds.Y+fFilterOff && !geom.FilesListRect.Empty() && geom.FilesListRect.Y >= bounds.Y+fFilterOff+1 {
 		return drawFilesFilterBarInto(lb, colStart, width, rectX, y, bounds, pal, vm, geom, false)
 	}
 	if !geom.FilesListRect.Empty() && y >= geom.FilesListRect.Y && y < geom.FilesListRect.Y+geom.FilesListRect.H {

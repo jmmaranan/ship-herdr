@@ -750,8 +750,86 @@ func TestDrawerChangesDiffSoftWrapAndHScroll(t *testing.T) {
 	}
 
 	// 3. DiffCursorMetrics agrees with wrapped visual row count & cursor mapping.
-	curRow, totalRows, _, maxCol := DiffCursorMetrics(diff.Lines, gWrap.DetailRect.W, gWrap.DetailRect.H-DrawerDetailHeaderRows(gWrap.DetailRect.H), 3, true)
+	curRow, totalRows, _, maxCol := DiffCursorMetrics(diff.Lines, gWrap.DetailRect.W, gWrap.DetailBodyH, 3, true)
 	if maxCol != 0 || totalRows <= len(diff.Lines) || curRow <= 2 {
 		t.Errorf("expected wrapped DiffCursorMetrics for line 3 to reflect extra wrapped rows, got curRow=%d totalRows=%d maxCol=%d", curRow, totalRows, maxCol)
+	}
+}
+
+func TestDrawerDetailBodyHAndWideSideBySideUnboxedHeaders(t *testing.T) {
+	pal := config.PaletteByName("tokyo_night")
+	preview := &workspace.FilePreview{
+		RelPath:    "main.go",
+		SizeBytes:  128,
+		TotalLines: 3,
+		Lines:      []string{"package main", "func main() {}", "// end"},
+	}
+
+	// 1. Narrow drill-in detail (headerAboveBox): DetailBodyH == DetailRect.H and Row-0 uses SurfaceLowest.
+	sim := newDrawerSimScreen(t, 48, 16)
+	rect := layout.Rect{X: 0, Y: 0, W: 48, H: 16}
+	vmNarrow := DrawerViewModel{
+		PanelMode:    "tabbed",
+		PanelFocused: true,
+		Dock:         DockRight,
+		Tab:          DrawerTabFiles,
+		Focus:        DrawerFocusDetail,
+		ShowDetail:   true,
+		Preview:      preview,
+	}
+	_, _, _, gNarrow := RenderDrawer(sim, rect, pal, vmNarrow)
+	sim.Show()
+	assertButtonsValid(t, gNarrow)
+	if gNarrow.DetailBodyH != gNarrow.DetailRect.H || gNarrow.DetailBodyH != rect.H-3 {
+		t.Fatalf("narrow detail: got DetailBodyH=%d DetailRect.H=%d, want %d", gNarrow.DetailBodyH, gNarrow.DetailRect.H, rect.H-3)
+	}
+	// Find an empty gap cell on the unboxed detail action bar (between Close and Wrap) and verify SurfaceLowest bg.
+	closeBtn, okClose := findButton(gNarrow, "close")
+	if !okClose {
+		t.Fatalf("expected close button in narrow detail bar: %+v", gNarrow.Buttons)
+	}
+	_, _, gapSt, _ := sim.GetContent(closeBtn.Rect.X-1, rect.Y)
+	_, gapBg, _ := gapSt.Decompose()
+	if gapBg != pal.SurfaceLowest {
+		t.Errorf("narrow detail unboxed strip gap bg=%v, want SurfaceLowest=%v", gapBg, pal.SurfaceLowest)
+	}
+
+	// 2. Wide side-by-side detail (both tabbed and split) on horizontal desktop:
+	//    Headers lifted onto Row 0 (SurfaceLowest), boxes start on Row 1 ('┌'), DetailBodyH == DetailRect.H.
+	for _, mode := range []string{"tabbed", "split"} {
+		simWide := newDrawerSimScreen(t, 96, 20)
+		rectW := layout.Rect{X: 0, Y: 0, W: 96, H: 20}
+		vmWide := DrawerViewModel{
+			PanelMode:    mode,
+			PanelFocused: true,
+			Dock:         DockRight,
+			Tab:          DrawerTabFiles,
+			Focus:        DrawerFocusDetail,
+			ShowDetail:   true,
+			Preview:      preview,
+			TreeEntries:  []workspace.TreeEntry{{Name: "main.go", RelPath: "main.go"}},
+		}
+		_, _, _, gWide := RenderDrawer(simWide, rectW, pal, vmWide)
+		simWide.Show()
+		assertButtonsValid(t, gWide)
+		if gWide.ResizeMinY != rectW.Y+1 {
+			t.Errorf("wide %s: expected ResizeMinY=%d, got %d", mode, rectW.Y+1, gWide.ResizeMinY)
+		}
+		if rBox, _, _, _ := simWide.GetContent(rectW.X, rectW.Y+1); rBox != '┌' {
+			t.Errorf("wide %s: expected left box top-left '┌' on Row 1, got %q", mode, rBox)
+		}
+		if gWide.DetailBodyH != gWide.DetailRect.H || gWide.DetailBodyH != rectW.H-3 {
+			t.Errorf("wide %s: got DetailBodyH=%d DetailRect.H=%d, want %d", mode, gWide.DetailBodyH, gWide.DetailRect.H, rectW.H-3)
+		}
+		wClose, okWC := findButton(gWide, "close")
+		if !okWC || wClose.Rect.Y != rectW.Y {
+			t.Errorf("wide %s: expected close button on unboxed Row 0, got ok=%v rect=%+v", mode, okWC, wClose.Rect)
+		} else {
+			_, _, stW, _ := simWide.GetContent(wClose.Rect.X-1, rectW.Y)
+			_, bgW, _ := stW.Decompose()
+			if bgW != pal.SurfaceLowest {
+				t.Errorf("wide %s: unboxed detail strip gap bg=%v, want SurfaceLowest=%v", mode, bgW, pal.SurfaceLowest)
+			}
+		}
 	}
 }
