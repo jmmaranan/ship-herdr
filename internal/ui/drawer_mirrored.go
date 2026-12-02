@@ -252,25 +252,29 @@ func renderMirroredDrawer(
 			geom.DetailRect = boxInner
 			geom.DetailBodyH = maxInt(0, boxInner.H)
 			ds := prepareDetailState(vm, boxInner.W, geom.DetailBodyH)
-			// Unboxed desktop detail action bar above the box, flush edge-to-edge with box width.
+			// Unboxed desktop detail action bar above the box, aligned 1-col inside ┌───┐ borders.
 			lb.reset(rect.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
-			hdrBounds := layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}
-			barW := rect.W
+			hdrStart, hdrW := 0, rect.W
+			if rect.W >= 4 {
+				hdrStart, hdrW = 1, rect.W-2
+			}
+			hdrBounds := layout.Rect{X: rect.X + hdrStart, Y: rect.Y, W: hdrW, H: 1}
+			barW := hdrW
 			closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
 			cw := closeChip.Width()
 			closeGap := 2
-			if rect.W < 40 {
+			if hdrW < 40 {
 				closeGap = 1
 			}
 			if barW >= cw+6 {
-				cx := rect.W - cw
+				cx := hdrStart + hdrW - cw
 				if addDrawerButton(&geom, "close", rect.X+cx, rect.Y, cw, hdrBounds) {
-					lb.fillRange(0, rect.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
+					lb.fillRange(hdrStart, hdrW, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
 					drawHotkeyChipInto(&lb, cx, closeChip, pal)
-					barW = rect.W - cw - closeGap
+					barW = hdrW - cw - closeGap
 				}
 			}
-			drawDetailActionBarInto(&lb, 0, barW, rect.X, rect.Y, hdrBounds, pal, vm, &geom, true)
+			drawDetailActionBarInto(&lb, hdrStart, barW, hdrBounds.X, rect.Y, hdrBounds, pal, vm, &geom, true)
 			flushRow(rect.Y, borderStyle)
 			// Rows inside box (Row 2..H-2).
 			for r := 0; r < boxInner.H; r++ {
@@ -384,20 +388,24 @@ func renderMirroredDrawer(
 			}
 		}
 		if headerAboveBox {
-			// Unboxed Row-1 header strips for both left list box and right detail box, aligned with Ship tabs.
+			// Unboxed Row-1 header strips for both left list box and right detail box, aligned 1-col inside ┌───┐ borders.
 			lb.reset(rect.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
-			leftHdrW := leftBoxW - 1
-			if leftHdrW < 1 {
-				leftHdrW = leftBoxW
+			leftHdrStart, leftHdrW := 0, leftBoxW
+			if leftBoxW >= 4 {
+				leftHdrStart, leftHdrW = 1, leftBoxW-2
 			}
-			leftHdrBounds := layout.Rect{X: rect.X, Y: rect.Y, W: leftHdrW, H: 1}
+			leftHdrBounds := layout.Rect{X: rect.X + leftHdrStart, Y: rect.Y, W: leftHdrW, H: 1}
 			if vm.PanelMode == "tabbed" {
-				drawTabbedHeaderInto(&lb, 0, leftHdrW, rect.X, rect.Y, leftHdrBounds, pal, vm, &geom, true)
+				drawTabbedHeaderInto(&lb, leftHdrStart, leftHdrW, rect.X, rect.Y, leftHdrBounds, pal, vm, &geom, true)
 			} else {
-				drawSplitFilesHeaderInto(&lb, 0, leftHdrW, rect.X, rect.Y, leftHdrBounds, pal, vm, &geom, true, true)
+				drawSplitFilesHeaderInto(&lb, leftHdrStart, leftHdrW, rect.X, rect.Y, leftHdrBounds, pal, vm, &geom, true, true)
 			}
 			rightHdrStart := leftBoxW
-			rightHdrW := rect.W - rightHdrStart
+			rightHdrW := rect.W - leftBoxW
+			if rightHdrW >= 4 {
+				rightHdrStart = leftBoxW + 1
+				rightHdrW -= 2
+			}
 			rightHdrBounds := layout.Rect{X: rect.X + rightHdrStart, Y: rect.Y, W: rightHdrW, H: 1}
 			barW := rightHdrW
 			closeChip := HotkeyChip{Label: "✕", HotkeyIdx: -1, Tone: ChipIdle}
@@ -500,9 +508,13 @@ func renderMirroredDrawer(
 			if boxHasFooter {
 				boxBodyH--
 			}
-			hdrBounds := layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}
+			hdrStart, hdrW := 0, rect.W
+			if rect.W >= 4 {
+				hdrStart, hdrW = 1, rect.W-2
+			}
+			hdrBounds := layout.Rect{X: rect.X + hdrStart, Y: rect.Y, W: hdrW, H: 1}
 			lb.reset(rect.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
-			drawTabbedHeaderInto(&lb, 0, rect.W, rect.X, rect.Y, hdrBounds, pal, vm, &geom, true)
+			drawTabbedHeaderInto(&lb, hdrStart, hdrW, rect.X, rect.Y, hdrBounds, pal, vm, &geom, true)
 			flushRow(rect.Y, borderStyle)
 
 			bodyBounds := layout.Rect{X: boxInner.X, Y: boxInner.Y, W: boxInner.W, H: boxBodyH}
@@ -804,10 +816,14 @@ func renderMirroredDrawer(
 		}
 
 		// Draw FILES unboxed title strip (when horizontal desktop) + 4-sided box.
+		splitHdrStart, splitHdrW := 0, rect.W
+		if rect.W >= 4 {
+			splitHdrStart, splitHdrW = 1, rect.W-2
+		}
 		if splitHeadersAbove {
-			hdrBounds := layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}
+			hdrBounds := layout.Rect{X: rect.X + splitHdrStart, Y: rect.Y, W: splitHdrW, H: 1}
 			lb.reset(rect.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
-			drawSplitFilesHeaderInto(&lb, 0, rect.W, rect.X, rect.Y, hdrBounds, pal, vm, &geom, true, true)
+			drawSplitFilesHeaderInto(&lb, splitHdrStart, splitHdrW, rect.X, rect.Y, hdrBounds, pal, vm, &geom, true, true)
 			flushRow(rect.Y, filesSt)
 		}
 		drawRectBoxTopBottom(filesBox, filesSt)
@@ -829,9 +845,9 @@ func renderMirroredDrawer(
 
 		// Draw CHANGES unboxed title strip (when horizontal desktop) + 4-sided box.
 		if splitHeadersAbove {
-			cHdrBounds := layout.Rect{X: rect.X, Y: changesHdrY, W: rect.W, H: 1}
+			cHdrBounds := layout.Rect{X: rect.X + splitHdrStart, Y: changesHdrY, W: splitHdrW, H: 1}
 			lb.reset(rect.W, " ", tcell.StyleDefault.Background(tabStripBg).Foreground(pal.Subtext0))
-			drawSplitChangesHeaderInto(&lb, 0, rect.W, rect.X, changesHdrY, cHdrBounds, pal, vm, &geom, false, true)
+			drawSplitChangesHeaderInto(&lb, splitHdrStart, splitHdrW, rect.X, changesHdrY, cHdrBounds, pal, vm, &geom, false, true)
 			flushRow(changesHdrY, changesSt)
 		}
 		drawRectBoxTopBottom(changesBox, changesSt)

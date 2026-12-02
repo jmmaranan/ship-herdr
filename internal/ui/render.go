@@ -1162,7 +1162,11 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 		if headerAboveBox {
 			segY = area.Y
 			g.SidebarResizeMinY = area.Y + 1
-			hdrX, hdrW = area.X, area.W
+			if area.W >= 4 {
+				hdrX, hdrW = area.X+1, area.W-2
+			} else {
+				hdrX, hdrW = area.X, area.W
+			}
 			boxInner = layout.Rect{
 				X: area.X + 1 + padX,
 				Y: area.Y + 2,
@@ -1350,16 +1354,20 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 			wsInner := layout.Rect{X: wsBox.X + 1 + padX, Y: wsBox.Y + 1, W: wsBox.W - 2 - 2*padX, H: wsBox.H - 2}
 			agInner := layout.Rect{X: agBox.X + 1 + padX, Y: agBox.Y + 1, W: agBox.W - 2 - 2*padX, H: agBox.H - 2}
 
-			// Row 1 = unboxed flush SPACES ... [⋮] strip, Row 2 = ┌───┐, Row 3.. = workspace rows (SidebarWSHeaderRows == 2).
+			// Row 1 = unboxed 1-col border-aligned SPACES ... [⋮] strip, Row 2 = ┌───┐, Row 3.. = workspace rows (SidebarWSHeaderRows == 2).
+			hdrX, hdrW := area.X, area.W
+			if area.W >= 4 {
+				hdrX, hdrW = area.X+1, area.W-2
+			}
 			g.SidebarWSRect = layout.Rect{X: wsInner.X, Y: area.Y, W: wsInner.W, H: 2 + wsInner.H}
-			placeRightPanelControls(area.X, area.Y, area.W)
+			placeRightPanelControls(hdrX, area.Y, hdrW)
 			footerRows := placeBottomCollapse(agInner)
 			g.SidebarDividerRect = layout.Rect{X: area.X, Y: agHdrY, W: area.W, H: 1}
 			g.SidebarAgentHeaderRect = g.SidebarDividerRect
 			g.SidebarAgentRect = layout.Rect{X: agInner.X, Y: agInner.Y, W: agInner.W, H: maxInt(0, agInner.H-footerRows)}
 
 			populateWSRows(g.SidebarWSRect)
-			placeHerdBadges(area.X, agHdrY, area.W, 0)
+			placeHerdBadges(hdrX, agHdrY, hdrW, 0)
 			populateAgentRows(g.SidebarAgentRect)
 			return
 		}

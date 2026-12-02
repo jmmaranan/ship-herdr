@@ -971,16 +971,16 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 	if gTab.SidebarCloseRect.X != splitSbCloseX {
 		t.Fatalf("Spaces bottom collapse button shifted between split (%d) and tabbed (%d)", splitSbCloseX, gTab.SidebarCloseRect.X)
 	}
-	if gTab.SidebarMenuRect.X+gTab.SidebarMenuRect.W != gTab.SidebarRect.X+gTab.SidebarRect.W {
-		t.Fatalf("expected tabbed Spaces ⋮ flush with right edge (%d), got %+v (split was X=%d)", gTab.SidebarRect.X+gTab.SidebarRect.W, gTab.SidebarMenuRect, splitSbMenuX)
+	if gTab.SidebarMenuRect.X+gTab.SidebarMenuRect.W != gTab.SidebarRect.X+gTab.SidebarRect.W-1 {
+		t.Fatalf("expected tabbed Spaces ⋮ inset 1-col inside right edge (%d), got %+v (split was X=%d)", gTab.SidebarRect.X+gTab.SidebarRect.W-1, gTab.SidebarMenuRect, splitSbMenuX)
 	}
-	if tabFilesBtn, ok := findButton(gTab.Drawer, "tab:files"); !ok || tabFilesBtn.Rect.X != gTab.DrawerRect.X {
-		t.Fatalf("expected tab:files flush with drawer left edge (%d): %+v", gTab.DrawerRect.X, gTab.Drawer.Buttons)
+	if tabFilesBtn, ok := findButton(gTab.Drawer, "tab:files"); !ok || tabFilesBtn.Rect.X != gTab.DrawerRect.X+1 {
+		t.Fatalf("expected tab:files inset 1-col inside drawer left edge (%d): %+v", gTab.DrawerRect.X+1, gTab.Drawer.Buttons)
 	}
 	tabDrwMenuBtn, okDrwTab := findButton(gTab.Drawer, "menu")
 	tabDrwCloseBtn, okDrwCloseTab := findButton(gTab.Drawer, "close")
-	if !okDrwTab || tabDrwMenuBtn.Rect.X+tabDrwMenuBtn.Rect.W != gTab.DrawerRect.X+gTab.DrawerRect.W {
-		t.Fatalf("expected tabbed Code ⋮ flush with right edge (%d), got %+v (split was %+v)", gTab.DrawerRect.X+gTab.DrawerRect.W, tabDrwMenuBtn.Rect, splitDrwMenuBtn.Rect)
+	if !okDrwTab || tabDrwMenuBtn.Rect.X+tabDrwMenuBtn.Rect.W != gTab.DrawerRect.X+gTab.DrawerRect.W-1 {
+		t.Fatalf("expected tabbed Code ⋮ inset 1-col inside right edge (%d), got %+v (split was %+v)", gTab.DrawerRect.X+gTab.DrawerRect.W-1, tabDrwMenuBtn.Rect, splitDrwMenuBtn.Rect)
 	}
 	if !okDrwCloseTab || tabDrwCloseBtn.Rect.X != splitDrwCloseBtn.Rect.X {
 		t.Fatalf("Code bottom-left collapse button shifted between split (%+v) and tabbed (%+v)", splitDrwCloseBtn.Rect, tabDrwCloseBtn.Rect)
@@ -3596,11 +3596,11 @@ func TestAlwaysVisibleCenteredPaneTitleAndPaneListModal(t *testing.T) {
 	if gDeskTabbed.TabBarRect.Y != 1 || gDeskTabbed.SidebarTabSpacesRect.Y != 1 {
 		t.Errorf("expected desktop TabBar (Y=%d) and tabbed sidebar tabs (Y=%d) aligned on Row 1", gDeskTabbed.TabBarRect.Y, gDeskTabbed.SidebarTabSpacesRect.Y)
 	}
-	if gDeskTabbed.SidebarTabSpacesRect.X != gDeskTabbed.SidebarRect.X {
-		t.Errorf("expected tabbed SPACES flush with sidebar left edge (%d), got X=%d", gDeskTabbed.SidebarRect.X, gDeskTabbed.SidebarTabSpacesRect.X)
+	if gDeskTabbed.SidebarTabSpacesRect.X != gDeskTabbed.SidebarRect.X+1 {
+		t.Errorf("expected tabbed SPACES inset 1-col inside sidebar left edge (%d), got X=%d", gDeskTabbed.SidebarRect.X+1, gDeskTabbed.SidebarTabSpacesRect.X)
 	}
-	if gDeskTabbed.SidebarMenuRect.X+gDeskTabbed.SidebarMenuRect.W != gDeskTabbed.SidebarRect.X+gDeskTabbed.SidebarRect.W {
-		t.Errorf("expected tabbed ⋮ flush with sidebar right edge (%d), got rect=%+v", gDeskTabbed.SidebarRect.X+gDeskTabbed.SidebarRect.W, gDeskTabbed.SidebarMenuRect)
+	if gDeskTabbed.SidebarMenuRect.X+gDeskTabbed.SidebarMenuRect.W != gDeskTabbed.SidebarRect.X+gDeskTabbed.SidebarRect.W-1 {
+		t.Errorf("expected tabbed ⋮ inset 1-col inside sidebar right edge (%d), got rect=%+v", gDeskTabbed.SidebarRect.X+gDeskTabbed.SidebarRect.W-1, gDeskTabbed.SidebarMenuRect)
 	}
 	if rBox, _, _, _ := sim.GetContent(gDeskTabbed.SidebarRect.X, 2); rBox != '┌' {
 		t.Errorf("expected tabbed left sidebar box top-left '┌' on Row 2 aligned with panes, got %q", rBox)
@@ -3608,21 +3608,27 @@ func TestAlwaysVisibleCenteredPaneTitleAndPaneListModal(t *testing.T) {
 	if rPane, _, _, _ := sim.GetContent(gDeskTabbed.MainRect.X, 2); rPane != '┌' {
 		t.Errorf("expected center pane box top-left '┌' on Row 2, got %q", rPane)
 	}
-	// Split sidebar (Option A): unboxed flush SPACES ... [⋮] strip on Row 1 aligned with Ship tabs,
+	// Split sidebar (Option A): unboxed 1-col border-aligned SPACES ... [⋮] strip on Row 1 aligned with Ship tabs,
 	// SPACES ┌───┐ box on Row 2 aligned with Ship pane, and unboxed HERD strip above HERD ┌───┐ box.
 	st.SidebarPanelMode = "split"
 	gDeskSplit := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if gDeskSplit.SidebarWSRect.Y != 1 || gDeskSplit.SidebarMenuRect.Y != 1 {
 		t.Errorf("expected split SPACES (Y=%d) and ⋮ (Y=%d) unboxed on Row 1 aligned with TabBar", gDeskSplit.SidebarWSRect.Y, gDeskSplit.SidebarMenuRect.Y)
 	}
-	if rSplitTitle, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X, 1); rSplitTitle != 'S' {
-		t.Errorf("expected split SPACES title flush at left edge on Row 1, got %q", rSplitTitle)
+	if rSplitPad, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X, 1); rSplitPad != ' ' {
+		t.Errorf("expected 1-col blank pad before split SPACES on Row 1, got %q", rSplitPad)
+	}
+	if rSplitTitle, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X+1, 1); rSplitTitle != 'S' {
+		t.Errorf("expected split SPACES title aligned 1-col inside left border on Row 1, got %q", rSplitTitle)
 	}
 	if rSplitBox, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X, 2); rSplitBox != '┌' {
 		t.Errorf("expected split SPACES box top-left '┌' on Row 2 aligned with Ship pane, got %q", rSplitBox)
 	}
-	if rHerdHdr, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X, gDeskSplit.SidebarDividerRect.Y); rHerdHdr != 'H' {
-		t.Errorf("expected unboxed HERD title flush at left edge on divider row Y=%d, got %q", gDeskSplit.SidebarDividerRect.Y, rHerdHdr)
+	if rHerdPad, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X, gDeskSplit.SidebarDividerRect.Y); rHerdPad != ' ' {
+		t.Errorf("expected 1-col blank pad before split HERD on divider row Y=%d, got %q", gDeskSplit.SidebarDividerRect.Y, rHerdPad)
+	}
+	if rHerdHdr, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X+1, gDeskSplit.SidebarDividerRect.Y); rHerdHdr != 'H' {
+		t.Errorf("expected unboxed HERD title aligned 1-col inside left border on divider row Y=%d, got %q", gDeskSplit.SidebarDividerRect.Y, rHerdHdr)
 	}
 	if rHerdBox, _, _, _ := sim.GetContent(gDeskSplit.SidebarRect.X, gDeskSplit.SidebarAgentBoxRect.Y); rHerdBox != '┌' || gDeskSplit.SidebarAgentBoxRect.Y != gDeskSplit.SidebarDividerRect.Y+1 {
 		t.Errorf("expected HERD box top-left '┌' directly below HERD strip (divY=%d boxY=%d ch=%q)", gDeskSplit.SidebarDividerRect.Y, gDeskSplit.SidebarAgentBoxRect.Y, rHerdBox)

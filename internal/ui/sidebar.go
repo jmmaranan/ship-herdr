@@ -655,8 +655,8 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		hdrMax := contentW - 5
 		if splitHeadersAbove {
 			hdrBg = m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
-			hdrX = 0
-			hdrMax = area.W - 4
+			hdrX = 1
+			hdrMax = area.W - 5
 		}
 		lb.reset(area.W, " ", tcell.StyleDefault.Background(hdrBg).Foreground(pal.Text))
 		hdrCol := pal.Overlay1
@@ -665,7 +665,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		}
 		if !geom.SidebarMenuRect.Empty() {
 			if splitHeadersAbove {
-				hdrMax = (geom.SidebarMenuRect.X - area.X) - 1
+				hdrMax = (geom.SidebarMenuRect.X - (area.X + hdrX)) - 1
 			} else {
 				hdrMax = (geom.SidebarMenuRect.X - contentX) - 2
 			}
@@ -700,20 +700,20 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		badgeStart := contentW
 		if splitHeadersAbove {
 			divBg = m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
-			lblX = 0
-			badgeStart = area.W
+			lblX = 1
+			badgeStart = area.W - 2
 		}
 		lb.reset(area.W, " ", tcell.StyleDefault.Background(divBg).Foreground(pal.Text))
 
 		if !geom.SidebarGroupRect.Empty() {
 			if splitHeadersAbove {
-				badgeStart = (geom.SidebarGroupRect.X - area.X) - 1
+				badgeStart = (geom.SidebarGroupRect.X - (area.X + lblX)) - 1
 			} else {
 				badgeStart = (geom.SidebarGroupRect.X - contentX) - 1
 			}
 		} else if !geom.SidebarSortRect.Empty() {
 			if splitHeadersAbove {
-				badgeStart = (geom.SidebarSortRect.X - area.X) - 1
+				badgeStart = (geom.SidebarSortRect.X - (area.X + lblX)) - 1
 			} else {
 				badgeStart = (geom.SidebarSortRect.X - contentX) - 1
 			}
