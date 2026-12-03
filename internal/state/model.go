@@ -242,7 +242,6 @@ const (
 	ModalTemplates
 	ModalLauncher
 	ModalPalette
-	ModalNotifications
 	ModalPaneTransfer
 	ModalUpdate
 	ModalShipMenu
@@ -345,40 +344,42 @@ type WorktreeModalItem struct {
 
 // ModalState stores UI state for the currently open modal overlay.
 type ModalState struct {
-	Kind            ModalKind
-	Title           string
-	Prompt          string
-	Query           string
-	Cursor          int
-	Scroll          int
-	Selected        int
-	InputAction     InputAction
-	ConfirmAction   ConfirmAction
-	ConfirmMessage  string
-	TargetWS        int
-	TargetTab       int
-	TargetPane      layout.PaneID
-	TargetAddr      string
-	Items           []NavigatorItem
-	LauncherItems   []LauncherItem
-	PaletteItems    []PaletteItem
-	PromptMode      bool
-	TaskPrompt      string
-	LaunchTarget    string // "", "tab", "split-v", "split-h" (Launcher target chip)
-	CaptureKey      bool   // Help/Keybind editor: waiting for keypress
-	CaptureDirect   bool   // Help/Keybind editor: record direct combo instead of prefix+KEY
-	CaptureField    string // TOML field being rebound
-	CaptureLabel    string // human label being rebound
-	PendingSpec     string // candidate spec awaiting conflict override confirmation
-	ConflictSummary string // colliding action label(s)
-	KeysDirty       bool   // unsaved keybinding changes exist
-	NotifFilter     string // "", "unread", "blocked" (for ModalNotifications)
-	Extra           string // secondary field (e.g. machine name or selected launcher key)
-	RowActionKind   string // "agent" or "workspace" (for ModalRowActions)
-	RowActionPinned bool   // current pin state for ModalRowActions
-	HasAnchor       bool   // desktop popover positioning near clicked control (e.g. ▾)
-	AnchorX         int
-	AnchorY         int
+	Kind             ModalKind
+	Title            string
+	Prompt           string
+	Query            string
+	Cursor           int
+	Scroll           int
+	Selected         int
+	InputAction      InputAction
+	ConfirmAction    ConfirmAction
+	ConfirmMessage   string
+	TargetWS         int
+	TargetTab        int
+	TargetPane       layout.PaneID
+	TargetAddr       string
+	Items            []NavigatorItem
+	LauncherItems    []LauncherItem
+	PaletteItems     []PaletteItem
+	PromptMode       bool
+	TaskPrompt       string
+	LaunchTarget     string // "", "tab", "split-v", "split-h" (Launcher target chip)
+	CaptureKey       bool   // Help/Keybind editor: waiting for keypress
+	CaptureDirect    bool   // Help/Keybind editor: record direct combo instead of prefix+KEY
+	CaptureField     string // TOML field being rebound
+	CaptureLabel     string // human label being rebound
+	PendingSpec      string // candidate spec awaiting conflict override confirmation
+	ConflictSummary  string // colliding action label(s)
+	KeysDirty        bool   // unsaved keybinding changes exist
+	Extra            string // secondary field (e.g. machine name or selected launcher key)
+	RowActionKind    string // "agent" or "workspace" (for ModalRowActions)
+	RowActionPinned  bool   // current pin state for ModalRowActions
+	RowActionSettled bool   // current settle state for ModalRowActions
+	RowActionSnoozed bool   // current snooze state for ModalRowActions
+	RowActionStatus  string // current agent status for ModalRowActions
+	HasAnchor        bool   // desktop popover positioning near clicked control (e.g. ▾)
+	AnchorX          int
+	AnchorY          int
 
 	// New Workspace folder tree & autocomplete state (ModalNewWorkspace)
 	DirBrowsePath string

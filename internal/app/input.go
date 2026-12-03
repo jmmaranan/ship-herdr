@@ -236,8 +236,6 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		} else {
 			a.state.SetToast("No pending notifications", false, 2*time.Second)
 		}
-	case config.ActionOpenNotifications:
-		a.openNotificationsModal(ctx)
 	case config.ActionOpenBoard:
 		a.openBoardModal()
 	case config.ActionWorkspacePicker, config.ActionToggleSidebar:
@@ -1591,8 +1589,6 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleLauncherModalKey(ctx, m, ev)
 	case state.ModalPalette:
 		a.handlePaletteModalKey(ctx, m, ev)
-	case state.ModalNotifications:
-		a.handleNotificationsModalKey(ctx, m, ev)
 	case state.ModalPaneTransfer:
 		a.handlePaneTransferModalKey(ctx, m, ev)
 	case state.ModalUpdate:
@@ -1729,10 +1725,10 @@ func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
 		closeMobileOverlays()
 		a.state.Mode = state.ModeNormal
 		a.executeBinding(ctx, config.Binding{Action: config.ActionCommandPalette})
-	case "menu:alerts":
+	case "menu:board", "menu:alerts":
 		closeMobileOverlays()
 		a.state.Mode = state.ModeNormal
-		a.executeBinding(ctx, config.Binding{Action: config.ActionOpenNotifications})
+		a.openBoardModal()
 	case "menu:new_space":
 		closeMobileOverlays()
 		a.state.Mode = state.ModeNormal

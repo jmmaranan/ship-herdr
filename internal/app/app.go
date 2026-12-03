@@ -2339,7 +2339,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			a.tryAdoptTerminal(ctx, t)
 		}
 		// Keep writtenSeen monotonic with echoed herdr.seen values from other clients,
-		// and keep Alert Inbox read/unread state in lockstep with herdr.seen.
+		// and keep notification read/unread state in lockstep with herdr.seen.
 		if t := a.state.Terminals[n.Terminal]; t != nil {
 			if echoed, ok := state.ParseSeenTurn(t); ok {
 				if prev, exists := a.writtenSeen[n.Terminal]; exists && echoed < prev {
@@ -2726,7 +2726,7 @@ func (a *App) togglePinTerminal(addr string) {
 }
 
 // isTerminalCurrentlyUnread reports whether addr currently presents an unread / unseen state
-// via `herdr.seen < turn`, local pane status sequence, or unread Alert Inbox notifications.
+// via `herdr.seen < turn`, local pane status sequence, or unread notifications.
 func (a *App) isTerminalCurrentlyUnread(addr string) bool {
 	if addr == "" {
 		return false
@@ -2863,7 +2863,7 @@ func (a *App) applyTerminalReadUnread(addr, mode string, syncRPC bool) (finalUnr
 
 // renameAgent sets (or clears when empty) a custom agent/terminal name via the `ship.name`
 // herdr-core label (since herdr-core has no terminal.rename RPC) and syncs any mounted pane's
-// CustomName so HERD, pane headers, auto-named tabs, Alert Inbox, and restarts stay in sync.
+// CustomName so HERD, pane headers, auto-named tabs, Board, and restarts stay in sync.
 func (a *App) renameAgent(addr, name string, syncRPC bool) error {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {

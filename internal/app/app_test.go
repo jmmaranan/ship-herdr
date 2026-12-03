@@ -1903,7 +1903,9 @@ func TestResponsiveMobileInboxDrawerAutoZoomAndResizeTransitions(t *testing.T) {
 	})
 	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
 	waitFor("Esc dismissed mobile Inbox", func() bool {
-		return readState(func(st *state.AppState) bool { return !st.MobileInboxOpen && st.Mode == state.ModeNormal && st.SidebarVisible })
+		return readState(func(st *state.AppState) bool {
+			return !st.MobileInboxOpen && st.Mode == state.ModeNormal && st.SidebarVisible
+		})
 	})
 
 	// 5. CLI `ship layout desktop` overrides narrow viewport; `ship layout auto` returns to mobile.
@@ -2644,14 +2646,18 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 	sim.InjectKey(tcell.KeyRune, 'B', tcell.ModShift)
 	waitFor("panels swapped left<->right", func() bool {
 		ch := make(chan bool, 1)
-		a.post(func() { ch <- a.state.PanelSwapped && a.geom.DrawerDock == ui.DockLeft && a.geom.SidebarDock == ui.DockRight })
+		a.post(func() {
+			ch <- a.state.PanelSwapped && a.geom.DrawerDock == ui.DockLeft && a.geom.SidebarDock == ui.DockRight
+		})
 		return <-ch
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'O', tcell.ModShift)
 	waitFor("panels rotated to vertical (top/bottom)", func() bool {
 		ch := make(chan bool, 1)
-		a.post(func() { ch <- a.geom.PanelVertical && a.geom.DrawerDock == ui.DockTop && a.geom.SidebarDock == ui.DockBottom })
+		a.post(func() {
+			ch <- a.geom.PanelVertical && a.geom.DrawerDock == ui.DockTop && a.geom.SidebarDock == ui.DockBottom
+		})
 		return <-ch
 	})
 	// Reset orientation via CLI `ship panels --orientation auto --swap=false --sidebar-mode tabbed`
@@ -3144,12 +3150,12 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 		})
 	})
 
-	// 2. Open Alert Inbox via ctrl+b i -> Quick Reply ('r') sends without switching workspace!
+	// 2. Open Agent Board via ctrl+b i -> Quick Reply ('r') sends without switching workspace!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'i', tcell.ModNone)
-	waitFor("Alert Inbox modal opened", func() bool {
+	waitFor("Agent Board modal opened", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.Modal != nil && st.Modal.Kind == state.ModalNotifications
+			return st.Modal != nil && st.Modal.Kind == state.ModalBoard
 		})
 	})
 	sim.InjectKey(tcell.KeyRune, 'r', tcell.ModNone)
@@ -3175,7 +3181,9 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'a', tcell.ModNone)
 	waitFor("ctrl+b a focused HERD panel directly", func() bool {
-		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 1 })
+		return readState(func(st *state.AppState) bool {
+			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 1
+		})
 	})
 	a.post(func() {
 		rows, _ := a.state.SidebarLowerRows()
@@ -3206,13 +3214,17 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
 	waitFor("ctrl+b w from HERD focused SPACES without collapsing sidebar", func() bool {
-		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0 })
+		return readState(func(st *state.AppState) bool {
+			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0
+		})
 	})
 	// On SPACES -> ctrl+b a focuses HERD without collapsing sidebar!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'a', tcell.ModNone)
 	waitFor("ctrl+b a from SPACES focused HERD without collapsing sidebar", func() bool {
-		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 1 })
+		return readState(func(st *state.AppState) bool {
+			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 1
+		})
 	})
 	// On HERD -> ctrl+b a AGAIN toggles sidebar closed!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
@@ -3224,7 +3236,9 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
 	waitFor("ctrl+b w opened and focused SPACES", func() bool {
-		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0 })
+		return readState(func(st *state.AppState) bool {
+			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0
+		})
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
@@ -3235,12 +3249,16 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'f', tcell.ModNone)
 	waitFor("ctrl+b f opened and focused FILES", func() bool {
-		return readState(func(st *state.AppState) bool { return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == 0 })
+		return readState(func(st *state.AppState) bool {
+			return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == 0
+		})
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'd', tcell.ModNone)
 	waitFor("ctrl+b d from FILES focused CHANGES without closing drawer", func() bool {
-		return readState(func(st *state.AppState) bool { return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == 1 })
+		return readState(func(st *state.AppState) bool {
+			return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == 1
+		})
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'd', tcell.ModNone)

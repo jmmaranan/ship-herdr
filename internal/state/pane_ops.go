@@ -326,7 +326,7 @@ func (s *AppState) JoinPaneIntoCurrentTab(src PaneLocation, dir layout.SplitDir)
 	return s.MovePaneToTab(src, s.ActiveWorkspace, ws.ActiveTab, dir)
 }
 
-// HasUnreadNotification reports whether any unread Alert Inbox entry targets addr.
+// HasUnreadNotification reports whether any unread notification entry targets addr.
 func (s *AppState) HasUnreadNotification(addr string) bool {
 	if addr == "" {
 		return false

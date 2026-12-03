@@ -66,8 +66,6 @@ func RenderModal(
 		return renderLauncherModal(screen, full, st, m, cfg, pal)
 	case state.ModalPalette:
 		return renderPaletteModal(screen, full, m, pal)
-	case state.ModalNotifications:
-		return renderNotificationsModal(screen, full, st, m, cfg, pal)
 	case state.ModalPaneTransfer:
 		return renderPaneTransferModal(screen, full, st, m, cfg, pal)
 	case state.ModalUpdate:
@@ -89,7 +87,7 @@ func RenderModal(
 		mg = renderCoreHealthModal(screen, full, m, pal)
 		return 0, 0, false, mg
 	case state.ModalBoard:
-		mg = renderBoardModal(screen, full, st, m, cfg, pal, now)
+		mg = renderBoardModal(screen, full, st, m, cfg, isMobile, pal, now)
 		return 0, 0, false, mg
 	}
 	return 0, 0, false, ModalGeometry{}
@@ -2207,248 +2205,6 @@ func formatRelativeAge(d time.Duration) string {
 	}
 }
 
-func renderNotificationsModal(
-	screen tcell.Screen,
-	full layout.Rect,
-	st *state.AppState,
-	m *state.ModalState,
-	cfg config.Config,
-	pal config.Palette,
-) (int, int, bool, ModalGeometry) {
-	unread := st.UnreadNotificationCount()
-	title := "Alert Inbox"
-	if unread > 0 {
-		title = fmt.Sprintf("Alert Inbox (%d unread)", unread)
-	}
-	items := st.FilteredNotifications(m.NotifFilter, m.Query)
-	pitch := 1
-	if full.W < 80 {
-		pitch = 3
-	}
-	desiredH := modalChromeH + 2 + maxInt(2, len(items))*pitch + 3
-	box := centeredRect(full, 84, minInt(26, desiredH))
-	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter jump  y/n approve  r reply  d dismiss  C clear  esc close", "↑↓ · enter · y/n/r · d · esc"), pal)
-	if inner.Empty() {
-		return 0, 0, false, mg
-	}
-	bg := modalBodyBg(pal)
-	compact := inner.W < 52
-
-	// Row 0: filter chips (All / Unread / Blocked) + optional inline search query.
-	x := inner.X + 1
-	maxX := inner.X + inner.W - 1
-	filters := []struct {
-		id    string
-		key   string
-		label string
-	}{
-		{"notif:all", "", "All"},
-		{"notif:unread", "unread", fmt.Sprintf("Unread(%d)", unread)},
-		{"notif:blocked", "blocked", "Blocked"},
-	}
-	for _, f := range filters {
-		tone := ChipIdle
-		if strings.EqualFold(m.NotifFilter, f.key) {
-			tone = ChipPrimary
-		}
-		cw := drawModalHotkeyChip(screen, x, inner.Y, maxX, HotkeyChip{Label: f.label, HotkeyIdx: -1, Tone: tone, Compact: compact}, pal, f.id, &mg)
-		if cw > 0 {
-			x += cw + 1
-		}
-	}
-	curX, curY, curVis := 0, 0, false
-	if maxX-x >= 10 {
-		if m.PromptMode || m.Query != "" {
-			drawText(screen, x+1, inner.Y, 3, "› ", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
-			qStart := x + 3
-			qMax := maxX - qStart
-			if qMax > 0 {
-				drawText(screen, qStart, inner.Y, qMax, m.Query, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
-				if m.PromptMode {
-					curX = qStart + runewidth.StringWidth(m.Query)
-					if curX >= maxX {
-						curX = maxX - 1
-					}
-					curY = inner.Y
-					curVis = true
-				}
-			}
-		} else {
-			drawText(screen, x+1, inner.Y, maxX-x-1, "/ filter", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
-		}
-	}
-
-	if inner.H < 3 {
-		return curX, curY, curVis, mg
-	}
-	// Row 1: hairline separator.
-	for sx := inner.X; sx < inner.X+inner.W; sx++ {
-		screen.SetContent(sx, inner.Y+1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
-	}
-
-	items = st.FilteredNotifications(m.NotifFilter, m.Query)
-	sel := m.Selected
-	if sel < 0 {
-		sel = 0
-	}
-	if len(items) > 0 && sel >= len(items) {
-		sel = len(items) - 1
-	}
-
-	// Reserve vertically centered bottom action bar.
-	footerH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 4)
-	listY := inner.Y + 2
-	listH := inner.H - 2 - footerH
-	if listH < 1 {
-		listH = 1
-	}
-
-	if len(items) == 0 {
-		msg := "No notifications yet"
-		if m.NotifFilter == "unread" {
-			msg = "All caught up — no unread alerts"
-		} else if m.NotifFilter == "blocked" {
-			msg = "No blocked agents"
-		} else if m.Query != "" {
-			msg = "No matching notifications"
-		}
-		drawText(screen, inner.X+2, listY, inner.W-4, msg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
-	} else {
-		step := modalListRowStep(full, listH)
-		slots := VisibleRowSlots(listH, step)
-		if slots < 1 {
-			slots = 1
-		}
-		scroll := m.Scroll
-		if sel < scroll {
-			scroll = sel
-		}
-		if sel >= scroll+slots {
-			scroll = sel - slots + 1
-		}
-		if scroll > len(items)-slots {
-			scroll = len(items) - slots
-		}
-		if scroll < 0 {
-			scroll = 0
-		}
-		m.Scroll = scroll
-		listBottom := listY + listH
-		now := time.Now()
-		iconStyle := programs.IconStyle(cfg.IconStyle)
-		for slot := 0; slot < slots && scroll+slot < len(items); slot++ {
-			idx := scroll + slot
-			n := items[idx]
-			y := listY + slot*step
-			rowBg := bg
-			rowFg := pal.Subtext0
-			if idx == sel {
-				rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHighest)
-				rowFg = pal.Text
-			} else if !n.Read {
-				rowFg = pal.Text
-			}
-			hitH := minInt(step, listBottom-y)
-			if hitH < 1 {
-				hitH = 1
-			}
-			textY := y + hitH/2
-			fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}, ' ', tcell.StyleDefault.Background(rowBg).Foreground(rowFg))
-			mg.Rows = append(mg.Rows, HitRow{
-				Index: idx,
-				Rect:  layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH},
-			})
-
-			rx := inner.X
-			if idx == sel {
-				for dy := 0; dy < hitH; dy++ {
-					putActiveBar(screen, rx, y+dy, pal.Focus)
-				}
-			} else if !n.Read {
-				for dy := 0; dy < hitH; dy++ {
-					putActiveBar(screen, rx, y+dy, pal.Accent)
-				}
-			}
-			rx += 2
-
-			liveStatus, _, liveMsg := st.NotificationLiveStatus(n)
-			termName, wsName := st.NotificationLiveNames(n)
-			dot, dotCol := StatusDotForWordStyled(liveStatus, !n.Read, cfg.StatusIndicators, pal)
-			screen.SetContent(rx, textY, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
-			rx += 2
-
-			if n.HasProgram {
-				if icon := n.Program.Icon(iconStyle); icon != 0 && rx+2 < maxX {
-					ic := n.Program.Color
-					if ic == tcell.ColorDefault {
-						ic = pal.Overlay1
-					}
-					screen.SetContent(rx, textY, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(ic))
-					rx += 2
-				}
-			}
-
-			age := formatRelativeAge(now.Sub(n.CreatedAt))
-			ageW := runewidth.StringWidth(age)
-			avail := (maxX - ageW - 1) - rx
-			if avail > 0 {
-				label := termName
-				if label == "" {
-					label = n.Target.TerminalAddr
-				}
-				if wsName != "" && !compact {
-					label += " · " + wsName
-				}
-				detail := liveMsg
-				if detail == "" {
-					detail = liveStatus
-				}
-				if detail != "" {
-					label += " — " + detail
-				}
-				label = state.MaskTargetIP(label)
-				stLbl := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
-				if idx == sel || !n.Read {
-					stLbl = stLbl.Bold(true)
-				}
-				drawText(screen, rx, textY, avail, label, stLbl)
-			}
-			if ageW > 0 && maxX-ageW >= rx {
-				drawText(screen, maxX-ageW, textY, ageW, age, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
-			}
-		}
-	}
-
-	var selNotif *state.Notification
-	if len(items) > 0 && sel >= 0 && sel < len(items) {
-		selNotif = &items[sel]
-	}
-
-	// Bottom action chips (left-aligned, vertically centered, 1-cell spacing).
-	if footerH > 0 {
-		var btns []modalActionBtn
-		if selNotif != nil {
-			liveStatus, _, _ := st.NotificationLiveStatus(*selNotif)
-			btns = append(btns, modalActionBtn{"notif:jump", HotkeyChip{Label: "Jump", HotkeyIdx: 0, Tone: ChipPrimary, Compact: compact}})
-			if liveStatus == "blocked" {
-				btns = append(btns,
-					modalActionBtn{"notif:yes", HotkeyChip{Label: "Yes", HotkeyIdx: 0, Tone: ChipSuccess, Compact: compact}},
-					modalActionBtn{"notif:no", HotkeyChip{Label: "No", HotkeyIdx: -1, Tone: ChipDanger, Compact: compact}},
-				)
-			}
-			btns = append(btns,
-				modalActionBtn{"notif:reply", HotkeyChip{Label: "Reply", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
-				modalActionBtn{"notif:dismiss", HotkeyChip{Label: "Dismiss", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}},
-			)
-		}
-		if len(st.Notifications) > 0 {
-			btns = append(btns, modalActionBtn{"notif:clear", HotkeyChip{Label: "Clear", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}})
-		}
-		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
-	}
-	return curX, curY, curVis, mg
-}
-
 func wrapPlainText(s string, maxW int) []string {
 	if maxW <= 4 {
 		return []string{s}
@@ -2646,7 +2402,7 @@ func BuildShipMenuItems(st *state.AppState) []ShipMenuItem {
 }
 
 // BuildShipMenuItemsForViewport returns the Ship menu items tailored to the viewport:
-//   - Mobile (< 80 cols): M3 Ship Quick Sheet (New Tab / Launch Agent, Command Palette, Alert Inbox, Check Updates)
+//   - Mobile (< 80 cols): M3 Ship Quick Sheet (New Tab / Launch Agent, Command Palette, Agent Board, Check Updates)
 //     since Ship / Spaces / Herd / Code live in the Bottom Navigation Bar.
 //   - Desktop: full navigation + action menu.
 func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenuItem {
@@ -2665,22 +2421,22 @@ func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenu
 		if st != nil {
 			attnCount, _ = st.AttentionSummary()
 		}
-		alertSub := "Live agent notifications & triage"
-		alertBadge := "›"
-		alertDanger := false
+		boardSub := "Kanban · Needs You · Working · Done"
+		boardBadge := "›"
+		boardDanger := false
 		if attnCount == 1 {
-			alertSub = "1 agent waiting for attention"
-			alertBadge = "1"
-			alertDanger = true
+			boardSub = "1 agent waiting for attention"
+			boardBadge = "1"
+			boardDanger = true
 		} else if attnCount > 1 {
-			alertSub = fmt.Sprintf("%d agents waiting for attention", attnCount)
-			alertBadge = fmt.Sprintf("%d", attnCount)
-			alertDanger = true
+			boardSub = fmt.Sprintf("%d agents waiting for attention", attnCount)
+			boardBadge = fmt.Sprintf("%d", attnCount)
+			boardDanger = true
 		}
 		return []ShipMenuItem{
 			{ID: "menu:new_tab", Label: "New Tab / Launch Agent", Sublabel: "Claude · Codex · Gemini · Shell", Badge: "›", Hotkey: '1'},
 			{ID: "menu:palette", Label: "Command Palette", Sublabel: "Layouts · Themes · Recipes · Settings", Badge: "›", Hotkey: '2'},
-			{ID: "menu:alerts", Label: "Alert Inbox", Sublabel: alertSub, Badge: alertBadge, BadgeDanger: alertDanger, Hotkey: '3'},
+			{ID: "menu:board", Label: "Agent Board", Sublabel: boardSub, Badge: boardBadge, BadgeDanger: boardDanger, Hotkey: '3'},
 			{ID: "menu:check_updates", Label: "Check Updates", Sublabel: updSub, Badge: updBadge, Hotkey: '4'},
 		}
 	}

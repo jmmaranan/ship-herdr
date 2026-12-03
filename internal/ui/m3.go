@@ -57,6 +57,7 @@ func BuildRowActionItems(m *state.ModalState) []RowActionItem {
 			items = append(items, RowActionItem{ID: "left:toggle_mode", Label: modeLbl, Sublabel: "Toggle SPACES / HERD layout", Shortcut: "v"})
 		}
 		items = append(items,
+			RowActionItem{ID: "left:board", Label: "Agent Board…", Sublabel: "Kanban triage across all agents", Shortcut: "i"},
 			RowActionItem{ID: "left:worktrees", Label: "Worktrees…", Sublabel: "List, create, or remove git worktrees", Shortcut: "w"},
 			RowActionItem{ID: "left:machines", Label: "Machines…", Sublabel: "Manage local and SSH machines", Shortcut: "m"},
 			RowActionItem{ID: "left:herd_group", Label: "Cycle HERD Group", Sublabel: "Change grouping mode", Shortcut: "g"},
@@ -102,14 +103,29 @@ func BuildRowActionItems(m *state.ModalState) []RowActionItem {
 	if m.RowActionPinned {
 		pinLabel = "Unpin Agent"
 	}
-	return []RowActionItem{
+	items := []RowActionItem{
 		{ID: "row:agent_open", Label: "Open Terminal", Sublabel: "Respond natively inside agent PTY", Shortcut: "Enter"},
 		{ID: "row:agent_reply", Label: "Send Reply Line", Sublabel: "Send text + Enter via hc", Shortcut: "r"},
 		{ID: "row:agent_pin", Label: pinLabel, Sublabel: "Syncs shared herdr.pinned label", Shortcut: "*"},
 		{ID: "row:agent_rename", Label: "Rename Agent", Sublabel: "Set custom agent display name", Shortcut: "R"},
 		{ID: "row:agent_unread", Label: "Toggle Read / Unread", Sublabel: "Syncs shared herdr.seen state", Shortcut: "u"},
-		{ID: "row:agent_interrupt", Label: "Send Interrupt", Sublabel: "Confirm before sending Ctrl+C", Shortcut: "c", Danger: true},
 	}
+	if m.RowActionStatus != "working" && m.RowActionStatus != "blocked" && m.RowActionStatus != "error" {
+		settleLabel := "Settle into Shelf"
+		if m.RowActionSettled {
+			settleLabel = "Unsettle from Shelf"
+		}
+		items = append(items, RowActionItem{ID: "row:agent_settle", Label: settleLabel, Sublabel: "Fold reviewed agent into shelf", Shortcut: "e"})
+	}
+	if m.RowActionStatus != "blocked" && m.RowActionStatus != "error" {
+		snoozeLabel := "Snooze Agent"
+		if m.RowActionSnoozed {
+			snoozeLabel = "Cycle Snooze"
+		}
+		items = append(items, RowActionItem{ID: "row:agent_snooze", Label: snoozeLabel, Sublabel: "+15m · +1h · until change", Shortcut: "z"})
+	}
+	items = append(items, RowActionItem{ID: "row:agent_interrupt", Label: "Send Interrupt", Sublabel: "Confirm before sending Ctrl+C", Shortcut: "c", Danger: true})
+	return items
 }
 
 func m3SurfaceBg(pal config.Palette, fallback tcell.Color, role tcell.Color) tcell.Color {

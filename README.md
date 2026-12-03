@@ -37,7 +37,7 @@ Running multiple shells and coding agents (Claude Code, Codex, Gemini, Antigravi
 - **Symmetric Drawers (`Spaces` & `Code`):** Clean `[SPACES][HERD][⋮]` and `[FILES][CHANGES][⋮]` panels with Split/Tabbed modes, side-swapping (`B`), auto vertical-monitor rotation (`O`), `.gitignore`-aware file tree, colorized unified/side-by-side diffs, hunk jumps, staging, `$EDITOR` launch, and `@file:line` insertion.
 - **Always-Visible Pane Headers & Anchored Menus:** Every pane shows `[status icon][agent icon]  title ▾  pane id` with focused-only `▾` dropdowns and anchored desktop popovers for Tabs, Panes, and `⋮` drawer/row menus.
 - **Git Worktrees (`ship wt`):** Create, switch, list, remove, and prune linked worktrees locally or over SSH with `sibling`, `dedicated` (XDG), or repo-confined `.ship.toml` layouts, untracked `copy_files`, and SHA-256 trusted `setup_cmd` hooks.
-- **HERD Triage & Alert Inbox:** Collapsible `★ PINNED` section, live elapsed timers, inline quick triage (`y`/`n`/`r`/`R`/`c`/`u`/`*`), persistent Alert Inbox (`prefix i`), and focus-aware desktop / OSC 9 / OSC 99 notifications.
+- **HERD Triage & Agent Board:** Collapsible `★ PINNED` & `SHELVED` sections, live elapsed timers, inline quick triage (`y`/`n`/`r`/`R`/`c`/`u`/`*`/`e`/`z`), full-screen Kanban Agent Board (`prefix i`), and focus-aware desktop / OSC 9 / OSC 99 notifications.
 - **Scriptable CLI & Layout Recipes:** Control any running `ship` session over its Unix socket (`ship ls`, `tab`, `split`, `pane`, `ws`, `wt`, `recipe`, `do`), auto-JSON when piped, plus reusable `[[recipe]]` workspace templates in `config.toml`.
 - **Responsive Mobile Mode:** Auto-switches below 80 cols to borderless drawers, a `[≡][«][‹][tab ▾][›][+][»]` top bar, bottom island navigation, auto-zoomed panes with `[‹ x/y ›]` cycling, and touch-drag scrolling.
 - **Theming & Customization:** 12 built-in themes, live **Omarchy auto-theming** (`theme = "auto"`), customizable pastel focus accents, interactive Keybindings Editor (`prefix ?`), Vim Copy Mode (`prefix [`), and Fuzzy Command Palette (`prefix space`).
@@ -138,7 +138,7 @@ go build -ldflags "-s -w -X main.version=0.3.1 -X main.commit=$(git rev-parse --
 | `prefix h/j/k/l` | Focus pane left / down / up / right |
 | `prefix z` / `prefix Z` | Zoom pane / Zen mode (hide drawers + zoom) |
 | `prefix [` / `prefix /` | Vim Copy Mode / Search scrollback |
-| `prefix i` / `prefix I` / `prefix o` | Open **Alert Inbox** / **Agent Board View (Kanban)** / Jump to latest unread alert |
+| `prefix i` / `prefix o` | Open **Agent Board View (Kanban)** / Jump to latest unread alert |
 | `prefix s` | Live Settings & Theme Switcher |
 | `prefix q` | Detach (terminals keep running in `herdr-core`) |
 

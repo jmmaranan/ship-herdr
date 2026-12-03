@@ -1437,4 +1437,20 @@ func TestBoardColumnsAndSnoozeSettleShelf(t *testing.T) {
 	if !foundT4 {
 		t.Fatalf("expected settled t4 visible after expanding SHELVED group")
 	}
+
+	// Unread synthetic error notification (e.g. failed first_message) on an idle agent surfaces in Needs You.
+	st.AddTab(0, "idle-agent", "t6")
+	st.Terminals["t6"] = &hc.Terminal{Address: "t6", State: "live", Status: &hc.Status{State: "idle", App: "claude"}}
+	loc6, _, _ := st.FindPaneByTerminal("t6")
+	st.PushNotification(loc6, "error", "Task not sent (trust dialog)")
+	colsNotif, _ := st.BuildBoardColumns(now, false, false)
+	foundT6 := false
+	for _, e := range colsNotif[0].Entries {
+		if e.TerminalAddr == "t6" && e.Message == "Task not sent (trust dialog)" && e.Unseen {
+			foundT6 = true
+		}
+	}
+	if !foundT6 {
+		t.Fatalf("expected unread error notification on idle agent t6 to surface in Needs You, got %+v", colsNotif[0].Entries)
+	}
 }

@@ -502,9 +502,9 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		return
 	}
 
-	// 5c. Status-bar unread notification banner -> open Alert Inbox modal.
+	// 5c. Status-bar unread notification banner -> open Agent Board modal.
 	if !a.geom.StatusNotifRect.Empty() && a.geom.StatusNotifRect.Contains(x, y) {
-		a.openNotificationsModal(ctx)
+		a.openBoardModal()
 		a.modalMouseDown = true
 		return
 	}
@@ -1537,8 +1537,6 @@ func (a *App) scrollModalBy(m *state.ModalState, delta int) {
 		count = len(m.LauncherItems)
 	case state.ModalPalette:
 		count = len(m.PaletteItems)
-	case state.ModalNotifications:
-		count = len(a.state.FilteredNotifications(m.NotifFilter, m.Query))
 	case state.ModalPaneTransfer:
 		count = len(a.state.BuildPaneTransferItems(m.Extra, m.Query))
 	case state.ModalShipMenu:
@@ -1735,8 +1733,6 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			if m.PendingSpec != "" {
 				a.applyCapturedKeybind(m, m.PendingSpec, true)
 			}
-		case "notif:all", "notif:unread", "notif:blocked", "notif:jump", "notif:yes", "notif:no", "notif:reply", "notif:dismiss", "notif:clear":
-			a.handleNotificationsModalAction(ctx, m, b.ID)
 		case "pane:split_dir":
 			a.togglePaneTransferSplitDir(m)
 		case "update:run", "update:copy", "update:notes", "update:skip", "update:later", "update:recheck":
@@ -1844,12 +1840,6 @@ func (a *App) activateModalRow(ctx context.Context, m *state.ModalState, rowIdx 
 		}
 		if m.Selected == rowIdx {
 			a.startKeybindCapture(m)
-		} else {
-			m.Selected = rowIdx
-		}
-	case state.ModalNotifications:
-		if m.Selected == rowIdx {
-			a.handleNotificationsModalAction(ctx, m, "notif:jump")
 		} else {
 			m.Selected = rowIdx
 		}

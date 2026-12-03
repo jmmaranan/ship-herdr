@@ -324,7 +324,7 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 		return readState(func() bool { return a.state.Modal == nil })
 	})
 
-	// 1c. Reopen ≡ hamburger -> tap "Alert Inbox" (index 2) -> opens Alert Inbox; Esc closes it.
+	// 1c. Reopen ≡ hamburger -> tap "Agent Board" (index 2) -> opens Agent Board; Esc closes it.
 	a.post(func() { posCh <- [2]int{a.geom.StatusModeRect.X + 1, a.geom.StatusModeRect.Y} })
 	pos = <-posCh
 	clickAt(pos[0], pos[1])
@@ -339,13 +339,13 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 	})
 	pos = <-posCh
 	clickAt(pos[0], pos[1])
-	waitFor("Alert Inbox opened from mobile Ship Quick Sheet", func() bool {
+	waitFor("Agent Board opened from mobile Ship Quick Sheet", func() bool {
 		return readState(func() bool {
-			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalNotifications
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalBoard
 		})
 	})
 	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
-	waitFor("Alert Inbox closed on Esc", func() bool {
+	waitFor("Agent Board closed on Esc", func() bool {
 		return readState(func() bool { return a.state.Modal == nil })
 	})
 
@@ -1412,11 +1412,11 @@ func TestBoardViewNavigationTriageSnoozeSettleAndAutoUnsnooze(t *testing.T) {
 	a.state.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Status: &hc.Status{State: "working", App: "codex"}}
 	a.state.Terminals["t3"] = &hc.Terminal{Address: "t3", State: "live", Status: &hc.Status{State: "done", App: "agy"}}
 
-	// 1. prefix+shift+i opens ModalBoard auto-selecting Needs You (col 0).
+	// 1. prefix+i opens ModalBoard auto-selecting Needs You (col 0).
 	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyCtrlB, 0, tcell.ModCtrl))
-	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'I', tcell.ModShift))
+	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'i', tcell.ModNone))
 	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalBoard || a.state.Modal.BoardCol != 0 {
-		t.Fatalf("expected prefix+I to open ModalBoard on col 0, got %+v", a.state.Modal)
+		t.Fatalf("expected prefix+i to open ModalBoard on col 0, got %+v", a.state.Modal)
 	}
 
 	// 2. Snooze is refused on blocked agent; switch to Done (col 2 via '3') and cycle Snooze + Settle.

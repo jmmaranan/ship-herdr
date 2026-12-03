@@ -65,6 +65,7 @@ func renderBoardModal(
 	st *state.AppState,
 	m *state.ModalState,
 	cfg config.Config,
+	isMobile bool,
 	pal config.Palette,
 	now time.Time,
 ) ModalGeometry {
@@ -111,18 +112,26 @@ func renderBoardModal(
 	}
 
 	title := "Agent Board"
+	compactFooter := "1-4 · ↑↓ · enter · y/n · r · s · z · esc"
+	if isMobile {
+		compactFooter = "tap select · 2x focus · swipe · esc"
+	}
 	footer := modalFooter(
 		box.W,
 		"hjkl/1-4 move  enter focus  y/n approve/deny  r reply  c interrupt  s settle  z snooze  S shelved  a all  esc close",
-		"1-4 · ↑↓ · enter · y/n · r · s · z · esc",
+		compactFooter,
 	)
 	inner, mg := drawBox(screen, box, title, footer, pal)
 	mg.BoardShownAddr = shownAddr
+	// Board View binds bare keys (y/n/r/c/s/z/S/a), not Ctrl+key shortcuts; disable
+	// DesktopCtrl so chips never show misleading ^No (Ctrl+N moves down).
+	mg.DesktopCtrl = false
 	if inner.Empty() || inner.H < 5 {
 		return mg
 	}
 
 	bg := modalBodyBg(pal)
+	compact := inner.W < 68
 	iconStyle := programs.IconStyle(cfg.IconStyle)
 	if iconStyle == "" {
 		iconStyle = programs.IconStyleUnicode
@@ -138,7 +147,7 @@ func renderBoardModal(
 			allLbl = "All✓"
 			allTone = ChipSecondary
 		}
-		allChip := HotkeyChip{Label: allLbl, HotkeyIdx: 0, Tone: allTone}
+		allChip := HotkeyChip{Label: allLbl, HotkeyIdx: 0, Tone: allTone, Compact: compact}
 		if aw := allChip.Width(); rightX-aw >= inner.X+2 {
 			ax := rightX - aw
 			drawModalHotkeyChip(screen, ax, topY, rightX+1, allChip, pal, "board:all", &mg)
@@ -153,24 +162,35 @@ func renderBoardModal(
 		if m.BoardShowShelved {
 			shelfTone = ChipSecondary
 		}
-		shelfChip := HotkeyChip{Label: shelfLbl, HotkeyIdx: 0, Tone: shelfTone}
+		shelfChip := HotkeyChip{Label: shelfLbl, HotkeyIdx: 0, Tone: shelfTone, Compact: compact}
 		if sw := shelfChip.Width(); rightX-sw >= inner.X+2 {
 			sx := rightX - sw
 			drawModalHotkeyChip(screen, sx, topY, rightX+1, shelfChip, pal, "board:shelved", &mg)
 			rightX = sx - 2
 		}
 
-		// Left summary counts on wide viewports; on narrow viewports we show column tabs below.
+		// Left summary counts on wide viewports; compact count on mobile.
 		totalActive := len(cols[0].Entries) + len(cols[1].Entries) + len(cols[2].Entries) + len(cols[3].Entries)
-		scope := "agents"
-		if m.BoardShowAll {
-			scope = "terminals"
+		var summary string
+		if inner.W < 52 {
+			summary = fmt.Sprintf("%d ag", totalActive)
+			if m.BoardShowAll {
+				summary = fmt.Sprintf("%d all", totalActive)
+			}
+			if shelvedCount > 0 && !m.BoardShowShelved {
+				summary += fmt.Sprintf(" · %d sh", shelvedCount)
+			}
+		} else {
+			scope := "agents"
+			if m.BoardShowAll {
+				scope = "terminals"
+			}
+			summary = fmt.Sprintf("%d %s", totalActive, scope)
+			if shelvedCount > 0 && !m.BoardShowShelved {
+				summary += fmt.Sprintf(" · %d shelved", shelvedCount)
+			}
 		}
-		summary := fmt.Sprintf("%d %s", totalActive, scope)
-		if shelvedCount > 0 && !m.BoardShowShelved {
-			summary += fmt.Sprintf(" · %d shelved", shelvedCount)
-		}
-		if avail := rightX - (inner.X + 2); avail > 4 {
+		if avail := rightX - (inner.X + 2); avail > 3 {
 			drawText(screen, inner.X+2, topY, avail, summary, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
 		}
 	}
@@ -289,7 +309,7 @@ func renderBoardModal(
 			if rw > 0 {
 				nameAvail--
 			}
-			nameText := e.PaneName
+			nameText := state.MaskTargetIP(e.PaneName)
 			if e.Pinned {
 				nameText += " ★"
 			}
@@ -308,9 +328,9 @@ func renderBoardModal(
 
 			// Line 1: workspace / tab (+ remote machine tag)
 			if actualH >= 2 {
-				where := e.Workspace
+				where := state.MaskTargetIP(e.Workspace)
 				if e.TabName != "" && !strings.EqualFold(e.TabName, e.Workspace) {
-					where += " / " + e.TabName
+					where += " / " + state.MaskTargetIP(e.TabName)
 				}
 				if e.Machine != "" {
 					where = "@" + state.MaskTargetIP(e.Machine) + " · " + where
@@ -328,6 +348,7 @@ func renderBoardModal(
 						detail = e.Status
 					}
 				}
+				detail = state.MaskTargetIP(detail)
 				detailFg := pal.Subtext0
 				if isShelved {
 					detailFg = pal.Overlay0
@@ -385,6 +406,7 @@ func renderBoardModal(
 		}
 	} else {
 		// Narrow / mobile layout: 4 collapsible column tabs across the top + active column below.
+		// Sized so all 4 tabs always fit down to 32-column phone viewports.
 		tabY := bodyY
 		tx := inner.X + 1
 		maxTX := inner.X + inner.W - 1
@@ -394,17 +416,33 @@ func renderBoardModal(
 			if isActive {
 				tone = ChipPrimary
 			}
-			lbl := fmt.Sprintf("%d %s %d", ci+1, cols[ci].ShortTitle, len(cols[ci].Entries))
-			if inner.W < 48 {
-				lbl = fmt.Sprintf("%d:%d", ci+1, len(cols[ci].Entries))
+			glyph, _ := boardColumnAccent(ci, pal)
+			if ci == 1 && len(cols[ci].Entries) > 0 && cfg.AnimateSpinner {
+				glyph = workingSpinnerGlyph(now)
 			}
-			chip := HotkeyChip{Label: lbl, HotkeyIdx: 0, Tone: tone}
+			var lbl string
+			hotkeyIdx := -1
+			switch {
+			case inner.W >= 54:
+				lbl = fmt.Sprintf("%d %s %d", ci+1, cols[ci].ShortTitle, len(cols[ci].Entries))
+				hotkeyIdx = 0
+			case inner.W >= 40:
+				lbl = fmt.Sprintf("%d%c%d", ci+1, glyph, len(cols[ci].Entries))
+				hotkeyIdx = 0
+			default:
+				lbl = fmt.Sprintf("%c%d", glyph, len(cols[ci].Entries))
+			}
+			chip := HotkeyChip{Label: lbl, HotkeyIdx: hotkeyIdx, Tone: tone, Compact: true}
 			cw := chip.Width()
 			if tx+cw > maxTX {
 				break
 			}
 			drawModalHotkeyChip(screen, tx, tabY, maxTX, chip, pal, fmt.Sprintf("board:col:%d", ci), &mg)
 			tx += cw + 1
+		}
+		if inner.W < 54 && tx+4 <= maxTX {
+			_, accent := boardColumnAccent(activeCol, pal)
+			drawText(screen, tx+1, tabY, maxTX-tx-1, cols[activeCol].Title, tcell.StyleDefault.Background(bg).Foreground(accent).Bold(true))
 		}
 		colRect := layout.Rect{X: inner.X + 1, Y: bodyY + 1, W: inner.W - 2, H: bodyH - 1}
 		drawColumnCards(activeCol, colRect, true)
@@ -418,27 +456,59 @@ func renderBoardModal(
 		}
 		var btns []modalActionBtn
 		if selectedEntry != nil {
-			btns = append(btns, modalActionBtn{"board:focus", HotkeyChip{Label: "Focus", HotkeyIdx: 0, Tone: ChipPrimary}})
-			if selectedEntry.Status == "blocked" {
+			canSettle := selectedEntry.Status != "working" && selectedEntry.Status != "blocked" && selectedEntry.Status != "error"
+			canSnooze := selectedEntry.Status != "blocked" && selectedEntry.Status != "error"
+			if compact {
+				btns = append(btns, modalActionBtn{"board:focus", HotkeyChip{Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary, Compact: true}})
+				if selectedEntry.Status == "blocked" {
+					btns = append(btns,
+						modalActionBtn{"board:yes", HotkeyChip{Label: "Yes", HotkeyIdx: 0, Tone: ChipPrimaryTonal, Compact: true}},
+						modalActionBtn{"board:no", HotkeyChip{Label: "No", HotkeyIdx: 0, Tone: ChipDanger, Compact: true}},
+					)
+				}
+				btns = append(btns, modalActionBtn{"board:reply", HotkeyChip{Label: "Reply", HotkeyIdx: 0, Tone: ChipIdle, Compact: true}})
+				if selectedEntry.Status == "working" || selectedEntry.Status == "error" {
+					btns = append(btns, modalActionBtn{"board:interrupt", HotkeyChip{Label: "Int", HotkeyIdx: -1, Tone: ChipIdle, Compact: true}})
+				}
+				if canSettle {
+					settleLbl := "Settle"
+					if selectedEntry.Settled {
+						settleLbl = "Unset"
+					}
+					btns = append(btns, modalActionBtn{"board:settle", HotkeyChip{Label: settleLbl, HotkeyIdx: 0, Tone: ChipIdle, Compact: true}})
+				}
+				if canSnooze {
+					btns = append(btns, modalActionBtn{"board:snooze", HotkeyChip{Label: "zz", HotkeyIdx: -1, Tone: ChipIdle, Compact: true}})
+				}
+			} else {
+				btns = append(btns, modalActionBtn{"board:focus", HotkeyChip{Label: "Focus", HotkeyIdx: 0, Tone: ChipPrimary}})
+				if selectedEntry.Status == "blocked" {
+					btns = append(btns,
+						modalActionBtn{"board:yes", HotkeyChip{Label: "Yes", HotkeyIdx: 0, Tone: ChipPrimaryTonal}},
+						modalActionBtn{"board:no", HotkeyChip{Label: "No", HotkeyIdx: 0, Tone: ChipDanger}},
+					)
+				}
 				btns = append(btns,
-					modalActionBtn{"board:yes", HotkeyChip{Label: "Yes", HotkeyIdx: 0, Tone: ChipPrimaryTonal}},
-					modalActionBtn{"board:no", HotkeyChip{Label: "No", HotkeyIdx: 0, Tone: ChipDanger}},
+					modalActionBtn{"board:reply", HotkeyChip{Label: "Reply", HotkeyIdx: 0, Tone: ChipIdle}},
+					modalActionBtn{"board:interrupt", HotkeyChip{Label: "Interrupt", HotkeyIdx: -1, Tone: ChipIdle}},
 				)
+				if canSettle {
+					settleLbl := "Settle"
+					if selectedEntry.Settled {
+						settleLbl = "Unsettle"
+					}
+					btns = append(btns, modalActionBtn{"board:settle", HotkeyChip{Label: settleLbl, HotkeyIdx: 0, Tone: ChipIdle}})
+				}
+				if canSnooze {
+					btns = append(btns, modalActionBtn{"board:snooze", HotkeyChip{Label: "Snooze", HotkeyIdx: -1, Tone: ChipIdle}})
+				}
 			}
-			btns = append(btns,
-				modalActionBtn{"board:reply", HotkeyChip{Label: "Reply", HotkeyIdx: 0, Tone: ChipIdle}},
-				modalActionBtn{"board:interrupt", HotkeyChip{Label: "Interrupt", HotkeyIdx: -1, Tone: ChipIdle}},
-			)
-			settleLbl := "Settle"
-			if selectedEntry.Settled {
-				settleLbl = "Unsettle"
-			}
-			btns = append(btns,
-				modalActionBtn{"board:settle", HotkeyChip{Label: settleLbl, HotkeyIdx: 0, Tone: ChipIdle}},
-				modalActionBtn{"board:snooze", HotkeyChip{Label: "Snooze", HotkeyIdx: -1, Tone: ChipIdle}},
-			)
 		}
-		btns = append(btns, modalActionBtn{"close", HotkeyChip{Label: "Close", HotkeyIdx: -1, Tone: ChipIdle}})
+		closeLbl := "Close"
+		if compact {
+			closeLbl = "×"
+		}
+		btns = append(btns, modalActionBtn{"close", HotkeyChip{Label: closeLbl, HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}})
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 

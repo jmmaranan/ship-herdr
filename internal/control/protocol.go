@@ -77,15 +77,15 @@ type UnmountedTerminalView struct {
 }
 
 type WorkspaceView struct {
-	Index      int       `json:"index"` // 1-based display index
-	ID         string    `json:"id"`
-	SpaceID    string    `json:"space_id,omitempty"`
-	Name       string    `json:"name"`
-	Cwd        string    `json:"cwd,omitempty"`
-	Machine    string    `json:"machine,omitempty"`
-	Active     bool      `json:"active"`
-	ActiveTab  int       `json:"active_tab"` // 1-based active tab index
-	Tabs       []TabView `json:"tabs"`
+	Index     int       `json:"index"` // 1-based display index
+	ID        string    `json:"id"`
+	SpaceID   string    `json:"space_id,omitempty"`
+	Name      string    `json:"name"`
+	Cwd       string    `json:"cwd,omitempty"`
+	Machine   string    `json:"machine,omitempty"`
+	Active    bool      `json:"active"`
+	ActiveTab int       `json:"active_tab"` // 1-based active tab index
+	Tabs      []TabView `json:"tabs"`
 }
 
 type TabView struct {
@@ -131,21 +131,21 @@ type SubAgentView struct {
 
 // StatusSnapshot is returned by `ship status`.
 type StatusSnapshot struct {
-	PID             int    `json:"pid"`
-	Version         string `json:"version,omitempty"`
-	StartedAt       int64  `json:"started_at,omitempty"`
-	ControlSocket   string `json:"control_socket,omitempty"`
-	CoreVersion     string `json:"core_version,omitempty"`
-	CoreConnected   bool   `json:"core_connected"`
-	Reconnecting    bool   `json:"reconnecting,omitempty"`
-	Mode            string `json:"mode"`
-	Modal           string `json:"modal,omitempty"`
-	LayoutMode       string `json:"layout_mode,omitempty"`
-	PanelOrientation string `json:"panel_orientation,omitempty"`
-	PanelVertical    bool   `json:"panel_vertical,omitempty"`
-	PanelSwapped     bool   `json:"panel_swapped,omitempty"`
-	MobileActive     bool   `json:"mobile_active,omitempty"`
-	MobileInboxOpen  bool   `json:"mobile_inbox_open,omitempty"`
+	PID                  int    `json:"pid"`
+	Version              string `json:"version,omitempty"`
+	StartedAt            int64  `json:"started_at,omitempty"`
+	ControlSocket        string `json:"control_socket,omitempty"`
+	CoreVersion          string `json:"core_version,omitempty"`
+	CoreConnected        bool   `json:"core_connected"`
+	Reconnecting         bool   `json:"reconnecting,omitempty"`
+	Mode                 string `json:"mode"`
+	Modal                string `json:"modal,omitempty"`
+	LayoutMode           string `json:"layout_mode,omitempty"`
+	PanelOrientation     string `json:"panel_orientation,omitempty"`
+	PanelVertical        bool   `json:"panel_vertical,omitempty"`
+	PanelSwapped         bool   `json:"panel_swapped,omitempty"`
+	MobileActive         bool   `json:"mobile_active,omitempty"`
+	MobileInboxOpen      bool   `json:"mobile_inbox_open,omitempty"`
 	DrawerOpen           bool   `json:"drawer_open"`
 	DrawerTab            string `json:"drawer_tab,omitempty"`
 	DrawerPanelMode      string `json:"drawer_panel_mode,omitempty"`
@@ -161,12 +161,12 @@ type StatusSnapshot struct {
 	ActiveTabIndex       int    `json:"active_tab_index,omitempty"`
 	Zoomed               bool   `json:"zoomed"`
 	Broadcast            bool   `json:"broadcast"`
-	FocusedPane     string `json:"focused_pane,omitempty"`
-	FocusedTerminal string `json:"focused_terminal,omitempty"`
-	FocusedProgram  string `json:"focused_program,omitempty"`
-	FocusedStatus   string `json:"focused_status,omitempty"`
-	Notifications   int    `json:"notifications"`
-	UnreadAlerts    int    `json:"unread_alerts,omitempty"`
+	FocusedPane          string `json:"focused_pane,omitempty"`
+	FocusedTerminal      string `json:"focused_terminal,omitempty"`
+	FocusedProgram       string `json:"focused_program,omitempty"`
+	FocusedStatus        string `json:"focused_status,omitempty"`
+	Notifications        int    `json:"notifications"`
+	UnreadAlerts         int    `json:"unread_alerts,omitempty"`
 }
 
 // CommandArg documents one argument accepted by a `ship do` command.
@@ -468,9 +468,9 @@ func BuiltinCommands() []CommandSpec {
 		},
 		{
 			Name:        "ui.notifications",
-			Description: "Inspect, open, or clear the in-session Alert Inbox notification history",
+			Description: "Inspect or clear unread notifications, or open the Agent Board view",
 			Args: []CommandArg{
-				{Name: "action", Type: "string", Description: "list (default), open, or clear"},
+				{Name: "action", Type: "string", Description: "list (default), open (opens Agent Board), or clear"},
 				{Name: "filter", Type: "string", Description: "all (default), unread, or blocked (when action=list)"},
 			},
 		},

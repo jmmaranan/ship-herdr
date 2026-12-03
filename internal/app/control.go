@@ -431,8 +431,6 @@ func modalString(k state.ModalKind) string {
 		return "launcher"
 	case state.ModalPalette:
 		return "palette"
-	case state.ModalNotifications:
-		return "notifications"
 	case state.ModalPaneTransfer:
 		return "pane_transfer"
 	case state.ModalUpdate:
@@ -1403,8 +1401,8 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 				"notifications": out,
 			}}
 		case "open":
-			a.openNotificationsModal(ctx)
-			return control.Response{OK: true, Data: map[string]any{"opened": true, "unread": a.state.UnreadNotificationCount()}}
+			a.openBoardModal()
+			return control.Response{OK: true, Data: map[string]any{"opened": true, "modal": "board", "unread": a.state.UnreadNotificationCount()}}
 		case "clear":
 			a.clearNotificationsAndSyncSeen()
 			return control.Response{OK: true, Data: map[string]any{"cleared": true}}

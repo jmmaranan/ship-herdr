@@ -1206,7 +1206,7 @@ func (s *AppState) PushRichNotification(n Notification) {
 	if n.WorkspaceName == "" && n.Target.WorkspaceIdx >= 0 && n.Target.WorkspaceIdx < len(s.Workspaces) {
 		n.WorkspaceName = s.Workspaces[n.Target.WorkspaceIdx].Name
 	}
-	// Collapse any existing notification for the same terminal so Alert Inbox keeps at most
+	// Collapse any existing notification for the same terminal so notifications keep at most
 	// one up-to-date row per agent/terminal (preventing duplicate idle rows for the same agent).
 	if addr := n.Target.TerminalAddr; addr != "" {
 		filtered := s.Notifications[:0]
@@ -1309,7 +1309,7 @@ func (s *AppState) NotificationLiveStatus(n Notification) (status, statusKind, m
 }
 
 // NotificationLiveNames resolves the current display name and workspace name for a notification's
-// terminal so renames in ship-herdr immediately appear in Alert Inbox and status banners.
+// terminal so renames in ship-herdr immediately appear in notifications and status banners.
 func (s *AppState) NotificationLiveNames(n Notification) (termName, wsName string) {
 	termName = n.TerminalName
 	wsName = n.WorkspaceName
@@ -1345,7 +1345,7 @@ func (s *AppState) NotificationLiveNames(n Notification) (termName, wsName strin
 	return termName, wsName
 }
 
-// EnsureUnreadNotification ensures an active unread Alert Inbox entry exists for addr reflecting
+// EnsureUnreadNotification ensures an active unread notification entry exists for addr reflecting
 // its live HERD state (used on explicit mark-unread, external herdr.seen lowering, and bootstrap).
 func (s *AppState) EnsureUnreadNotification(addr string) bool {
 	if addr == "" {
@@ -1396,7 +1396,7 @@ func (s *AppState) EnsureUnreadNotification(addr string) bool {
 	return true
 }
 
-// SyncTerminalNotificationState reconciles Alert Inbox entries for addr against its live HERD
+// SyncTerminalNotificationState reconciles notification entries for addr against its live HERD
 // state (marking obsolete alerts read when a terminal resumes working, becomes idle/seen, or exits,
 // and keeping unread state synced with herdr.seen).
 func (s *AppState) SyncTerminalNotificationState(addr string) {
@@ -2158,11 +2158,13 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 		return s.TerminalLastUpdatedMs(t)
 	}
 
+	unreadNotifs := s.unreadNotificationByAddr()
 	buildMountedEntry := func(rec mountedRecord) AgentEntry {
 		pane := rec.pane
 		t := s.Terminals[pane.TerminalAddr]
 		prog := programs.Resolve(t)
 		st, kind, msg, progPct, unseen := EffectiveTerminalStatus(t, pane)
+		st, msg, unseen = overlayUnreadNotification(unreadNotifs, pane.TerminalAddr, st, msg, unseen)
 		isAgent := prog.IsAgent || (!prog.IsShell && t != nil && t.Status != nil)
 
 		name := TerminalCustomName(t, pane)
@@ -2723,6 +2725,44 @@ type BoardColumn struct {
 	Entries    []AgentEntry
 }
 
+func (s *AppState) unreadNotificationByAddr() map[string]Notification {
+	if s == nil || len(s.Notifications) == 0 {
+		return nil
+	}
+	byAddr := make(map[string]Notification)
+	for _, n := range s.Notifications {
+		if n.Read || n.Target.TerminalAddr == "" {
+			continue
+		}
+		if _, exists := byAddr[n.Target.TerminalAddr]; !exists {
+			byAddr[n.Target.TerminalAddr] = n
+		}
+	}
+	return byAddr
+}
+
+func overlayUnreadNotification(byAddr map[string]Notification, addr, st, msg string, unseen bool) (string, string, bool) {
+	if len(byAddr) == 0 || addr == "" {
+		return st, msg, unseen
+	}
+	n, ok := byAddr[addr]
+	if !ok {
+		return st, msg, unseen
+	}
+	unseen = true
+	if msg == "" {
+		if m := strings.TrimSpace(n.Message); m != "" {
+			msg = m
+		} else if sum := strings.TrimSpace(n.Summary); sum != "" {
+			msg = sum
+		}
+	}
+	if (st == "" || st == "idle") && (n.Status == "error" || n.Status == "blocked") {
+		st = n.Status
+	}
+	return st, msg, unseen
+}
+
 // BuildBoardColumns snapshots all live agents (or all terminals when showAll is true, or
 // automatically when zero agents exist) into 4 Kanban columns: Needs You | Working | Done | Idle.
 // Snoozed and settled entries are counted in shelvedCount and omitted unless showShelved is true.
@@ -2736,6 +2776,10 @@ func (s *AppState) BuildBoardColumns(now time.Time, showShelved, showAll bool) (
 	if s == nil {
 		return cols, 0
 	}
+
+	// Index latest unread notification per terminal so synthetic alerts (such as
+	// failed first_message or output-watch matches) remain visible in HERD & Board.
+	unreadNotifByAddr := s.unreadNotificationByAddr()
 
 	// Collect all mounted panes (including shelved) directly without sidebar attention/collapse filters.
 	_, _, focused := s.FocusedPane()
@@ -2755,6 +2799,7 @@ func (s *AppState) BuildBoardColumns(now time.Time, showShelved, showAll bool) (
 				}
 				prog := programs.Resolve(t)
 				st, kind, msg, progPct, unseen := EffectiveTerminalStatus(t, pane)
+				st, msg, unseen = overlayUnreadNotification(unreadNotifByAddr, pane.TerminalAddr, st, msg, unseen)
 				isAgent := prog.IsAgent || (!prog.IsShell && t != nil && t.Status != nil)
 				if isAgent || st == "blocked" || st == "error" || st == "working" || st == "done" {
 					agentCount++

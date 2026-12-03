@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -63,9 +64,9 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	if !ok || b.Action != ActionRenameAgent {
 		t.Fatalf("expected prefix+ctrl+n -> RenameAgent, got %+v ok=%v", b, ok)
 	}
-	b, ok = km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'I', tcell.ModShift))
+	b, ok = km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'i', tcell.ModNone))
 	if !ok || b.Action != ActionOpenBoard {
-		t.Fatalf("expected prefix+shift+i -> OpenBoard, got %+v ok=%v", b, ok)
+		t.Fatalf("expected prefix+i -> OpenBoard, got %+v ok=%v", b, ok)
 	}
 	b, ok = km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'K', tcell.ModShift))
 	if !ok || b.Action != ActionSwapPaneUp {
@@ -205,8 +206,8 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'b', tcell.ModNone)); !ok || b.Action != ActionToggleBroadcast {
 		t.Fatalf("expected prefix+b -> ActionToggleBroadcast, got %+v ok=%v", b, ok)
 	}
-	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'i', tcell.ModNone)); !ok || b.Action != ActionOpenNotifications {
-		t.Fatalf("expected prefix+i -> ActionOpenNotifications, got %+v ok=%v", b, ok)
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'i', tcell.ModNone)); !ok || b.Action != ActionOpenBoard {
+		t.Fatalf("expected prefix+i -> ActionOpenBoard, got %+v ok=%v", b, ok)
 	}
 	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'Z', tcell.ModShift)); !ok || b.Action != ActionZenMode {
 		t.Fatalf("expected prefix+shift+z -> ActionZenMode, got %+v ok=%v", b, ok)
@@ -288,5 +289,43 @@ func TestFormatEventComboRoundTripConflictsAndPaletteDefaults(t *testing.T) {
 	SetActionSpecs(&cfg.Keys, "focus_pane_left", DefaultActionSpecs("focus_pane_left"))
 	if len(GetActionSpecs(cfg.Keys, "focus_pane_left")) != 2 {
 		t.Fatalf("expected DefaultActionSpecs to restore both focus_pane_left bindings")
+	}
+}
+
+func TestLegacyOpenNotificationsMigratesToOpenBoard(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	raw := "[keys]\nopen_notifications = [\"prefix+shift+u\"]\n"
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, km, diags := Load(path)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected load diags: %v", diags)
+	}
+	if len(cfg.Keys.OpenNotifications) != 0 {
+		t.Fatalf("expected deprecated OpenNotifications cleared after migration, got %v", cfg.Keys.OpenNotifications)
+	}
+	b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'U', tcell.ModShift))
+	if !ok || b.Action != ActionOpenBoard {
+		t.Fatalf("expected migrated prefix+shift+u -> ActionOpenBoard, got %+v ok=%v", b, ok)
+	}
+
+	// When both open_notifications and open_board are defined (e.g. dev build config),
+	// merge deduped specs so neither prefix+i nor prefix+shift+i is lost.
+	bothPath := filepath.Join(dir, "both.toml")
+	bothRaw := "[keys]\nopen_notifications = [\"prefix+i\"]\nopen_board = [\"prefix+shift+i\"]\n"
+	if err := os.WriteFile(bothPath, []byte(bothRaw), 0o600); err != nil {
+		t.Fatalf("write both config: %v", err)
+	}
+	cfg2, km2, diags2 := Load(bothPath)
+	if len(diags2) != 0 || len(cfg2.Keys.OpenNotifications) != 0 {
+		t.Fatalf("unexpected both-keys load result: diags=%v open_notif=%v", diags2, cfg2.Keys.OpenNotifications)
+	}
+	if b, ok := km2.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'i', tcell.ModNone)); !ok || b.Action != ActionOpenBoard {
+		t.Fatalf("expected merged prefix+i -> ActionOpenBoard, got %+v ok=%v", b, ok)
+	}
+	if b, ok := km2.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'I', tcell.ModShift)); !ok || b.Action != ActionOpenBoard {
+		t.Fatalf("expected merged prefix+shift+i -> ActionOpenBoard, got %+v ok=%v", b, ok)
 	}
 }

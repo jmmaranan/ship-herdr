@@ -19,14 +19,30 @@ func (a *App) openBoardModal() {
 		Title: "Agent Board",
 	}
 	cols, _ := a.state.BuildBoardColumns(time.Now(), m.BoardShowShelved, m.BoardShowAll)
-	pickedCol := false
 	for ci := 0; ci < 4; ci++ {
 		if len(cols[ci].Entries) > 0 {
 			m.BoardSel[ci] = 0
 			m.BoardSelAddr[ci] = cols[ci].Entries[0].TerminalAddr
-			if !pickedCol {
+		}
+	}
+	// Auto-focus highest-priority column: Needs You -> Done (if any unread) -> first non-empty.
+	switch {
+	case len(cols[0].Entries) > 0:
+		m.BoardCol = 0
+	case func() bool {
+		for _, e := range cols[2].Entries {
+			if e.Unseen {
+				return true
+			}
+		}
+		return false
+	}():
+		m.BoardCol = 2
+	default:
+		for ci := 0; ci < 4; ci++ {
+			if len(cols[ci].Entries) > 0 {
 				m.BoardCol = ci
-				pickedCol = true
+				break
 			}
 		}
 	}
@@ -110,6 +126,9 @@ func (a *App) focusBoardEntry(ctx context.Context, e state.AgentEntry) {
 	a.state.Modal = nil
 	a.state.Mode = state.ModeNormal
 	a.state.MobileInboxOpen = false
+	if e.TerminalAddr != "" {
+		a.state.MarkTerminalNotificationsRead(e.TerminalAddr)
+	}
 	if e.Mounted && e.PaneID != 0 {
 		a.state.FocusLocation(state.PaneLocation{
 			WorkspaceIdx: e.WorkspaceIdx,

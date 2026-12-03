@@ -165,8 +165,8 @@ func (a *App) handleDesktopNavRailButton(ctx context.Context, id string) {
 		a.toggleHerdPanel(ctx, false)
 	case "rail:code":
 		a.toggleDrawerPanel(ctx)
-	case "rail:alerts":
-		a.openNotificationsModal(ctx)
+	case "rail:alerts", "rail:board":
+		a.openBoardModal()
 	case "rail:expand":
 		a.state.SidebarVisible = true
 		a.cfg.SidebarVisible = true
@@ -203,16 +203,19 @@ func (a *App) openAgentRowActionsModal(entry state.AgentEntry) {
 		}
 	}
 	a.state.Modal = &state.ModalState{
-		Kind:            state.ModalRowActions,
-		Title:           title,
-		Prompt:          sub,
-		TargetAddr:      entry.TerminalAddr,
-		TargetWS:        entry.WorkspaceIdx,
-		TargetTab:       entry.TabIdx,
-		TargetPane:      entry.PaneID,
-		Extra:           entry.Message,
-		RowActionKind:   "agent",
-		RowActionPinned: entry.Pinned,
+		Kind:             state.ModalRowActions,
+		Title:            title,
+		Prompt:           sub,
+		TargetAddr:       entry.TerminalAddr,
+		TargetWS:         entry.WorkspaceIdx,
+		TargetTab:        entry.TabIdx,
+		TargetPane:       entry.PaneID,
+		Extra:            entry.Message,
+		RowActionKind:    "agent",
+		RowActionPinned:  entry.Pinned,
+		RowActionSettled: entry.Settled,
+		RowActionSnoozed: entry.Snoozed,
+		RowActionStatus:  entry.Status,
 	}
 }
 
@@ -674,6 +677,16 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 			}
 			a.recomputeAndSync(ctx)
 		}
+	case "row:agent_settle":
+		if m.TargetAddr != "" {
+			a.toggleSettleTerminal(m.TargetAddr, m.Title, m.RowActionStatus)
+			a.recomputeAndSync(ctx)
+		}
+	case "row:agent_snooze":
+		if m.TargetAddr != "" {
+			a.cycleSnoozeTerminal(m.TargetAddr, m.Title, m.RowActionStatus)
+			a.recomputeAndSync(ctx)
+		}
 	case "row:agent_interrupt":
 		if m.TargetAddr != "" {
 			a.state.Modal = a.confirmInterruptAgentModal(m.TargetAddr, m.Title)
@@ -702,6 +715,10 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false
 		a.executeBinding(ctx, config.Binding{Action: config.ActionCloseWorkspace})
+	case "left:board":
+		a.state.Mode = state.ModeNormal
+		a.state.MobileInboxOpen = false
+		a.openBoardModal()
 	case "left:new_ws":
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false

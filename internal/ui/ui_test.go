@@ -1226,7 +1226,7 @@ func TestRenderSidebarPinnedElapsedBroadcastAndNotificationsModal(t *testing.T) 
 		t.Fatalf("expected compact elapsed times 4m and 2h in HERD:\n%s", txt)
 	}
 
-	// 2. Alert Inbox modal (ModalNotifications) renders filter chips, rows, and triage action chips (without removed preview strip).
+	// 2. Agent Board modal (ModalBoard) renders columns, cards, and triage action chips.
 	st.Mode = state.ModeNormal
 	st.PushRichNotification(state.Notification{
 		Target:        state.PaneLocation{WorkspaceIdx: 0, TabIdx: 0, PaneID: p1.ID, TerminalAddr: "t1"},
@@ -1237,26 +1237,23 @@ func TestRenderSidebarPinnedElapsedBroadcastAndNotificationsModal(t *testing.T) 
 		Message:       "Allow bash: git status?",
 		Summary:       "claude: blocked — Allow bash: git status?",
 	})
-	st.Modal = &state.ModalState{Kind: state.ModalNotifications, Title: "Alert Inbox"}
+	st.Modal = &state.ModalState{Kind: state.ModalBoard, Title: "Agent Board", BoardCol: 0}
 	gMod := Render(sim, st, nil, cfg, pal, km, now)
-	if len(gMod.Modal.Rows) != 1 {
-		t.Fatalf("expected 1 clickable notification row, got %d", len(gMod.Modal.Rows))
+	if len(gMod.Modal.Rows) < 1 {
+		t.Fatalf("expected at least 1 clickable board card row, got %d", len(gMod.Modal.Rows))
 	}
 	modBtns := make(map[string]bool)
 	for _, b := range gMod.Modal.Buttons {
 		modBtns[b.ID] = true
 	}
-	for _, want := range []string{"notif:all", "notif:unread", "notif:blocked", "notif:jump", "notif:yes", "notif:no", "notif:reply", "notif:dismiss", "notif:clear"} {
+	for _, want := range []string{"board:shelved", "board:all", "board:focus", "board:yes", "board:no", "board:reply", "board:interrupt"} {
 		if !modBtns[want] {
 			t.Fatalf("expected modal button %q in %+v", want, gMod.Modal.Buttons)
 		}
 	}
 	modTxt := screenText(sim)
-	if !strings.Contains(modTxt, "Alert Inbox (1 unread)") {
-		t.Fatalf("expected Alert Inbox title:\n%s", modTxt)
-	}
-	if strings.Contains(modTxt, "Preview ·") {
-		t.Fatalf("expected Alert Inbox preview strip to be removed:\n%s", modTxt)
+	if !strings.Contains(modTxt, "Agent Board") || !strings.Contains(modTxt, "Needs You (1)") {
+		t.Fatalf("expected Agent Board title and Needs You column:\n%s", modTxt)
 	}
 }
 
@@ -1727,7 +1724,7 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 		t.Fatalf("expected 4 clickable rows in mobile Ship menu dialog, got %d", len(gMenu.Modal.Rows))
 	}
 	menuTxt := screenText(sim)
-	for _, want := range []string{"Ship", "New Tab / Launch Agent", "Command Palette", "Alert Inbox", "Check Updates", "✕"} {
+	for _, want := range []string{"Ship", "New Tab / Launch Agent", "Command Palette", "Agent Board", "Check Updates", "✕"} {
 		if !strings.Contains(menuTxt, want) {
 			t.Errorf("mobile Ship menu dialog missing %q:\n%s", want, menuTxt)
 		}
@@ -2186,6 +2183,7 @@ func TestM3DesignSystemDesktopRailMobileNavTilesAndSheets(t *testing.T) {
 		TargetAddr:      "t1",
 		RowActionKind:   "agent",
 		RowActionPinned: true,
+		RowActionStatus: "blocked",
 	}
 	gSheet := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	sheetTxt := screenText(sim)
@@ -3036,7 +3034,7 @@ func TestRemoteIPv4MaskedAcrossPaneTitleBarAndChrome(t *testing.T) {
 		t.Errorf("expected masked @%s in Launcher modal title:\n%s", maskedIP, txtLaunch)
 	}
 
-	// 4. Alert Inbox masks terminal address / workspace name / message.
+	// 4. Agent Board masks terminal address / workspace name / message.
 	st.Notifications = []state.Notification{
 		{
 			ID:            1,
@@ -3048,11 +3046,11 @@ func TestRemoteIPv4MaskedAcrossPaneTitleBarAndChrome(t *testing.T) {
 			CreatedAt:     time.Now(),
 		},
 	}
-	st.Modal = &state.ModalState{Kind: state.ModalNotifications, Title: "Alert Inbox"}
+	st.Modal = &state.ModalState{Kind: state.ModalBoard, Title: "Agent Board"}
 	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	txtInbox := screenText(sim)
-	if strings.Contains(txtInbox, rawIP) {
-		t.Errorf("raw IP %q leaked in Alert Inbox:\n%s", rawIP, txtInbox)
+	txtBoard := screenText(sim)
+	if strings.Contains(txtBoard, rawIP) {
+		t.Errorf("raw IP %q leaked in Agent Board:\n%s", rawIP, txtBoard)
 	}
 
 	// 5. Row Actions modal masks Title & Prompt metadata.
@@ -3234,14 +3232,14 @@ func TestDialogTitleCenteringDesktopCtrlChipsMobileMarginsAndBorderlessPanes(t *
 		{ID: 1, Summary: "t1: blocked", Status: "blocked", Target: state.PaneLocation{WorkspaceIdx: 0, TabIdx: 0, TerminalAddr: "t1"}, CreatedAt: time.Now()},
 	}
 
-	// 1. Desktop Alert Inbox: centered title, flush 3-row title bar, no left Focus bar, and ^Jump / ^Clear chips.
+	// 1. Desktop Agent Board: centered title, flush 3-row title bar, no left Focus bar, bare-key action chips (no misleading ^No).
 	sim.SetSize(120, 34)
-	st.Modal = &state.ModalState{Kind: state.ModalNotifications, Title: "Alert Inbox"}
+	st.Modal = &state.ModalState{Kind: state.ModalBoard, Title: "Agent Board", BoardCol: 0}
 	gDesk := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txtDesk := screenText(sim)
-	for _, want := range []string{"^Jump", "^Clear", "^Reply", "^Dismiss", "✕"} {
+	for _, want := range []string{"Agent Board", "Focus", "Reply", "✕"} {
 		if !strings.Contains(txtDesk, want) {
-			t.Errorf("expected desktop Alert Inbox button %q:\n%s", want, txtDesk)
+			t.Errorf("expected desktop Agent Board button %q:\n%s", want, txtDesk)
 		}
 	}
 	box := gDesk.Modal.Box
@@ -3285,15 +3283,24 @@ func TestDialogTitleCenteringDesktopCtrlChipsMobileMarginsAndBorderlessPanes(t *
 		t.Errorf("expected 4 vertically-centered 3-row items flush below title bar in mobile Menu dialog, got box=%+v rows=%+v", gMenu.Modal.Box, gMenu.Modal.Rows)
 	}
 
-	// 4. Mobile Alert Inbox: no ^ Ctrl prefixes on mobile buttons, 4-cell side margin, auto-fitted height.
-	st.Modal = &state.ModalState{Kind: state.ModalNotifications, Title: "Alert Inbox"}
-	gMobNotif := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	txtMobNotif := screenText(sim)
-	if gMobNotif.Modal.Box.X != 4 || gMobNotif.Modal.Box.W != 40 || gMobNotif.Modal.Box.H > 22 {
-		t.Fatalf("expected auto-fitted mobile Alert Inbox with 4-cell side margin, got %+v", gMobNotif.Modal.Box)
+	// 4. Mobile Agent Board: full-bleed on narrow phone, all 4 column tabs + compact actions fit without ^ Ctrl prefixes.
+	st.Modal = &state.ModalState{Kind: state.ModalBoard, Title: "Agent Board", BoardCol: 0}
+	gMobBoard := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtMobBoard := screenText(sim)
+	if gMobBoard.Modal.Box.X != 0 || gMobBoard.Modal.Box.W != 48 {
+		t.Fatalf("expected full-bleed mobile Agent Board on 48-col screen, got %+v", gMobBoard.Modal.Box)
 	}
-	if strings.Contains(txtMobNotif, "^Jump") || strings.Contains(txtMobNotif, "^Clear") {
-		t.Errorf("expected no desktop ^ Ctrl prefixes on mobile buttons:\n%s", txtMobNotif)
+	if strings.Contains(txtMobBoard, "^Go") || strings.Contains(txtMobBoard, "^Reply") || strings.Contains(txtMobBoard, "^No") {
+		t.Errorf("expected no desktop ^ Ctrl prefixes on mobile Agent Board:\n%s", txtMobBoard)
+	}
+	tabHits := 0
+	for _, b := range gMobBoard.Modal.Buttons {
+		if strings.HasPrefix(b.ID, "board:col:") {
+			tabHits++
+		}
+	}
+	if tabHits != 4 {
+		t.Errorf("expected all 4 column tabs clickable on 48-col mobile board, got %d (%+v)", tabHits, gMobBoard.Modal.Buttons)
 	}
 
 	// 5. Mobile Command Palette: consistent '/' filter icon and vertically centered 3-row items.
@@ -3464,10 +3471,10 @@ func TestRound1ReviewRegressions(t *testing.T) {
 		t.Errorf("ModalNewWorktree must not render unwired duplicate ^C chips:\n%s", txt)
 	}
 
-	st.Modal = &state.ModalState{Kind: state.ModalNotifications, Title: "Alert Inbox"}
+	st.Modal = &state.ModalState{Kind: state.ModalBoard, Title: "Agent Board", BoardCol: 0}
 	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if txt := screenText(sim); strings.Contains(txt, "^No") {
-		t.Errorf("ModalNotifications must not render misleading ^No chip (Ctrl+N moves down):\n%s", txt)
+		t.Errorf("ModalBoard must not render misleading ^No chip (Ctrl+N moves down):\n%s", txt)
 	}
 
 	st.Modal = &state.ModalState{Kind: state.ModalHelp}
@@ -3883,7 +3890,7 @@ func TestBoardViewDesktopAndNarrowRender(t *testing.T) {
 		t.Errorf("expected 3 visible card hits on wide board, got %d", len(gWide.Modal.Rows))
 	}
 
-	// Narrow viewport: collapsible column tabs + active column cards only.
+	// Narrow viewport (60 cols): collapsible column tabs + active column cards only.
 	sim.SetSize(60, 24)
 	gNarrow := Render(sim, st, mapVT{}, cfg, pal, km, now)
 	txtNarrow := screenText(sim)
@@ -3894,5 +3901,18 @@ func TestBoardViewDesktopAndNarrowRender(t *testing.T) {
 	}
 	if len(gNarrow.Modal.Rows) != 1 {
 		t.Errorf("expected 1 active-column card hit on narrow board, got %d", len(gNarrow.Modal.Rows))
+	}
+
+	// Phone viewport (38 cols): all 4 compact column tabs + Go/Yes/No/Reply action chips fit without clipping.
+	sim.SetSize(38, 22)
+	gPhone := Render(sim, st, mapVT{}, cfg, pal, km, now)
+	phoneBtns := make(map[string]bool)
+	for _, b := range gPhone.Modal.Buttons {
+		phoneBtns[b.ID] = true
+	}
+	for _, want := range []string{"board:col:0", "board:col:1", "board:col:2", "board:col:3", "board:focus", "board:yes", "board:no", "board:reply", "close"} {
+		if !phoneBtns[want] {
+			t.Errorf("phone (38-col) Board View missing button %q in %+v", want, gPhone.Modal.Buttons)
+		}
 	}
 }

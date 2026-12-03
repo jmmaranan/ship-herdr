@@ -67,7 +67,7 @@ type KeysConfig struct {
 	Detach                 []string              `toml:"detach"`
 	ReloadConfig           []string              `toml:"reload_config"`
 	OpenNotificationTarget []string              `toml:"open_notification_target"`
-	OpenNotifications      []string              `toml:"open_notifications"`
+	OpenNotifications      []string              `toml:"open_notifications,omitempty"` // deprecated alias migrated to open_board
 	OpenBoard              []string              `toml:"open_board"`
 	WorkspacePicker        []string              `toml:"workspace_picker"`
 	FocusHerd              []string              `toml:"focus_herd"`
@@ -224,9 +224,32 @@ func Load(path string) (Config, *Keymap, []string) {
 		return cfg, km, append(diags, kdiags...)
 	}
 
-	if _, err := toml.Decode(string(data), &cfg); err != nil {
+	md, err := toml.Decode(string(data), &cfg)
+	if err != nil {
 		diags = append(diags, fmt.Sprintf("parse config %s: %v", path, err))
 		cfg = Default()
+	} else {
+		// Migrate legacy `keys.open_notifications` (retired Alert Inbox) onto `keys.open_board`.
+		// If only `open_notifications` was defined, replace the default; if both were defined
+		// (e.g. a config saved by a dev build), merge deduped specs so `prefix+i` is preserved.
+		if md.IsDefined("keys", "open_notifications") && len(cfg.Keys.OpenNotifications) > 0 {
+			if !md.IsDefined("keys", "open_board") {
+				cfg.Keys.OpenBoard = cfg.Keys.OpenNotifications
+			} else {
+				seen := make(map[string]bool, len(cfg.Keys.OpenBoard))
+				for _, s := range cfg.Keys.OpenBoard {
+					seen[strings.ToLower(strings.TrimSpace(s))] = true
+				}
+				for _, s := range cfg.Keys.OpenNotifications {
+					norm := strings.ToLower(strings.TrimSpace(s))
+					if norm != "" && !seen[norm] {
+						cfg.Keys.OpenBoard = append(cfg.Keys.OpenBoard, s)
+						seen[norm] = true
+					}
+				}
+			}
+		}
+		cfg.Keys.OpenNotifications = nil
 	}
 
 	cfg.FocusColor = NormalizeFocusColor(cfg.FocusColor)
