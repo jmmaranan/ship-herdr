@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
@@ -1341,5 +1342,99 @@ func TestMoveTabInWorkspaceAndMoveWorkspaceTo(t *testing.T) {
 	if st.ActiveWorkspace != 1 || st.SelectedWorkspace != 0 || st.LastFocused.WorkspaceIdx != 2 {
 		t.Fatalf("indices not remapped after backward workspace move: active=%d sel=%d last=%d",
 			st.ActiveWorkspace, st.SelectedWorkspace, st.LastFocused.WorkspaceIdx)
+	}
+}
+
+func TestBoardColumnsAndSnoozeSettleShelf(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	futureStr := "1800003600"
+	pastStr := "1799990000"
+
+	// 1. ParseSnoozeLabel & IsTerminalSettled semantics (including auto-unsnooze on blocked/error).
+	tSnoozed := &hc.Terminal{Address: "t1", Labels: map[string]string{"ship.snooze_until": futureStr}}
+	if sn, until, mode := ParseSnoozeLabel(tSnoozed, "done", now); !sn || until != 1800003600 || mode != "until" {
+		t.Fatalf("expected future snooze on done, got sn=%v until=%d mode=%q", sn, until, mode)
+	}
+	if sn, until, mode := ParseSnoozeLabel(&hc.Terminal{Labels: map[string]string{"ship.snooze_until": "15m:" + futureStr}}, "done", now); !sn || until != 1800003600 || mode != "15m" {
+		t.Fatalf("expected 15m-prefixed snooze on done, got sn=%v until=%d mode=%q", sn, until, mode)
+	}
+	if sn, until, mode := ParseSnoozeLabel(&hc.Terminal{Labels: map[string]string{"ship.snooze_until": "1h:" + futureStr}}, "done", now); !sn || until != 1800003600 || mode != "1h" {
+		t.Fatalf("expected 1h-prefixed snooze on done, got sn=%v until=%d mode=%q", sn, until, mode)
+	}
+	if sn, _, _ := ParseSnoozeLabel(tSnoozed, "blocked", now); sn {
+		t.Fatalf("blocked terminal must never be snoozed")
+	}
+	if sn, _, _ := ParseSnoozeLabel(&hc.Terminal{Labels: map[string]string{"ship.snooze_until": pastStr}}, "done", now); sn {
+		t.Fatalf("expired snooze must not report snoozed")
+	}
+	tChange := &hc.Terminal{Labels: map[string]string{"ship.snooze_until": "change:done"}}
+	if sn, _, mode := ParseSnoozeLabel(tChange, "done", now); !sn || mode != "change" {
+		t.Fatalf("expected change:done snoozed on done, got sn=%v mode=%q", sn, mode)
+	}
+	if sn, _, _ := ParseSnoozeLabel(tChange, "working", now); sn {
+		t.Fatalf("expected change:done auto-unsnoozed on working")
+	}
+	tSettled := &hc.Terminal{Labels: map[string]string{"ship.settled": "1"}}
+	if !IsTerminalSettled(tSettled, "done") || IsTerminalSettled(tSettled, "working") || IsTerminalSettled(tSettled, "blocked") {
+		t.Fatalf("unexpected IsTerminalSettled behavior")
+	}
+
+	// 2. BuildBoardColumns & HERD SHELVED group folding.
+	st := NewAppState()
+	st.AddWorkspace("repo", "/tmp/repo", "", "t1")
+	st.AddTab(0, "work", "t2")
+	st.AddTab(0, "done", "t3")
+	st.AddTab(0, "settled", "t4")
+	st.AddTab(0, "shell", "t5")
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Status: &hc.Status{State: "blocked", App: "claude", Message: "Allow tool?"}}
+	st.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Status: &hc.Status{State: "working", App: "codex"}}
+	st.Terminals["t3"] = &hc.Terminal{Address: "t3", State: "live", Status: &hc.Status{State: "done", App: "agy"}}
+	st.Terminals["t4"] = &hc.Terminal{Address: "t4", State: "live", Status: &hc.Status{State: "done", App: "claude"}, Labels: map[string]string{"ship.settled": "1"}}
+	st.Terminals["t5"] = &hc.Terminal{Address: "t5", State: "live", Argv: []string{"/bin/bash"}}
+
+	cols, shelved := st.BuildBoardColumns(now, false, false)
+	if shelved != 1 {
+		t.Fatalf("expected 1 shelved agent, got %d", shelved)
+	}
+	if len(cols[0].Entries) != 1 || cols[0].Entries[0].TerminalAddr != "t1" ||
+		len(cols[1].Entries) != 1 || cols[1].Entries[0].TerminalAddr != "t2" ||
+		len(cols[2].Entries) != 1 || cols[2].Entries[0].TerminalAddr != "t3" ||
+		len(cols[3].Entries) != 0 {
+		t.Fatalf("unexpected board columns (showShelved=false, showAll=false): %d/%d/%d/%d",
+			len(cols[0].Entries), len(cols[1].Entries), len(cols[2].Entries), len(cols[3].Entries))
+	}
+
+	colsWithShelf, _ := st.BuildBoardColumns(now, true, true)
+	if len(colsWithShelf[2].Entries) != 2 || len(colsWithShelf[3].Entries) != 1 {
+		t.Fatalf("expected settled t4 in Done and bash t5 in Idle when showShelved=true, showAll=true; got done=%d idle=%d",
+			len(colsWithShelf[2].Entries), len(colsWithShelf[3].Entries))
+	}
+
+	// HERD sidebar folds t4 into collapsed SHELVED group by default, expanding via ToggleSidebarGroupCollapse("shelf").
+	rows1, entries1 := st.SidebarLowerRows()
+	foundShelfHdr := false
+	for _, r := range rows1 {
+		if r.Kind == SidebarRowGroupHeader && r.GroupKey == "shelf" && r.Collapsed && r.GroupCount == 1 {
+			foundShelfHdr = true
+		}
+	}
+	if !foundShelfHdr {
+		t.Fatalf("expected collapsed SHELVED header in HERD rows: %+v", rows1)
+	}
+	for _, e := range entries1 {
+		if e.TerminalAddr == "t4" {
+			t.Fatalf("expected settled t4 hidden while SHELVED group collapsed")
+		}
+	}
+	st.ToggleSidebarGroupCollapse("shelf")
+	_, entries2 := st.SidebarLowerRows()
+	foundT4 := false
+	for _, e := range entries2 {
+		if e.TerminalAddr == "t4" && e.Settled {
+			foundT4 = true
+		}
+	}
+	if !foundT4 {
+		t.Fatalf("expected settled t4 visible after expanding SHELVED group")
 	}
 }

@@ -20,6 +20,7 @@ func (a *App) resetModalDrag() {
 	a.modalDragModal = nil
 	a.modalDragMoved = false
 	a.modalDragHitIdx = -1
+	a.modalDragHitAddr = ""
 }
 
 func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
@@ -1496,6 +1497,31 @@ func (a *App) scrollModalBy(m *state.ModalState, delta int) {
 	}
 
 	count := 0
+	if m.Kind == state.ModalBoard {
+		cols, _ := a.state.BuildBoardColumns(time.Now(), m.BoardShowShelved, m.BoardShowAll)
+		col := m.BoardCol
+		if col < 0 || col > 3 {
+			return
+		}
+		entries := cols[col].Entries
+		n := len(entries)
+		if n <= 0 {
+			m.BoardSel[col] = 0
+			m.BoardSelAddr[col] = ""
+			return
+		}
+		a.syncBoardColumnAnchor(m, cols, col)
+		sel := m.BoardSel[col] + delta
+		if sel < 0 {
+			sel = 0
+		}
+		if sel >= n {
+			sel = n - 1
+		}
+		m.BoardSel[col] = sel
+		m.BoardSelAddr[col] = entries[sel].TerminalAddr
+		return
+	}
 	switch m.Kind {
 	case state.ModalNavigator:
 		count = len(a.state.BuildNavigatorItems(m.Query))
@@ -1600,9 +1626,10 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		if a.modalDragActive {
 			moved := a.modalDragMoved
 			hitIdx := a.modalDragHitIdx
+			hitAddr := a.modalDragHitAddr
 			a.resetModalDrag()
 			if !moved && hitIdx >= 0 {
-				a.activateModalRow(ctx, m, hitIdx)
+				a.activateModalRow(ctx, m, hitIdx, hitAddr)
 			}
 		}
 		return
@@ -1630,7 +1657,11 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			m.ConflictSummary = ""
 			return
 		}
+		wasBoard := m.Kind == state.ModalBoard
 		a.state.Modal = nil
+		if wasBoard {
+			a.scheduleSnoozeWake()
+		}
 		return
 	}
 
@@ -1646,7 +1677,11 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		}
 		switch b.ID {
 		case "close":
+			wasBoard := m.Kind == state.ModalBoard
 			a.state.Modal = nil
+			if wasBoard {
+				a.scheduleSnoozeWake()
+			}
 		case "cancel":
 			if m.Kind == state.ModalHelp && m.CaptureKey {
 				m.CaptureKey = false
@@ -1729,6 +1764,12 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			a.handleTabListModalAction(ctx, m, b.ID)
 		case "pane:focus", "pane:split_v", "pane:split_h", "pane:zoom", "pane:rename", "pane:break", "pane:close":
 			a.handlePaneListModalAction(ctx, m, b.ID)
+		case "board:shelved", "board:all", "board:focus", "board:yes", "board:no", "board:reply", "board:interrupt", "board:pin", "board:settle", "board:snooze":
+			a.handleBoardModalAction(ctx, m, b.ID)
+		default:
+			if strings.HasPrefix(b.ID, "board:col:") {
+				a.handleBoardModalAction(ctx, m, b.ID)
+			}
 		}
 		return
 	}
@@ -1745,9 +1786,10 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			a.modalDragLastY = y
 			a.modalDragMoved = false
 			a.modalDragHitIdx = hit.Index
+			a.modalDragHitAddr = hit.Addr
 			return
 		}
-		a.activateModalRow(ctx, m, hit.Index)
+		a.activateModalRow(ctx, m, hit.Index, hit.Addr)
 		return
 	}
 	// Touch-drag anywhere inside the modal body on mobile still scrolls the list.
@@ -1757,10 +1799,11 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		a.modalDragLastY = y
 		a.modalDragMoved = false
 		a.modalDragHitIdx = -1
+		a.modalDragHitAddr = ""
 	}
 }
 
-func (a *App) activateModalRow(ctx context.Context, m *state.ModalState, rowIdx int) {
+func (a *App) activateModalRow(ctx context.Context, m *state.ModalState, rowIdx int, rowAddr string) {
 	if m == nil {
 		return
 	}
@@ -1822,6 +1865,8 @@ func (a *App) activateModalRow(ctx context.Context, m *state.ModalState, rowIdx 
 	case state.ModalPaneList:
 		m.Selected = rowIdx
 		a.handlePaneListModalAction(ctx, m, "pane:focus")
+	case state.ModalBoard:
+		a.handleBoardCardClick(ctx, m, rowIdx, rowAddr)
 	case state.ModalNewWorkspace:
 		if rowIdx >= 0 && rowIdx < len(m.DirEntries) {
 			m.Selected = rowIdx

@@ -20,6 +20,7 @@ const (
 	ActionReloadConfig
 	ActionOpenNotificationTarget
 	ActionOpenNotifications
+	ActionOpenBoard
 	ActionWorkspacePicker
 	ActionFocusHerd
 	ActionOpenNavigator
@@ -162,6 +163,7 @@ func DefaultKeyBindings() KeysConfig {
 		ReloadConfig:           []string{"prefix+shift+r"},
 		OpenNotificationTarget: []string{"prefix+o"},
 		OpenNotifications:      []string{"prefix+i"},
+		OpenBoard:              []string{"prefix+shift+i"},
 		WorkspacePicker:        []string{"prefix+w"},
 		FocusHerd:              []string{"prefix+a"},
 		Goto:                   []string{"prefix+g"},
@@ -275,6 +277,7 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("reload_config", ActionReloadConfig, cfg.ReloadConfig, false)
 	addList("open_notification_target", ActionOpenNotificationTarget, cfg.OpenNotificationTarget, false)
 	addList("open_notifications", ActionOpenNotifications, cfg.OpenNotifications, false)
+	addList("open_board", ActionOpenBoard, cfg.OpenBoard, false)
 	addList("workspace_picker", ActionWorkspacePicker, cfg.WorkspacePicker, false)
 	addList("focus_herd", ActionFocusHerd, cfg.FocusHerd, false)
 	addList("goto", ActionOpenNavigator, cfg.Goto, false)
@@ -617,6 +620,7 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionReloadConfig, Field: "reload_config", Group: "global", Label: "reload config"},
 		{Action: ActionOpenNotificationTarget, Field: "open_notification_target", Group: "global", Label: "jump to latest notification"},
 		{Action: ActionOpenNotifications, Field: "open_notifications", Group: "global", Label: "notification history & triage"},
+		{Action: ActionOpenBoard, Field: "open_board", Group: "global", Label: "agent board view (kanban)"},
 		{Action: ActionOpenMachines, Field: "open_machines", Group: "global", Label: "machines (local & SSH)"},
 		{Action: ActionOpenWorktrees, Field: "open_worktrees", Group: "global", Label: "git worktrees"},
 		{Action: ActionOpenLauncher, Field: "open_launcher", Group: "global", Label: "quick agent launcher"},
@@ -706,6 +710,8 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.OpenNotificationTarget
 	case "open_notifications":
 		return &keys.OpenNotifications
+	case "open_board":
+		return &keys.OpenBoard
 	case "workspace_picker":
 		return &keys.WorkspacePicker
 	case "focus_herd":

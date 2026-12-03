@@ -441,6 +441,8 @@ func modalString(k state.ModalKind) string {
 		return "ship_menu"
 	case state.ModalCoreHealth:
 		return "core_health"
+	case state.ModalBoard:
+		return "board"
 	default:
 		return ""
 	}

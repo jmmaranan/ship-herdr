@@ -3846,3 +3846,53 @@ func TestBrokenTemplatesAndCoreHealthModalRender(t *testing.T) {
 		t.Errorf("expected core:copy_linger button when linger is disabled, got %+v", gHealth.Modal.Buttons)
 	}
 }
+
+func TestBoardViewDesktopAndNarrowRender(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+	st := state.NewAppState()
+	st.AddWorkspace("ship", "/tmp/ship", "", "t1")
+	st.AddTab(0, "worker", "t2")
+	st.AddTab(0, "done", "t3")
+	st.AddTab(0, "settled", "t4")
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Status: &hc.Status{State: "blocked", App: "claude", Message: "Allow edit?"}}
+	st.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Status: &hc.Status{State: "working", App: "codex"}}
+	st.Terminals["t3"] = &hc.Terminal{Address: "t3", State: "live", Status: &hc.Status{State: "done", App: "agy"}}
+	st.Terminals["t4"] = &hc.Terminal{Address: "t4", State: "live", Status: &hc.Status{State: "done", App: "claude"}, Labels: map[string]string{"ship.settled": "1"}}
+
+	now := time.Unix(1800000000, 0)
+	st.Modal = &state.ModalState{Kind: state.ModalBoard, Title: "Agent Board", BoardCol: 0}
+
+	// Wide desktop: 4 side-by-side columns + shelved count + blocked triage actions.
+	sim.SetSize(124, 32)
+	gWide := Render(sim, st, mapVT{}, cfg, pal, km, now)
+	txtWide := screenText(sim)
+	for _, want := range []string{"Agent Board", "Needs You (1)", "Working (1)", "Done (1)", "Idle (0)", "Shelved 1", "Allow edit?"} {
+		if !strings.Contains(txtWide, want) {
+			t.Errorf("wide Board View missing %q:\n%s", want, txtWide)
+		}
+	}
+	if len(gWide.Modal.Rows) != 3 {
+		t.Errorf("expected 3 visible card hits on wide board, got %d", len(gWide.Modal.Rows))
+	}
+
+	// Narrow viewport: collapsible column tabs + active column cards only.
+	sim.SetSize(60, 24)
+	gNarrow := Render(sim, st, mapVT{}, cfg, pal, km, now)
+	txtNarrow := screenText(sim)
+	for _, want := range []string{"1 Needs 1", "2 Work 1", "3 Done 1", "4 Idle 0", "Allow edit?"} {
+		if !strings.Contains(txtNarrow, want) {
+			t.Errorf("narrow Board View missing %q:\n%s", want, txtNarrow)
+		}
+	}
+	if len(gNarrow.Modal.Rows) != 1 {
+		t.Errorf("expected 1 active-column card hit on narrow board, got %d", len(gNarrow.Modal.Rows))
+	}
+}

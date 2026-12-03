@@ -1472,12 +1472,14 @@ func drawSidebarLowerRow(
 	}
 	contentEnd := endCol - trailReserve
 
-	statusTag := ""
-	if entry.Progress != nil && entry.Status == "working" {
-		statusTag = fmt.Sprintf("%d%%", *entry.Progress)
-	} else if entry.StatusMs > 0 {
-		elapsed := now.Sub(time.UnixMilli(int64(entry.StatusMs)))
-		statusTag = formatRelativeAge(elapsed)
+	statusTag := formatShelfTag(entry, now)
+	if statusTag == "" {
+		if entry.Progress != nil && entry.Status == "working" {
+			statusTag = fmt.Sprintf("%d%%", *entry.Progress)
+		} else if entry.StatusMs > 0 {
+			elapsed := now.Sub(time.UnixMilli(int64(entry.StatusMs)))
+			statusTag = formatRelativeAge(elapsed)
+		}
 	}
 	tw := runewidth.StringWidth(statusTag)
 	avail := contentEnd - col - tw - 1

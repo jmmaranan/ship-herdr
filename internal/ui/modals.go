@@ -24,6 +24,7 @@ func RenderModal(
 	cfg config.Config,
 	pal config.Palette,
 	km *config.Keymap,
+	now time.Time,
 ) (curX, curY int, curVisible bool, mg ModalGeometry) {
 	m := st.Modal
 	if m == nil || m.Kind == state.ModalNone {
@@ -86,6 +87,9 @@ func RenderModal(
 		return 0, 0, false, mg
 	case state.ModalCoreHealth:
 		mg = renderCoreHealthModal(screen, full, m, pal)
+		return 0, 0, false, mg
+	case state.ModalBoard:
+		mg = renderBoardModal(screen, full, st, m, cfg, pal, now)
 		return 0, 0, false, mg
 	}
 	return 0, 0, false, ModalGeometry{}

@@ -124,6 +124,10 @@ type AgentEntry struct {
 	LastUpdatedMs uint64
 	IsAgent       bool
 	Pinned        bool
+	Snoozed       bool
+	SnoozeUntil   int64  // Unix seconds when SnoozeMode == "until"
+	SnoozeMode    string // "", "until", "change"
+	Settled       bool
 	IsSubAgent    bool
 	Depth         int
 	TreePrefix    string
@@ -246,6 +250,7 @@ const (
 	ModalTabList
 	ModalPaneList
 	ModalCoreHealth
+	ModalBoard
 )
 
 // InputAction identifies what a text input modal applies to on Enter.
@@ -409,6 +414,14 @@ type ModalState struct {
 	CoreStatus        *hc.ServerStatusResult
 	CoreStatusErr     string
 	CoreStatusLoading bool
+
+	// Agent Board View modal (ModalBoard)
+	BoardCol         int
+	BoardSel         [4]int
+	BoardSelAddr     [4]string
+	BoardScroll      [4]int
+	BoardShowShelved bool
+	BoardShowAll     bool
 }
 
 // DrawerState holds the state of the toggleable Files & Changes panel.
@@ -521,6 +534,7 @@ type AppState struct {
 	SidebarSortDir         string // "desc", "asc"
 	SidebarAttentionOnly   bool
 	SidebarCollapsedGroups map[string]bool
+	SidebarShelfExpanded   bool
 	SidebarWSScroll        int
 	SidebarAgentScroll     int
 	NavigateSection        int    // 0 = workspaces, 1 = agents/terminals

@@ -11,45 +11,45 @@ import (
 
 // Config is the user configuration stored at ~/.config/ship-herdr/config.toml.
 type Config struct {
-	Theme             string            `toml:"theme"`
-	FocusColor        string            `toml:"focus_color"`           // "theme", "peach", "coral", "amber", "ember", "rose", "lavender", "sage", "sky", "accent", or "#rrggbb"
-	ThemeFocus        map[string]string `toml:"theme_focus,omitempty"` // optional per-theme focus overrides when focus_color = "theme"
-	RowDensity        string            `toml:"row_density"`           // "comfortable" (1 blank line between rows) or "compact"
-	IconStyle         string            `toml:"icon_style"`            // "unicode", "nerd", "off"
-	PillStyle         string            `toml:"pill_style"`            // "tonal" (universal M3 blocks) or "nerd" (rounded Powerline half-caps)
-	StatusIndicators  string     `toml:"status_indicators"` // "dots", "symbols"
-	AnimateSpinner    bool       `toml:"animate_spinner"`
-	Notifications     string     `toml:"notifications"` // "auto", "osc", "desktop", "off"
-	BellOnAlert       bool       `toml:"bell_on_alert"`
-	LayoutMode           string     `toml:"layout_mode"` // "auto", "desktop", "mobile"
-	PanelOrientation     string     `toml:"panel_orientation"` // "auto", "horizontal", "vertical"
-	PanelSwapped         bool       `toml:"panel_swapped"`
-	SidebarVisible       bool       `toml:"sidebar_visible"`
-	SidebarPanelMode     string     `toml:"sidebar_panel_mode"` // "split", "tabbed"
-	SidebarWidth         int        `toml:"sidebar_width"`
-	SidebarHeight        int        `toml:"sidebar_height"`
-	SidebarSplitRatio    float64    `toml:"sidebar_split_ratio"`
-	SidebarGroupBy       string     `toml:"sidebar_group_by"`       // "type", "agent", "none"
-	SidebarSortBy        string     `toml:"sidebar_sort_by"`        // "attention", "updated", "name"
-	SidebarSortDir       string     `toml:"sidebar_sort_dir"`       // "desc", "asc"
-	SidebarAttentionOnly bool       `toml:"sidebar_attention_only"` // filter to active/attention entries
-	SidebarPeek          bool       `toml:"sidebar_peek"`           // live Agent Peek preview card in focused HERD
-	DrawerPanelMode      string     `toml:"drawer_panel_mode"`      // "split", "tabbed"
-	DrawerWidth          int        `toml:"drawer_width"`
-	DrawerHeight         int        `toml:"drawer_height"`
-	DrawerSplitRatio     float64    `toml:"drawer_split_ratio"`
-	ShowTabBar           bool       `toml:"show_tab_bar"`
-	ShowStatusBar     bool       `toml:"show_status_bar"`
-	ScrollbackLines   int        `toml:"scrollback_lines"`
-	ConfirmClose      bool       `toml:"confirm_close"`
-	Mouse             bool       `toml:"mouse"`
-	KeepTerminals     bool       `toml:"keep_terminals"`
-	CheckUpdates      bool       `toml:"check_updates"`
-	ToastDurationMs   int        `toml:"toast_duration_ms"`
-	Editor            string         `toml:"editor"`
-	Worktree          WorktreeConfig `toml:"worktree"`
-	Keys              KeysConfig     `toml:"keys"`
-	Recipes           []RecipeConfig `toml:"recipe,omitempty"`
+	Theme                string            `toml:"theme"`
+	FocusColor           string            `toml:"focus_color"`           // "theme", "peach", "coral", "amber", "ember", "rose", "lavender", "sage", "sky", "accent", or "#rrggbb"
+	ThemeFocus           map[string]string `toml:"theme_focus,omitempty"` // optional per-theme focus overrides when focus_color = "theme"
+	RowDensity           string            `toml:"row_density"`           // "comfortable" (1 blank line between rows) or "compact"
+	IconStyle            string            `toml:"icon_style"`            // "unicode", "nerd", "off"
+	PillStyle            string            `toml:"pill_style"`            // "tonal" (universal M3 blocks) or "nerd" (rounded Powerline half-caps)
+	StatusIndicators     string            `toml:"status_indicators"`     // "dots", "symbols"
+	AnimateSpinner       bool              `toml:"animate_spinner"`
+	Notifications        string            `toml:"notifications"` // "auto", "osc", "desktop", "off"
+	BellOnAlert          bool              `toml:"bell_on_alert"`
+	LayoutMode           string            `toml:"layout_mode"`       // "auto", "desktop", "mobile"
+	PanelOrientation     string            `toml:"panel_orientation"` // "auto", "horizontal", "vertical"
+	PanelSwapped         bool              `toml:"panel_swapped"`
+	SidebarVisible       bool              `toml:"sidebar_visible"`
+	SidebarPanelMode     string            `toml:"sidebar_panel_mode"` // "split", "tabbed"
+	SidebarWidth         int               `toml:"sidebar_width"`
+	SidebarHeight        int               `toml:"sidebar_height"`
+	SidebarSplitRatio    float64           `toml:"sidebar_split_ratio"`
+	SidebarGroupBy       string            `toml:"sidebar_group_by"`       // "type", "agent", "none"
+	SidebarSortBy        string            `toml:"sidebar_sort_by"`        // "attention", "updated", "name"
+	SidebarSortDir       string            `toml:"sidebar_sort_dir"`       // "desc", "asc"
+	SidebarAttentionOnly bool              `toml:"sidebar_attention_only"` // filter to active/attention entries
+	SidebarPeek          bool              `toml:"sidebar_peek"`           // live Agent Peek preview card in focused HERD
+	DrawerPanelMode      string            `toml:"drawer_panel_mode"`      // "split", "tabbed"
+	DrawerWidth          int               `toml:"drawer_width"`
+	DrawerHeight         int               `toml:"drawer_height"`
+	DrawerSplitRatio     float64           `toml:"drawer_split_ratio"`
+	ShowTabBar           bool              `toml:"show_tab_bar"`
+	ShowStatusBar        bool              `toml:"show_status_bar"`
+	ScrollbackLines      int               `toml:"scrollback_lines"`
+	ConfirmClose         bool              `toml:"confirm_close"`
+	Mouse                bool              `toml:"mouse"`
+	KeepTerminals        bool              `toml:"keep_terminals"`
+	CheckUpdates         bool              `toml:"check_updates"`
+	ToastDurationMs      int               `toml:"toast_duration_ms"`
+	Editor               string            `toml:"editor"`
+	Worktree             WorktreeConfig    `toml:"worktree"`
+	Keys                 KeysConfig        `toml:"keys"`
+	Recipes              []RecipeConfig    `toml:"recipe,omitempty"`
 }
 
 type CustomCommandConfig struct {
@@ -68,6 +68,7 @@ type KeysConfig struct {
 	ReloadConfig           []string              `toml:"reload_config"`
 	OpenNotificationTarget []string              `toml:"open_notification_target"`
 	OpenNotifications      []string              `toml:"open_notifications"`
+	OpenBoard              []string              `toml:"open_board"`
 	WorkspacePicker        []string              `toml:"workspace_picker"`
 	FocusHerd              []string              `toml:"focus_herd"`
 	Goto                   []string              `toml:"goto"`
@@ -153,15 +154,15 @@ func (c Config) ListRowStep() int {
 // Default returns a Config populated with Material Design 3 defaults.
 func Default() Config {
 	return Config{
-		Theme:             "auto",
-		FocusColor:        "theme",
-		RowDensity:        "comfortable",
-		IconStyle:         "unicode",
-		PillStyle:         "tonal",
-		StatusIndicators:  "dots",
-		AnimateSpinner:    true,
-		Notifications:     "auto",
-		BellOnAlert:       false,
+		Theme:                "auto",
+		FocusColor:           "theme",
+		RowDensity:           "comfortable",
+		IconStyle:            "unicode",
+		PillStyle:            "tonal",
+		StatusIndicators:     "dots",
+		AnimateSpinner:       true,
+		Notifications:        "auto",
+		BellOnAlert:          false,
 		LayoutMode:           "auto",
 		PanelOrientation:     "auto",
 		PanelSwapped:         false,
@@ -180,16 +181,16 @@ func Default() Config {
 		DrawerHeight:         14,
 		DrawerSplitRatio:     0.55,
 		ShowTabBar:           true,
-		ShowStatusBar:     true,
-		ScrollbackLines:   2000,
-		ConfirmClose:      true,
-		Mouse:             true,
-		KeepTerminals:     true,
-		CheckUpdates:      true,
-		ToastDurationMs:   3000,
-		Editor:            "",
-		Worktree:          DefaultWorktreeConfig(),
-		Keys:              DefaultKeyBindings(),
+		ShowStatusBar:        true,
+		ScrollbackLines:      2000,
+		ConfirmClose:         true,
+		Mouse:                true,
+		KeepTerminals:        true,
+		CheckUpdates:         true,
+		ToastDurationMs:      3000,
+		Editor:               "",
+		Worktree:             DefaultWorktreeConfig(),
+		Keys:                 DefaultKeyBindings(),
 	}
 }
 

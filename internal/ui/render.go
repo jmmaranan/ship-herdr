@@ -15,9 +15,10 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/workspace"
 )
 
-// HitRow maps a rendered sidebar row to its index and screen rect.
+// HitRow maps a rendered list/card row to its index, optional identity address, and screen rect.
 type HitRow struct {
 	Index int
+	Addr  string
 	Rect  layout.Rect
 }
 
@@ -42,11 +43,12 @@ type ModalButtonHit struct {
 
 // ModalGeometry holds the bounding box and hit-test targets for the active rendered modal.
 type ModalGeometry struct {
-	Box         layout.Rect
-	Rows        []HitRow
-	Buttons     []ModalButtonHit
-	ListH       int // total visible list row slots (including non-selectable headers, e.g. ModalHelp)
-	DesktopCtrl bool
+	Box            layout.Rect
+	Rows           []HitRow
+	Buttons        []ModalButtonHit
+	ListH          int // total visible list row slots (including non-selectable headers, e.g. ModalHelp)
+	DesktopCtrl    bool
+	BoardShownAddr [4]string // highlighted TerminalAddr drawn per column in ModalBoard
 }
 
 // PanelDockEdge indicates which outer edge a docked panel sits on.
@@ -130,29 +132,29 @@ type ViewGeometry struct {
 	StatusKeysRect          layout.Rect
 	StatusNotifRect         layout.Rect
 	StatusUpdateRect        layout.Rect
-	InboxButtonRect      layout.Rect
-	TabMachineRect       layout.Rect
-	TabMachineLabel      string
-	TabMachineRemote     bool
-	TabMachineState      string
-	TabMachineSepX       int // -1 when no machine pill separator is rendered
-	TabHits              []TabHit
-	TabLeftDrawerRect    layout.Rect
-	TabPrevRect          layout.Rect
-	TabNextRect          layout.Rect
-	TabRightDrawerRect   layout.Rect
-	TabScrollLeftRect    layout.Rect
-	TabScrollRightRect   layout.Rect
-	TabHasLeft           bool
-	TabHasRight          bool
-	NewTabRect           layout.Rect
-	TabMenuRect          layout.Rect
-	DrawerButtonRect     layout.Rect
-	DrawerOpen           bool
-	DrawerDock           PanelDockEdge
-	DrawerRect           layout.Rect
-	Drawer               DrawerGeometry
-	Modal                ModalGeometry
+	InboxButtonRect         layout.Rect
+	TabMachineRect          layout.Rect
+	TabMachineLabel         string
+	TabMachineRemote        bool
+	TabMachineState         string
+	TabMachineSepX          int // -1 when no machine pill separator is rendered
+	TabHits                 []TabHit
+	TabLeftDrawerRect       layout.Rect
+	TabPrevRect             layout.Rect
+	TabNextRect             layout.Rect
+	TabRightDrawerRect      layout.Rect
+	TabScrollLeftRect       layout.Rect
+	TabScrollRightRect      layout.Rect
+	TabHasLeft              bool
+	TabHasRight             bool
+	NewTabRect              layout.Rect
+	TabMenuRect             layout.Rect
+	DrawerButtonRect        layout.Rect
+	DrawerOpen              bool
+	DrawerDock              PanelDockEdge
+	DrawerRect              layout.Rect
+	Drawer                  DrawerGeometry
+	Modal                   ModalGeometry
 }
 
 // IsMobileViewport reports whether the viewport should use compact/mobile layout.
@@ -1952,7 +1954,7 @@ func Render(
 	}
 
 	// Render modal overlay on top if active.
-	modalCurX, modalCurY, modalCurVis, modalGeom := RenderModal(screen, geom.Full, st, cfg, pal, km)
+	modalCurX, modalCurY, modalCurVis, modalGeom := RenderModal(screen, geom.Full, st, cfg, pal, km, now)
 	geom.Modal = modalGeom
 
 	// Position hardware cursor cleanly.
@@ -2435,39 +2437,39 @@ func buildDrawerViewModel(st *state.AppState, cfg config.Config, mobile bool, do
 		splitRatio = 0.55
 	}
 	return DrawerViewModel{
-		PanelMode:      panelMode,
-		PanelFocused:   st.Mode == state.ModeDrawer,
-		SplitRatio:     splitRatio,
-		Dock:           dock,
-		RowStep:        rowStep,
-		Tab:            DrawerTab(d.Tab),
-		Focus:          DrawerFocus(d.Focus),
-		Mobile:         mobile,
-		ShowDetail:     d.ShowDetail,
-		WorkspaceName:  wsName,
-		RootDir:        d.RootDir,
-		Machine:        d.Machine,
-		Loading:        d.Loading,
-		Error:          d.Error,
-		Filter:         d.Filter,
-		IncludeHidden:  d.IncludeHidden,
-		FilesTruncated: d.FilesTruncated,
-		TreeEntries:    d.TreeEntries,
-		FileSelected:   d.FileSelected,
-		FileScroll:     d.FileScroll,
+		PanelMode:        panelMode,
+		PanelFocused:     st.Mode == state.ModeDrawer,
+		SplitRatio:       splitRatio,
+		Dock:             dock,
+		RowStep:          rowStep,
+		Tab:              DrawerTab(d.Tab),
+		Focus:            DrawerFocus(d.Focus),
+		Mobile:           mobile,
+		ShowDetail:       d.ShowDetail,
+		WorkspaceName:    wsName,
+		RootDir:          d.RootDir,
+		Machine:          d.Machine,
+		Loading:          d.Loading,
+		Error:            d.Error,
+		Filter:           d.Filter,
+		IncludeHidden:    d.IncludeHidden,
+		FilesTruncated:   d.FilesTruncated,
+		TreeEntries:      d.TreeEntries,
+		FileSelected:     d.FileSelected,
+		FileScroll:       d.FileScroll,
 		Preview:          d.Preview,
 		PreviewScroll:    d.PreviewScroll,
 		PreviewCursor:    d.PreviewCursor,
 		PreviewWrap:      d.EffectivePreviewWrap(mobile),
 		PreviewColScroll: d.PreviewColScroll,
 		Repo:             d.Repo,
-		ChangeSelected: d.ChangeSelected,
-		ChangeScroll:   d.ChangeScroll,
-		ShowStaged:     d.ShowStaged,
-		Diff:           d.Diff,
-		DiffScroll:     d.DiffScroll,
-		DiffColScroll:  d.DiffColScroll,
-		DiffCursor:     d.DiffCursor,
+		ChangeSelected:   d.ChangeSelected,
+		ChangeScroll:     d.ChangeScroll,
+		ShowStaged:       d.ShowStaged,
+		Diff:             d.Diff,
+		DiffScroll:       d.DiffScroll,
+		DiffColScroll:    d.DiffColScroll,
+		DiffCursor:       d.DiffCursor,
 	}
 }
 

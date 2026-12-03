@@ -303,6 +303,10 @@ type App struct {
 	modalDragLastY   int
 	modalDragMoved   bool
 	modalDragHitIdx  int
+	modalDragHitAddr string
+	snoozeTimer      *time.Timer
+	snoozeTimerDue   time.Time
+	snoozeTimerGen   uint64
 	pasteBuf         strings.Builder
 	inPaste          bool
 	lastSaveAt       time.Time
@@ -732,6 +736,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 
 	// Cancel Run-scoped background goroutines before final synchronous detach save.
+	a.stopSnoozeTimer()
 	runCancel()
 
 	// Final best-effort layout save before detaching (synchronous — main loop has exited).
@@ -983,6 +988,13 @@ func (a *App) scheduleDebouncedResize() {
 
 func (a *App) renderNow() {
 	a.geom = ui.Render(a.screen, a.state, a, a.cfg, a.palette, a.keymap, time.Now())
+	if m := a.state.Modal; m != nil && m.Kind == state.ModalBoard {
+		for ci := 0; ci < 4; ci++ {
+			if m.BoardSelAddr[ci] == "" && a.geom.Modal.BoardShownAddr[ci] != "" {
+				m.BoardSelAddr[ci] = a.geom.Modal.BoardShownAddr[ci]
+			}
+		}
+	}
 }
 
 // recomputeLayoutGeometry updates a.geom for the current screen size without pushing PTY Resize RPCs
@@ -1018,6 +1030,7 @@ func (a *App) recomputeLayoutGeometry() {
 	if !a.geom.CodeRailRect.Empty() && a.geom.CodeRailRect == prevGeom.CodeRailRect {
 		a.geom.CodeRailButtons = prevGeom.CodeRailButtons
 	}
+	a.scheduleSnoozeWake()
 }
 
 // recomputeAndSync updates geometry, ensures all visible panes are attached, and syncs PTY sizes/focus.
@@ -2170,6 +2183,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		delete(a.failedFirstTasks, n.Terminal)
 		a.state.SyncTerminalNotificationState(n.Terminal)
 		a.autoCloseTerminalPanes(ctx, n.Terminal)
+		a.scheduleSnoozeWake()
 
 	case "status":
 		var d struct {
@@ -2212,11 +2226,13 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			ts := nowMs
 			t.StatusMs = &ts
 		}
+		a.clearSnoozeSettleOnStatus(n.Terminal, prevState, newState)
+		snoozed, _, _ := state.ParseSnoozeLabel(t, newState, time.Now())
 		isSubAgent := t.Parent != nil && *t.Parent != ""
 		_, hasSeenLabel := state.ParseSeenTurn(t)
 		// For terminals using herdr.seen, `done` alerts are decided on the subsequent `turn` event
-		// (per herdr-app/docs/labels.md). Blocked and error always alert immediately.
-		shouldAlert := !isSubAgent && newState != prevState &&
+		// (per herdr-app/docs/labels.md). Blocked and error always auto-unsnooze and alert immediately.
+		shouldAlert := !isSubAgent && !snoozed && newState != prevState &&
 			(newState == "blocked" || newState == "error" || (newState == "done" && !hasSeenLabel))
 		if shouldAlert {
 			if loc, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok {
@@ -2270,16 +2286,23 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		// Unfocused pane or unfocused host window finished a new turn -> notify + host alert.
 		isSubAgent := t.Parent != nil && *t.Parent != ""
 		if !isSubAgent && d.Turn > prevTurn {
+			st, _, _, _ := a.state.TerminalStatus(n.Terminal)
+			if st == "" {
+				st = d.State
+			}
+			snoozed, _, _ := state.ParseSnoozeLabel(t, st, time.Now())
 			if loc, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok {
 				seenTurn, hasSeen := state.ParseSeenTurn(t)
 				if !hasSeen || d.Turn > seenTurn {
 					pane.LastStatusChangeSeq = a.state.NextStatusSeq()
-					summary := fmt.Sprintf("%s: done", t.DisplayName())
-					a.state.PushRichNotification(buildRichNotification(a.state, loc, "done", "", "", summary))
-					if !visible {
-						a.state.SetToast(summary, false, time.Duration(a.cfg.ToastDurationMs)*time.Millisecond)
+					if !snoozed {
+						summary := fmt.Sprintf("%s: done", t.DisplayName())
+						a.state.PushRichNotification(buildRichNotification(a.state, loc, "done", "", "", summary))
+						if !visible {
+							a.state.SetToast(summary, false, time.Duration(a.cfg.ToastDurationMs)*time.Millisecond)
+						}
+						a.emitHostAlert(n.Terminal, t.DisplayName(), "done")
 					}
-					a.emitHostAlert(n.Terminal, t.DisplayName(), "done")
 				}
 			}
 		}
@@ -2337,6 +2360,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		}
 		a.state.SyncTerminalNotificationState(n.Terminal)
 		a.syncSeenLabels()
+		a.scheduleSnoozeWake()
 
 	case "size":
 		var d struct {

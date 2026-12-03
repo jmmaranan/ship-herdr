@@ -1,7 +1,11 @@
 package app
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1383,5 +1387,365 @@ func TestTriageFirstMessageBrokenTemplatesWatchAndCoreHealth(t *testing.T) {
 	a.executePaletteItem(ctx, state.PaletteItem{ID: "cmd:put_file"})
 	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInput || a.state.Modal.InputAction != state.InputPutFile || a.state.Modal.TargetAddr != "t1" {
 		t.Fatalf("expected InputPutFile modal for t1, got %+v", a.state.Modal)
+	}
+}
+
+func TestBoardViewNavigationTriageSnoozeSettleAndAutoUnsnooze(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, "config"))
+	t.Setenv("HOME", tmpDir)
+
+	ctx := context.Background()
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(124, 32)
+
+	a := New(sim, nil, Options{ConfigPath: filepath.Join(tmpDir, "config.toml")})
+	a.state.AddWorkspace("repo", "/tmp/repo", "", "t1")
+	a.state.AddTab(0, "worker", "t2")
+	a.state.AddTab(0, "done", "t3")
+	a.state.SwitchTab(0)
+	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Status: &hc.Status{State: "blocked", App: "claude", Message: "Allow?"}}
+	a.state.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Status: &hc.Status{State: "working", App: "codex"}}
+	a.state.Terminals["t3"] = &hc.Terminal{Address: "t3", State: "live", Status: &hc.Status{State: "done", App: "agy"}}
+
+	// 1. prefix+shift+i opens ModalBoard auto-selecting Needs You (col 0).
+	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyCtrlB, 0, tcell.ModCtrl))
+	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'I', tcell.ModShift))
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalBoard || a.state.Modal.BoardCol != 0 {
+		t.Fatalf("expected prefix+I to open ModalBoard on col 0, got %+v", a.state.Modal)
+	}
+
+	// 2. Snooze is refused on blocked agent; switch to Done (col 2 via '3') and cycle Snooze + Settle.
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'z', tcell.ModNone))
+	if a.state.Terminals["t1"].Labels["ship.snooze_until"] != "" {
+		t.Fatalf("blocked agent must not be snoozed")
+	}
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, '3', tcell.ModNone))
+	if a.state.Modal.BoardCol != 2 {
+		t.Fatalf("expected '3' to jump to Done column (2), got %d", a.state.Modal.BoardCol)
+	}
+	// Settle t3 -> folds out of Done; press 'S' to reveal shelved -> unsettle with 's'.
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 's', tcell.ModNone))
+	if a.state.Terminals["t3"].Labels["ship.settled"] != "1" {
+		t.Fatalf("expected ship.settled=1 on t3, got %+v", a.state.Terminals["t3"].Labels)
+	}
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'S', tcell.ModShift))
+	if !a.state.Modal.BoardShowShelved {
+		t.Fatalf("expected 'S' to enable BoardShowShelved")
+	}
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 's', tcell.ModNone))
+	if a.state.Terminals["t3"].Labels["ship.settled"] != "" {
+		t.Fatalf("expected second 's' to unsettle t3, got %+v", a.state.Terminals["t3"].Labels)
+	}
+
+	// Cycle snooze: 15m:<ts> -> 1h:<ts> -> change:done -> unsnooze (deterministic even when <20m remains on 1h).
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'z', tcell.ModNone))
+	firstSnooze := a.state.Terminals["t3"].Labels["ship.snooze_until"]
+	if !strings.HasPrefix(firstSnooze, "15m:") {
+		t.Fatalf("expected 15m:<ts> snooze, got %q", firstSnooze)
+	}
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'z', tcell.ModNone))
+	secondSnooze := a.state.Terminals["t3"].Labels["ship.snooze_until"]
+	if !strings.HasPrefix(secondSnooze, "1h:") {
+		t.Fatalf("expected 1h:<ts> snooze, got %q", secondSnooze)
+	}
+	// Simulate 50 minutes elapsing on the 1h snooze (only 10m remaining): next press must still go to change:done.
+	a.state.Terminals["t3"].Labels["ship.snooze_until"] = fmt.Sprintf("1h:%d", time.Now().Add(10*time.Minute).Unix())
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'z', tcell.ModNone))
+	if got := a.state.Terminals["t3"].Labels["ship.snooze_until"]; got != "change:done" {
+		t.Fatalf("expected change:done snooze after 1h step, got %q", got)
+	}
+	// Auto-unsnooze + unsettle when status transitions to blocked.
+	a.state.Terminals["t3"].Labels["ship.settled"] = "1"
+	a.clearSnoozeSettleOnStatus("t3", "done", "blocked")
+	if a.state.Terminals["t3"].Labels["ship.snooze_until"] != "" || a.state.Terminals["t3"].Labels["ship.settled"] != "" {
+		t.Fatalf("expected blocked status to clear snooze & settle, got %+v", a.state.Terminals["t3"].Labels)
+	}
+
+	// 3. Mouse click on col 1 card selects it; second click focuses t2 and closes ModalBoard.
+	a.handleBoardCardClick(ctx, a.state.Modal, ui.EncodeBoardHitIndex(1, 0), "t2")
+	if a.state.Modal == nil || a.state.Modal.BoardCol != 1 || a.state.Modal.BoardSel[1] != 0 || a.state.Modal.BoardSelAddr[1] != "t2" {
+		t.Fatalf("expected first click to select col 1 card t2, got %+v", a.state.Modal)
+	}
+	a.handleBoardCardClick(ctx, a.state.Modal, ui.EncodeBoardHitIndex(1, 0), "t2")
+	if a.state.Modal != nil || a.state.Workspaces[0].ActiveTab != 1 {
+		t.Fatalf("expected second click to focus tab 1 (t2) and close ModalBoard, got modal=%+v tab=%d", a.state.Modal, a.state.Workspaces[0].ActiveTab)
+	}
+	a.stopSnoozeTimer()
+}
+
+func TestSnoozedTurnEventSuppressesDoneAlerts(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, "config"))
+	t.Setenv("HOME", tmpDir)
+
+	ctx := context.Background()
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 32)
+
+	a := New(sim, nil, Options{ConfigPath: filepath.Join(tmpDir, "config.toml")})
+	defer a.stopSnoozeTimer()
+
+	a.state.AddWorkspace("repo", "/tmp/repo", "", "t0")
+	a.state.AddTab(0, "agent", "t1")
+	a.state.SwitchTab(0) // t1 is unfocused (tab 1)
+	a.recomputeLayoutGeometry()
+
+	a.state.Terminals["t0"] = &hc.Terminal{Address: "t0", State: "live"}
+	a.state.Terminals["t1"] = &hc.Terminal{
+		Address: "t1",
+		State:   "live",
+		Turn:    1,
+		Status:  &hc.Status{State: "done", App: "claude"},
+		Labels: map[string]string{
+			"herdr.seen":        "1",
+			"ship.snooze_until": fmt.Sprintf("15m:%d", time.Now().Add(15*time.Minute).Unix()),
+		},
+	}
+
+	alertCh := make(chan string, 4)
+	a.alertFn = func(mode string, bell bool, screen tcell.Screen, title, body string) {
+		alertCh <- title + ":" + body
+	}
+
+	// Turn 2 finishes while snoozed: must NOT push notification, toast, or host alert,
+	// but still bump LastStatusChangeSeq so unseen state is preserved after unsnooze.
+	a.applySingleEvent(ctx, hc.EventNotification{
+		Type:     "turn",
+		Terminal: "t1",
+		Data:     json.RawMessage(`{"turn":2,"state":"done"}`),
+	})
+	if len(a.state.Notifications) != 0 {
+		t.Fatalf("expected 0 notifications for snoozed turn event, got %+v", a.state.Notifications)
+	}
+	select {
+	case got := <-alertCh:
+		t.Fatalf("expected 0 host alerts for snoozed turn event, got %q", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if a.state.Toast != nil {
+		t.Fatalf("expected no toast for snoozed turn event, got %+v", a.state.Toast)
+	}
+	_, pane, ok := a.state.FindPaneByTerminal("t1")
+	if !ok || pane.LastStatusChangeSeq == 0 {
+		t.Fatalf("expected LastStatusChangeSeq bumped for snoozed turn event")
+	}
+
+	// Once unsnoozed, turn 3 notifies and alerts normally.
+	delete(a.state.Terminals["t1"].Labels, "ship.snooze_until")
+	a.applySingleEvent(ctx, hc.EventNotification{
+		Type:     "turn",
+		Terminal: "t1",
+		Data:     json.RawMessage(`{"turn":3,"state":"done"}`),
+	})
+	if len(a.state.Notifications) != 1 {
+		t.Fatalf("expected 1 notification after unsnooze, got %d", len(a.state.Notifications))
+	}
+	select {
+	case <-alertCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected host alert after unsnooze")
+	}
+}
+
+func TestBoardIdentityAnchoredSelectionPreventsWrongApproveAndClick(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, "config"))
+	t.Setenv("HOME", tmpDir)
+
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+
+	type keysReq struct {
+		Terminal string   `json:"terminal"`
+		Keys     []string `json:"keys"`
+	}
+	keysCh := make(chan keysReq, 4)
+	go func() {
+		defer serverConn.Close()
+		br := bufio.NewReader(serverConn)
+		if _, err := br.ReadBytes('\n'); err != nil {
+			return
+		}
+		helloReply := `{"jsonrpc":"2.0","id":0,"result":{"generation":1,"framed":true,"version":"test","features":[]}}` + "\n"
+		if _, err := serverConn.Write([]byte(helloReply)); err != nil {
+			return
+		}
+		for {
+			f, err := hc.ReadFrame(serverConn)
+			if err != nil {
+				return
+			}
+			if f.Channel != 0 || f.Kind != hc.FrameData {
+				continue
+			}
+			var req struct {
+				ID     uint64          `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal(f.Payload, &req); err != nil {
+				continue
+			}
+			if req.Method == "terminal.keys" {
+				var p keysReq
+				_ = json.Unmarshal(req.Params, &p)
+				keysCh <- p
+			}
+			reply, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{},
+			})
+			if _, err := serverConn.Write(hc.EncodeFrame(0, hc.FrameData, reply)); err != nil {
+				return
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	client, err := hc.NewClient(ctx, clientConn, clientConn, clientConn.Close)
+	if err != nil {
+		t.Fatalf("hc.NewClient: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(124, 32)
+
+	a := New(sim, client, Options{ConfigPath: filepath.Join(tmpDir, "config.toml")})
+	defer a.stopSnoozeTimer()
+	a.state.CoreConnected = true
+
+	a.state.AddWorkspace("repo", "/tmp/repo", "", "tB")
+	a.state.AddTab(0, "agentA", "tA")
+	a.state.SwitchTab(1)
+	a.state.Terminals["tB"] = &hc.Terminal{Address: "tB", State: "live", Status: &hc.Status{State: "blocked", App: "claude", Message: "Allow B?"}}
+	a.state.Terminals["tA"] = &hc.Terminal{Address: "tA", State: "live", Status: &hc.Status{State: "working", App: "codex"}}
+
+	// Open Board: Needs You has [tB] at idx 0, anchored to "tB".
+	a.openBoardModal()
+	if a.state.Modal == nil || a.state.Modal.BoardCol != 0 || a.state.Modal.BoardSelAddr[0] != "tB" {
+		t.Fatalf("expected BoardSelAddr[0]=tB, got %+v", a.state.Modal)
+	}
+
+	// Before keypress, tA becomes blocked & pinned, inserting at idx 0 ABOVE tB (now at idx 1).
+	a.state.Terminals["tA"].Status = &hc.Status{State: "blocked", App: "codex", Message: "Allow A?"}
+	a.state.Terminals["tA"].Labels = map[string]string{"herdr.pinned": "1"}
+
+	// Press 'y' -> MUST approve tB (not newly inserted tA!).
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'y', tcell.ModNone))
+	select {
+	case req := <-keysCh:
+		if req.Terminal != "tB" {
+			t.Fatalf("expected 'y' approve to target anchored tB, got %q", req.Terminal)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for terminal.keys RPC for tB")
+	}
+
+	// If tB leaves Needs You (transitions to working), pressing 'y' must NOT silently approve tA.
+	a.state.Terminals["tB"].Status = &hc.Status{State: "working", App: "claude"}
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'y', tcell.ModNone))
+	select {
+	case req := <-keysCh:
+		t.Fatalf("unexpected terminal.keys RPC %+v when anchored agent left column", req)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if a.state.Toast == nil || !strings.Contains(a.state.Toast.Message, "moved") {
+		t.Fatalf("expected 'moved' confirmation toast, got %+v", a.state.Toast)
+	}
+	if a.state.Modal.BoardSelAddr[0] != "tA" {
+		t.Fatalf("expected fallback anchor re-anchored to tA, got %q", a.state.Modal.BoardSelAddr[0])
+	}
+
+	// Stale click test: re-block tB (idx 1 behind pinned tA at idx 0).
+	// Clicking with stale hitIndex (col 0, idx 0) but hitAddr="tB" must select & focus tB (tab 0).
+	a.state.Terminals["tB"].Status = &hc.Status{State: "blocked", App: "claude", Message: "Allow B?"}
+	a.handleBoardCardClick(ctx, a.state.Modal, ui.EncodeBoardHitIndex(0, 0), "tB")
+	if a.state.Modal.BoardSelAddr[0] != "tB" || a.state.Modal.BoardSel[0] != 1 {
+		t.Fatalf("expected click with hitAddr=tB to select tB at idx 1, got sel=%d addr=%q",
+			a.state.Modal.BoardSel[0], a.state.Modal.BoardSelAddr[0])
+	}
+	a.handleBoardCardClick(ctx, a.state.Modal, ui.EncodeBoardHitIndex(0, 0), "tB")
+	if a.state.Modal != nil || a.state.Workspaces[0].ActiveTab != 0 {
+		t.Fatalf("expected second click on tB to focus tab 0 and close modal, got modal=%+v tab=%d",
+			a.state.Modal, a.state.Workspaces[0].ActiveTab)
+	}
+
+	// Empty-column arrival test: open Board with Needs You empty (both working),
+	// select col 0 (empty -> anchor ""), then tB blocks, renderNow() draws tB highlighted
+	// and fills BoardSelAddr[0]="tB", then pinned tA blocks above tB -> pressing 'y' MUST
+	// approve tB (never tA!).
+	a.state.Terminals["tA"].Status = &hc.Status{State: "working", App: "codex"}
+	a.state.Terminals["tB"].Status = &hc.Status{State: "working", App: "claude"}
+	a.openBoardModal()
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, '1', tcell.ModNone)) // jump to empty Needs You
+	if a.state.Modal.BoardCol != 0 || a.state.Modal.BoardSelAddr[0] != "" {
+		t.Fatalf("expected empty col 0 with empty anchor, got col=%d addr=%q",
+			a.state.Modal.BoardCol, a.state.Modal.BoardSelAddr[0])
+	}
+	a.state.Terminals["tB"].Status = &hc.Status{State: "blocked", App: "claude", Message: "Allow B?"}
+	a.renderNow()
+	if a.state.Modal.BoardSelAddr[0] != "tB" {
+		t.Fatalf("expected renderNow to anchor newly drawn tB in col 0, got %q", a.state.Modal.BoardSelAddr[0])
+	}
+	a.state.Terminals["tA"].Status = &hc.Status{State: "blocked", App: "codex", Message: "Allow A?"}
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'y', tcell.ModNone))
+	select {
+	case req := <-keysCh:
+		if req.Terminal != "tB" {
+			t.Fatalf("expected 'y' after empty-column arrival to target drawn tB, got %q", req.Terminal)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for terminal.keys RPC for tB after empty-column arrival")
+	}
+}
+
+func TestSnoozeWakeTimerArmsAndStops(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, "config"))
+	t.Setenv("HOME", tmpDir)
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+
+	a := New(sim, nil, Options{ConfigPath: filepath.Join(tmpDir, "config.toml")})
+	defer a.stopSnoozeTimer()
+
+	a.state.Terminals["t1"] = &hc.Terminal{
+		Address: "t1",
+		State:   "live",
+		Status:  &hc.Status{State: "done", App: "claude"},
+		Labels:  map[string]string{"ship.snooze_until": fmt.Sprintf("15m:%d", time.Now().Add(15*time.Minute).Unix())},
+	}
+	a.scheduleSnoozeWake()
+	if a.snoozeTimer == nil {
+		t.Fatalf("expected snoozeTimer armed when timed snooze is active")
+	}
+
+	delete(a.state.Terminals["t1"].Labels, "ship.snooze_until")
+	a.scheduleSnoozeWake()
+	if a.snoozeTimer != nil {
+		t.Fatalf("expected snoozeTimer stopped and nil when no timed snooze remains")
 	}
 }

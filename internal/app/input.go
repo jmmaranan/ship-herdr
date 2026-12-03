@@ -238,6 +238,8 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		}
 	case config.ActionOpenNotifications:
 		a.openNotificationsModal(ctx)
+	case config.ActionOpenBoard:
+		a.openBoardModal()
 	case config.ActionWorkspacePicker, config.ActionToggleSidebar:
 		a.toggleSpacesPanel(ctx, prevMode == state.ModeNavigate)
 	case config.ActionFocusHerd:
@@ -1083,6 +1085,20 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 			if a.state.NavigateSection == 1 {
 				a.toggleFocusedReadUnread(true)
 			}
+		case 'z':
+			if a.state.NavigateSection == 1 {
+				if e, ok := a.selectedHerdAgent(); ok {
+					a.cycleSnoozeTerminal(e.TerminalAddr, e.PaneName, e.Status)
+					a.recomputeAndSync(ctx)
+				}
+			}
+		case 'e':
+			if a.state.NavigateSection == 1 {
+				if e, ok := a.selectedHerdAgent(); ok {
+					a.toggleSettleTerminal(e.TerminalAddr, e.PaneName, e.Status)
+					a.recomputeAndSync(ctx)
+				}
+			}
 		case '*':
 			if a.state.NavigateSection == 1 {
 				a.togglePinFocusedAgent(true)
@@ -1591,6 +1607,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handlePaneListModalKey(ctx, m, ev)
 	case state.ModalCoreHealth:
 		a.handleCoreHealthModalKey(m, ev)
+	case state.ModalBoard:
+		a.handleBoardModalKey(ctx, m, ev)
 	}
 }
 

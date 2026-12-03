@@ -303,6 +303,55 @@ func ParseSeenTurn(t *hc.Terminal) (uint64, bool) {
 	return v, true
 }
 
+// ParseSnoozeLabel inspects `ship.snooze_until` on terminal t.
+// Blocked and error statuses always auto-unsnooze (never return snoozed=true).
+// Supported formats: "15m:<unix>", "1h:<unix>", "<unix>", or "change:<status>".
+func ParseSnoozeLabel(t *hc.Terminal, curStatus string, now time.Time) (snoozed bool, untilUnix int64, mode string) {
+	if t == nil || t.Labels == nil {
+		return false, 0, ""
+	}
+	if curStatus == "blocked" || curStatus == "error" {
+		return false, 0, ""
+	}
+	raw := strings.TrimSpace(t.Labels["ship.snooze_until"])
+	if raw == "" {
+		return false, 0, ""
+	}
+	if strings.HasPrefix(raw, "change:") {
+		prev := strings.TrimSpace(strings.TrimPrefix(raw, "change:"))
+		if curStatus == prev {
+			return true, 0, "change"
+		}
+		return false, 0, ""
+	}
+	mode = "until"
+	tsStr := raw
+	if strings.HasPrefix(raw, "15m:") {
+		mode = "15m"
+		tsStr = strings.TrimPrefix(raw, "15m:")
+	} else if strings.HasPrefix(raw, "1h:") {
+		mode = "1h"
+		tsStr = strings.TrimPrefix(raw, "1h:")
+	}
+	ts, err := strconv.ParseInt(strings.TrimSpace(tsStr), 10, 64)
+	if err != nil || ts <= now.Unix() {
+		return false, 0, ""
+	}
+	return true, ts, mode
+}
+
+// IsTerminalSettled reports whether terminal t is settled into the shelf via `ship.settled`.
+// Active working, blocked, or error terminals are never treated as settled.
+func IsTerminalSettled(t *hc.Terminal, curStatus string) bool {
+	if t == nil || t.Labels == nil {
+		return false
+	}
+	if curStatus == "working" || curStatus == "blocked" || curStatus == "error" {
+		return false
+	}
+	return strings.TrimSpace(t.Labels["ship.settled"]) != ""
+}
+
 // IsTerminalPinned reports whether the terminal carries a non-empty `herdr.pinned` label.
 func IsTerminalPinned(t *hc.Terminal) bool {
 	if t == nil || t.Labels == nil {
@@ -2016,6 +2065,10 @@ func (s *AppState) ToggleSidebarGroupCollapse(groupKey string) bool {
 	if groupKey == "" {
 		return false
 	}
+	if groupKey == "shelf" {
+		s.SidebarShelfExpanded = !s.SidebarShelfExpanded
+		return !s.SidebarShelfExpanded
+	}
 	if s.SidebarCollapsedGroups == nil {
 		s.SidebarCollapsedGroups = make(map[string]bool)
 	}
@@ -2029,7 +2082,13 @@ func (s *AppState) ToggleSidebarGroupCollapse(groupKey string) bool {
 }
 
 func isEntryAttention(e AgentEntry) bool {
-	if e.Pinned || e.Unseen {
+	if e.Pinned {
+		return true
+	}
+	if e.Snoozed || e.Settled {
+		return false
+	}
+	if e.Unseen {
 		return true
 	}
 	switch e.Status {
@@ -2145,6 +2204,9 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 		if name == "" {
 			name = pane.TerminalAddr
 		}
+		now := time.Now()
+		snoozed, snoozeUntil, snoozeMode := ParseSnoozeLabel(t, st, now)
+		settled := IsTerminalSettled(t, st)
 		return AgentEntry{
 			WorkspaceIdx:  rec.wsIdx,
 			TabIdx:        rec.tabIdx,
@@ -2169,6 +2231,10 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 			LastUpdatedMs: s.TerminalLastUpdatedMs(t),
 			IsAgent:       isAgent,
 			Pinned:        IsTerminalPinned(t),
+			Snoozed:       snoozed,
+			SnoozeUntil:   snoozeUntil,
+			SnoozeMode:    snoozeMode,
+			Settled:       settled,
 			Mounted:       true,
 		}
 	}
@@ -2452,6 +2518,16 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 		}
 	}
 
+	var activeNodes, shelvedNodes []topNode
+	for _, n := range nodes {
+		if !n.entry.Pinned && (n.entry.Snoozed || n.entry.Settled) {
+			shelvedNodes = append(shelvedNodes, n)
+		} else {
+			activeNodes = append(activeNodes, n)
+		}
+	}
+	nodes = activeNodes
+
 	groupBy := s.SidebarGroupBy
 	if groupBy == "" {
 		groupBy = "type"
@@ -2618,7 +2694,193 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 		appendGroup("terminals", "TERMINALS", programs.ShellInfo(), false, termNodes)
 	}
 
+	if len(shelvedNodes) > 0 {
+		sortTopNodes(shelvedNodes)
+		collapsed := !s.SidebarShelfExpanded
+		rows = append(rows, SidebarRow{
+			Kind:       SidebarRowGroupHeader,
+			GroupKey:   "shelf",
+			GroupTitle: "SHELVED",
+			GroupCount: countGroupEntries(shelvedNodes),
+			Collapsed:  collapsed,
+			EntryIndex: -1,
+		})
+		if !collapsed {
+			for _, n := range shelvedNodes {
+				appendNode(n)
+			}
+		}
+	}
+
 	return rows, entries
+}
+
+// BoardColumn represents one column in the live 4-column Agent Kanban Board View.
+type BoardColumn struct {
+	Key        string // "needs_you", "working", "done", "idle"
+	Title      string // "Needs You", "Working", "Done", "Idle"
+	ShortTitle string // "Needs", "Work", "Done", "Idle"
+	Entries    []AgentEntry
+}
+
+// BuildBoardColumns snapshots all live agents (or all terminals when showAll is true, or
+// automatically when zero agents exist) into 4 Kanban columns: Needs You | Working | Done | Idle.
+// Snoozed and settled entries are counted in shelvedCount and omitted unless showShelved is true.
+func (s *AppState) BuildBoardColumns(now time.Time, showShelved, showAll bool) ([4]BoardColumn, int) {
+	cols := [4]BoardColumn{
+		{Key: "needs_you", Title: "Needs You", ShortTitle: "Needs"},
+		{Key: "working", Title: "Working", ShortTitle: "Work"},
+		{Key: "done", Title: "Done", ShortTitle: "Done"},
+		{Key: "idle", Title: "Idle", ShortTitle: "Idle"},
+	}
+	if s == nil {
+		return cols, 0
+	}
+
+	// Collect all mounted panes (including shelved) directly without sidebar attention/collapse filters.
+	_, _, focused := s.FocusedPane()
+	var allEntries []AgentEntry
+	agentCount := 0
+	for wi, ws := range s.Workspaces {
+		for ti, tab := range ws.Tabs {
+			tabDisplay := s.TabDisplayName(tab)
+			for _, pid := range tab.Layout.PaneIDs() {
+				pane := tab.Panes[pid]
+				if pane == nil || pane.TerminalAddr == "" {
+					continue
+				}
+				t := s.Terminals[pane.TerminalAddr]
+				if t != nil && !t.IsLive() {
+					continue
+				}
+				prog := programs.Resolve(t)
+				st, kind, msg, progPct, unseen := EffectiveTerminalStatus(t, pane)
+				isAgent := prog.IsAgent || (!prog.IsShell && t != nil && t.Status != nil)
+				if isAgent || st == "blocked" || st == "error" || st == "working" || st == "done" {
+					agentCount++
+				}
+				name := TerminalCustomName(t, pane)
+				title := ""
+				cwd := pane.LastKnownCwd
+				machine := ws.Machine
+				var statusMs uint64
+				if t != nil {
+					title = t.Title
+					if c := t.EffectiveCwd(); c != "" {
+						cwd = c
+					}
+					if idx := strings.IndexByte(t.Address, '/'); idx > 0 {
+						machine = t.Address[:idx]
+					}
+					if t.StatusMs != nil && *t.StatusMs > 0 {
+						statusMs = *t.StatusMs
+					} else if t.CreatedMs > 0 {
+						statusMs = t.CreatedMs
+					}
+					if name == "" {
+						if tab.Layout.PaneCount() == 1 && tab.CustomName && tab.Name != "" {
+							name = tabDisplay
+						} else if live, ok := programs.IsTellingTitle(t.Title, t.Address, prog); ok && prog.IsAgent {
+							name = live
+						} else if prog.Name != "" {
+							name = prog.Name
+						} else {
+							name = t.DisplayName()
+						}
+					}
+				}
+				if name == "" {
+					name = pane.TerminalAddr
+				}
+				snoozed, snoozeUntil, snoozeMode := ParseSnoozeLabel(t, st, now)
+				settled := IsTerminalSettled(t, st)
+				allEntries = append(allEntries, AgentEntry{
+					WorkspaceIdx:  wi,
+					TabIdx:        ti,
+					PaneID:        pid,
+					TerminalAddr:  pane.TerminalAddr,
+					Machine:       machine,
+					Workspace:     ws.Name,
+					TabName:       tabDisplay,
+					PaneName:      name,
+					Title:         title,
+					Program:       prog,
+					Status:        st,
+					StatusKind:    kind,
+					Message:       msg,
+					Progress:      progPct,
+					Unseen:        unseen,
+					Active:        focused != nil && focused.ID == pid,
+					Cwd:           cwd,
+					StatusMs:      statusMs,
+					LastUpdatedMs: s.TerminalLastUpdatedMs(t),
+					IsAgent:       isAgent,
+					Pinned:        IsTerminalPinned(t),
+					Snoozed:       snoozed,
+					SnoozeUntil:   snoozeUntil,
+					SnoozeMode:    snoozeMode,
+					Settled:       settled,
+					Mounted:       true,
+				})
+			}
+		}
+	}
+
+	includeShells := showAll || agentCount == 0
+	shelvedCount := 0
+	for _, e := range allEntries {
+		if !includeShells && !e.IsAgent && e.Status != "blocked" && e.Status != "error" && e.Status != "working" && e.Status != "done" {
+			continue
+		}
+		isShelved := !e.Pinned && (e.Snoozed || e.Settled)
+		if isShelved {
+			shelvedCount++
+			if !showShelved {
+				continue
+			}
+		}
+		switch e.Status {
+		case "blocked", "error", "lost":
+			cols[0].Entries = append(cols[0].Entries, e)
+		case "working":
+			cols[1].Entries = append(cols[1].Entries, e)
+		case "done":
+			cols[2].Entries = append(cols[2].Entries, e)
+		default:
+			cols[3].Entries = append(cols[3].Entries, e)
+		}
+	}
+
+	// Keep pinned cards first, non-shelved ahead of shelved, and preserve stable structural order.
+	for i := range cols {
+		sort.SliceStable(cols[i].Entries, func(a, b int) bool {
+			ea, eb := cols[i].Entries[a], cols[i].Entries[b]
+			if ea.Pinned != eb.Pinned {
+				return ea.Pinned
+			}
+			sa := !ea.Pinned && (ea.Snoozed || ea.Settled)
+			sb := !eb.Pinned && (eb.Snoozed || eb.Settled)
+			if sa != sb {
+				return !sa
+			}
+			if i == 0 && ea.Status != eb.Status {
+				// Blocked ahead of error ahead of lost.
+				rank := func(st string) int {
+					switch st {
+					case "blocked":
+						return 0
+					case "error":
+						return 1
+					default:
+						return 2
+					}
+				}
+				return rank(ea.Status) < rank(eb.Status)
+			}
+			return false
+		})
+	}
+	return cols, shelvedCount
 }
 
 func subAgentUrgencyWeight(c AgentEntry) int {

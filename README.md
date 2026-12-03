@@ -138,7 +138,7 @@ go build -ldflags "-s -w -X main.version=0.3.1 -X main.commit=$(git rev-parse --
 | `prefix h/j/k/l` | Focus pane left / down / up / right |
 | `prefix z` / `prefix Z` | Zoom pane / Zen mode (hide drawers + zoom) |
 | `prefix [` / `prefix /` | Vim Copy Mode / Search scrollback |
-| `prefix i` / `prefix o` | Open **Alert Inbox** / Jump to latest unread alert |
+| `prefix i` / `prefix I` / `prefix o` | Open **Alert Inbox** / **Agent Board View (Kanban)** / Jump to latest unread alert |
 | `prefix s` | Live Settings & Theme Switcher |
 | `prefix q` | Detach (terminals keep running in `herdr-core`) |
 
@@ -159,6 +159,7 @@ go build -ldflags "-s -w -X main.version=0.3.1 -X main.commit=$(git rev-parse --
 | `prefix V` | Paste clipboard image as file path (local & SSH) |
 | `prefix m` / `t` / `:` | Machines / Templates / Run custom command |
 | `prefix *` / `prefix u` / `prefix ctrl+k` / `prefix ctrl+n` | Pin agent / Toggle read-unread / Toggle `--keep` / Rename agent |
+| `z` / `e` *(in HERD / Board)* | Cycle agent snooze (`+15m` / `+1h` / until change) / Toggle settle into shelf |
 
 </details>
 
