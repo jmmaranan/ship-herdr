@@ -3877,11 +3877,11 @@ func TestBoardViewDesktopAndNarrowRender(t *testing.T) {
 	now := time.Unix(1800000000, 0)
 	st.Modal = &state.ModalState{Kind: state.ModalBoard, Title: "Agent Board", BoardCol: 0}
 
-	// Wide desktop: 4 side-by-side columns + shelved count + blocked triage actions.
+	// Wide desktop: 4 side-by-side columns with 1-4 mnemonics + explicit key action bar.
 	sim.SetSize(124, 32)
 	gWide := Render(sim, st, mapVT{}, cfg, pal, km, now)
 	txtWide := screenText(sim)
-	for _, want := range []string{"Agent Board", "Needs You (1)", "Working (1)", "Done (1)", "Idle (0)", "Shelved 1", "Allow edit?"} {
+	for _, want := range []string{"Agent Board", "1 ● Needs You (1)", "Working (1)", "3 ✓ Done (1)", "4 ○ Idle (0)", "S Shelved 1", "a All", "↵ Focus", "y Yes", "n No", "r Reply", "c Interrupt", "esc Close", "Allow edit?"} {
 		if !strings.Contains(txtWide, want) {
 			t.Errorf("wide Board View missing %q:\n%s", want, txtWide)
 		}
@@ -3890,22 +3890,31 @@ func TestBoardViewDesktopAndNarrowRender(t *testing.T) {
 		t.Errorf("expected 3 visible card hits on wide board, got %d", len(gWide.Modal.Rows))
 	}
 
-	// Narrow viewport (60 cols): collapsible column tabs + active column cards only.
+	// Narrow / mobile viewport (60 cols): equal-width 4-segment tab bar (NEEDS/WORK/DONE/IDLE) + borderless cards (no nested ┌ frame).
 	sim.SetSize(60, 24)
 	gNarrow := Render(sim, st, mapVT{}, cfg, pal, km, now)
 	txtNarrow := screenText(sim)
-	for _, want := range []string{"1 Needs 1", "2 Work 1", "3 Done 1", "4 Idle 0", "Allow edit?"} {
+	for _, want := range []string{"NEEDS •1", "WORK 1", "DONE 1", "IDLE 0", "Needs You (1)", "Allow edit?"} {
 		if !strings.Contains(txtNarrow, want) {
 			t.Errorf("narrow Board View missing %q:\n%s", want, txtNarrow)
+		}
+	}
+	for _, ch := range []string{"┌", "┐", "└", "┘"} {
+		if strings.Contains(txtNarrow, ch) {
+			t.Errorf("mobile Board View must not draw nested square frame char %q:\n%s", ch, txtNarrow)
 		}
 	}
 	if len(gNarrow.Modal.Rows) != 1 {
 		t.Errorf("expected 1 active-column card hit on narrow board, got %d", len(gNarrow.Modal.Rows))
 	}
 
-	// Phone viewport (38 cols): all 4 compact column tabs + Go/Yes/No/Reply action chips fit without clipping.
+	// Phone viewport (38 cols): all 4 equal-width segmented tabs + Go/Yes/No/Reply action chips fit without clipping.
 	sim.SetSize(38, 22)
 	gPhone := Render(sim, st, mapVT{}, cfg, pal, km, now)
+	txtPhone := screenText(sim)
+	if !strings.Contains(txtPhone, "Needs You (1)") {
+		t.Errorf("phone Board View missing active column title:\n%s", txtPhone)
+	}
 	phoneBtns := make(map[string]bool)
 	for _, b := range gPhone.Modal.Buttons {
 		phoneBtns[b.ID] = true
@@ -3914,5 +3923,21 @@ func TestBoardViewDesktopAndNarrowRender(t *testing.T) {
 		if !phoneBtns[want] {
 			t.Errorf("phone (38-col) Board View missing button %q in %+v", want, gPhone.Modal.Buttons)
 		}
+	}
+
+	// Ultra-narrow phone viewport (32 cols) on Done column: action-bar close button stays reserved & clickable.
+	sim.SetSize(32, 22)
+	st.Modal.BoardCol = 2
+	gTiny := Render(sim, st, mapVT{}, cfg, pal, km, now)
+	actionBarY := gTiny.Modal.Box.Y + gTiny.Modal.Box.H - 2
+	foundBarClose := false
+	for _, b := range gTiny.Modal.Buttons {
+		if b.ID == "close" && b.Rect.Y == actionBarY {
+			foundBarClose = true
+			break
+		}
+	}
+	if !foundBarClose {
+		t.Errorf("tiny phone (32-col) Done Board View dropped action-bar close button (y=%d) in %+v", actionBarY, gTiny.Modal.Buttons)
 	}
 }
