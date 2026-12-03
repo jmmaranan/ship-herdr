@@ -1077,3 +1077,190 @@ func TestPaneHeaderClickOpensPaneListAndClosesOnlyPane(t *testing.T) {
 		t.Errorf("expected pane:close confirm for p3 without mutating focus=p1, got focus=%v modal=%+v", tab.Layout.Focus, a.state.Modal)
 	}
 }
+
+func TestMouseDragReorderTabsAndSpacesAndPrefixCtrlNRenameAgent(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, "config"))
+	t.Setenv("HOME", tmpDir)
+
+	ctx := context.Background()
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(140, 36)
+
+	a := New(sim, nil, Options{ConfigPath: filepath.Join(tmpDir, "config.toml")})
+	a.state.SidebarVisible = true
+	st := a.state
+	st.AddWorkspace("wsA", "/tmp/a", "", "t1")
+	st.Workspaces[0].Tabs[0].Name = "1"
+	st.AddTab(0, "Long Tab Title", "t2")
+	st.AddTab(0, "3", "t3")
+	st.SwitchTab(0)
+
+	st.AddWorkspace("wsB", "/tmp/b", "", "t4")
+	st.Workspaces[1].Tabs[0].Name = "b1"
+	st.AddTab(1, "b2", "t5")
+	st.AddTab(1, "b3", "t6")
+	st.ToggleWorkspaceExpanded(st.Workspaces[1].ID) // expand wsB (multi-row block)
+
+	st.AddWorkspace("wsC", "/tmp/c", "", "t7")
+	st.SwitchWorkspace(0)
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Status: &hc.Status{State: "idle", App: "claude"}}
+	a.recomputeLayoutGeometry()
+
+	// 1. Tab bar drag reorder: narrow tab "1" dragged right across wide tab "Long Tab Title" without oscillation.
+	if len(a.geom.TabHits) != 3 {
+		t.Fatalf("expected 3 tab hits, got %+v", a.geom.TabHits)
+	}
+	hit0 := a.geom.TabHits[0]
+	hit1 := a.geom.TabHits[1]
+	// Press on tab 0 body (left of active '▾' menu arrow).
+	ws0 := a.state.Workspaces[0]
+	tab0ID := ws0.Tabs[0].ID
+	a.handleMouse(ctx, tcell.NewEventMouse(hit0.Rect.X+1, hit0.Rect.Y, tcell.Button1, tcell.ModNone))
+	if a.drag.kind != dragTabReorder || a.drag.wsID != ws0.ID || a.drag.tabID != tab0ID {
+		t.Fatalf("expected dragTabReorder armed on tab 0 (%q), got %+v", tab0ID, a.drag)
+	}
+	// Drag past tab 1 midpoint -> swaps to ["Long Tab Title", "1", "3"].
+	mid1 := hit1.Rect.X + hit1.Rect.W/2
+	a.handleMouse(ctx, tcell.NewEventMouse(mid1, hit1.Rect.Y, tcell.Button1, tcell.ModNone))
+	if ws0.Tabs[0].Name != "Long Tab Title" || ws0.Tabs[1].Name != "1" || ws0.Tabs[2].Name != "3" || ws0.ActiveTab != 1 {
+		t.Fatalf("expected [Long Tab Title, 1, 3] active=1 after drag past mid1, got [%s, %s, %s] active=%d",
+			ws0.Tabs[0].Name, ws0.Tabs[1].Name, ws0.Tabs[2].Name, ws0.ActiveTab)
+	}
+	// Dragging 1 col further right must NOT oscillate back left!
+	a.handleMouse(ctx, tcell.NewEventMouse(mid1+1, hit1.Rect.Y, tcell.Button1, tcell.ModNone))
+	if ws0.Tabs[1].Name != "1" || ws0.ActiveTab != 1 {
+		t.Fatalf("narrow-over-wide tab drag oscillated back: [%s, %s, %s] active=%d",
+			ws0.Tabs[0].Name, ws0.Tabs[1].Name, ws0.Tabs[2].Name, ws0.ActiveTab)
+	}
+	// Drag past last tab -> moves to end ["Long Tab Title", "3", "1"].
+	lastHit := a.geom.TabHits[len(a.geom.TabHits)-1]
+	a.handleMouse(ctx, tcell.NewEventMouse(lastHit.Rect.X+lastHit.Rect.W, lastHit.Rect.Y, tcell.Button1, tcell.ModNone))
+	if ws0.Tabs[0].Name != "Long Tab Title" || ws0.Tabs[1].Name != "3" || ws0.Tabs[2].Name != "1" || ws0.ActiveTab != 2 {
+		t.Fatalf("expected [Long Tab Title, 3, 1] active=2 after dragging to end, got [%s, %s, %s] active=%d",
+			ws0.Tabs[0].Name, ws0.Tabs[1].Name, ws0.Tabs[2].Name, ws0.ActiveTab)
+	}
+	// Release completes drag cleanly.
+	a.handleMouse(ctx, tcell.NewEventMouse(lastHit.Rect.X+lastHit.Rect.W, lastHit.Rect.Y, tcell.ButtonNone, tcell.ModNone))
+	if a.drag.kind != dragNone {
+		t.Fatalf("expected drag cleared on release, got %+v", a.drag)
+	}
+
+	// 2. SPACES workspace row drag reorder across an expanded multi-row workspace without premature oscillation.
+	findSpaceRow := func(kind state.SidebarSpaceRowKind, wsIdx, tabIdx int) layout.Rect {
+		for _, h := range a.geom.SidebarSpaceVisibleRows {
+			sr := a.geom.SidebarSpaceRows[h.Index]
+			if sr.Kind == kind && sr.WorkspaceIdx == wsIdx && (kind != state.SidebarSpaceRowTab || sr.TabIdx == tabIdx) {
+				return h.Rect
+			}
+		}
+		t.Fatalf("missing space row kind=%v wsIdx=%d tabIdx=%d", kind, wsIdx, tabIdx)
+		return layout.Rect{}
+	}
+	wsARect := findSpaceRow(state.SidebarSpaceRowWorkspace, 0, -1)
+	wsBHdrRect := findSpaceRow(state.SidebarSpaceRowWorkspace, 1, -1)
+	wsBLastTabRect := findSpaceRow(state.SidebarSpaceRowTab, 1, 2)
+	wsCRect := findSpaceRow(state.SidebarSpaceRowWorkspace, 2, -1)
+
+	// Click middle of wsA row (avoiding trailing menu and leading chevron).
+	wsAID := a.state.Workspaces[0].ID
+	clickX := wsARect.X + 4
+	a.handleMouse(ctx, tcell.NewEventMouse(clickX, wsARect.Y, tcell.Button1, tcell.ModNone))
+	if a.drag.kind != dragSpaceWorkspaceReorder || a.drag.wsID != wsAID {
+		t.Fatalf("expected dragSpaceWorkspaceReorder on wsA (%q), got %+v", wsAID, a.drag)
+	}
+	// Dragging onto wsB's header row (not its bottom visible row) must NOT prematurely swap & oscillate.
+	a.handleMouse(ctx, tcell.NewEventMouse(clickX, wsBHdrRect.Y, tcell.Button1, tcell.ModNone))
+	if a.state.Workspaces[0].Name != "wsA" {
+		t.Fatalf("expected wsA not to prematurely swap before reaching bottom of expanded wsB, got %s", a.state.Workspaces[0].Name)
+	}
+	// Dragging to wsB's bottom visible row swaps wsA past wsB -> [wsB, wsA, wsC].
+	a.handleMouse(ctx, tcell.NewEventMouse(clickX, wsBLastTabRect.Y, tcell.Button1, tcell.ModNone))
+	if a.state.Workspaces[0].Name != "wsB" || a.state.Workspaces[1].Name != "wsA" || a.state.Workspaces[2].Name != "wsC" || a.state.ActiveWorkspace != 1 {
+		t.Fatalf("expected [wsB, wsA, wsC] active=1, got [%s, %s, %s] active=%d",
+			a.state.Workspaces[0].Name, a.state.Workspaces[1].Name, a.state.Workspaces[2].Name, a.state.ActiveWorkspace)
+	}
+	// Dragging onto wsC moves wsA to bottom -> [wsB, wsC, wsA].
+	a.handleMouse(ctx, tcell.NewEventMouse(clickX, wsCRect.Y, tcell.Button1, tcell.ModNone))
+	if a.state.Workspaces[0].Name != "wsB" || a.state.Workspaces[1].Name != "wsC" || a.state.Workspaces[2].Name != "wsA" || a.state.ActiveWorkspace != 2 {
+		t.Fatalf("expected [wsB, wsC, wsA] active=2, got [%s, %s, %s] active=%d",
+			a.state.Workspaces[0].Name, a.state.Workspaces[1].Name, a.state.Workspaces[2].Name, a.state.ActiveWorkspace)
+	}
+	a.handleMouse(ctx, tcell.NewEventMouse(clickX, wsCRect.Y, tcell.ButtonNone, tcell.ModNone))
+
+	// 3. SPACES nested tab row drag reorder inside expanded wsB (now idx 0).
+	wsB := a.state.Workspaces[0]
+	bTab0ID := wsB.Tabs[0].ID
+	bTab0Rect := findSpaceRow(state.SidebarSpaceRowTab, 0, 0)
+	bTab2Rect := findSpaceRow(state.SidebarSpaceRowTab, 0, 2)
+	a.handleMouse(ctx, tcell.NewEventMouse(bTab0Rect.X+4, bTab0Rect.Y, tcell.Button1, tcell.ModNone))
+	if a.drag.kind != dragSpaceTabReorder || a.drag.wsID != wsB.ID || a.drag.tabID != bTab0ID {
+		t.Fatalf("expected dragSpaceTabReorder on wsB tab 0 (%q), got %+v", bTab0ID, a.drag)
+	}
+	a.handleMouse(ctx, tcell.NewEventMouse(bTab2Rect.X+4, bTab2Rect.Y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(ctx, tcell.NewEventMouse(bTab2Rect.X+4, bTab2Rect.Y, tcell.ButtonNone, tcell.ModNone))
+	if wsB.Tabs[0].Name != "b2" || wsB.Tabs[1].Name != "b3" || wsB.Tabs[2].Name != "b1" || wsB.ActiveTab != 2 || a.state.SelectedSpaceTab != 2 {
+		t.Fatalf("expected wsB tabs [b2, b3, b1] active=2 selTab=2, got [%s, %s, %s] active=%d selTab=%d",
+			wsB.Tabs[0].Name, wsB.Tabs[1].Name, wsB.Tabs[2].Name, wsB.ActiveTab, a.state.SelectedSpaceTab)
+	}
+
+	// 4. Machine-group isolation: dragging a local workspace across a remote workspace must not cross machine groups.
+	a.state.Machines = []hc.MachineView{{Name: "devbox", State: "connected"}}
+	a.state.AddWorkspace("remoteWS", "/srv/r", "devbox", "t8")
+	a.recomputeLayoutGeometry()
+	localWsCRect := findSpaceRow(state.SidebarSpaceRowWorkspace, 1, -1)
+	remoteRect := findSpaceRow(state.SidebarSpaceRowWorkspace, 3, -1)
+	a.handleMouse(ctx, tcell.NewEventMouse(localWsCRect.X+4, localWsCRect.Y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(ctx, tcell.NewEventMouse(remoteRect.X+4, remoteRect.Y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(ctx, tcell.NewEventMouse(remoteRect.X+4, remoteRect.Y, tcell.ButtonNone, tcell.ModNone))
+	if a.state.Workspaces[3].Name != "remoteWS" {
+		t.Fatalf("local workspace drag crossed into remote machine group: ws[3]=%q", a.state.Workspaces[3].Name)
+	}
+
+	// 5. Mid-drag tab close cancels cleanly without corrupting the remaining tabs.
+	a.state.SwitchWorkspace(2) // wsA has ["Long Tab Title", "3", "1"]
+	a.state.SwitchTab(1)       // "3"
+	a.recomputeLayoutGeometry()
+	dragHit := a.geom.TabHits[1]
+	a.handleMouse(ctx, tcell.NewEventMouse(dragHit.Rect.X+1, dragHit.Rect.Y, tcell.Button1, tcell.ModNone))
+	if a.drag.kind != dragTabReorder || a.drag.tabID != ws0.Tabs[1].ID {
+		t.Fatalf("expected dragTabReorder on tab '3', got %+v", a.drag)
+	}
+	// Close the dragged tab mid-drag (e.g. control-socket tab.close or terminal exit).
+	ws0.Tabs = append(ws0.Tabs[:1], ws0.Tabs[2:]...)
+	ws0.ActiveTab = 0
+	a.recomputeLayoutGeometry()
+	// Subsequent motion event must cancel the drag (into dragCancelled) and leave ["Long Tab Title", "1"] intact.
+	a.handleMouse(ctx, tcell.NewEventMouse(a.geom.TabHits[1].Rect.X+a.geom.TabHits[1].Rect.W/2, a.geom.TabHits[1].Rect.Y, tcell.Button1, tcell.ModNone))
+	if a.drag.kind != dragCancelled {
+		t.Fatalf("expected mid-drag closed tab to enter dragCancelled, got %+v", a.drag)
+	}
+	// Further Button1 motion while still held must be swallowed (no new drag, no tab switch/reorder).
+	a.handleMouse(ctx, tcell.NewEventMouse(a.geom.TabHits[0].Rect.X+1, a.geom.TabHits[0].Rect.Y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(ctx, tcell.NewEventMouse(a.geom.TabHits[1].Rect.X+a.geom.TabHits[1].Rect.W/2, a.geom.TabHits[1].Rect.Y, tcell.Button1, tcell.ModNone))
+	if a.drag.kind != dragCancelled {
+		t.Fatalf("expected dragCancelled to swallow further motion events, got %+v", a.drag)
+	}
+	if len(ws0.Tabs) != 2 || ws0.Tabs[0].Name != "Long Tab Title" || ws0.Tabs[1].Name != "1" || ws0.ActiveTab != 0 {
+		t.Fatalf("expected remaining tabs [Long Tab Title, 1] active=0 untouched after cancelled drag motion, got %+v active=%d", ws0.Tabs, ws0.ActiveTab)
+	}
+	// Releasing Button1 resets drag state back to dragNone.
+	a.handleMouse(ctx, tcell.NewEventMouse(a.geom.TabHits[0].Rect.X+1, a.geom.TabHits[0].Rect.Y, tcell.ButtonNone, tcell.ModNone))
+	if a.drag.kind != dragNone {
+		t.Fatalf("expected release to reset dragCancelled to dragNone, got %+v", a.drag)
+	}
+
+	// 6. Default prefix+ctrl+n opens Rename Agent modal for the focused terminal.
+	a.state.SwitchWorkspace(2) // wsA has t1 on tab "1" (now idx 1)
+	a.state.SwitchTab(1)
+	a.state.Mode = state.ModeNormal
+	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyCtrlB, 0, tcell.ModCtrl))
+	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyCtrlN, 0, tcell.ModCtrl))
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInput || a.state.Modal.InputAction != state.InputRenameAgent || a.state.Modal.TargetAddr != "t1" {
+		t.Fatalf("expected prefix+ctrl+n to open InputRenameAgent for t1, got %+v", a.state.Modal)
+	}
+}

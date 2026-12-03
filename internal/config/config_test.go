@@ -59,6 +59,10 @@ func TestDefaultKeymapAndSaveLoad(t *testing.T) {
 	if !ok || b.Action != ActionKeepToggle {
 		t.Fatalf("expected prefix+ctrl+k -> KeepToggle, got %+v ok=%v", b, ok)
 	}
+	b, ok = km.MatchPrefix(tcell.NewEventKey(tcell.KeyCtrlN, 0, tcell.ModCtrl))
+	if !ok || b.Action != ActionRenameAgent {
+		t.Fatalf("expected prefix+ctrl+n -> RenameAgent, got %+v ok=%v", b, ok)
+	}
 	b, ok = km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'K', tcell.ModShift))
 	if !ok || b.Action != ActionSwapPaneUp {
 		t.Fatalf("expected prefix+shift+k -> SwapPaneUp, got %+v ok=%v", b, ok)

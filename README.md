@@ -158,7 +158,7 @@ go build -ldflags "-s -w -X main.version=0.3.1 -X main.commit=$(git rev-parse --
 | `prefix e` | Open focused pane scrollback in `$EDITOR` |
 | `prefix V` | Paste clipboard image as file path (local & SSH) |
 | `prefix m` / `t` / `:` | Machines / Templates / Run custom command |
-| `prefix *` / `prefix u` / `prefix ctrl+k` | Pin agent / Toggle read-unread / Toggle `--keep` |
+| `prefix *` / `prefix u` / `prefix ctrl+k` / `prefix ctrl+n` | Pin agent / Toggle read-unread / Toggle `--keep` / Rename agent |
 
 </details>
 

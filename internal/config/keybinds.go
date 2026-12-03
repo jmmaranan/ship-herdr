@@ -214,6 +214,7 @@ func DefaultKeyBindings() KeysConfig {
 		KeepToggle:             []string{"prefix+ctrl+k"},
 		TogglePinAgent:         []string{"prefix+*"},
 		MarkUnread:             []string{"prefix+u"},
+		RenameAgent:            []string{"prefix+ctrl+n"},
 	}
 }
 

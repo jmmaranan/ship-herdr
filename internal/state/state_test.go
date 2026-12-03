@@ -1254,3 +1254,92 @@ func TestBuildLSSnapshotIncludesUnmountedAndSanitizeStatusMsg(t *testing.T) {
 		t.Fatalf("expected detached t2 to remain unmounted after restore, got %+v", snap2.Unmounted)
 	}
 }
+
+func TestMoveTabInWorkspaceAndMoveWorkspaceTo(t *testing.T) {
+	st := NewAppState()
+	st.AddWorkspace("wsA", "/tmp/a", "", "t1")
+	st.AddTab(0, "tab2", "t2")
+	st.AddTab(0, "tab3", "t3")
+	st.Workspaces[0].Tabs[0].Name = "tab1"
+	st.AddWorkspace("wsB", "/tmp/b", "", "t4")
+	st.AddWorkspace("wsC", "/tmp/c", "", "t5")
+
+	// Start on wsA (idx 0), active tab 0 ("tab1"), selected tab 1 ("tab2"), last focused tab 2 ("tab3").
+	st.SwitchWorkspace(0)
+	st.SwitchTab(0)
+	st.SelectedWorkspace = 0
+	st.SelectedSpaceTab = 1
+	st.LastFocused = &PaneLocation{WorkspaceIdx: 0, TabIdx: 2, PaneID: 1}
+	st.StateDirty = false
+
+	// No-op / invalid bounds must return false and leave StateDirty untouched.
+	if st.MoveTabInWorkspace(0, 1, 1) || st.MoveTabInWorkspace(0, -1, 1) || st.MoveTabInWorkspace(0, 0, 9) || st.MoveTabInWorkspace(9, 0, 1) {
+		t.Fatalf("expected invalid/no-op MoveTabInWorkspace calls to return false")
+	}
+	if st.MoveWorkspaceTo(0, 0) || st.MoveWorkspaceTo(-1, 1) || st.MoveWorkspaceTo(0, 9) {
+		t.Fatalf("expected invalid/no-op MoveWorkspaceTo calls to return false")
+	}
+	if st.StateDirty {
+		t.Fatalf("no-op moves must not mark StateDirty")
+	}
+
+	// Move tab 0 ("tab1") -> index 2: order becomes [tab2, tab3, tab1].
+	if !st.MoveTabInWorkspace(0, 0, 2) {
+		t.Fatalf("MoveTabInWorkspace(0, 0, 2) failed")
+	}
+	ws0 := st.Workspaces[0]
+	gotTabs := []string{ws0.Tabs[0].Name, ws0.Tabs[1].Name, ws0.Tabs[2].Name}
+	if gotTabs[0] != "tab2" || gotTabs[1] != "tab3" || gotTabs[2] != "tab1" {
+		t.Fatalf("unexpected tab order after forward move: %v", gotTabs)
+	}
+	if ws0.ActiveTab != 2 || st.SelectedSpaceTab != 0 || st.LastFocused.TabIdx != 1 || !st.StateDirty {
+		t.Fatalf("indices not remapped after forward tab move: active=%d selTab=%d lastTab=%d dirty=%v",
+			ws0.ActiveTab, st.SelectedSpaceTab, st.LastFocused.TabIdx, st.StateDirty)
+	}
+
+	// Move tab 2 ("tab1") -> index 0: order returns to [tab1, tab2, tab3].
+	if !st.MoveTabInWorkspace(0, 2, 0) {
+		t.Fatalf("MoveTabInWorkspace(0, 2, 0) failed")
+	}
+	if ws0.Tabs[0].Name != "tab1" || ws0.Tabs[1].Name != "tab2" || ws0.Tabs[2].Name != "tab3" {
+		t.Fatalf("unexpected tab order after backward move: %+v", ws0.Tabs)
+	}
+	if ws0.ActiveTab != 0 || st.SelectedSpaceTab != 1 || st.LastFocused.TabIdx != 2 {
+		t.Fatalf("indices not remapped after backward tab move: active=%d selTab=%d lastTab=%d",
+			ws0.ActiveTab, st.SelectedSpaceTab, st.LastFocused.TabIdx)
+	}
+
+	// Move workspace 0 ("wsA") -> index 2: order becomes [wsB, wsC, wsA].
+	st.ActiveWorkspace = 0
+	st.SelectedWorkspace = 1
+	st.LastFocused = &PaneLocation{WorkspaceIdx: 2, TabIdx: 0, PaneID: 1}
+	st.ToggleWorkspaceExpanded(st.Workspaces[0].ID)
+	expandedID := st.Workspaces[0].ID
+	if !st.MoveWorkspaceTo(0, 2) {
+		t.Fatalf("MoveWorkspaceTo(0, 2) failed")
+	}
+	if st.Workspaces[0].Name != "wsB" || st.Workspaces[1].Name != "wsC" || st.Workspaces[2].Name != "wsA" {
+		t.Fatalf("unexpected workspace order after forward move: %s, %s, %s",
+			st.Workspaces[0].Name, st.Workspaces[1].Name, st.Workspaces[2].Name)
+	}
+	if st.ActiveWorkspace != 2 || st.SelectedWorkspace != 0 || st.LastFocused.WorkspaceIdx != 1 {
+		t.Fatalf("indices not remapped after forward workspace move: active=%d sel=%d last=%d",
+			st.ActiveWorkspace, st.SelectedWorkspace, st.LastFocused.WorkspaceIdx)
+	}
+	if !st.IsWorkspaceExpanded(expandedID) {
+		t.Fatalf("expected expanded state keyed by ws.ID to follow moved workspace")
+	}
+
+	// Move workspace 2 ("wsA") -> index 1: order becomes [wsB, wsA, wsC].
+	if !st.MoveWorkspaceTo(2, 1) {
+		t.Fatalf("MoveWorkspaceTo(2, 1) failed")
+	}
+	if st.Workspaces[0].Name != "wsB" || st.Workspaces[1].Name != "wsA" || st.Workspaces[2].Name != "wsC" {
+		t.Fatalf("unexpected workspace order after backward move: %s, %s, %s",
+			st.Workspaces[0].Name, st.Workspaces[1].Name, st.Workspaces[2].Name)
+	}
+	if st.ActiveWorkspace != 1 || st.SelectedWorkspace != 0 || st.LastFocused.WorkspaceIdx != 2 {
+		t.Fatalf("indices not remapped after backward workspace move: active=%d sel=%d last=%d",
+			st.ActiveWorkspace, st.SelectedWorkspace, st.LastFocused.WorkspaceIdx)
+	}
+}

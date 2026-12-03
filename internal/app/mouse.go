@@ -382,6 +382,20 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 				focusSidebar(0)
 			}
 			a.recomputeAndSync(ctx)
+			if !a.geom.IsMobile && !skipTouchDrag && sr.WorkspaceIdx >= 0 && sr.WorkspaceIdx < len(a.state.Workspaces) {
+				ws := a.state.Workspaces[sr.WorkspaceIdx]
+				if ws != nil && len(ws.Tabs) > 1 && sr.TabIdx >= 0 && sr.TabIdx < len(ws.Tabs) {
+					a.drag = mouseDragState{
+						kind:     dragSpaceTabReorder,
+						wsID:     ws.ID,
+						tabID:    ws.Tabs[sr.TabIdx].ID,
+						startCol: x,
+						startRow: y,
+						lastCol:  x,
+						lastRow:  y,
+					}
+				}
+			}
 			return
 		}
 		a.state.SwitchWorkspace(sr.WorkspaceIdx)
@@ -395,6 +409,19 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 			focusSidebar(0)
 		}
 		a.recomputeAndSync(ctx)
+		if !a.geom.IsMobile && !skipTouchDrag && len(a.state.Workspaces) > 1 && sr.WorkspaceIdx >= 0 && sr.WorkspaceIdx < len(a.state.Workspaces) {
+			if ws := a.state.Workspaces[sr.WorkspaceIdx]; ws != nil {
+				a.drag = mouseDragState{
+					kind:        dragSpaceWorkspaceReorder,
+					wsID:        ws.ID,
+					dragMachine: sr.Machine,
+					startCol:    x,
+					startRow:    y,
+					lastCol:     x,
+					lastRow:     y,
+				}
+			}
+		}
 		return
 	}
 
@@ -588,6 +615,19 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 			a.state.MobileInboxOpen = false
 			a.state.SwitchTab(hit.TabIdx)
 			a.recomputeAndSync(ctx)
+			if !skipTouchDrag {
+				if ws := a.state.CurrentWorkspace(); ws != nil && len(ws.Tabs) > 1 && hit.TabIdx >= 0 && hit.TabIdx < len(ws.Tabs) {
+					a.drag = mouseDragState{
+						kind:     dragTabReorder,
+						wsID:     ws.ID,
+						tabID:    ws.Tabs[hit.TabIdx].ID,
+						startCol: x,
+						startRow: y,
+						lastCol:  x,
+						lastRow:  y,
+					}
+				}
+			}
 			return
 		}
 	}
@@ -990,13 +1030,264 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 				pvt.SetSelection(a.drag.startRow, a.drag.startCol, absRow, col)
 			}
 		}
+	case dragTabReorder:
+		a.updateTabReorderDrag(ctx, x)
+	case dragSpaceWorkspaceReorder:
+		a.updateSpaceWorkspaceReorderDrag(ctx, y)
+	case dragSpaceTabReorder:
+		a.updateSpaceTabReorderDrag(ctx, y)
 	}
+}
+
+func (a *App) resolveDraggedWorkspace() (int, *state.Workspace) {
+	if a.drag.wsID == "" {
+		return -1, nil
+	}
+	for i, ws := range a.state.Workspaces {
+		if ws != nil && ws.ID == a.drag.wsID {
+			return i, ws
+		}
+	}
+	return -1, nil
+}
+
+func resolveDraggedTab(ws *state.Workspace, tabID string) int {
+	if ws == nil || tabID == "" {
+		return -1
+	}
+	for i, tab := range ws.Tabs {
+		if tab != nil && tab.ID == tabID {
+			return i
+		}
+	}
+	return -1
+}
+
+func (a *App) cancelReorderDrag(ctx context.Context) {
+	moved := a.drag.moved
+	// Keep dragCancelled active until Button1 release so subsequent motion events
+	// in the same gesture are swallowed instead of re-entering handlePrimaryClick.
+	a.drag = mouseDragState{kind: dragCancelled}
+	if moved {
+		a.recomputeAndSync(ctx)
+		a.syncWhereLabels()
+	}
+}
+
+func (a *App) updateTabReorderDrag(ctx context.Context, x int) {
+	wsIdx, ws := a.resolveDraggedWorkspace()
+	if ws == nil || wsIdx != a.state.ActiveWorkspace || len(ws.Tabs) <= 1 {
+		a.cancelReorderDrag(ctx)
+		return
+	}
+	curTabIdx := resolveDraggedTab(ws, a.drag.tabID)
+	if curTabIdx < 0 {
+		a.cancelReorderDrag(ctx)
+		return
+	}
+	if len(a.geom.TabHits) == 0 {
+		a.drag.lastCol = x
+		return
+	}
+	if !a.geom.TabScrollLeftRect.Empty() && x >= a.geom.TabScrollLeftRect.X && x < a.geom.TabScrollLeftRect.X+a.geom.TabScrollLeftRect.W &&
+		x < a.drag.lastCol && a.geom.TabHasLeft && ws.TabScroll > 0 {
+		ws.TabScroll--
+		ws.TabScrollManual = true
+		a.recomputeLayoutGeometry()
+	} else if !a.geom.TabScrollRightRect.Empty() && x >= a.geom.TabScrollRightRect.X && x < a.geom.TabScrollRightRect.X+a.geom.TabScrollRightRect.W &&
+		x > a.drag.lastCol && a.geom.TabHasRight && ws.TabScroll+1 < len(ws.Tabs) {
+		ws.TabScroll++
+		ws.TabScrollManual = true
+		a.recomputeLayoutGeometry()
+	}
+	if len(a.geom.TabHits) == 0 {
+		a.drag.lastCol = x
+		return
+	}
+	targetIdx := -1
+	for _, hit := range a.geom.TabHits {
+		if x >= hit.Rect.X && x < hit.Rect.X+hit.Rect.W {
+			mid := hit.Rect.X + hit.Rect.W/2
+			if hit.TabIdx > curTabIdx && x >= mid {
+				targetIdx = hit.TabIdx
+			} else if hit.TabIdx < curTabIdx && x <= mid {
+				targetIdx = hit.TabIdx
+			}
+			break
+		}
+	}
+	if targetIdx < 0 {
+		first := a.geom.TabHits[0]
+		last := a.geom.TabHits[len(a.geom.TabHits)-1]
+		if x < first.Rect.X && first.TabIdx < curTabIdx {
+			targetIdx = first.TabIdx
+		} else if x >= last.Rect.X+last.Rect.W && last.TabIdx > curTabIdx {
+			targetIdx = last.TabIdx
+		}
+	}
+	if targetIdx >= 0 && targetIdx != curTabIdx {
+		if a.state.MoveTabInWorkspace(wsIdx, curTabIdx, targetIdx) {
+			a.drag.moved = true
+			a.recomputeLayoutGeometry()
+		}
+	}
+	a.drag.lastCol = x
+}
+
+func (a *App) autoScrollSpacesForDrag(y int) {
+	wsRect := a.geom.SidebarWSRect
+	if wsRect.Empty() {
+		return
+	}
+	listTop := wsRect.Y + ui.SidebarWSHeaderRows(wsRect.H)
+	listBot := wsRect.Y + wsRect.H - ui.SidebarWSBottomPad(wsRect.H)
+	if y < listTop && y < a.drag.lastRow && a.geom.SidebarWSHasAbove {
+		a.scrollSidebarSpacesBy(-1)
+		a.recomputeLayoutGeometry()
+	} else if y >= listBot && y > a.drag.lastRow && a.geom.SidebarWSHasBelow {
+		a.scrollSidebarSpacesBy(1)
+		a.recomputeLayoutGeometry()
+	}
+}
+
+func (a *App) updateSpaceWorkspaceReorderDrag(ctx context.Context, y int) {
+	curWSIdx, ws := a.resolveDraggedWorkspace()
+	if ws == nil || len(a.state.Workspaces) <= 1 {
+		a.cancelReorderDrag(ctx)
+		return
+	}
+	a.autoScrollSpacesForDrag(y)
+	type wsBlock struct {
+		wsIdx         int
+		topY          int
+		botY          int
+		firstRowEndY  int
+		lastRowStartY int
+	}
+	var blocks []wsBlock
+	byWS := make(map[int]int, len(a.state.Workspaces))
+	// Only consider target workspaces on the same machine so dragging stays within a machine group.
+	for _, hit := range a.geom.SidebarSpaceVisibleRows {
+		if hit.Index < 0 || hit.Index >= len(a.geom.SidebarSpaceRows) {
+			continue
+		}
+		sr := a.geom.SidebarSpaceRows[hit.Index]
+		if sr.Kind == state.SidebarSpaceRowMachineHeader || sr.WorkspaceIdx < 0 || sr.Machine != a.drag.dragMachine {
+			continue
+		}
+		rowTop := hit.Rect.Y
+		rowBot := hit.Rect.Y + hit.Rect.H - 1
+		if bi, ok := byWS[sr.WorkspaceIdx]; ok {
+			b := &blocks[bi]
+			if rowTop < b.topY {
+				b.topY = rowTop
+				b.firstRowEndY = rowBot
+			}
+			if rowBot > b.botY {
+				b.botY = rowBot
+				b.lastRowStartY = rowTop
+			}
+		} else {
+			byWS[sr.WorkspaceIdx] = len(blocks)
+			blocks = append(blocks, wsBlock{
+				wsIdx:         sr.WorkspaceIdx,
+				topY:          rowTop,
+				botY:          rowBot,
+				firstRowEndY:  rowBot,
+				lastRowStartY: rowTop,
+			})
+		}
+	}
+	if len(blocks) == 0 {
+		a.drag.lastRow = y
+		return
+	}
+	targetWS := -1
+	for _, b := range blocks {
+		if y >= b.topY && y <= b.botY {
+			if b.wsIdx > curWSIdx && y >= b.lastRowStartY {
+				targetWS = b.wsIdx
+			} else if b.wsIdx < curWSIdx && y <= b.firstRowEndY {
+				targetWS = b.wsIdx
+			}
+			break
+		}
+	}
+	if targetWS < 0 {
+		first := blocks[0]
+		last := blocks[len(blocks)-1]
+		if y < first.topY && first.wsIdx < curWSIdx {
+			targetWS = first.wsIdx
+		} else if y > last.botY && last.wsIdx > curWSIdx {
+			targetWS = last.wsIdx
+		}
+	}
+	if targetWS >= 0 && targetWS != curWSIdx {
+		if a.state.MoveWorkspaceTo(curWSIdx, targetWS) {
+			a.drag.moved = true
+			a.ensureSelectedSpaceRowVisible()
+			a.recomputeLayoutGeometry()
+		}
+	}
+	a.drag.lastRow = y
+}
+
+func (a *App) updateSpaceTabReorderDrag(ctx context.Context, y int) {
+	wsIdx, ws := a.resolveDraggedWorkspace()
+	if ws == nil || len(ws.Tabs) <= 1 {
+		a.cancelReorderDrag(ctx)
+		return
+	}
+	curTabIdx := resolveDraggedTab(ws, a.drag.tabID)
+	if curTabIdx < 0 {
+		a.cancelReorderDrag(ctx)
+		return
+	}
+	a.autoScrollSpacesForDrag(y)
+	firstTab, lastTab := -1, -1
+	firstTopY, lastBotY := 0, 0
+	targetTab := -1
+	for _, hit := range a.geom.SidebarSpaceVisibleRows {
+		if hit.Index < 0 || hit.Index >= len(a.geom.SidebarSpaceRows) {
+			continue
+		}
+		sr := a.geom.SidebarSpaceRows[hit.Index]
+		if sr.Kind != state.SidebarSpaceRowTab || sr.WorkspaceIdx != wsIdx {
+			continue
+		}
+		rowTop := hit.Rect.Y
+		rowBot := hit.Rect.Y + hit.Rect.H - 1
+		if firstTab < 0 {
+			firstTab = sr.TabIdx
+			firstTopY = rowTop
+		}
+		lastTab = sr.TabIdx
+		lastBotY = rowBot
+		if y >= rowTop && y <= rowBot {
+			targetTab = sr.TabIdx
+		}
+	}
+	if targetTab < 0 && firstTab >= 0 {
+		if y < firstTopY && firstTab < curTabIdx {
+			targetTab = firstTab
+		} else if y > lastBotY && lastTab > curTabIdx {
+			targetTab = lastTab
+		}
+	}
+	if targetTab >= 0 && targetTab != curTabIdx {
+		if a.state.MoveTabInWorkspace(wsIdx, curTabIdx, targetTab) {
+			a.drag.moved = true
+			a.ensureSelectedSpaceRowVisible()
+			a.recomputeLayoutGeometry()
+		}
+	}
+	a.drag.lastRow = y
 }
 
 func (a *App) finishMouseDrag(ctx context.Context) {
 	kind := a.drag.kind
+	moved := a.drag.moved
 	if kind == dragMobileTouchScroll {
-		moved := a.drag.moved
 		sx, sy := a.drag.startCol, a.drag.startRow
 		a.drag = mouseDragState{}
 		if !moved {
@@ -1004,7 +1295,7 @@ func (a *App) finishMouseDrag(ctx context.Context) {
 		}
 		return
 	}
-	if kind == dragPaneSelect && a.drag.moved {
+	if kind == dragPaneSelect && moved {
 		if pvt := a.PaneVT(a.drag.paneID); pvt != nil {
 			if active, r0, c0, r1, c1 := pvt.SelectionBounds(); active {
 				text := pvt.ExtractSelection(r0, c0, r1, c1, false)
@@ -1026,6 +1317,11 @@ func (a *App) finishMouseDrag(ctx context.Context) {
 	switch kind {
 	case dragSidebarWidth, dragSidebarHeight, dragDrawerWidth, dragDrawerHeight, dragSplitBorder:
 		a.recomputeAndSync(ctx)
+	case dragTabReorder, dragSpaceWorkspaceReorder, dragSpaceTabReorder:
+		if moved {
+			a.recomputeAndSync(ctx)
+			a.syncWhereLabels()
+		}
 	}
 }
 

@@ -585,19 +585,74 @@ func (s *AppState) PrevTab() bool {
 	return s.SwitchTab((ws.ActiveTab - 1 + len(ws.Tabs)) % len(ws.Tabs))
 }
 
+func remapMovedIndex(idx, from, to int) int {
+	if idx == from {
+		return to
+	}
+	if from < to && idx > from && idx <= to {
+		return idx - 1
+	}
+	if to < from && idx >= to && idx < from {
+		return idx + 1
+	}
+	return idx
+}
+
 func (s *AppState) MoveTab(delta int) bool {
 	ws := s.CurrentWorkspace()
 	if ws == nil || len(ws.Tabs) <= 1 {
 		return false
 	}
-	from := ws.ActiveTab
-	to := from + delta
-	if to < 0 || to >= len(ws.Tabs) {
+	return s.MoveTabInWorkspace(s.ActiveWorkspace, ws.ActiveTab, ws.ActiveTab+delta)
+}
+
+// MoveTabInWorkspace moves a tab from index `from` to index `to` within workspace `wsIdx`,
+// shifting intermediate tabs and keeping active/selected/last-focused tab indices in sync.
+func (s *AppState) MoveTabInWorkspace(wsIdx, from, to int) bool {
+	if s == nil || wsIdx < 0 || wsIdx >= len(s.Workspaces) {
 		return false
 	}
-	ws.Tabs[from], ws.Tabs[to] = ws.Tabs[to], ws.Tabs[from]
-	ws.ActiveTab = to
+	ws := s.Workspaces[wsIdx]
+	if ws == nil || len(ws.Tabs) <= 1 || from < 0 || from >= len(ws.Tabs) || to < 0 || to >= len(ws.Tabs) || from == to {
+		return false
+	}
+	tab := ws.Tabs[from]
+	if from < to {
+		copy(ws.Tabs[from:to], ws.Tabs[from+1:to+1])
+	} else {
+		copy(ws.Tabs[to+1:from+1], ws.Tabs[to:from])
+	}
+	ws.Tabs[to] = tab
+	ws.ActiveTab = remapMovedIndex(ws.ActiveTab, from, to)
+	if s.SelectedWorkspace == wsIdx && s.SelectedSpaceTab >= 0 {
+		s.SelectedSpaceTab = remapMovedIndex(s.SelectedSpaceTab, from, to)
+	}
+	if s.LastFocused != nil && s.LastFocused.WorkspaceIdx == wsIdx {
+		s.LastFocused.TabIdx = remapMovedIndex(s.LastFocused.TabIdx, from, to)
+	}
 	ws.TabScrollManual = false
+	s.StateDirty = true
+	return true
+}
+
+// MoveWorkspaceTo moves a workspace from index `from` to index `to` in s.Workspaces,
+// shifting intermediate workspaces and keeping active/selected/last-focused indices in sync.
+func (s *AppState) MoveWorkspaceTo(from, to int) bool {
+	if s == nil || len(s.Workspaces) <= 1 || from < 0 || from >= len(s.Workspaces) || to < 0 || to >= len(s.Workspaces) || from == to {
+		return false
+	}
+	ws := s.Workspaces[from]
+	if from < to {
+		copy(s.Workspaces[from:to], s.Workspaces[from+1:to+1])
+	} else {
+		copy(s.Workspaces[to+1:from+1], s.Workspaces[to:from])
+	}
+	s.Workspaces[to] = ws
+	s.ActiveWorkspace = remapMovedIndex(s.ActiveWorkspace, from, to)
+	s.SelectedWorkspace = remapMovedIndex(s.SelectedWorkspace, from, to)
+	if s.LastFocused != nil {
+		s.LastFocused.WorkspaceIdx = remapMovedIndex(s.LastFocused.WorkspaceIdx, from, to)
+	}
 	s.StateDirty = true
 	return true
 }
@@ -2243,12 +2298,12 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 	}
 
 	type topNode struct {
-		entry      AgentEntry
-		children   []AgentEntry
-		weight     int
-		updatedMs  uint64
-		isAgent    bool
-		hasAttent  bool
+		entry     AgentEntry
+		children  []AgentEntry
+		weight    int
+		updatedMs uint64
+		isAgent   bool
+		hasAttent bool
 	}
 	nodes := make([]topNode, 0, len(mountedEntries))
 	for _, e := range mountedEntries {

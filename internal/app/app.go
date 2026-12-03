@@ -189,6 +189,10 @@ const (
 	dragSplitBorder
 	dragPaneSelect
 	dragMobileTouchScroll
+	dragTabReorder
+	dragSpaceWorkspaceReorder
+	dragSpaceTabReorder
+	dragCancelled
 )
 
 type mouseSelectMode int
@@ -209,10 +213,14 @@ type mouseDragState struct {
 	startRow     int
 	startCol     int
 	lastRow      int
+	lastCol      int
 	touchTarget  string
 	selectMode   mouseSelectMode
 	wordStartCol int
 	wordEndCol   int
+	wsID         string
+	tabID        string
+	dragMachine  string
 	moved        bool
 }
 
@@ -233,40 +241,40 @@ type App struct {
 	runtimes   map[layout.PaneID]*paneRuntime
 
 	// Shared label sync & live adoption tracking (UI loop goroutine only).
-	herdrAppDocs    map[string]json.RawMessage
-	lookedTurn      map[string]uint64
-	writtenSeen     map[string]uint64
-	writtenWhere    map[string]string
-	closingAddrs    map[string]bool
-	detachingAddrs  map[string]int
-	windowFocused   bool
-	installedAgents map[string]map[string]bool
-	lastAlertAt     map[string]time.Time
-	alertFn          func(mode string, bell bool, screen tcell.Screen, title, body string)
-	openURLFn        func(rawURL string) error
-	openPathFn       func(absPath string) error
-	gitExecFn        func(machine string) workspace.Executor
-	updateCheckFn       func(context.Context, update.CheckOptions) (*update.Result, error)
-	updateCachePath     string
-	updatePopupShownVer string
-	updateCheckInterval time.Duration
-	lastUpdateCheckAt   time.Time
-	lastInputAt         time.Time
-	lastGCFreeAt        time.Time
-	batchingKeys        bool
-	pendingKeyBuf       []byte
-	omarchyThemeSig     string
+	herdrAppDocs          map[string]json.RawMessage
+	lookedTurn            map[string]uint64
+	writtenSeen           map[string]uint64
+	writtenWhere          map[string]string
+	closingAddrs          map[string]bool
+	detachingAddrs        map[string]int
+	windowFocused         bool
+	installedAgents       map[string]map[string]bool
+	lastAlertAt           map[string]time.Time
+	alertFn               func(mode string, bell bool, screen tcell.Screen, title, body string)
+	openURLFn             func(rawURL string) error
+	openPathFn            func(absPath string) error
+	gitExecFn             func(machine string) workspace.Executor
+	updateCheckFn         func(context.Context, update.CheckOptions) (*update.Result, error)
+	updateCachePath       string
+	updatePopupShownVer   string
+	updateCheckInterval   time.Duration
+	lastUpdateCheckAt     time.Time
+	lastInputAt           time.Time
+	lastGCFreeAt          time.Time
+	batchingKeys          bool
+	pendingKeyBuf         []byte
+	omarchyThemeSig       string
 	hostDisplayOmarchySig string     // Omarchy signature active when hostDisplay was last probed/refreshed
 	hostDisplay           hc.Display // outer terminal display facts probed at startup (fallback for "terminal" theme + cell px)
 	displayFacts          hc.Display // current effective Display facts reported to herdr-core (guarded by runtimesMu)
-	gitCtx       *gitContextTracker
-	startedAt    time.Time
-	ctrlMu       sync.Mutex
-	ctrlServer   *control.Server
-	ctrlSockPath string
-	ctrlCancel   context.CancelFunc
-	ctrlDone     chan struct{}
-	ctrlStopped  bool
+	gitCtx                *gitContextTracker
+	startedAt             time.Time
+	ctrlMu                sync.Mutex
+	ctrlServer            *control.Server
+	ctrlSockPath          string
+	ctrlCancel            context.CancelFunc
+	ctrlDone              chan struct{}
+	ctrlStopped           bool
 
 	runCtxMu  sync.RWMutex
 	runCtx    context.Context
@@ -283,23 +291,23 @@ type App struct {
 	reconnecting    atomic.Bool
 	persistInFlight bool
 	quit            bool
-	prefixPrevMode state.InputMode
-	drag           mouseDragState
-	lastClickAt    time.Time
-	lastClickPane  layout.PaneID
-	lastClickRow   int
-	lastClickCol   int
-	lastClickCount int
+	prefixPrevMode  state.InputMode
+	drag            mouseDragState
+	lastClickAt     time.Time
+	lastClickPane   layout.PaneID
+	lastClickRow    int
+	lastClickCol    int
+	lastClickCount  int
 	modalMouseDown  bool
 	modalDragActive bool
 	modalDragModal  *state.ModalState
 	modalDragLastY  int
 	modalDragMoved  bool
 	modalDragHitIdx int
-	pasteBuf       strings.Builder
-	inPaste        bool
-	lastSaveAt     time.Time
-	paneCache      ui.PaneRenderCache
+	pasteBuf        strings.Builder
+	inPaste         bool
+	lastSaveAt      time.Time
+	paneCache       ui.PaneRenderCache
 }
 
 // PaneRenderCache exposes the single-writer TUI loop's pane surface cache to ui.RenderPanesAt.
@@ -388,10 +396,10 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		openURLFn:             defaultOpenURL,
 		openPathFn:            defaultOpenPath,
 		omarchyThemeSig:       initOmarchySig,
-		startedAt:       time.Now(),
-		postWake:        make(chan struct{}, 1),
-		renderWake:      make(chan struct{}, 1),
-		resizeWake:      make(chan struct{}, 1),
+		startedAt:             time.Now(),
+		postWake:              make(chan struct{}, 1),
+		renderWake:            make(chan struct{}, 1),
+		resizeWake:            make(chan struct{}, 1),
 	}
 }
 

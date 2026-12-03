@@ -60,7 +60,11 @@ func (a *App) drawerTarget() (rootDir, machine string) {
 
 func (a *App) drawerExecutor(machine string) workspace.Executor {
 	if machine != "" {
-		return a.currentClient()
+		c := a.currentClient()
+		if c == nil {
+			return nil
+		}
+		return c
 	}
 	return workspace.LocalExecutor{}
 }
