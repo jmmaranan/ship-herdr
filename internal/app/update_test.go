@@ -1356,4 +1356,32 @@ func TestTriageFirstMessageBrokenTemplatesWatchAndCoreHealth(t *testing.T) {
 	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalCoreHealth || a.state.Modal.CoreStatusLoading || a.state.Modal.CoreStatusErr == "" {
 		t.Fatalf("expected ModalCoreHealth showing disconnected error, got %+v", a.state.Modal)
 	}
+
+	// 6. Send file (hc put): bounded OpenRoot reader blocks path traversal and >8 MB files;
+	//    remote drawer advises using @; Command Palette opens InputPutFile modal.
+	wsDir := t.TempDir()
+	samplePath := filepath.Join(wsDir, "notes.txt")
+	if err := os.WriteFile(samplePath, []byte("hello put"), 0o600); err != nil {
+		t.Fatalf("write sample: %v", err)
+	}
+	data, err := readBoundedLocalRootFile(wsDir, "notes.txt", hc.MaxPutBytes)
+	if err != nil || string(data) != "hello put" {
+		t.Fatalf("readBoundedLocalRootFile valid file: data=%q err=%v", string(data), err)
+	}
+	if _, err := readBoundedLocalRootFile(wsDir, "../escape.txt", hc.MaxPutBytes); err == nil {
+		t.Fatalf("expected OpenRoot confinement to reject ../escape.txt")
+	}
+	if _, err := readBoundedLocalRootFile(wsDir, "notes.txt", 4); err == nil {
+		t.Fatalf("expected readBoundedLocalRootFile to reject file exceeding maxBytes")
+	}
+	a.state.Drawer.Machine = "devbox"
+	a.putDrawerFileToPane(ctx)
+	if a.state.Toast == nil || !strings.Contains(a.state.Toast.Message, "already on remote host") {
+		t.Fatalf("expected remote drawer put toast hint, got %+v", a.state.Toast)
+	}
+	a.state.Drawer.Machine = ""
+	a.executePaletteItem(ctx, state.PaletteItem{ID: "cmd:put_file"})
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInput || a.state.Modal.InputAction != state.InputPutFile || a.state.Modal.TargetAddr != "t1" {
+		t.Fatalf("expected InputPutFile modal for t1, got %+v", a.state.Modal)
+	}
 }

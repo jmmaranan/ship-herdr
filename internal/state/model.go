@@ -263,6 +263,7 @@ const (
 	InputSendToTerminal
 	InputSaveRecipe
 	InputWatchOutput
+	InputPutFile
 )
 
 // ConfirmAction identifies what a confirmation dialog performs on confirm.

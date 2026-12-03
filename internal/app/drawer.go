@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
+	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/state"
 	"github.com/jmmaranan/ship-herdr/internal/ui"
 	"github.com/jmmaranan/ship-herdr/internal/workspace"
@@ -1133,6 +1136,252 @@ func (a *App) insertDrawerAgentRef(ctx context.Context) {
 	a.state.SetToast("Inserted "+ref, false, 1800*time.Millisecond)
 }
 
+func putTimeoutForBytes(n int) time.Duration {
+	extra := time.Duration(n/(1<<20)) * 10 * time.Second
+	d := 20*time.Second + extra
+	if d > 90*time.Second {
+		d = 90 * time.Second
+	}
+	return d
+}
+
+func formatPutPastePath(p string) string {
+	if strings.ContainsAny(p, " \t") {
+		return posixQuoteArg(p)
+	}
+	return p
+}
+
+func readBoundedLocalRootFile(rootDir, relPath string, maxBytes int) ([]byte, error) {
+	cleanRoot := filepath.Clean(rootDir)
+	root, err := os.OpenRoot(cleanRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	relOS := filepath.FromSlash(relPath)
+	// Pre-stat before opening so FIFOs/named pipes cannot block the goroutine.
+	preInfo, err := root.Stat(relOS)
+	if err != nil {
+		return nil, err
+	}
+	if !preInfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q is not a regular file", relPath)
+	}
+	if preInfo.Size() > int64(maxBytes) {
+		return nil, fmt.Errorf("file exceeds 8 MB put limit (%s)", ui.FormatByteSize(preInfo.Size()))
+	}
+
+	f, err := root.Open(relOS)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q is not a regular file", relPath)
+	}
+	if fi.Size() > int64(maxBytes) {
+		return nil, fmt.Errorf("file exceeds 8 MB put limit (%s)", ui.FormatByteSize(fi.Size()))
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxBytes {
+		return nil, fmt.Errorf("file exceeds 8 MB put limit")
+	}
+	return data, nil
+}
+
+// putDrawerFileToPane uploads the selected local Files-drawer file beside the focused
+// terminal via hc terminal.put and pastes the resulting path into the pane.
+func (a *App) putDrawerFileToPane(ctx context.Context) {
+	d := &a.state.Drawer
+	if d.Machine != "" {
+		a.state.SetToast("File is already on remote host — press @ to insert its path", false, 2500*time.Millisecond)
+		return
+	}
+	relPath, _, isDir := a.selectedDrawerFileAndLine()
+	if relPath == "" || isDir {
+		a.state.SetToast("Select a file to send to pane", true, 2*time.Second)
+		return
+	}
+	rootDir := strings.TrimSpace(d.RootDir)
+	if rootDir == "" {
+		a.state.SetToast("No workspace directory loaded", true, 2*time.Second)
+		return
+	}
+	_, _, pane := a.state.FocusedPane()
+	if pane == nil || pane.TerminalAddr == "" {
+		a.state.SetToast("No active terminal pane", true, 2*time.Second)
+		return
+	}
+	c := a.currentClient()
+	if c == nil || !a.state.CoreConnected {
+		a.state.SetToast("Not connected to herdr-core", true, 2500*time.Millisecond)
+		return
+	}
+	paneID := pane.ID
+	addr := pane.TerminalAddr
+	name := filepath.Base(filepath.FromSlash(relPath))
+	a.state.SetToast("Sending "+name+" to pane…", false, 2500*time.Millisecond)
+
+	parentCtx := a.bgCtx()
+	go func() {
+		data, err := readBoundedLocalRootFile(rootDir, relPath, hc.MaxPutBytes)
+		if err != nil {
+			a.post(func() {
+				a.state.SetToast("Send file failed: "+err.Error(), true, 3500*time.Millisecond)
+				a.markDirty()
+			})
+			return
+		}
+		pctx, cancel := context.WithTimeout(parentCtx, putTimeoutForBytes(len(data)))
+		defer cancel()
+		res, err := c.PutTerminal(pctx, addr, name, data)
+		a.post(func() {
+			if err != nil {
+				a.state.SetToast("Send file failed: "+err.Error(), true, 3500*time.Millisecond)
+			} else {
+				a.bracketPasteToPane(paneID, formatPutPastePath(res.Path)+" ")
+				a.state.Mode = state.ModeNormal
+				if a.geom.IsMobile {
+					a.state.Drawer.Open = false
+					a.state.Drawer.ShowDetail = false
+				}
+				a.recomputeAndSync(a.bgCtx())
+				a.state.SetToast("Sent "+name+" to pane", false, 2200*time.Millisecond)
+			}
+			a.markDirty()
+		})
+	}()
+}
+
+// openPutFileModal opens a path input dialog to upload any local file to the focused pane via hc terminal.put.
+func (a *App) openPutFileModal() {
+	_, _, pane := a.state.FocusedPane()
+	if pane == nil || pane.TerminalAddr == "" {
+		a.state.SetToast("No active terminal pane", true, 2200*time.Millisecond)
+		return
+	}
+	name := pane.TerminalAddr
+	if t := a.state.Terminals[pane.TerminalAddr]; t != nil {
+		name = t.DisplayName()
+	}
+	a.state.Modal = &state.ModalState{
+		Kind:        state.ModalInput,
+		Title:       "Send File (hc put) · " + name,
+		Prompt:      "Local file path to upload (max 8 MB):",
+		InputAction: state.InputPutFile,
+		TargetAddr:  pane.TerminalAddr,
+		TargetPane:  pane.ID,
+		Extra:       name,
+	}
+}
+
+func (a *App) putLocalFileToPane(rawPath string, paneID layout.PaneID, addr string) {
+	p := strings.TrimSpace(rawPath)
+	if p == "" || addr == "" {
+		return
+	}
+	c := a.currentClient()
+	if c == nil || !a.state.CoreConnected {
+		a.state.SetToast("Not connected to herdr-core", true, 2500*time.Millisecond)
+		return
+	}
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, p[2:])
+		}
+	} else if !filepath.IsAbs(p) {
+		if ws := a.state.CurrentWorkspace(); ws != nil && ws.Machine == "" && ws.Cwd != "" {
+			p = filepath.Join(ws.Cwd, p)
+		} else if a.opts.InitialCwd != "" {
+			p = filepath.Join(a.opts.InitialCwd, p)
+		}
+	}
+	p = filepath.Clean(p)
+	name := filepath.Base(p)
+	a.state.SetToast("Sending "+name+" to pane…", false, 2500*time.Millisecond)
+
+	parentCtx := a.bgCtx()
+	go func() {
+		// Pre-stat before opening so FIFOs/named pipes cannot block the goroutine.
+		preInfo, serr := os.Stat(p)
+		if serr != nil || !preInfo.Mode().IsRegular() || preInfo.Size() > hc.MaxPutBytes {
+			msg := "cannot read file"
+			if serr != nil {
+				msg = serr.Error()
+			} else if !preInfo.Mode().IsRegular() {
+				msg = fmt.Sprintf("%q is not a regular file", name)
+			} else {
+				msg = fmt.Sprintf("file exceeds 8 MB put limit (%s)", ui.FormatByteSize(preInfo.Size()))
+			}
+			a.post(func() {
+				a.state.SetToast("Send file failed: "+msg, true, 3500*time.Millisecond)
+				a.markDirty()
+			})
+			return
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			a.post(func() {
+				a.state.SetToast("Send file failed: "+err.Error(), true, 3500*time.Millisecond)
+				a.markDirty()
+			})
+			return
+		}
+		fi, serr := f.Stat()
+		if serr != nil || !fi.Mode().IsRegular() || fi.Size() > hc.MaxPutBytes {
+			_ = f.Close()
+			msg := "cannot read file"
+			if serr != nil {
+				msg = serr.Error()
+			} else if !fi.Mode().IsRegular() {
+				msg = fmt.Sprintf("%q is not a regular file", name)
+			} else {
+				msg = fmt.Sprintf("file exceeds 8 MB put limit (%s)", ui.FormatByteSize(fi.Size()))
+			}
+			a.post(func() {
+				a.state.SetToast("Send file failed: "+msg, true, 3500*time.Millisecond)
+				a.markDirty()
+			})
+			return
+		}
+		data, rerr := io.ReadAll(io.LimitReader(f, hc.MaxPutBytes+1))
+		_ = f.Close()
+		if rerr != nil || len(data) > hc.MaxPutBytes {
+			msg := "file exceeds 8 MB put limit"
+			if rerr != nil {
+				msg = rerr.Error()
+			}
+			a.post(func() {
+				a.state.SetToast("Send file failed: "+msg, true, 3500*time.Millisecond)
+				a.markDirty()
+			})
+			return
+		}
+		pctx, cancel := context.WithTimeout(parentCtx, putTimeoutForBytes(len(data)))
+		defer cancel()
+		res, perr := c.PutTerminal(pctx, addr, name, data)
+		a.post(func() {
+			if perr != nil {
+				a.state.SetToast("Send file failed: "+perr.Error(), true, 3500*time.Millisecond)
+			} else {
+				a.bracketPasteToPane(paneID, formatPutPastePath(res.Path)+" ")
+				a.state.SetToast("Sent "+name+" to pane", false, 2200*time.Millisecond)
+			}
+			a.markDirty()
+		})
+	}()
+}
+
 func (a *App) openDrawerInEditor(ctx context.Context) {
 	relPath, line, isDir := a.selectedDrawerFileAndLine()
 	if relPath == "" || isDir {
@@ -1644,6 +1893,8 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 		}
 	case '@':
 		a.insertDrawerAgentRef(ctx)
+	case 'p':
+		a.putDrawerFileToPane(ctx)
 	case 'e':
 		a.openDrawerInEditor(ctx)
 	case 'O':
@@ -1800,6 +2051,8 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) b
 			a.jumpDrawerHunk(1)
 		case "ref":
 			a.insertDrawerAgentRef(ctx)
+		case "put":
+			a.putDrawerFileToPane(ctx)
 		case "edit":
 			a.openDrawerInEditor(ctx)
 		case "wrap":

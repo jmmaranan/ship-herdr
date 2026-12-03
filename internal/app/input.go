@@ -2368,6 +2368,10 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 		if val != "" {
 			a.startOutputWatch(m.TargetAddr, m.Extra, val)
 		}
+	case state.InputPutFile:
+		if val != "" {
+			a.putLocalFileToPane(val, m.TargetPane, m.TargetAddr)
+		}
 	}
 }
 
@@ -2973,6 +2977,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		{ID: "cmd:drawer_refresh", Category: "Drawer", Label: "Refresh Files & Changes drawer"},
 		{ID: "cmd:save_recipe", Category: "Recipe", Label: "Save current workspace as recipe"},
 		{ID: "cmd:watch_output", Category: "Pane", Label: "Watch pane output for text (notify on match)"},
+		{ID: "cmd:put_file", Category: "Pane", Label: "Send local file to focused pane (hc put)"},
 		{ID: "cmd:core_health", Category: "Action", Label: "Core health & diagnostics (herdr-core)"},
 		{ID: "cmd:check_updates", Category: "Action", Label: "Check for updates"},
 		{ID: "cmd:save_config", Category: "Action", Label: "Save config to disk"},
@@ -3146,6 +3151,8 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		a.state.SetToast("Refreshing Files & Changes…", false, 1500*time.Millisecond)
 	case it.ID == "cmd:watch_output":
 		a.openWatchOutputModal()
+	case it.ID == "cmd:put_file":
+		a.openPutFileModal()
 	case it.ID == "cmd:cancel_watch_output":
 		if _, _, pane := a.state.FocusedPane(); pane != nil && a.cancelOutputWatch(pane.TerminalAddr) {
 			a.state.SetToast("Cancelled pane output watch", false, 2*time.Second)

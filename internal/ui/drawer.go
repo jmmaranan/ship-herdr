@@ -36,26 +36,26 @@ const (
 // DrawerViewModel carries all pure display data required to render the Files & Changes panel
 // without coupling package ui to internal/state.
 type DrawerViewModel struct {
-	PanelMode      string        // "split" (mirrored FILES + CHANGES), "tabbed", or "" (legacy tabbed+stacked)
-	PanelFocused   bool          // true when the Code panel holds keyboard focus (ModeDrawer)
-	SplitRatio     float64       // FILES vs CHANGES split ratio in split mode (0.15..0.85)
-	Dock           PanelDockEdge // DockRight (default), DockLeft, DockTop, DockBottom, or DockNone
-	RowStep        int           // vertical row pitch (1=compact, 2=comfortable; <=1 treated as 1)
-	Tab            DrawerTab
-	Focus          DrawerFocus
-	Mobile         bool
-	ShowDetail     bool
-	WorkspaceName  string
-	RootDir        string
-	Machine        string
-	Loading        bool
-	Error          string
-	Filter         string
-	IncludeHidden  bool
-	FilesTruncated bool
-	TreeEntries    []workspace.TreeEntry
-	FileSelected   int
-	FileScroll     int
+	PanelMode        string        // "split" (mirrored FILES + CHANGES), "tabbed", or "" (legacy tabbed+stacked)
+	PanelFocused     bool          // true when the Code panel holds keyboard focus (ModeDrawer)
+	SplitRatio       float64       // FILES vs CHANGES split ratio in split mode (0.15..0.85)
+	Dock             PanelDockEdge // DockRight (default), DockLeft, DockTop, DockBottom, or DockNone
+	RowStep          int           // vertical row pitch (1=compact, 2=comfortable; <=1 treated as 1)
+	Tab              DrawerTab
+	Focus            DrawerFocus
+	Mobile           bool
+	ShowDetail       bool
+	WorkspaceName    string
+	RootDir          string
+	Machine          string
+	Loading          bool
+	Error            string
+	Filter           string
+	IncludeHidden    bool
+	FilesTruncated   bool
+	TreeEntries      []workspace.TreeEntry
+	FileSelected     int
+	FileScroll       int
 	Preview          *workspace.FilePreview
 	PreviewScroll    int
 	PreviewCursor    int // 1-based line, 0=none
@@ -84,7 +84,7 @@ type DrawerGeometry struct {
 	DividerRect     layout.Rect
 	DividerVertical bool
 	DetailRect      layout.Rect
-	DetailBodyH     int // exact visible detail body row height passed to prepareDetailState
+	DetailBodyH     int         // exact visible detail body row height passed to prepareDetailState
 	HScrollRect     layout.Rect // horizontal scrollbar track rect inside DetailRect when unwrapped & overflowing
 	HScrollMax      int         // max horizontal scroll column offset (0 when no overflow)
 	HScrollOffset   int         // clamped horizontal scroll offset
@@ -1861,6 +1861,7 @@ func drawDetailActionBarInto(
 		// Right-aligned hotkey chips: Open (for images/binary), or [@Ref]  [Edit]  [Wrap] for text files.
 		// Placed right-to-left so Wrap sits right after Edit visually with comfortable breathing gaps.
 		var chips []actionChipSpec
+		putChip := HotkeyChip{Label: "Put", HotkeyIdx: 0, Tone: ChipIdle}
 		if vm.Preview.Image != nil || vm.Preview.Binary {
 			chips = []actionChipSpec{
 				{id: "open", chip: openChip},
@@ -1886,6 +1887,26 @@ func drawDetailActionBarInto(
 		if width < 38 {
 			chipGap = 1
 		}
+		// Compute left metadata width first so optional Put chip never truncates filename/size.
+		title := path.Base(vm.Preview.RelPath)
+		if title == "." || title == "/" || title == "" {
+			title = vm.Preview.RelPath
+		}
+		sizeStr := FormatByteSize(vm.Preview.SizeBytes)
+		metaNeed := runewidth.StringWidth(title) + runewidth.StringWidth(" · "+sizeStr)
+		if vm.Preview.Image != nil {
+			fmtLabel := strings.ToUpper(vm.Preview.Image.Format)
+			if fmtLabel == "" {
+				fmtLabel = "IMAGE"
+			}
+			if vm.Preview.Image.Width > 0 && vm.Preview.Image.Height > 0 {
+				metaNeed = runewidth.StringWidth(title) + runewidth.StringWidth(fmt.Sprintf(" · %s %d×%d · %s", fmtLabel, vm.Preview.Image.Width, vm.Preview.Image.Height, sizeStr))
+			} else {
+				metaNeed = runewidth.StringWidth(title) + runewidth.StringWidth(fmt.Sprintf(" · %s · %s", fmtLabel, sizeStr))
+			}
+		} else if vm.Preview.Truncated {
+			metaNeed += runewidth.StringWidth(" [trunc]")
+		}
 		for _, ch := range chips {
 			cw := ch.chip.Width()
 			if rightLimit-leftCol < cw {
@@ -1895,6 +1916,16 @@ func drawDetailActionBarInto(
 			if addDrawerButton(geom, ch.id, screenX+(cx-colStart), screenY, cw, bounds) {
 				drawHotkeyChipInto(lb, cx, ch.chip, pal)
 				rightLimit = cx - chipGap
+			}
+		}
+		if vm.Machine == "" {
+			cw := putChip.Width()
+			if rightLimit-leftCol-cw-chipGap >= metaNeed+1 {
+				cx := rightLimit - cw
+				if addDrawerButton(geom, "put", screenX+(cx-colStart), screenY, cw, bounds) {
+					drawHotkeyChipInto(lb, cx, putChip, pal)
+					rightLimit = cx - chipGap
+				}
 			}
 		}
 

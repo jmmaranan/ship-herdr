@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -3445,14 +3444,17 @@ func (a *App) pasteClipboardImage(ctx context.Context, explicit bool) {
 		return
 	}
 	paneID := pane.ID
+	addr := pane.TerminalAddr
 	machine := ""
 	if ws != nil {
 		machine = ws.Machine
 	}
 	c := a.currentClient()
+	connected := c != nil && a.state.CoreConnected && addr != ""
 
+	parentCtx := a.bgCtx()
 	go func() {
-		rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		rctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
 		defer cancel()
 		img, err := ui.ReadClipboardImage(rctx)
 		if err != nil {
@@ -3464,58 +3466,67 @@ func (a *App) pasteClipboardImage(ctx context.Context, explicit bool) {
 			}
 			return
 		}
-		if machine == "" {
-			path, serr := ui.SaveClipboardImage(img)
-			a.post(func() {
-				if serr != nil {
-					a.state.SetToast("Image paste failed: "+serr.Error(), true, 3*time.Second)
-				} else {
-					a.bracketPasteToPane(paneID, path)
-					a.state.SetToast("Pasted image: "+filepath.Base(path), false, 2*time.Second)
-				}
-				a.markDirty()
-			})
-			return
+		var rnd [4]byte
+		_, _ = rand.Read(rnd[:])
+		ext := strings.TrimSpace(img.Ext)
+		if ext == "" {
+			ext = "png"
 		}
+		name := fmt.Sprintf("clip-%s-%s.%s", time.Now().Format("20060102-150405"), hex.EncodeToString(rnd[:]), ext)
 
-		if c == nil {
+		// Prefer herdr-core's native terminal.put (up to 8 MB, works on local/Linux/macOS/Windows
+		// terminals, zero shell escaping, auto-cleaned when the terminal exits).
+		if connected {
+			if len(img.Bytes) > hc.MaxPutBytes {
+				a.post(func() {
+					a.state.SetToast("Image too large for paste (>8 MB)", true, 3*time.Second)
+					a.markDirty()
+				})
+				return
+			}
+			pctx, pcancel := context.WithTimeout(parentCtx, putTimeoutForBytes(len(img.Bytes)))
+			res, perr := c.PutTerminal(pctx, addr, name, img.Bytes)
+			pcancel()
+			if perr == nil && strings.TrimSpace(res.Path) != "" {
+				destPath := formatPutPastePath(strings.TrimSpace(res.Path))
+				a.post(func() {
+					a.bracketPasteToPane(paneID, destPath)
+					label := "Pasted image: " + name
+					if machine != "" {
+						label = "Pasted remote image: " + name
+					}
+					a.state.SetToast(label, false, 2*time.Second)
+					a.markDirty()
+				})
+				return
+			}
+			if machine != "" {
+				a.post(func() {
+					msg := "Remote image paste failed"
+					if perr != nil {
+						msg += ": " + perr.Error()
+					}
+					a.state.SetToast(msg, true, 3500*time.Millisecond)
+					a.markDirty()
+				})
+				return
+			}
+			// Local fallback if an older herdr-core build does not support terminal.put.
+		} else if machine != "" {
 			a.post(func() {
 				a.state.SetToast("Not connected to herdr-core", true, 3*time.Second)
 				a.markDirty()
 			})
 			return
 		}
-		b64 := base64.StdEncoding.EncodeToString(img.Bytes)
-		if len(b64) > 1<<20 {
-			a.post(func() {
-				a.state.SetToast("Image too large for remote SSH paste (>750 KB)", true, 3*time.Second)
-				a.markDirty()
-			})
-			return
-		}
-		var rnd [4]byte
-		_, _ = rand.Read(rnd[:])
-		ext := img.Ext
-		if ext == "" {
-			ext = "png"
-		}
-		name := fmt.Sprintf("clip-%s-%s.%s", time.Now().Format("20060102-150405"), hex.EncodeToString(rnd[:]), ext)
-		script := fmt.Sprintf("dir=\"/tmp/ship-herdr-images-$(id -u)\" && mkdir -p \"$dir\" && chmod 700 \"$dir\" && target=\"$dir/%s\" && base64 -d <<'SHIP_IMG_EOF' > \"$target\" && chmod 600 \"$target\" && printf '%%s' \"$target\"\n%s\nSHIP_IMG_EOF", name, b64)
-		ectx, ecancel := context.WithTimeout(a.bgCtx(), 10*time.Second)
-		res, eerr := c.Exec(ectx, hc.ExecParams{On: machine, Line: script})
-		ecancel()
+
+		path, serr := ui.SaveClipboardImage(img)
 		a.post(func() {
-			if eerr != nil {
-				a.state.SetToast("Remote image paste failed: "+eerr.Error(), true, 3*time.Second)
-			} else if res.Code != nil && *res.Code != 0 {
-				a.state.SetToast(fmt.Sprintf("Remote image paste exited %d", *res.Code), true, 3*time.Second)
+			if serr != nil {
+				a.state.SetToast("Image paste failed: "+serr.Error(), true, 3*time.Second)
 			} else {
-				remotePath := strings.TrimSpace(decodeExecOutput(res.Stdout))
-				if remotePath == "" {
-					remotePath = "/tmp/ship-herdr-images/" + name
-				}
-				a.bracketPasteToPane(paneID, remotePath)
-				a.state.SetToast("Pasted remote image: "+name, false, 2*time.Second)
+				a.bracketPasteToPane(paneID, path)
+				a.state.SetToast("Pasted image: "+filepath.Base(path), false, 2*time.Second)
 			}
 			a.markDirty()
 		})

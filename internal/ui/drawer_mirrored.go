@@ -1839,6 +1839,9 @@ func renderMirroredDrawerFooter(
 			footerChip{id: "ref", chip: HotkeyChip{Label: "@Ref", HotkeyIdx: -1, Tone: ChipIdle}},
 			footerChip{id: "edit", chip: HotkeyChip{Label: "Edit", HotkeyIdx: -1, Tone: ChipIdle}},
 		)
+		if vm.Machine == "" {
+			chips = append(chips, footerChip{id: "put", chip: HotkeyChip{Label: "Put", HotkeyIdx: 0, Tone: ChipIdle}})
+		}
 	}
 	cx := colStart
 	endCol := colStart + width

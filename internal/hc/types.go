@@ -305,6 +305,45 @@ type WaitResult struct {
 	Turn     uint64  `json:"turn"`
 }
 
+const (
+	// MaxPutBytes is herdr-core's maximum raw file size accepted by terminal.put (8 MiB).
+	MaxPutBytes = 8 << 20
+	// MaxPutChunkBytes is herdr-core's maximum raw chunk size accepted by terminal.put_chunk (1 MiB).
+	MaxPutChunkBytes = 1 << 20
+)
+
+type PutParams struct {
+	Terminal string `json:"terminal"`
+	Name     string `json:"name"`
+	Data     string `json:"data"`
+}
+
+type PutResult struct {
+	Path  string `json:"path"`
+	Bytes int    `json:"bytes"`
+}
+
+type PutBeginParams struct {
+	Terminal string `json:"terminal"`
+	Name     string `json:"name"`
+	Bytes    int    `json:"bytes"`
+	Transfer string `json:"transfer"`
+}
+
+type PutBeginResult struct {
+	Transfer string `json:"transfer"`
+}
+
+type PutChunkParams struct {
+	Transfer string `json:"transfer"`
+	Offset   int    `json:"offset"`
+	Data     string `json:"data"`
+}
+
+type PutTransferParams struct {
+	Transfer string `json:"transfer"`
+}
+
 type KeysParams struct {
 	Terminal string   `json:"terminal"`
 	Keys     []string `json:"keys"`

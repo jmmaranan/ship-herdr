@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -501,6 +502,134 @@ func TestSendInterruptWaitAndServerStatusDecoders(t *testing.T) {
 	if err != nil || st.Version != "0.9.1" || len(st.Holders) != 2 || st.InstalledBy == nil || *st.InstalledBy != "mise" ||
 		st.KeepsRunningAfterLogout == nil || *st.KeepsRunningAfterLogout || st.LogoutLingerUser == nil || *st.LogoutLingerUser != "alice" {
 		t.Fatalf("ServerStatus: st=%+v err=%v", st, err)
+	}
+}
+
+func TestPutTerminalDirectChunkedAbortAndLimit(t *testing.T) {
+	var methods []string
+	var received []byte
+	var aborted bool
+	failSecondChunk := false
+
+	c := newPipeClient(t, func(conn net.Conn) {
+		for {
+			f, err := ReadFrame(conn)
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     uint64          `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			_ = json.Unmarshal(f.Payload, &req)
+			methods = append(methods, req.Method)
+			switch req.Method {
+			case "terminal.put":
+				var p PutParams
+				_ = json.Unmarshal(req.Params, &p)
+				raw, _ := base64.StdEncoding.DecodeString(p.Data)
+				received = raw
+				reply, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{"path": "/tmp/hc-put/" + p.Name, "bytes": len(raw)},
+				})
+				_, _ = conn.Write(EncodeFrame(0, FrameData, reply))
+			case "terminal.put_begin":
+				var p PutBeginParams
+				_ = json.Unmarshal(req.Params, &p)
+				received = nil
+				reply, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{"transfer": p.Transfer},
+				})
+				_, _ = conn.Write(EncodeFrame(0, FrameData, reply))
+			case "terminal.put_chunk":
+				var p PutChunkParams
+				_ = json.Unmarshal(req.Params, &p)
+				if failSecondChunk && p.Offset > 0 {
+					reply, _ := json.Marshal(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"error":   map[string]any{"code": -32000, "message": "chunk rejected"},
+					})
+					_, _ = conn.Write(EncodeFrame(0, FrameData, reply))
+					continue
+				}
+				raw, _ := base64.StdEncoding.DecodeString(p.Data)
+				received = append(received, raw...)
+				reply, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{},
+				})
+				_, _ = conn.Write(EncodeFrame(0, FrameData, reply))
+			case "terminal.put_finish":
+				reply, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{"path": "/tmp/hc-put/big.bin", "bytes": len(received)},
+				})
+				_, _ = conn.Write(EncodeFrame(0, FrameData, reply))
+			case "terminal.put_abort":
+				aborted = true
+				reply, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{},
+				})
+				_, _ = conn.Write(EncodeFrame(0, FrameData, reply))
+			}
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Small local file uses single terminal.put RPC and sanitizes path separators & "..".
+	res, err := c.PutTerminal(ctx, "t7", "/weird/path/clip.png", []byte("png-bytes"))
+	if err != nil || res.Path != "/tmp/hc-put/clip.png" || res.Bytes != 9 || string(received) != "png-bytes" {
+		t.Fatalf("small PutTerminal: res=%+v err=%v received=%q", res, err, string(received))
+	}
+	resDotDot, err := c.PutTerminal(ctx, "t7", "..", []byte("x"))
+	if err != nil || resDotDot.Path != "/tmp/hc-put/file" {
+		t.Fatalf("PutTerminal '..' sanitization: res=%+v err=%v", resDotDot, err)
+	}
+
+	// 2. Remote terminal (>1 MiB) uses single terminal.put so hc handles remote link chunking.
+	big := bytes.Repeat([]byte("A"), MaxPutChunkBytes+42)
+	methods = nil
+	res, err = c.PutTerminal(ctx, "devbox/t3", "remote.png", big)
+	if err != nil || len(methods) != 1 || methods[0] != "terminal.put" || res.Bytes != len(big) {
+		t.Fatalf("remote large PutTerminal: methods=%v res=%+v err=%v", methods, res, err)
+	}
+
+	// 3. Local terminal (>1 MiB) uses chunked put_begin / put_chunk / put_finish.
+	methods = nil
+	res, err = c.PutTerminal(ctx, "t7", "big.bin", big)
+	if err != nil || res.Bytes != len(big) || !bytes.Equal(received, big) {
+		t.Fatalf("local chunked PutTerminal: methods=%v res=%+v err=%v", methods, res, err)
+	}
+	if len(methods) != 4 || methods[0] != "terminal.put_begin" || methods[1] != "terminal.put_chunk" || methods[2] != "terminal.put_chunk" || methods[3] != "terminal.put_finish" {
+		t.Fatalf("unexpected chunked RPC sequence: %v", methods)
+	}
+
+	// 4. Chunk failure triggers terminal.put_abort.
+	failSecondChunk = true
+	aborted = false
+	if _, err := c.PutTerminal(ctx, "t7", "big.bin", big); err == nil {
+		t.Fatalf("expected error on rejected chunk")
+	}
+	if !aborted {
+		t.Fatalf("expected terminal.put_abort after chunk failure")
+	}
+
+	// 5. >8 MiB rejected locally before RPC.
+	tooBig := make([]byte, MaxPutBytes+1)
+	if _, err := c.PutTerminal(ctx, "t7", "huge.bin", tooBig); err == nil || !strings.Contains(err.Error(), "8 MB") {
+		t.Fatalf("expected 8 MB limit error, got %v", err)
 	}
 }
 

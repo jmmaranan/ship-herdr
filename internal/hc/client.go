@@ -4,6 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +14,11 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // ConnectOptions configures how Client connects to herdr-core.
@@ -970,6 +976,83 @@ func (c *Client) WaitTerminal(ctx context.Context, params WaitParams) (WaitResul
 	var res WaitResult
 	err := c.Call(ctx, "terminal.wait", params, &res)
 	return res, err
+}
+
+// PutTerminal uploads raw bytes beside terminal addr via herdr-core's native terminal.put
+// (or chunked terminal.put_begin/put_chunk/put_finish for local files > 1 MiB).
+// The destination directory is automatically cleaned up by herdr-core when the terminal exits.
+func (c *Client) PutTerminal(ctx context.Context, addr, name string, data []byte) (PutResult, error) {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return PutResult{}, errors.New("terminal address is required")
+	}
+	if len(data) > MaxPutBytes {
+		return PutResult{}, fmt.Errorf("file exceeds herdr-core 8 MB put limit (%d bytes)", len(data))
+	}
+	base := path.Base(strings.ReplaceAll(strings.TrimSpace(name), "\\", "/"))
+	if base == "" || base == "." || base == ".." || base == "/" {
+		base = "file"
+	}
+
+	// Single-RPC terminal.put handles both local <= 1 MiB and remote <machine>/<t> links
+	// (herdr-core handles remote link chunking transparently).
+	if len(data) <= MaxPutChunkBytes || strings.Contains(addr, "/") {
+		var res PutResult
+		err := c.Call(ctx, "terminal.put", PutParams{
+			Terminal: addr,
+			Name:     base,
+			Data:     base64.StdEncoding.EncodeToString(data),
+		}, &res)
+		return res, err
+	}
+
+	// Chunked upload for local transfers > 1 MiB to keep channel 0 frames small.
+	var rnd [16]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return PutResult{}, fmt.Errorf("generate transfer id: %w", err)
+	}
+	transfer := hex.EncodeToString(rnd[:])
+
+	var beginRes PutBeginResult
+	if err := c.Call(ctx, "terminal.put_begin", PutBeginParams{
+		Terminal: addr,
+		Name:     base,
+		Bytes:    len(data),
+		Transfer: transfer,
+	}, &beginRes); err != nil {
+		return PutResult{}, err
+	}
+	if beginRes.Transfer != "" {
+		transfer = beginRes.Transfer
+	}
+
+	abort := func() {
+		actx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = c.Call(actx, "terminal.put_abort", PutTransferParams{Transfer: transfer}, nil)
+	}
+
+	for off := 0; off < len(data); off += MaxPutChunkBytes {
+		end := off + MaxPutChunkBytes
+		if end > len(data) {
+			end = len(data)
+		}
+		if err := c.Call(ctx, "terminal.put_chunk", PutChunkParams{
+			Transfer: transfer,
+			Offset:   off,
+			Data:     base64.StdEncoding.EncodeToString(data[off:end]),
+		}, nil); err != nil {
+			abort()
+			return PutResult{}, err
+		}
+	}
+
+	var res PutResult
+	if err := c.Call(ctx, "terminal.put_finish", PutTransferParams{Transfer: transfer}, &res); err != nil {
+		abort()
+		return PutResult{}, err
+	}
+	return res, nil
 }
 
 func (c *Client) ListTemplates(ctx context.Context) ([]TemplateInfo, error) {
