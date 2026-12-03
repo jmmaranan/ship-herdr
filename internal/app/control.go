@@ -328,14 +328,14 @@ func (a *App) buildStatusSnapshot() control.StatusSnapshot {
 		startedUnix = a.startedAt.Unix()
 	}
 	snap := control.StatusSnapshot{
-		PID:            os.Getpid(),
-		Version:        a.opts.Version,
-		StartedAt:      startedUnix,
-		ControlSocket:  a.ControlSocketPath(),
-		CoreVersion:    a.state.CoreVersion,
-		CoreConnected:  a.state.CoreConnected,
-		Reconnecting:   a.state.Reconnecting,
-		Mode:            modeString(a.state.Mode),
+		PID:              os.Getpid(),
+		Version:          a.opts.Version,
+		StartedAt:        startedUnix,
+		ControlSocket:    a.ControlSocketPath(),
+		CoreVersion:      a.state.CoreVersion,
+		CoreConnected:    a.state.CoreConnected,
+		Reconnecting:     a.state.Reconnecting,
+		Mode:             modeString(a.state.Mode),
 		LayoutMode:       a.state.LayoutMode,
 		PanelOrientation: a.state.PanelOrientation,
 		PanelVertical:    a.geom.PanelVertical,
@@ -347,11 +347,11 @@ func (a *App) buildStatusSnapshot() control.StatusSnapshot {
 		DrawerPanelMode:  a.state.Drawer.PanelMode,
 		SidebarVisible:   a.state.SidebarVisible,
 		SidebarPanelMode: a.state.SidebarPanelMode,
-		SidebarWidth:   a.state.SidebarWidth,
-		WindowFocused:  a.windowFocused,
-		WorkspaceCount: len(a.state.Workspaces),
-		Notifications:  len(a.state.Notifications),
-		UnreadAlerts:   a.state.UnreadNotificationCount(),
+		SidebarWidth:     a.state.SidebarWidth,
+		WindowFocused:    a.windowFocused,
+		WorkspaceCount:   len(a.state.Workspaces),
+		Notifications:    len(a.state.Notifications),
+		UnreadAlerts:     a.state.UnreadNotificationCount(),
 	}
 	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
 		snap.Modal = modalString(a.state.Modal.Kind)
@@ -1899,7 +1899,7 @@ func buildControlArgv(args map[string]any, machine string) []string {
 		return programs.WrapAgentArgv(argv, task, machine)
 	}
 	if task != "" {
-		return append(argv, task)
+		return programs.AppendTaskPrompt(argv, task)
 	}
 	return argv
 }

@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -26,14 +27,16 @@ const (
 
 // Info describes a recognized agent, shell, or CLI program running in a terminal.
 type Info struct {
-	Key         string      // canonical key, e.g. "claude", "codex", "gemini", "nvim", "shell"
-	Name        string      // display name, e.g. "Claude Code", "Codex", "Gemini"
-	UnicodeIcon rune        // guaranteed 1-cell-wide Unicode icon
-	NerdIcon    rune        // Nerd Font icon
-	Color       tcell.Color // brand accent color (ColorDefault falls back to theme)
-	Run         []string    // default launch argv for Quick Agent Launcher
-	IsAgent     bool
-	IsShell     bool
+	Key           string      // canonical key, e.g. "claude", "codex", "gemini", "nvim", "shell"
+	Name          string      // display name, e.g. "Claude Code", "Codex", "Gemini"
+	UnicodeIcon   rune        // guaranteed 1-cell-wide Unicode icon
+	NerdIcon      rune        // Nerd Font icon
+	Color         tcell.Color // brand accent color (ColorDefault falls back to theme)
+	Run           []string    // default launch argv for Quick Agent Launcher
+	PromptFlag    string      // flag preceding an initial interactive task prompt (empty = positional)
+	PromptAliases []string    // existing trailing flags that already consume the task prompt arg
+	IsAgent       bool
+	IsShell       bool
 }
 
 // Icon returns the glyph for style (or 0 when disabled).
@@ -106,13 +109,13 @@ var catalog = []entry{
 	{info: Info{Key: "claude", Name: "Claude Code", UnicodeIcon: '✻', NerdIcon: '\U000f06a9', Color: rgb(217, 119, 87), Run: []string{"claude"}, IsAgent: true}, match: []string{"claude-code"}},
 	{info: Info{Key: "codex", Name: "Codex", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(16, 163, 127), Run: []string{"codex", "--no-daemon"}, IsAgent: true}},
 	{info: Info{Key: "gemini", Name: "Gemini", UnicodeIcon: '✦', NerdIcon: '\U000f04ce', Color: rgb(142, 117, 178), Run: []string{"gemini"}, IsAgent: true}, match: []string{"gemini-cli"}},
-	{info: Info{Key: "antigravity", Name: "Antigravity", UnicodeIcon: '✧', NerdIcon: '\U000f04ce', Color: rgb(66, 133, 244), Run: []string{"agy"}, IsAgent: true}, match: []string{"agy"}},
-	{info: Info{Key: "opencode", Name: "OpenCode", UnicodeIcon: '◈', NerdIcon: '\U000f06a9', Color: rgb(96, 165, 250), Run: []string{"opencode"}, IsAgent: true}},
+	{info: Info{Key: "antigravity", Name: "Antigravity", UnicodeIcon: '✧', NerdIcon: '\U000f04ce', Color: rgb(66, 133, 244), Run: []string{"agy"}, PromptFlag: "--prompt-interactive", PromptAliases: []string{"-i", "-p", "--print", "--prompt"}, IsAgent: true}, match: []string{"agy"}},
+	{info: Info{Key: "opencode", Name: "OpenCode", UnicodeIcon: '◈', NerdIcon: '\U000f06a9', Color: rgb(96, 165, 250), Run: []string{"opencode"}, PromptFlag: "--prompt", IsAgent: true}},
 	{info: Info{Key: "pi", Name: "Pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(245, 158, 11), Run: []string{"pi"}, IsAgent: true}},
 	{info: Info{Key: "pig", Name: "PiG", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(244, 114, 182), Run: []string{"pig"}, IsAgent: true}},
 	{info: Info{Key: "omp", Name: "oh-my-pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(251, 191, 36), Run: []string{"omp"}, IsAgent: true}, match: []string{"oh-my-pi"}},
 	{info: Info{Key: "cursor", Name: "Cursor", UnicodeIcon: '▸', NerdIcon: '\U000f06a9', Color: rgb(229, 231, 235), Run: []string{"agent"}, IsAgent: true}, match: []string{"agent", "cursor-agent"}},
-	{info: Info{Key: "copilot", Name: "Copilot", UnicodeIcon: '⌘', NerdIcon: '\uf4b8', Color: rgb(167, 139, 250), Run: []string{"copilot"}, IsAgent: true}, match: []string{"github-copilot"}},
+	{info: Info{Key: "copilot", Name: "Copilot", UnicodeIcon: '⌘', NerdIcon: '\uf4b8', Color: rgb(167, 139, 250), Run: []string{"copilot"}, PromptFlag: "--interactive", PromptAliases: []string{"-i", "-p", "--prompt"}, IsAgent: true}, match: []string{"github-copilot"}},
 	{info: Info{Key: "amp", Name: "Amp", UnicodeIcon: '↯', NerdIcon: '\uf0e7', Color: rgb(251, 191, 36), Run: []string{"amp"}, IsAgent: true}},
 	{info: Info{Key: "grok", Name: "Grok", UnicodeIcon: '✕', NerdIcon: '\U000f06a9', Color: rgb(226, 232, 240), Run: []string{"grok"}, IsAgent: true}, match: []string{"grok-build"}},
 	{info: Info{Key: "goose", Name: "goose", UnicodeIcon: '❖', NerdIcon: '\U000f06a9', Color: rgb(45, 212, 191), Run: []string{"goose"}, IsAgent: true}},
@@ -482,6 +485,7 @@ func StartableAgents() []Info {
 		if e.info.IsAgent && len(e.info.Run) > 0 {
 			cp := e.info
 			cp.Run = append([]string(nil), e.info.Run...)
+			cp.PromptAliases = append([]string(nil), e.info.PromptAliases...)
 			out = append(out, cp)
 		}
 	}
@@ -560,17 +564,37 @@ func ParseRemoteDetectOutput(agents []Info, stdout string) (map[string]bool, boo
 	return found, true
 }
 
+// AppendTaskPrompt appends an initial interactive task prompt to an agent argv,
+// inserting the agent's interactive prompt flag (e.g. `--prompt-interactive` for `agy`,
+// `--interactive` for `copilot`, `--prompt` for `opencode`) when required.
+func AppendTaskPrompt(argv []string, task string) []string {
+	if len(argv) == 0 {
+		return nil
+	}
+	cmd := make([]string, 0, len(argv)+2)
+	cmd = append(cmd, argv...)
+	t := strings.TrimSpace(task)
+	if t == "" {
+		return cmd
+	}
+	if info, ok := resolveArgv(argv, false); ok && info.PromptFlag != "" {
+		last := argv[len(argv)-1]
+		alreadyFlagged := last == info.PromptFlag || slices.Contains(info.PromptAliases, last)
+		if !alreadyFlagged {
+			cmd = append(cmd, info.PromptFlag)
+		}
+	}
+	cmd = append(cmd, t)
+	return cmd
+}
+
 // WrapAgentArgv wraps an agent command in an interactive shell so exiting the agent drops into
 // a live shell in the same directory (matching herdr-app's unix_agent_argv), optionally passing
 // an initial task prompt. `resolveArgv` unwraps this wrapper transparently.
 func WrapAgentArgv(argv []string, task, machine string) []string {
-	if len(argv) == 0 {
+	cmd := AppendTaskPrompt(argv, task)
+	if len(cmd) == 0 {
 		return nil
-	}
-	cmd := make([]string, 0, len(argv)+1)
-	cmd = append(cmd, argv...)
-	if t := strings.TrimSpace(task); t != "" {
-		cmd = append(cmd, t)
 	}
 	if machine != "" {
 		out := []string{"/bin/sh", "-lc", `"$@"; exec "${SHELL:-/bin/sh}" -i`, "/bin/sh"}
@@ -585,22 +609,28 @@ func wrapLocalUnixAgentArgv(sh string, cmd []string, login bool) []string {
 		sh = "/bin/sh"
 	}
 	base := strings.ToLower(filepath.Base(sh))
+	// Launch the fallback interactive shell as a child process rather than `exec`ing
+	// in place after `-ic`/`-lic`: replacing the same PID re-runs interactive rc hooks
+	// (such as tirith's protocol-v3 receipt registration) in a process that already
+	// registered once during startup. The trailing `exit $?` / `exit $status` disables
+	// bash/zsh/dash implicit tail-call exec optimization while preserving the child's
+	// exit status.
 	switch base {
 	case "fish":
 		mode := "-ic"
-		script := "command $argv[2..]; exec $argv[1] -i"
+		script := "command $argv[2..]; $argv[1] -i; exit $status"
 		if login {
 			mode = "-lic"
-			script = "command $argv[2..]; exec $argv[1] -li"
+			script = "command $argv[2..]; $argv[1] -li; exit $status"
 		}
 		out := []string{sh, mode, script, sh}
 		return append(out, cmd...)
 	case "sh", "bash", "zsh", "dash", "ksh":
 		mode := "-ic"
-		script := `"$@"; exec "$0" -i`
+		script := `"$@"; "$0" -i; exit $?`
 		if login {
 			mode = "-lic"
-			script = `"$@"; exec "$0" -li`
+			script = `"$@"; "$0" -li; exit $?`
 		}
 		out := []string{sh, mode, script, sh}
 		return append(out, cmd...)

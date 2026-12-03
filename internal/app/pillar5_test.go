@@ -591,3 +591,25 @@ func TestPillar5LiveGitContextRecipesPaletteAndCLIEndToEnd(t *testing.T) {
 		t.Fatal("App.Run did not exit on detach")
 	}
 }
+
+func TestBuildControlArgvTaskPromptFlags(t *testing.T) {
+	// Unwrapped agy + task inserts --prompt-interactive.
+	got := buildControlArgv(map[string]any{
+		"argv": []any{"agy"},
+		"task": "Any other herdr-core tui clients",
+	}, "")
+	if len(got) != 3 || got[0] != "agy" || got[1] != "--prompt-interactive" || got[2] != "Any other herdr-core tui clients" {
+		t.Fatalf("unexpected unwrapped agy argv: %#v", got)
+	}
+
+	// Wrapped agy + task wraps with --prompt-interactive inside the shell wrapper.
+	wrapped := buildControlArgv(map[string]any{
+		"argv":       []any{"agy"},
+		"task":       "Any other herdr-core tui clients",
+		"wrap_agent": true,
+	}, "")
+	n := len(wrapped)
+	if n < 7 || wrapped[n-3] != "agy" || wrapped[n-2] != "--prompt-interactive" || wrapped[n-1] != "Any other herdr-core tui clients" {
+		t.Fatalf("unexpected wrapped agy argv: %#v", wrapped)
+	}
+}

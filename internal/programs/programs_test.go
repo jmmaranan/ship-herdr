@@ -1,6 +1,8 @@
 package programs
 
 import (
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/mattn/go-runewidth"
@@ -196,5 +198,155 @@ func TestRemoteDetectScriptAndParseOutput(t *testing.T) {
 
 	if _, ok := ParseRemoteDetectOutput(agents, "herdr-has:claude\n"); ok {
 		t.Fatalf("expected incomplete output without marker to return ok=false")
+	}
+}
+
+func TestAppendTaskPromptAndAgentFlags(t *testing.T) {
+	cases := []struct {
+		name string
+		argv []string
+		task string
+		want []string
+	}{
+		{
+			name: "agy inserts --prompt-interactive",
+			argv: []string{"agy"},
+			task: "Any other herdr-core tui clients",
+			want: []string{"agy", "--prompt-interactive", "Any other herdr-core tui clients"},
+		},
+		{
+			name: "agy with path and extra flags inserts --prompt-interactive",
+			argv: []string{"/usr/local/bin/agy", "--model", "gemini"},
+			task: "Audit diff",
+			want: []string{"/usr/local/bin/agy", "--model", "gemini", "--prompt-interactive", "Audit diff"},
+		},
+		{
+			name: "agy wrapped via env inserts --prompt-interactive",
+			argv: []string{"env", "FOO=1", "agy"},
+			task: "Check race",
+			want: []string{"env", "FOO=1", "agy", "--prompt-interactive", "Check race"},
+		},
+		{
+			name: "agy already ending in -i does not duplicate flag",
+			argv: []string{"agy", "-i"},
+			task: "Check race",
+			want: []string{"agy", "-i", "Check race"},
+		},
+		{
+			name: "agy already ending in --prompt-interactive does not duplicate flag",
+			argv: []string{"agy", "--prompt-interactive"},
+			task: "Check race",
+			want: []string{"agy", "--prompt-interactive", "Check race"},
+		},
+		{
+			name: "agy already ending in --prompt does not append --prompt-interactive",
+			argv: []string{"agy", "--prompt"},
+			task: "Check race",
+			want: []string{"agy", "--prompt", "Check race"},
+		},
+		{
+			name: "agy already ending in -p does not append --prompt-interactive",
+			argv: []string{"agy", "-p"},
+			task: "Check race",
+			want: []string{"agy", "-p", "Check race"},
+		},
+		{
+			name: "copilot inserts --interactive",
+			argv: []string{"copilot"},
+			task: "Fix bug",
+			want: []string{"copilot", "--interactive", "Fix bug"},
+		},
+		{
+			name: "copilot already ending in -i does not duplicate flag",
+			argv: []string{"copilot", "-i"},
+			task: "Fix bug",
+			want: []string{"copilot", "-i", "Fix bug"},
+		},
+		{
+			name: "opencode inserts --prompt",
+			argv: []string{"opencode"},
+			task: "Summarize repo",
+			want: []string{"opencode", "--prompt", "Summarize repo"},
+		},
+		{
+			name: "opencode already ending in --prompt does not duplicate flag",
+			argv: []string{"opencode", "--prompt"},
+			task: "Summarize repo",
+			want: []string{"opencode", "--prompt", "Summarize repo"},
+		},
+		{
+			name: "claude keeps positional prompt",
+			argv: []string{"claude"},
+			task: "Fix tests",
+			want: []string{"claude", "Fix tests"},
+		},
+		{
+			name: "codex keeps positional prompt",
+			argv: []string{"codex", "--no-daemon"},
+			task: "Fix tests",
+			want: []string{"codex", "--no-daemon", "Fix tests"},
+		},
+		{
+			name: "empty or whitespace task leaves argv untouched",
+			argv: []string{"agy"},
+			task: "   ",
+			want: []string{"agy"},
+		},
+		{
+			name: "empty argv returns nil",
+			argv: nil,
+			task: "hello",
+			want: nil,
+		},
+	}
+
+	for _, tc := range cases {
+		orig := append([]string(nil), tc.argv...)
+		got := AppendTaskPrompt(tc.argv, tc.task)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: AppendTaskPrompt(%#v, %q) = %#v, want %#v", tc.name, tc.argv, tc.task, got, tc.want)
+		}
+		if !reflect.DeepEqual(tc.argv, orig) {
+			t.Errorf("%s: AppendTaskPrompt mutated input slice: got %#v, want %#v", tc.name, tc.argv, orig)
+		}
+	}
+}
+
+func TestWrapAgentArgvAvoidsSamePIDDoubleInteractiveExec(t *testing.T) {
+	for _, tc := range []struct {
+		sh    string
+		login bool
+		want  string
+	}{
+		{sh: "/usr/bin/bash", login: false, want: `"$@"; "$0" -i; exit $?`},
+		{sh: "/bin/zsh", login: true, want: `"$@"; "$0" -li; exit $?`},
+		{sh: "/usr/bin/fish", login: false, want: "command $argv[2..]; $argv[1] -i; exit $status"},
+		{sh: "/usr/bin/fish", login: true, want: "command $argv[2..]; $argv[1] -li; exit $status"},
+	} {
+		got := wrapLocalUnixAgentArgv(tc.sh, []string{"agy", "--prompt-interactive", "hello"}, tc.login)
+		if len(got) < 7 {
+			t.Fatalf("%s: unexpected wrapped argv %#v", tc.sh, got)
+		}
+		if got[2] != tc.want {
+			t.Errorf("%s (login=%v): script = %q, want %q", tc.sh, tc.login, got[2], tc.want)
+		}
+		if strings.Contains(got[2], "exec ") {
+			t.Errorf("%s (login=%v): script must not exec in place after -ic/-lic (re-runs interactive hooks in same PID): %q", tc.sh, tc.login, got[2])
+		}
+		if resolved := Resolve(&hc.Terminal{Argv: got}); resolved.Key != "antigravity" || !resolved.IsAgent {
+			t.Errorf("%s: expected Resolve to unwrap to antigravity, got %+v", tc.sh, resolved)
+		}
+	}
+
+	// Verify WrapAgentArgv passes --prompt-interactive for agy on both local and remote.
+	for _, machine := range []string{"", "devbox"} {
+		wrapped := WrapAgentArgv([]string{"agy"}, "Any other herdr-core tui clients", machine)
+		n := len(wrapped)
+		if n < 7 || wrapped[n-3] != "agy" || wrapped[n-2] != "--prompt-interactive" || wrapped[n-1] != "Any other herdr-core tui clients" {
+			t.Fatalf("machine=%q: unexpected wrapped agy argv: %#v", machine, wrapped)
+		}
+		if resolved := Resolve(&hc.Terminal{Argv: wrapped}); resolved.Key != "antigravity" || !resolved.IsAgent {
+			t.Fatalf("machine=%q: expected Resolve to unwrap to antigravity, got %+v", machine, resolved)
+		}
 	}
 }
