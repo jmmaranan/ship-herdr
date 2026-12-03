@@ -1706,6 +1706,10 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			a.togglePaneTransferSplitDir(m)
 		case "update:run", "update:copy", "update:notes", "update:skip", "update:later", "update:recheck":
 			a.handleUpdateModalAction(ctx, b.ID)
+		case "core:refresh":
+			a.refreshCoreHealth(m)
+		case "core:copy_linger":
+			a.copyCoreLingerCmd(m)
 		case "nw:up":
 			a.newWorkspaceGoParent(m)
 		case "nw:home":

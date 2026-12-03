@@ -413,6 +413,97 @@ func TestConnectAndRemoveMachineSendMachineParam(t *testing.T) {
 	}
 }
 
+func TestSendInterruptWaitAndServerStatusDecoders(t *testing.T) {
+	c := newPipeClient(t, func(conn net.Conn) {
+		for {
+			f, err := ReadFrame(conn)
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     uint64          `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			_ = json.Unmarshal(f.Payload, &req)
+			var result any
+			switch req.Method {
+			case "terminal.send":
+				result = map[string]any{"turn": 4, "started": false, "status": "idle"}
+			case "terminal.interrupt":
+				result = map[string]any{"key": "esc", "outcome": "stopped"}
+			case "terminal.wait":
+				result = map[string]any{"terminal": "t9", "ended": true, "reason": "output", "turn": 2}
+			case "templates.list":
+				result = map[string]any{"templates": []map[string]any{
+					{"name": "good", "description": "Valid", "command": "claude"},
+					{"name": "bad", "description": "", "command": "", "error": "missing command field"},
+				}}
+			case "terminal.run":
+				result = map[string]any{
+					"address": "t12",
+					"state":   "live",
+					"first_message": map[string]any{
+						"sent":   false,
+						"reason": "trust prompt open",
+					},
+				}
+			case "server.status":
+				result = map[string]any{
+					"core":                       map[string]any{"id": "c1", "name": "devbox"},
+					"version":                    "0.9.1",
+					"pid":                        4242,
+					"uptime_ms":                  125000,
+					"installed_by":               "mise",
+					"keeps_running_after_logout": false,
+					"logout_linger_user":         "alice",
+					"live":                       3,
+					"finished":                   1,
+					"holders": []map[string]any{
+						{"pid": 4243, "instance": "i2", "current": true, "terminals": 2},
+						{"pid": 3100, "instance": "i1", "current": false, "terminals": 1},
+					},
+				}
+			}
+			reply, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  result,
+			})
+			_, _ = conn.Write(EncodeFrame(0, FrameData, reply))
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	sres, err := c.SendTerminalResult(ctx, "t1", "hi", true)
+	if err != nil || sres.Turn != 4 || sres.Started == nil || *sres.Started {
+		t.Fatalf("SendTerminalResult: res=%+v err=%v", sres, err)
+	}
+	ires, err := c.InterruptTerminalResult(ctx, "t1", nil)
+	if err != nil || ires.Key != "esc" || ires.Outcome != "stopped" {
+		t.Fatalf("InterruptTerminalResult: res=%+v err=%v", ires, err)
+	}
+	wres, err := c.WaitTerminal(ctx, WaitParams{Terminal: "t9", Output: "Listening on"})
+	if err != nil || !wres.Ended || wres.Reason != "output" || wres.Terminal != "t9" {
+		t.Fatalf("WaitTerminal: res=%+v err=%v", wres, err)
+	}
+	tpls, err := c.ListTemplates(ctx)
+	if err != nil || len(tpls) != 2 || tpls[0].Error != "" || tpls[1].Error != "missing command field" {
+		t.Fatalf("ListTemplates: tpls=%+v err=%v", tpls, err)
+	}
+	term, err := c.RunTerminal(ctx, RunParams{Argv: []string{"good", "task"}})
+	if err != nil || term.FirstMessage == nil || term.FirstMessage.Sent || term.FirstMessage.Reason == nil || *term.FirstMessage.Reason != "trust prompt open" {
+		t.Fatalf("RunTerminal first_message: term=%+v err=%v", term, err)
+	}
+	st, err := c.ServerStatus(ctx)
+	if err != nil || st.Version != "0.9.1" || len(st.Holders) != 2 || st.InstalledBy == nil || *st.InstalledBy != "mise" ||
+		st.KeepsRunningAfterLogout == nil || *st.KeepsRunningAfterLogout || st.LogoutLingerUser == nil || *st.LogoutLingerUser != "alice" {
+		t.Fatalf("ServerStatus: st=%+v err=%v", st, err)
+	}
+}
+
 // TestLiveHerdrCoreIntegration spins up a completely isolated hc daemon in a scratch
 // session/XDG directory, exercises framed RPC, terminal.run, terminal.attach, events.subscribe
 // (including OSC 7501 status), and doc.set/doc.get, then stops the scratch daemon cleanly.

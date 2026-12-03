@@ -1589,6 +1589,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleTabListModalKey(ctx, m, ev)
 	case state.ModalPaneList:
 		a.handlePaneListModalKey(ctx, m, ev)
+	case state.ModalCoreHealth:
+		a.handleCoreHealthModalKey(m, ev)
 	}
 }
 
@@ -2362,6 +2364,10 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 				a.state.SetToast(fmt.Sprintf("Saved recipe %q (%d tabs)", rec.Name, len(rec.Tabs)), false, 2500*time.Millisecond)
 			}
 		}
+	case state.InputWatchOutput:
+		if val != "" {
+			a.startOutputWatch(m.TargetAddr, m.Extra, val)
+		}
 	}
 }
 
@@ -2709,8 +2715,12 @@ func (a *App) handleMachinesModalKey(ctx context.Context, m *state.ModalState, e
 func (a *App) launchSelectedTemplate(ctx context.Context, m *state.ModalState) {
 	if m.Selected >= 0 && m.Selected < len(a.state.Templates) {
 		tpl := a.state.Templates[m.Selected]
+		if strings.TrimSpace(tpl.Error) != "" {
+			a.state.SetToast(fmt.Sprintf("Template %s has error: %s", tpl.Name, strings.TrimSpace(tpl.Error)), true, 4*time.Second)
+			return
+		}
 		a.state.Modal = nil
-		a.splitFocused(ctx, layout.SplitVertical, []string{tpl.Name}, "")
+		a.launchTemplateAsync(ctx, tpl.Name, "split-v", "")
 	} else {
 		a.state.Modal = nil
 	}
@@ -2764,6 +2774,10 @@ func (a *App) launchLauncherSelected(ctx context.Context, m *state.ModalState, t
 		idx = len(items) - 1
 	}
 	it := items[idx]
+	if it.Error != "" {
+		a.state.SetToast(fmt.Sprintf("Template %s has error: %s", it.Name, it.Error), true, 4*time.Second)
+		return
+	}
 	if !it.Installed {
 		a.state.SetToast(it.Name+" is not installed", true, 3*time.Second)
 		return
@@ -2958,6 +2972,8 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		{ID: "cmd:toggle_row_density", Category: "Sidebar", Label: "Toggle row spacing (comfortable / compact)"},
 		{ID: "cmd:drawer_refresh", Category: "Drawer", Label: "Refresh Files & Changes drawer"},
 		{ID: "cmd:save_recipe", Category: "Recipe", Label: "Save current workspace as recipe"},
+		{ID: "cmd:watch_output", Category: "Pane", Label: "Watch pane output for text (notify on match)"},
+		{ID: "cmd:core_health", Category: "Action", Label: "Core health & diagnostics (herdr-core)"},
 		{ID: "cmd:check_updates", Category: "Action", Label: "Check for updates"},
 		{ID: "cmd:save_config", Category: "Action", Label: "Save config to disk"},
 		{ID: "layout:auto", Category: "Layout", Label: "Layout mode: auto (responsive)", Value: "auto"},
@@ -2967,6 +2983,20 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 	for _, it := range extras {
 		if matches(it.Category, it.Label, it.Shortcut) {
 			out = append(out, it)
+		}
+	}
+	if _, _, pane := a.state.FocusedPane(); pane != nil && pane.TerminalAddr != "" {
+		if pat, watching := a.hasOutputWatch(pane.TerminalAddr); watching {
+			lbl := fmt.Sprintf("Cancel pane output watch (%q)", pat)
+			if matches("Pane", lbl, "") {
+				out = append(out, state.PaletteItem{ID: "cmd:cancel_watch_output", Category: "Pane", Label: lbl})
+			}
+		}
+		if failed := strings.TrimSpace(a.failedFirstTasks[pane.TerminalAddr]); failed != "" {
+			lbl := "Resend failed initial task to focused pane"
+			if matches("Pane", lbl, "") {
+				out = append(out, state.PaletteItem{ID: "cmd:resend_first_task", Category: "Pane", Label: lbl})
+			}
 		}
 	}
 
@@ -3114,6 +3144,22 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 			a.refreshDrawer(ctx, false)
 		}
 		a.state.SetToast("Refreshing Files & Changes…", false, 1500*time.Millisecond)
+	case it.ID == "cmd:watch_output":
+		a.openWatchOutputModal()
+	case it.ID == "cmd:cancel_watch_output":
+		if _, _, pane := a.state.FocusedPane(); pane != nil && a.cancelOutputWatch(pane.TerminalAddr) {
+			a.state.SetToast("Cancelled pane output watch", false, 2*time.Second)
+		}
+	case it.ID == "cmd:resend_first_task":
+		if _, _, pane := a.state.FocusedPane(); pane != nil && pane.TerminalAddr != "" {
+			name := pane.TerminalAddr
+			if t := a.state.Terminals[pane.TerminalAddr]; t != nil {
+				name = t.DisplayName()
+			}
+			a.openQuickReplyModal(pane.TerminalAddr, name, "")
+		}
+	case it.ID == "cmd:core_health":
+		a.openCoreHealthModal()
 	case it.ID == "cmd:save_recipe":
 		defName := ""
 		if ws := a.state.CurrentWorkspace(); ws != nil {

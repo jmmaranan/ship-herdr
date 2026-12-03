@@ -941,7 +941,14 @@ func (c *Client) ReadTerminal(ctx context.Context, addr string, lines int) (Read
 }
 
 func (c *Client) SendTerminal(ctx context.Context, addr, text string, force bool) error {
-	return c.Call(ctx, "terminal.send", SendParams{Terminal: addr, Text: text, Force: force}, nil)
+	_, err := c.SendTerminalResult(ctx, addr, text, force)
+	return err
+}
+
+func (c *Client) SendTerminalResult(ctx context.Context, addr, text string, force bool) (SendResult, error) {
+	var res SendResult
+	err := c.Call(ctx, "terminal.send", SendParams{Terminal: addr, Text: text, Force: force}, &res)
+	return res, err
 }
 
 func (c *Client) SendKeys(ctx context.Context, addr string, keys []string) error {
@@ -949,7 +956,20 @@ func (c *Client) SendKeys(ctx context.Context, addr string, keys []string) error
 }
 
 func (c *Client) InterruptTerminal(ctx context.Context, addr string) error {
-	return c.Call(ctx, "terminal.interrupt", TerminalParams{Terminal: addr}, nil)
+	_, err := c.InterruptTerminalResult(ctx, addr, nil)
+	return err
+}
+
+func (c *Client) InterruptTerminalResult(ctx context.Context, addr string, timeoutSec *float64) (InterruptResult, error) {
+	var res InterruptResult
+	err := c.Call(ctx, "terminal.interrupt", InterruptParams{Terminal: addr, Timeout: timeoutSec}, &res)
+	return res, err
+}
+
+func (c *Client) WaitTerminal(ctx context.Context, params WaitParams) (WaitResult, error) {
+	var res WaitResult
+	err := c.Call(ctx, "terminal.wait", params, &res)
+	return res, err
 }
 
 func (c *Client) ListTemplates(ctx context.Context) ([]TemplateInfo, error) {

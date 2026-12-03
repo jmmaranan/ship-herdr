@@ -1578,9 +1578,13 @@ func (s *AppState) BuildLauncherItems(installed map[string]bool, query string) [
 
 	// 3. Configured herdr-core templates.
 	for _, tpl := range s.Templates {
+		tplErr := strings.TrimSpace(tpl.Error)
 		desc := tpl.Description
 		if desc == "" {
 			desc = tpl.Command
+		}
+		if tplErr != "" {
+			desc = "error: " + tplErr
 		}
 		if matches(tpl.Name, tpl.Name, desc, "template") {
 			items = append(items, LauncherItem{
@@ -1588,9 +1592,10 @@ func (s *AppState) BuildLauncherItems(installed map[string]bool, query string) [
 				Key:         "tpl:" + tpl.Name,
 				Name:        tpl.Name,
 				Description: desc,
+				Error:       tplErr,
 				Program:     programs.LookupByName(tpl.Name),
 				Argv:        []string{tpl.Name},
-				Installed:   true,
+				Installed:   tplErr == "",
 			})
 		}
 	}

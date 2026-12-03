@@ -1926,7 +1926,7 @@ type cachedMapVT struct {
 }
 
 func (c *cachedMapVT) PaneVT(id layout.PaneID) *vt.PaneVT { return c.panes[id] }
-func (c *cachedMapVT) PaneRenderCache() *PaneRenderCache { return &c.cache }
+func (c *cachedMapVT) PaneRenderCache() *PaneRenderCache  { return &c.cache }
 
 func TestPaneRenderCacheHitInvalidationAndWideRunes(t *testing.T) {
 	sim := tcell.NewSimulationScreen("UTF-8")
@@ -3765,5 +3765,84 @@ func TestAlwaysVisibleCenteredPaneTitleAndPaneListModal(t *testing.T) {
 		if !strings.Contains(txtTabsMob, want) {
 			t.Errorf("mobile ModalTabList missing %q:\n%s", want, txtTabsMob)
 		}
+	}
+}
+
+func TestBrokenTemplatesAndCoreHealthModalRender(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(100, 30)
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+	st := state.NewAppState()
+	st.AddWorkspace("repo", "/tmp/repo", "", "t1")
+	st.Templates = []hc.TemplateInfo{
+		{Name: "reviewer", Description: "Code reviewer", Command: "claude"},
+		{Name: "broken", Error: "invalid YAML frontmatter"},
+	}
+
+	// 1. ModalTemplates displays broken template error text.
+	st.Modal = &state.ModalState{Kind: state.ModalTemplates, Title: "Templates"}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txt := screenText(sim)
+	if !strings.Contains(txt, "broken") || !strings.Contains(txt, "invalid YAML frontmatter") {
+		t.Fatalf("expected ModalTemplates to show broken template error:\n%s", txt)
+	}
+
+	// 2. ModalLauncher marks broken template with error badge & description.
+	st.Modal = &state.ModalState{
+		Kind:          state.ModalLauncher,
+		Title:         "Launch",
+		LauncherItems: st.BuildLauncherItems(map[string]bool{"claude": true}, "broken"),
+	}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtLauncher := screenText(sim)
+	if !strings.Contains(txtLauncher, "broken") || !strings.Contains(txtLauncher, "error") {
+		t.Fatalf("expected ModalLauncher to show broken template error badge:\n%s", txtLauncher)
+	}
+
+	// 3. ModalCoreHealth displays version, draining holder, and linger warning + copy button.
+	lingerOff := false
+	user := "alice"
+	inst := "mise"
+	st.Modal = &state.ModalState{
+		Kind:  state.ModalCoreHealth,
+		Title: "herdr-core Health",
+		CoreStatus: &hc.ServerStatusResult{
+			Core:                    hc.CoreInfo{ID: "c1", Name: "omarchy"},
+			Version:                 "0.9.2",
+			PID:                     1234,
+			UptimeMs:                3660000,
+			InstalledBy:             &inst,
+			KeepsRunningAfterLogout: &lingerOff,
+			LogoutLingerUser:        &user,
+			Live:                    5,
+			Finished:                2,
+			Holders: []hc.HolderInfo{
+				{PID: 1235, Instance: "cur", Current: true, Terminals: 4},
+				{PID: 999, Instance: "old", Current: false, Terminals: 1},
+			},
+		},
+	}
+	gHealth := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtHealth := screenText(sim)
+	for _, want := range []string{"herdr-core Health", "0.9.2", "mise", "stops at logout", "sudo loginctl enable-linger -- 'alice'", "draining"} {
+		if !strings.Contains(txtHealth, want) {
+			t.Errorf("ModalCoreHealth missing %q:\n%s", want, txtHealth)
+		}
+	}
+	hasCopy := false
+	for _, b := range gHealth.Modal.Buttons {
+		if b.ID == "core:copy_linger" {
+			hasCopy = true
+		}
+	}
+	if !hasCopy {
+		t.Errorf("expected core:copy_linger button when linger is disabled, got %+v", gHealth.Modal.Buttons)
 	}
 }

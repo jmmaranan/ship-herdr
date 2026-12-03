@@ -84,6 +84,9 @@ func RenderModal(
 	case state.ModalPaneList:
 		mg = renderPaneListModal(screen, full, st, m, cfg, pal)
 		return 0, 0, false, mg
+	case state.ModalCoreHealth:
+		mg = renderCoreHealthModal(screen, full, m, pal)
+		return 0, 0, false, mg
 	}
 	return 0, 0, false, ModalGeometry{}
 }
@@ -1792,15 +1795,22 @@ func renderTemplatesModal(screen tcell.Screen, full layout.Rect, st *state.AppSt
 				putActiveBar(screen, inner.X, y+dy, pal.Focus)
 			}
 		}
-		drawText(screen, inner.X+2, textY, nameW, tpl.Name, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(i == sel))
+		nameFg := pal.Accent
 		desc := tpl.Description
 		if desc == "" {
 			desc = tpl.Command
 		}
+		descFg := pal.Subtext0
+		if strings.TrimSpace(tpl.Error) != "" {
+			nameFg = pal.Red
+			desc = "! " + strings.TrimSpace(tpl.Error)
+			descFg = pal.Red
+		}
+		drawText(screen, inner.X+2, textY, nameW, tpl.Name, tcell.StyleDefault.Background(rowBg).Foreground(nameFg).Bold(i == sel))
 		descX := inner.X + 2 + nameW + 1
 		descW := inner.X + inner.W - descX - 1
 		if descW > 2 {
-			drawText(screen, descX, textY, descW, desc, tcell.StyleDefault.Background(rowBg).Foreground(pal.Subtext0))
+			drawText(screen, descX, textY, descW, desc, tcell.StyleDefault.Background(rowBg).Foreground(descFg))
 		}
 	}
 	return mg
@@ -1992,10 +2002,13 @@ func renderLauncherModal(
 			x += 6
 		}
 
-		// Right-aligned hotkey or "not installed" badge.
+		// Right-aligned hotkey, "error", or "not installed" badge.
 		right := ""
 		rightCol := pal.Yellow
-		if !it.Installed {
+		if it.Error != "" {
+			right = "error"
+			rightCol = pal.Red
+		} else if !it.Installed {
 			if inner.W < 48 {
 				right = "n/a"
 			} else {
@@ -2009,11 +2022,13 @@ func renderLauncherModal(
 
 		// Name + description.
 		nameCol := pal.Text
-		if !it.Installed {
+		if it.Error != "" {
+			nameCol = pal.Red
+		} else if !it.Installed {
 			nameCol = pal.Overlay0
 		}
 		nameStyle := tcell.StyleDefault.Background(rowBg).Foreground(nameCol)
-		if idx == sel && it.Installed {
+		if idx == sel && (it.Installed || it.Error != "") {
 			nameStyle = nameStyle.Bold(true)
 		}
 		avail := maxX - x - rw
@@ -2023,8 +2038,12 @@ func renderLauncherModal(
 		if avail > 0 {
 			nw := runewidth.StringWidth(it.Name)
 			drawText(screen, x, textY, avail, it.Name, nameStyle)
-			if it.Installed && it.Description != "" && nw+2 < avail {
-				drawText(screen, x+nw+2, textY, avail-nw-2, it.Description, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+			if (it.Installed || it.Error != "") && it.Description != "" && nw+2 < avail {
+				descCol := pal.Overlay1
+				if it.Error != "" {
+					descCol = pal.Red
+				}
+				drawText(screen, x+nw+2, textY, avail-nw-2, it.Description, tcell.StyleDefault.Background(rowBg).Foreground(descCol))
 			}
 		}
 		if rw > 0 && maxX-rw >= x {
@@ -3403,6 +3422,160 @@ func renderPaneListModal(
 				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
 			}
 		}
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
+	}
+	return mg
+}
+
+func formatUptimeMs(ms uint64) string {
+	d := time.Duration(ms) * time.Millisecond
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
+	hours := int(d.Hours())
+	if hours >= 24 {
+		return fmt.Sprintf("%dd %dh", hours/24, hours%24)
+	}
+	return fmt.Sprintf("%dh %dm", hours, int(d.Minutes())%60)
+}
+
+func posixQuoteModalArg(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func renderCoreHealthModal(screen tcell.Screen, full layout.Rect, m *state.ModalState, pal config.Palette) ModalGeometry {
+	desiredH := 16
+	showCopyLinger := false
+	if m != nil && m.CoreStatus != nil {
+		extra := len(m.CoreStatus.Holders)
+		if extra > 4 {
+			extra = 4
+		}
+		desiredH = 14 + extra
+		if m.CoreStatus.KeepsRunningAfterLogout != nil && !*m.CoreStatus.KeepsRunningAfterLogout {
+			showCopyLinger = true
+			desiredH += 2
+		}
+	}
+	box := centeredRect(full, 72, minInt(22, desiredH))
+	footer := modalFooter(box.W, "r refresh  esc close", "r · esc")
+	if showCopyLinger {
+		footer = modalFooter(box.W, "r refresh  c copy linger cmd  esc close", "r · c · esc")
+	}
+	inner, mg := drawBox(screen, box, "herdr-core Health", footer, pal)
+	if inner.Empty() {
+		return mg
+	}
+	bg := modalBodyBg(pal)
+	lblStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1)
+	valStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
+	okStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Green)
+	warnStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Yellow)
+	errStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Red)
+
+	actionRuleY := inner.Y + inner.H - 2
+	actionBarY := inner.Y + inner.H - 1
+	bodyBottom := actionRuleY
+	if inner.H < 5 {
+		bodyBottom = inner.Y + inner.H
+	}
+
+	y := inner.Y + 1
+	labelW := 14
+	valX := inner.X + 2 + labelW
+	valW := inner.X + inner.W - valX - 1
+	putKV := func(k, v string, st tcell.Style) {
+		if y >= bodyBottom {
+			return
+		}
+		drawText(screen, inner.X+2, y, labelW-1, k, lblStyle)
+		if valW > 1 {
+			drawText(screen, valX, y, valW, v, st)
+		}
+		y++
+	}
+
+	switch {
+	case m == nil || m.CoreStatusLoading:
+		drawText(screen, inner.X+2, y, inner.W-4, "Querying herdr-core server.status…", lblStyle)
+	case m.CoreStatusErr != "":
+		drawText(screen, inner.X+2, y, inner.W-4, "Error: "+m.CoreStatusErr, errStyle)
+	case m.CoreStatus != nil:
+		st := m.CoreStatus
+		coreDesc := st.Core.Name
+		if st.Core.ID != "" {
+			if coreDesc != "" {
+				coreDesc += " (" + st.Core.ID + ")"
+			} else {
+				coreDesc = st.Core.ID
+			}
+		}
+		putKV("Core", coreDesc, valStyle.Bold(true))
+		putKV("Version", fmt.Sprintf("%s  (pid %d, up %s)", st.Version, st.PID, formatUptimeMs(st.UptimeMs)), valStyle)
+		putKV("Terminals", fmt.Sprintf("%d live, %d finished", st.Live, st.Finished), valStyle)
+
+		installDesc := "plain install (hc update supported)"
+		if st.InstalledBy != nil && strings.TrimSpace(*st.InstalledBy) != "" {
+			installDesc = strings.TrimSpace(*st.InstalledBy) + " (managed externally)"
+		}
+		putKV("Installed by", installDesc, valStyle)
+
+		// Logout persistence / systemd linger.
+		if st.KeepsRunningAfterLogout != nil {
+			if *st.KeepsRunningAfterLogout {
+				putKV("At logout", "keeps running (linger enabled)", okStyle)
+			} else {
+				putKV("At logout", "! stops at logout (linger disabled)", warnStyle.Bold(true))
+				lingerUser := "<user>"
+				if st.LogoutLingerUser != nil && strings.TrimSpace(*st.LogoutLingerUser) != "" {
+					lingerUser = posixQuoteModalArg(strings.TrimSpace(*st.LogoutLingerUser))
+				}
+				putKV("Enable cmd", "sudo loginctl enable-linger -- "+lingerUser, valStyle)
+			}
+		} else {
+			putKV("At logout", "n/a", lblStyle)
+		}
+
+		// Holders (current + draining after an hc upgrade).
+		draining := 0
+		for _, h := range st.Holders {
+			if !h.Current {
+				draining++
+			}
+		}
+		holderSummary := fmt.Sprintf("%d active", len(st.Holders))
+		holderSt := okStyle
+		if draining > 0 {
+			holderSummary = fmt.Sprintf("%d total (%d draining from older hc build)", len(st.Holders), draining)
+			holderSt = warnStyle
+		}
+		putKV("Holders", holderSummary, holderSt)
+		for _, h := range st.Holders {
+			if y >= bodyBottom {
+				break
+			}
+			tag := "current"
+			hSt := valStyle
+			if !h.Current {
+				tag = "draining"
+				hSt = warnStyle
+			}
+			line := fmt.Sprintf("pid %-6d  %-8s  %d live", h.PID, tag, h.Terminals)
+			putKV("", line, hSt)
+		}
+	}
+
+	if inner.H >= 5 {
+		btns := []modalActionBtn{
+			{"core:refresh", HotkeyChip{Label: "Refresh", HotkeyIdx: 0, Tone: ChipPrimary}},
+		}
+		if showCopyLinger {
+			btns = append(btns, modalActionBtn{"core:copy_linger", HotkeyChip{Label: "Copy Linger Cmd", HotkeyIdx: 0, Tone: ChipIdle}})
+		}
+		btns = append(btns, modalActionBtn{"close", HotkeyChip{Label: "Close", HotkeyIdx: -1, Tone: ChipIdle}})
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 	return mg

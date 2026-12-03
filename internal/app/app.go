@@ -285,29 +285,38 @@ type App struct {
 	postClosed bool
 	postWake   chan struct{}
 
-	renderWake      chan struct{}
-	resizeWake      chan struct{}
-	dirty           atomic.Bool
-	reconnecting    atomic.Bool
-	persistInFlight bool
-	quit            bool
-	prefixPrevMode  state.InputMode
-	drag            mouseDragState
-	lastClickAt     time.Time
-	lastClickPane   layout.PaneID
-	lastClickRow    int
-	lastClickCol    int
-	lastClickCount  int
-	modalMouseDown  bool
-	modalDragActive bool
-	modalDragModal  *state.ModalState
-	modalDragLastY  int
-	modalDragMoved  bool
-	modalDragHitIdx int
-	pasteBuf        strings.Builder
-	inPaste         bool
-	lastSaveAt      time.Time
-	paneCache       ui.PaneRenderCache
+	renderWake       chan struct{}
+	resizeWake       chan struct{}
+	dirty            atomic.Bool
+	reconnecting     atomic.Bool
+	persistInFlight  bool
+	quit             bool
+	prefixPrevMode   state.InputMode
+	drag             mouseDragState
+	lastClickAt      time.Time
+	lastClickPane    layout.PaneID
+	lastClickRow     int
+	lastClickCol     int
+	lastClickCount   int
+	modalMouseDown   bool
+	modalDragActive  bool
+	modalDragModal   *state.ModalState
+	modalDragLastY   int
+	modalDragMoved   bool
+	modalDragHitIdx  int
+	pasteBuf         strings.Builder
+	inPaste          bool
+	lastSaveAt       time.Time
+	paneCache        ui.PaneRenderCache
+	failedFirstTasks map[string]string
+	outputWatches    map[string]outputWatchEntry
+	outputWatchSeq   uint64
+}
+
+type outputWatchEntry struct {
+	id      uint64
+	pattern string
+	cancel  context.CancelFunc
 }
 
 // PaneRenderCache exposes the single-writer TUI loop's pane surface cache to ui.RenderPanesAt.
@@ -400,6 +409,8 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		postWake:              make(chan struct{}, 1),
 		renderWake:            make(chan struct{}, 1),
 		resizeWake:            make(chan struct{}, 1),
+		failedFirstTasks:      make(map[string]string),
+		outputWatches:         make(map[string]outputWatchEntry),
 	}
 }
 
@@ -2156,6 +2167,8 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		delete(a.writtenWhere, n.Terminal)
 		delete(a.closingAddrs, n.Terminal)
 		delete(a.lastAlertAt, n.Terminal)
+		a.cancelOutputWatch(n.Terminal)
+		delete(a.failedFirstTasks, n.Terminal)
 		a.state.SyncTerminalNotificationState(n.Terminal)
 		a.autoCloseTerminalPanes(ctx, n.Terminal)
 
@@ -3061,7 +3074,7 @@ func (a *App) createWorkspace(ctx context.Context, path, machine string) {
 	if cwd == "" && machine == "" {
 		cwd = a.opts.InitialCwd
 	}
-	if strings.HasPrefix(cwd, "~/") {
+	if machine == "" && strings.HasPrefix(cwd, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
 			cwd = filepath.Join(home, cwd[2:])
 		}
@@ -3209,8 +3222,16 @@ func (a *App) openLauncher(ctx context.Context) {
 }
 
 func (a *App) launchItem(ctx context.Context, item state.LauncherItem, target string, taskPrompt string) {
+	if item.Error != "" {
+		a.state.SetToast(fmt.Sprintf("Template %s has error: %s", item.Name, item.Error), true, 4*time.Second)
+		return
+	}
 	if !item.Installed {
 		a.state.SetToast(item.Name+" is not installed", true, 3*time.Second)
+		return
+	}
+	if item.Kind == "template" {
+		a.launchTemplateAsync(ctx, item.Name, target, taskPrompt)
 		return
 	}
 	machine := ""
@@ -3221,11 +3242,6 @@ func (a *App) launchItem(ctx context.Context, item state.LauncherItem, target st
 	switch item.Kind {
 	case "shell":
 		argv = nil
-	case "template":
-		argv = []string{item.Name}
-		if t := strings.TrimSpace(taskPrompt); t != "" {
-			argv = append(argv, t)
-		}
 	case "agent":
 		argv = programs.WrapAgentArgv(item.Argv, taskPrompt, machine)
 	}
@@ -3236,6 +3252,190 @@ func (a *App) launchItem(ctx context.Context, item state.LauncherItem, target st
 		a.splitFocused(ctx, layout.SplitHorizontal, argv, "")
 	default:
 		a.createTabWithArgv(ctx, argv, "")
+	}
+}
+
+// launchTemplateAsync runs a herdr-core template launch off the TUI event loop so
+// template + task readiness waits (up to 60s in hc) never freeze the UI.
+func (a *App) launchTemplateAsync(ctx context.Context, tplName, target, taskPrompt string) {
+	c := a.currentClient()
+	if c == nil || !a.state.CoreConnected {
+		a.state.SetToast("Not connected to herdr-core", true, 2500*time.Millisecond)
+		return
+	}
+	task := strings.TrimSpace(taskPrompt)
+	argv := []string{tplName}
+	if task != "" {
+		argv = append(argv, task)
+	}
+
+	ws, curTab, curPane := a.state.FocusedPane()
+	wsID := ""
+	targetTabID := ""
+	machine := ""
+	cwd := a.opts.InitialCwd
+	spaceID := ""
+	sourceTabID := ""
+	w, h := a.screen.Size()
+	cols, rows := a.defaultPaneSize(w, h)
+	isSplit := target == "split-v" || target == "split-h"
+	splitDir := layout.SplitVertical
+	if target == "split-h" {
+		splitDir = layout.SplitHorizontal
+	}
+
+	if ws != nil {
+		wsID = ws.ID
+		machine = ws.Machine
+		cwd = ws.Cwd
+		if ws.SourceSpaceID == "" {
+			ws.SourceSpaceID = a.state.NewSharedSpaceID(machine)
+		}
+		spaceID = ws.SourceSpaceID
+		if isSplit && curTab != nil {
+			targetTabID = curTab.ID
+			if curTab.SourceTabID == "" {
+				curTab.SourceTabID = a.state.NewSharedTabID(machine)
+			}
+			sourceTabID = curTab.SourceTabID
+			if curPane != nil && curPane.LastKnownCwd != "" {
+				cwd = curPane.LastKnownCwd
+			}
+			for _, pr := range a.geom.Panes {
+				if pr.IsFocused {
+					if splitDir == layout.SplitVertical {
+						cols = maxInt(10, pr.Inner.W/2)
+						rows = maxInt(4, pr.Inner.H)
+					} else {
+						cols = maxInt(10, pr.Inner.W)
+						rows = maxInt(4, pr.Inner.H/2)
+					}
+					break
+				}
+			}
+		} else {
+			sourceTabID = a.state.NewSharedTabID(machine)
+		}
+	} else {
+		spaceID = a.state.NewSharedSpaceID("")
+		sourceTabID = a.state.NewSharedTabID("")
+	}
+
+	if cols < 1 {
+		cols = 80
+	}
+	if rows < 1 {
+		rows = 24
+	}
+	labels := map[string]string{"herdr.seen": "0"}
+	if localSp := state.LocalLabelID(spaceID, machine); localSp != "" {
+		labels["herdr.space"] = localSp
+	}
+	if localTb := state.LocalLabelID(sourceTabID, machine); localTb != "" {
+		labels["herdr.tab"] = localTb
+	}
+	params := hc.RunParams{
+		Argv:   argv,
+		Cwd:    cwd,
+		On:     machine,
+		Keep:   a.cfg.KeepTerminals,
+		Labels: labels,
+		Size:   &hc.InitialSize{Cols: uint16(cols), Rows: uint16(rows)},
+	}
+	if disp := a.currentDisplayFacts(); !displayEmpty(disp) {
+		params.Display = &disp
+	}
+
+	if task != "" {
+		a.state.SetToast(fmt.Sprintf("Launching %s with task…", tplName), false, 3*time.Second)
+	} else {
+		a.state.SetToast(fmt.Sprintf("Launching %s…", tplName), false, 2*time.Second)
+	}
+
+	parentCtx := a.bgCtx()
+	go func() {
+		rctx, cancel := context.WithTimeout(parentCtx, 75*time.Second)
+		defer cancel()
+		t, err := c.RunTerminal(rctx, params)
+		a.post(func() {
+			if err != nil {
+				a.state.SetToast(fmt.Sprintf("Launch %s failed: %s", tplName, err.Error()), true, 4*time.Second)
+				a.markDirty()
+				return
+			}
+			a.state.Terminals[t.Address] = &t
+
+			wsIdx := -1
+			for i, w := range a.state.Workspaces {
+				if w != nil && w.ID == wsID {
+					wsIdx = i
+					break
+				}
+			}
+			if wsIdx < 0 && len(a.state.Workspaces) > 0 {
+				if cur := a.state.CurrentWorkspace(); cur != nil && cur.Machine == machine {
+					wsIdx = a.state.ActiveWorkspace
+				}
+			}
+
+			if wsIdx < 0 {
+				name := filepath.Base(cwd)
+				if name == "" || name == "." || name == "/" {
+					name = "workspace"
+				}
+				nws, ntab, _ := a.state.AddWorkspace(name, cwd, machine, t.Address)
+				if nws != nil {
+					nws.SourceSpaceID = spaceID
+				}
+				if ntab != nil {
+					ntab.SourceTabID = sourceTabID
+				}
+			} else if isSplit && wsIdx == a.state.ActiveWorkspace &&
+				a.state.Workspaces[wsIdx].CurrentTab() != nil &&
+				a.state.Workspaces[wsIdx].CurrentTab().ID == targetTabID {
+				a.state.SplitFocusedPane(splitDir, t.Address)
+			} else {
+				focus := wsIdx == a.state.ActiveWorkspace
+				ntab, _ := a.state.AddTabWithFocus(wsIdx, "", t.Address, focus)
+				if ntab != nil {
+					ntab.SourceTabID = sourceTabID
+				}
+			}
+
+			a.recomputeAndSync(a.bgCtx())
+			a.syncWhereLabels()
+			a.handleFirstMessageOutcome(&t, tplName, task)
+			a.markDirty()
+		})
+	}()
+}
+
+func (a *App) handleFirstMessageOutcome(t *hc.Terminal, name, task string) {
+	if t == nil || t.FirstMessage == nil {
+		return
+	}
+	if name == "" {
+		name = t.DisplayName()
+	}
+	if !t.FirstMessage.Sent {
+		reason := "agent not ready"
+		if t.FirstMessage.Reason != nil && strings.TrimSpace(*t.FirstMessage.Reason) != "" {
+			reason = strings.TrimSpace(*t.FirstMessage.Reason)
+		}
+		if task != "" {
+			if a.failedFirstTasks == nil {
+				a.failedFirstTasks = make(map[string]string)
+			}
+			a.failedFirstTasks[t.Address] = task
+		}
+		if loc, _, ok := a.state.FindPaneByTerminal(t.Address); ok {
+			a.state.PushNotification(loc, "error", fmt.Sprintf("Task not sent (%s)", reason))
+		}
+		a.state.SetToast(fmt.Sprintf("%s: task not sent (%s) — press r or prefix+i to resend", name, reason), true, 5*time.Second)
+		return
+	}
+	if t.FirstMessage.Started != nil && !*t.FirstMessage.Started {
+		a.state.SetToast(fmt.Sprintf("%s: task sent, but agent did not start working", name), true, 4*time.Second)
 	}
 }
 
@@ -3395,6 +3595,8 @@ func (a *App) killTerminalsForClose(addrs []string, syncKill bool) {
 	for _, addr := range addrs {
 		if addr != "" {
 			a.closingAddrs[addr] = true
+			a.cancelOutputWatch(addr)
+			delete(a.failedFirstTasks, addr)
 		}
 	}
 	c := a.currentClient()

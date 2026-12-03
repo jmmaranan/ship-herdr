@@ -101,24 +101,24 @@ type PaneLocation struct {
 
 // AgentEntry represents a single row in the sidebar's Agents panel.
 type AgentEntry struct {
-	WorkspaceIdx int
-	TabIdx       int
-	PaneID       layout.PaneID
-	TerminalAddr string
-	Machine      string
-	Workspace    string
-	TabName      string
-	PaneName     string
-	Title        string
-	Program      programs.Info
-	Status       string // blocked, error, working, done, idle, lost, finished, ""
-	StatusKind   string // permission, question, auth
-	Message      string
-	Progress     *uint8
-	Unseen       bool
-	Active       bool
-	Parent       string
-	Cwd          string
+	WorkspaceIdx  int
+	TabIdx        int
+	PaneID        layout.PaneID
+	TerminalAddr  string
+	Machine       string
+	Workspace     string
+	TabName       string
+	PaneName      string
+	Title         string
+	Program       programs.Info
+	Status        string // blocked, error, working, done, idle, lost, finished, ""
+	StatusKind    string // permission, question, auth
+	Message       string
+	Progress      *uint8
+	Unseen        bool
+	Active        bool
+	Parent        string
+	Cwd           string
 	StatusSeq     uint64
 	StatusMs      uint64 // Unix ms when status last changed (or created_ms fallback) for HERD elapsed time
 	LastUpdatedMs uint64
@@ -245,6 +245,7 @@ const (
 	ModalRowActions
 	ModalTabList
 	ModalPaneList
+	ModalCoreHealth
 )
 
 // InputAction identifies what a text input modal applies to on Enter.
@@ -261,6 +262,7 @@ const (
 	InputRunCommand
 	InputSendToTerminal
 	InputSaveRecipe
+	InputWatchOutput
 )
 
 // ConfirmAction identifies what a confirmation dialog performs on confirm.
@@ -300,6 +302,7 @@ type LauncherItem struct {
 	Key         string
 	Name        string
 	Description string
+	Error       string // non-empty for malformed hc templates
 	Program     programs.Info
 	Argv        []string
 	Installed   bool
@@ -400,6 +403,11 @@ type ModalState struct {
 	WorktreePendingCmd   string
 	WorktreePendingPath  string
 	WorktreePendingBr    string
+
+	// Core Health / Diagnostics modal (ModalCoreHealth)
+	CoreStatus        *hc.ServerStatusResult
+	CoreStatusErr     string
+	CoreStatusLoading bool
 }
 
 // DrawerState holds the state of the toggleable Files & Changes panel.
@@ -424,15 +432,15 @@ type DrawerState struct {
 	DiffGen           uint64
 
 	// Files tab state
-	Filter         string
-	IncludeHidden  bool
-	FilesTruncated bool
-	FilePaths      []string
-	FileTree       *workspace.FileNode
-	ExpandedDirs   map[string]bool
-	TreeEntries    []workspace.TreeEntry
-	FileSelected   int
-	FileScroll     int
+	Filter           string
+	IncludeHidden    bool
+	FilesTruncated   bool
+	FilePaths        []string
+	FileTree         *workspace.FileNode
+	ExpandedDirs     map[string]bool
+	TreeEntries      []workspace.TreeEntry
+	FileSelected     int
+	FileScroll       int
 	PreviewPath      string
 	Preview          *workspace.FilePreview
 	PreviewScroll    int
@@ -559,9 +567,9 @@ func NewAppState() *AppState {
 		SelectedSpaceTab:   -1,
 		ExpandedWorkspaces: make(map[string]bool),
 		Terminals:          make(map[string]*hc.Terminal),
-		WorkspaceGit: make(map[string]workspace.GitSummary),
-		LayoutMode:       "auto",
-		PanelOrientation: "auto",
+		WorkspaceGit:       make(map[string]workspace.GitSummary),
+		LayoutMode:         "auto",
+		PanelOrientation:   "auto",
 		Drawer: DrawerState{
 			PanelMode:    "tabbed",
 			Width:        44,

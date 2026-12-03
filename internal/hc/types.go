@@ -89,37 +89,46 @@ type Foreground struct {
 	Cwd  string   `json:"cwd,omitempty"`
 }
 
+// FirstMessage reports whether a template's initial task prompt was delivered.
+type FirstMessage struct {
+	Sent    bool    `json:"sent"`
+	Reason  *string `json:"reason,omitempty"`
+	Started *bool   `json:"started,omitempty"`
+	Turn    *uint64 `json:"turn,omitempty"`
+}
+
 // Terminal mirrors herdr-core's Public terminal record.
 type Terminal struct {
-	Address     string             `json:"address"`
-	Name        *string            `json:"name,omitempty"`
-	Labels      map[string]string  `json:"labels,omitempty"`
-	Argv        []string           `json:"argv,omitempty"`
-	Cwd         string             `json:"cwd,omitempty"`
-	Keep        bool               `json:"keep,omitempty"`
-	LastCwd     *string            `json:"last_cwd,omitempty"`
-	State       string             `json:"state"` // "live" or "finished"
-	PID         *uint32            `json:"pid,omitempty"`
-	ExitCode    *int32             `json:"exit_code,omitempty"`
-	Signal      *int32             `json:"signal,omitempty"`
-	Reason      *string            `json:"reason,omitempty"`
-	CreatedMs   uint64             `json:"created_ms"`
-	FinishedMs  *uint64            `json:"finished_ms,omitempty"`
-	Screen      string             `json:"screen,omitempty"`
-	Cols        uint16             `json:"cols"`
-	Rows        uint16             `json:"rows"`
-	Identity    string             `json:"identity,omitempty"`
-	Status      *Status            `json:"status,omitempty"`
-	StatusMs    *uint64            `json:"status_ms,omitempty"`
-	Records     map[string]*Status `json:"records,omitempty"`
-	Turn        uint64             `json:"turn,omitempty"`
-	Reported    bool               `json:"reported,omitempty"`
-	Title       string             `json:"title,omitempty"`
-	Parent      *string            `json:"parent,omitempty"`
-	FullScreen  bool               `json:"full_screen,omitempty"`
-	Win32Input  bool               `json:"win32_input,omitempty"`
-	Template    *string            `json:"template,omitempty"`
-	Foreground  *Foreground        `json:"foreground,omitempty"`
+	Address      string             `json:"address"`
+	Name         *string            `json:"name,omitempty"`
+	Labels       map[string]string  `json:"labels,omitempty"`
+	Argv         []string           `json:"argv,omitempty"`
+	Cwd          string             `json:"cwd,omitempty"`
+	Keep         bool               `json:"keep,omitempty"`
+	LastCwd      *string            `json:"last_cwd,omitempty"`
+	State        string             `json:"state"` // "live" or "finished"
+	PID          *uint32            `json:"pid,omitempty"`
+	ExitCode     *int32             `json:"exit_code,omitempty"`
+	Signal       *int32             `json:"signal,omitempty"`
+	Reason       *string            `json:"reason,omitempty"`
+	CreatedMs    uint64             `json:"created_ms"`
+	FinishedMs   *uint64            `json:"finished_ms,omitempty"`
+	Screen       string             `json:"screen,omitempty"`
+	Cols         uint16             `json:"cols"`
+	Rows         uint16             `json:"rows"`
+	Identity     string             `json:"identity,omitempty"`
+	Status       *Status            `json:"status,omitempty"`
+	StatusMs     *uint64            `json:"status_ms,omitempty"`
+	Records      map[string]*Status `json:"records,omitempty"`
+	Turn         uint64             `json:"turn,omitempty"`
+	Reported     bool               `json:"reported,omitempty"`
+	Title        string             `json:"title,omitempty"`
+	Parent       *string            `json:"parent,omitempty"`
+	FullScreen   bool               `json:"full_screen,omitempty"`
+	Win32Input   bool               `json:"win32_input,omitempty"`
+	Template     *string            `json:"template,omitempty"`
+	Foreground   *Foreground        `json:"foreground,omitempty"`
+	FirstMessage *FirstMessage      `json:"first_message,omitempty"`
 }
 
 func (t *Terminal) IsLive() bool {
@@ -264,6 +273,38 @@ type SendParams struct {
 	Force    bool   `json:"force,omitempty"`
 }
 
+type SendResult struct {
+	Turn    uint64  `json:"turn"`
+	Started *bool   `json:"started,omitempty"`
+	Status  *string `json:"status,omitempty"`
+}
+
+type InterruptParams struct {
+	Terminal string   `json:"terminal"`
+	Timeout  *float64 `json:"timeout,omitempty"`
+}
+
+type InterruptResult struct {
+	Key     string `json:"key"`
+	Outcome string `json:"outcome"`
+}
+
+type WaitParams struct {
+	Terminal string   `json:"terminal,omitempty"`
+	Output   string   `json:"output,omitempty"`
+	Timeout  *float64 `json:"timeout,omitempty"`
+}
+
+type WaitResult struct {
+	Terminal string  `json:"terminal"`
+	Ended    bool    `json:"ended"`
+	Reason   string  `json:"reason"`
+	Status   *string `json:"status,omitempty"`
+	ExitCode *int32  `json:"exit_code,omitempty"`
+	Signal   *int32  `json:"signal,omitempty"`
+	Turn     uint64  `json:"turn"`
+}
+
 type KeysParams struct {
 	Terminal string   `json:"terminal"`
 	Keys     []string `json:"keys"`
@@ -308,6 +349,7 @@ type TemplateInfo struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Command     string `json:"command,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 type TemplatesListResult struct {
@@ -324,13 +366,25 @@ type MachineAddParams struct {
 	Name   string `json:"name,omitempty"`
 }
 
+type HolderInfo struct {
+	PID       uint32 `json:"pid"`
+	Instance  string `json:"instance"`
+	Current   bool   `json:"current"`
+	Terminals int    `json:"terminals"`
+}
+
 type ServerStatusResult struct {
-	Core     CoreInfo `json:"core"`
-	Version  string   `json:"version"`
-	PID      uint32   `json:"pid"`
-	UptimeMs uint64   `json:"uptime_ms"`
-	Live     int      `json:"live"`
-	Finished int      `json:"finished"`
+	Core                    CoreInfo     `json:"core"`
+	Version                 string       `json:"version"`
+	PID                     uint32       `json:"pid"`
+	UptimeMs                uint64       `json:"uptime_ms"`
+	Holder                  *HolderInfo  `json:"holder,omitempty"`
+	Holders                 []HolderInfo `json:"holders,omitempty"`
+	InstalledBy             *string      `json:"installed_by,omitempty"`
+	KeepsRunningAfterLogout *bool        `json:"keeps_running_after_logout,omitempty"`
+	LogoutLingerUser        *string      `json:"logout_linger_user,omitempty"`
+	Live                    int          `json:"live"`
+	Finished                int          `json:"finished"`
 }
 
 type ExecParams struct {

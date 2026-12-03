@@ -1264,3 +1264,96 @@ func TestMouseDragReorderTabsAndSpacesAndPrefixCtrlNRenameAgent(t *testing.T) {
 		t.Fatalf("expected prefix+ctrl+n to open InputRenameAgent for t1, got %+v", a.state.Modal)
 	}
 }
+
+func TestTriageFirstMessageBrokenTemplatesWatchAndCoreHealth(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, "config"))
+	t.Setenv("HOME", tmpDir)
+
+	ctx := context.Background()
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 32)
+
+	a := New(sim, nil, Options{ConfigPath: filepath.Join(tmpDir, "config.toml")})
+	a.state.AddWorkspace("repo", "/tmp/repo", "", "t1")
+	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Title: "builder"}
+
+	// 1. formatInterruptToast accurately reflects Esc vs Ctrl+C and outcome.
+	msg, isErr := formatInterruptToast("claude", hc.InterruptResult{Key: "esc", Outcome: "stopped"})
+	if msg != "Sent Esc — claude stopped" || isErr {
+		t.Fatalf("unexpected esc/stopped toast: %q isErr=%v", msg, isErr)
+	}
+	msg, isErr = formatInterruptToast("bash", hc.InterruptResult{Key: "ctrl+c", Outcome: "still_working"})
+	if msg != "Sent Ctrl+C to bash (still working)" || !isErr {
+		t.Fatalf("unexpected ctrl+c/still_working toast: %q isErr=%v", msg, isErr)
+	}
+
+	// 2. Broken template is refused in both Templates modal and Quick Launcher with its actual error.
+	a.state.Templates = []hc.TemplateInfo{{Name: "badtpl", Error: "bad frontmatter"}}
+	mTpl := &state.ModalState{Kind: state.ModalTemplates, Selected: 0}
+	a.state.Modal = mTpl
+	a.launchSelectedTemplate(ctx, mTpl)
+	if a.state.Modal != mTpl || a.state.Toast == nil || !strings.Contains(a.state.Toast.Message, "bad frontmatter") {
+		t.Fatalf("expected broken template launch to stay open and toast error, got modal=%+v toast=%+v", a.state.Modal, a.state.Toast)
+	}
+	mLaunch := &state.ModalState{
+		Kind:          state.ModalLauncher,
+		Selected:      0,
+		LauncherItems: a.state.BuildLauncherItems(nil, "badtpl"),
+	}
+	a.state.Modal = mLaunch
+	a.launchLauncherSelected(ctx, mLaunch, "tab")
+	if a.state.Toast == nil || !strings.Contains(a.state.Toast.Message, "bad frontmatter") {
+		t.Fatalf("expected launcher broken template to toast actual error, got %+v", a.state.Toast)
+	}
+
+	// 3. handleFirstMessageOutcome(sent=false) stores failed task, pushes Alert Inbox notification,
+	//    prefills Quick Reply, and exposes Resend in Command Palette.
+	reason := "waiting on trust dialog"
+	term := &hc.Terminal{
+		Address:      "t1",
+		State:        "live",
+		FirstMessage: &hc.FirstMessage{Sent: false, Reason: &reason},
+	}
+	a.state.Terminals["t1"] = term
+	a.handleFirstMessageOutcome(term, "reviewer", "Audit auth diff")
+	if a.failedFirstTasks["t1"] != "Audit auth diff" {
+		t.Fatalf("expected failedFirstTasks[t1] saved, got %q", a.failedFirstTasks["t1"])
+	}
+	if len(a.state.Notifications) == 0 || !strings.Contains(a.state.Notifications[0].Summary, "waiting on trust dialog") {
+		t.Fatalf("expected Alert Inbox notification for failed first_message, got %+v", a.state.Notifications)
+	}
+	a.openQuickReplyModal("t1", "reviewer", "")
+	if a.state.Modal == nil || a.state.Modal.Query != "Audit auth diff" || !strings.Contains(a.state.Modal.Prompt, "waiting on trust dialog") {
+		t.Fatalf("expected Quick Reply prefilled with failed task and reason, got %+v", a.state.Modal)
+	}
+	a.state.Modal = nil
+
+	// 4. Command Palette exposes watch_output, core_health, and resend_first_task.
+	items := a.buildPaletteItems("")
+	wantIDs := map[string]bool{"cmd:watch_output": false, "cmd:core_health": false, "cmd:resend_first_task": false}
+	for _, it := range items {
+		if _, ok := wantIDs[it.ID]; ok {
+			wantIDs[it.ID] = true
+		}
+	}
+	for id, found := range wantIDs {
+		if !found {
+			t.Errorf("Command Palette missing %q", id)
+		}
+	}
+
+	// 5. Watch Output modal opens for focused terminal; Core Health modal opens cleanly when disconnected.
+	a.executePaletteItem(ctx, state.PaletteItem{ID: "cmd:watch_output"})
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInput || a.state.Modal.InputAction != state.InputWatchOutput || a.state.Modal.TargetAddr != "t1" {
+		t.Fatalf("expected InputWatchOutput modal for t1, got %+v", a.state.Modal)
+	}
+	a.executePaletteItem(ctx, state.PaletteItem{ID: "cmd:core_health"})
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalCoreHealth || a.state.Modal.CoreStatusLoading || a.state.Modal.CoreStatusErr == "" {
+		t.Fatalf("expected ModalCoreHealth showing disconnected error, got %+v", a.state.Modal)
+	}
+}
