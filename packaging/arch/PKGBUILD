@@ -1,6 +1,6 @@
 # Maintainer: Jose Maranan <https://github.com/jmmaranan/ship-herdr>
 pkgname=ship-herdr
-pkgver=0.3.4
+pkgver=0.3.5
 pkgrel=1
 pkgdesc="Unofficial terminal workspace manager & TUI written in Go for herdr-core (hc)"
 arch=('x86_64' 'aarch64')
