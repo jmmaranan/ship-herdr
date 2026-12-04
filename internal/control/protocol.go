@@ -531,6 +531,26 @@ func BuiltinCommands() []CommandSpec {
 				{Name: "close_orphans", Type: "bool", Description: "Close ship workspaces whose worktree directory no longer exists"},
 			},
 		},
+		{
+			Name:        "ui.prompt",
+			Description: "Prompt the user for a single line of text input via an interactive TUI modal",
+			Args: []CommandArg{
+				{Name: "title", Type: "string", Description: "Dialog title (default: Input)"},
+				{Name: "prompt", Type: "string", Description: "Prompt message shown above the text field"},
+				{Name: "default", Type: "string", Description: "Initial pre-filled input text"},
+				{Name: "timeout_ms", Type: "int", Description: "Timeout in milliseconds (default: 300000, max: 900000)"},
+			},
+		},
+		{
+			Name:        "ui.pick",
+			Description: "Present a filterable list of choices to the user and return the selected item",
+			Args: []CommandArg{
+				{Name: "title", Type: "string", Description: "Dialog title (default: Select Option)"},
+				{Name: "prompt", Type: "string", Description: "Filter placeholder text"},
+				{Name: "choices", Type: "string[]", Required: true, Description: "Ordered list of selectable choices"},
+				{Name: "timeout_ms", Type: "int", Description: "Timeout in milliseconds (default: 300000, max: 900000)"},
+			},
+		},
 	}
 }
 
@@ -829,12 +849,54 @@ func (s *Server) serveConn(conn net.Conn) {
 		resp = Response{OK: false, Error: "invalid request JSON: " + err.Error()}
 	} else {
 		handlerTimeout := 8 * time.Second
-		if req.Op == "do" && strings.HasPrefix(req.Command, "worktree.") {
-			handlerTimeout = 90 * time.Second
+		isInteractivePrompt := false
+		if req.Op == "do" {
+			switch {
+			case strings.HasPrefix(req.Command, "worktree."):
+				handlerTimeout = 90 * time.Second
+			case req.Command == "ui.prompt" || req.Command == "ui.pick":
+				isInteractivePrompt = true
+				handlerTimeout = 5 * time.Minute
+				if raw, ok := req.Args["timeout_ms"]; ok {
+					var ms int64
+					switch v := raw.(type) {
+					case float64:
+						ms = int64(v)
+					case int:
+						ms = int64(v)
+					case int64:
+						ms = v
+					}
+					if ms > 0 {
+						if ms < 1000 {
+							ms = 1000
+						}
+						if ms > 15*60*1000 {
+							ms = 15 * 60 * 1000
+						}
+						handlerTimeout = time.Duration(ms) * time.Millisecond
+					}
+				}
+			}
 		}
 		hctx, cancel := context.WithTimeout(s.ctx, handlerTimeout)
+		var watchDone chan struct{}
+		if isInteractivePrompt {
+			_ = conn.SetReadDeadline(time.Time{})
+			watchDone = make(chan struct{})
+			go func() {
+				defer close(watchDone)
+				var b [1]byte
+				_, _ = conn.Read(b[:])
+				cancel()
+			}()
+		}
 		resp = s.handler(hctx, req)
 		cancel()
+		if watchDone != nil {
+			_ = conn.SetReadDeadline(time.Now())
+			<-watchDone
+		}
 	}
 
 	payload, err := json.Marshal(resp)

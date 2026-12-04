@@ -263,6 +263,9 @@ type App struct {
 	batchingKeys          bool
 	pendingKeyBuf         []byte
 	omarchyThemeSig       string
+	configSig             string
+	configPendingSig      string
+	configChangedAt       time.Time
 	hostDisplayOmarchySig string     // Omarchy signature active when hostDisplay was last probed/refreshed
 	hostDisplay           hc.Display // outer terminal display facts probed at startup (fallback for "terminal" theme + cell px)
 	displayFacts          hc.Display // current effective Display facts reported to herdr-core (guarded by runtimesMu)
@@ -315,6 +318,8 @@ type App struct {
 	outputWatches     map[string]outputWatchEntry
 	outputWatchSeq    uint64
 	pendingSquadPanes []state.SquadPaneSpec
+	cliPromptSeq      uint64
+	cliPromptWaiters  map[uint64]chan cliPromptResult
 }
 
 type outputWatchEntry struct {
@@ -410,12 +415,14 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		openURLFn:             defaultOpenURL,
 		openPathFn:            defaultOpenPath,
 		omarchyThemeSig:       initOmarchySig,
+		configSig:             config.FileSignature(opts.ConfigPath),
 		startedAt:             time.Now(),
 		postWake:              make(chan struct{}, 1),
 		renderWake:            make(chan struct{}, 1),
 		resizeWake:            make(chan struct{}, 1),
 		failedFirstTasks:      make(map[string]string),
 		outputWatches:         make(map[string]outputWatchEntry),
+		cliPromptWaiters:      make(map[uint64]chan cliPromptResult),
 	}
 }
 
@@ -702,6 +709,9 @@ func (a *App) Run(ctx context.Context) error {
 			}
 		case <-elapsedTicker.C:
 			elapsedTicks++
+			if elapsedTicks%2 == 0 && a.checkConfigAutoReload(time.Now()) {
+				a.markDirty()
+			}
 			if config.IsDynamicOmarchyTheme(a.cfg.Theme) || (a.cfg.Theme == "terminal" && a.omarchyThemeSig != "") {
 				omarchyEvery := 15
 				if a.omarchyThemeSig != "" {
@@ -1010,6 +1020,7 @@ func (a *App) scheduleDebouncedResize() {
 }
 
 func (a *App) renderNow() {
+	a.sweepOrphanedCLIPrompts()
 	a.geom = ui.Render(a.screen, a.state, a, a.cfg, a.palette, a.keymap, time.Now())
 	if m := a.state.Modal; m != nil && m.Kind == state.ModalBoard {
 		for ci := 0; ci < 4; ci++ {
@@ -3762,8 +3773,52 @@ func (a *App) checkOmarchyThemeReload() bool {
 	return true
 }
 
+func (a *App) saveConfig() error {
+	err := config.Save(a.opts.ConfigPath, a.cfg)
+	if err == nil {
+		a.configSig = config.FileSignature(a.opts.ConfigPath)
+		a.configPendingSig = ""
+	}
+	return err
+}
+
+func (a *App) checkConfigAutoReload(now time.Time) bool {
+	if a.state.Modal != nil && (a.state.Modal.Kind == state.ModalSettings || (a.state.Modal.Kind == state.ModalHelp && a.state.Modal.KeysDirty)) {
+		return false
+	}
+	sig := config.FileSignature(a.opts.ConfigPath)
+	if sig == a.configSig {
+		a.configPendingSig = ""
+		return false
+	}
+	if sig != a.configPendingSig {
+		a.configPendingSig = sig
+		a.configChangedAt = now
+		return false
+	}
+	if now.Sub(a.configChangedAt) < 400*time.Millisecond {
+		return false
+	}
+	return a.reloadConfigFromDisk(true)
+}
+
 func (a *App) reloadConfig() {
+	a.reloadConfigFromDisk(false)
+}
+
+func (a *App) reloadConfigFromDisk(auto bool) bool {
 	cfg, km, diags := config.Load(a.opts.ConfigPath)
+	a.configSig = config.FileSignature(a.opts.ConfigPath)
+	a.configPendingSig = ""
+	if auto {
+		for _, d := range diags {
+			if strings.Contains(d, "parse config ") {
+				a.state.ConfigDiagnostic = strings.Join(diags, "; ")
+				a.state.SetToast("Config reload skipped (parse error)", true, 3*time.Second)
+				return true
+			}
+		}
+	}
 	programs.ApplyOverrides(cfg.ProgramOverrides())
 	if a.opts.ThemeOverride != "" {
 		cfg.Theme = a.opts.ThemeOverride
@@ -3775,6 +3830,7 @@ func (a *App) reloadConfig() {
 	a.keymap = km
 	a.palette = config.PaletteForConfig(cfg)
 	a.omarchyThemeSig = config.OmarchyThemeSignature()
+	a.paneCache.Clear()
 	a.syncDisplayFacts()
 	a.state.LayoutMode = cfg.LayoutMode
 	a.state.SidebarVisible = cfg.SidebarVisible
@@ -3793,6 +3849,7 @@ func (a *App) reloadConfig() {
 		a.state.ConfigDiagnostic = ""
 		a.state.SetToast("Config reloaded", false, 2*time.Second)
 	}
+	return true
 }
 
 func (a *App) sendToVisibleTabPanes(data []byte) bool {

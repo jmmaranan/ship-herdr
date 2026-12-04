@@ -899,3 +899,157 @@ func renderCoreHealthModal(screen tcell.Screen, full layout.Rect, m *state.Modal
 	}
 	return mg
 }
+
+// PickerMatch pairs a filtered choice label with its original 0-based index.
+type PickerMatch struct {
+	OrigIndex int
+	Label     string
+}
+
+// FilterPickerItems returns all items matching all whitespace-separated tokens in query.
+func FilterPickerItems(items []string, query string) []PickerMatch {
+	q := strings.TrimSpace(strings.ToLower(query))
+	if q == "" {
+		out := make([]PickerMatch, len(items))
+		for i, it := range items {
+			out[i] = PickerMatch{OrigIndex: i, Label: it}
+		}
+		return out
+	}
+	tokens := strings.Fields(q)
+	var out []PickerMatch
+	for i, it := range items {
+		low := strings.ToLower(it)
+		ok := true
+		for _, tok := range tokens {
+			if !strings.Contains(low, tok) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			out = append(out, PickerMatch{OrigIndex: i, Label: it})
+		}
+	}
+	return out
+}
+
+func renderPickerModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	m *state.ModalState,
+	pal config.Palette,
+) (int, int, bool, ModalGeometry) {
+	matches := FilterPickerItems(m.PickerItems, m.Query)
+	pitch := 1
+	if full.W < 80 {
+		pitch = 3
+	}
+	title := strings.TrimSpace(m.Title)
+	if title == "" {
+		title = "Select Option"
+	}
+	desiredH := modalChromeH + 5 + maxInt(1, len(matches))*pitch
+	box := centeredRect(full, 72, minInt(24, desiredH))
+	inner, mg := drawBox(screen, box, state.MaskTargetIP(title), modalFooter(box.W, "↑↓ select  enter pick  esc cancel", "↑↓ · tap · esc"), pal)
+	if inner.Empty() {
+		return 0, 0, false, mg
+	}
+	bg := modalBodyBg(pal)
+	drawText(screen, inner.X, inner.Y, 3, " / ", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+	placeholder := "filter options…"
+	if strings.TrimSpace(m.Prompt) != "" {
+		placeholder = state.MaskTargetIP(m.Prompt)
+	}
+	if m.Query == "" {
+		drawText(screen, inner.X+3, inner.Y, maxInt(1, inner.W-4), placeholder, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+	} else {
+		drawText(screen, inner.X+3, inner.Y, maxInt(1, inner.W-4), m.Query, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+	}
+	curX := inner.X + 3 + runewidth.StringWidth(m.Query)
+	if curX >= inner.X+inner.W {
+		curX = inner.X + inner.W - 1
+	}
+	if inner.H > 1 {
+		for x := inner.X; x < inner.X+inner.W; x++ {
+			screen.SetContent(x, inner.Y+1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+		}
+	}
+
+	cancelBtn := modalActionBtn{"cancel", HotkeyChip{KeyHint: "esc", Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}}
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 4)
+	listY := inner.Y + 2
+	listH := inner.H - 2 - actionBarH
+	if listH <= 0 {
+		if actionBarH > 0 {
+			drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{cancelBtn})
+		}
+		return curX, inner.Y, true, mg
+	}
+	if len(matches) == 0 {
+		drawText(screen, inner.X+2, listY, maxInt(1, inner.W-4), "no matching options", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		if actionBarH > 0 {
+			drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{cancelBtn})
+		}
+		return curX, inner.Y, true, mg
+	}
+	sel := m.Selected
+	if sel >= len(matches) {
+		sel = len(matches) - 1
+	}
+	if sel < 0 {
+		sel = 0
+	}
+	m.Selected = sel
+	step := modalListRowStep(full, listH)
+	slots := VisibleRowSlots(listH, step)
+	if slots < 1 {
+		slots = 1
+	}
+	top := m.Scroll
+	if sel < top {
+		top = sel
+	}
+	if sel >= top+slots {
+		top = sel - slots + 1
+	}
+	if top > len(matches)-slots {
+		top = len(matches) - slots
+	}
+	if top < 0 {
+		top = 0
+	}
+	m.Scroll = top
+
+	listBottom := listY + listH
+	for slot := 0; slot < slots && top+slot < len(matches); slot++ {
+		idx := top + slot
+		it := matches[idx]
+		y := listY + slot*step
+		rowBg := bg
+		if idx == sel {
+			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHighest)
+		}
+		hitH := minInt(step, listBottom-y)
+		if hitH < 1 {
+			hitH = 1
+		}
+		textY := y + hitH/2
+		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}})
+		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}, ' ', tcell.StyleDefault.Background(rowBg))
+		if idx == sel {
+			for dy := 0; dy < hitH; dy++ {
+				putActiveBar(screen, inner.X, y+dy, pal.Accent)
+			}
+		}
+		lblStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text)
+		if idx == sel {
+			lblStyle = lblStyle.Bold(true)
+		}
+		drawText(screen, inner.X+2, textY, maxInt(1, inner.W-3), it.Label, lblStyle)
+	}
+	if actionBarH > 0 {
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{cancelBtn})
+	}
+	return curX, inner.Y, true, mg
+}

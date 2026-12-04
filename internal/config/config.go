@@ -294,6 +294,20 @@ func DefaultConfigPath() string {
 	return filepath.Join(home, ".config", "ship-herdr", "config.toml")
 }
 
+// FileSignature returns a lightweight stat-based signature (mtime + size) for the resolved
+// config.toml path so the TUI can auto-reload external edits and atomic renames with zero idle CPU.
+func FileSignature(path string) string {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		p = DefaultConfigPath()
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", fi.ModTime().UnixNano(), fi.Size())
+}
+
 // Load reads Config from path (returning Default() if the file does not exist).
 // Non-fatal validation errors are returned in diagnostics so the TUI stays usable.
 func Load(path string) (Config, *Keymap, []string) {

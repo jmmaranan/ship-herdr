@@ -242,6 +242,9 @@ ship unread t7 [--off|--toggle]
 ship do pane.split --direction down --focus false
 ship commands                  # list all 'ship do' commands offline
 ship doctor [--report|--json]  # check hc daemon, socket, config, terminal & agent health
+ship prompt --title "Tag" "Release version?"   # interactive text prompt in TUI
+ship pick --title "Env" dev staging prod       # interactive filterable picker in TUI
+ship skill install [--target claude|codex|gemini|agy|agents|all] [--force] # install/update ship-herdr agent skill
 ship completion bash|zsh|fish
 ```
 

@@ -1546,6 +1546,8 @@ func (a *App) scrollModalBy(m *state.ModalState, delta int) {
 		}
 	case state.ModalNewWorkspace:
 		count = len(m.DirEntries)
+	case state.ModalPicker:
+		count = len(ui.FilterPickerItems(m.PickerItems, m.Query))
 	}
 	if count <= 0 {
 		return
@@ -1649,6 +1651,9 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			return
 		}
 		wasBoard := m.Kind == state.ModalBoard
+		if m.PromptID != 0 {
+			a.resolveCLIPrompt(m.PromptID, cliPromptResult{Cancelled: true})
+		}
 		a.state.Modal = nil
 		if wasBoard {
 			a.scheduleSnoozeWake()
@@ -1669,6 +1674,9 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		switch b.ID {
 		case "close":
 			wasBoard := m.Kind == state.ModalBoard
+			if m.PromptID != 0 {
+				a.resolveCLIPrompt(m.PromptID, cliPromptResult{Cancelled: true})
+			}
 			a.state.Modal = nil
 			if wasBoard {
 				a.scheduleSnoozeWake()
@@ -1681,6 +1689,9 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			} else if m.Kind == state.ModalConfirm {
 				a.confirmModalAction(ctx, m, false)
 			} else {
+				if m.PromptID != 0 {
+					a.resolveCLIPrompt(m.PromptID, cliPromptResult{Cancelled: true})
+				}
 				a.state.Modal = nil
 			}
 		case "confirm":
@@ -1873,6 +1884,13 @@ func (a *App) activateModalRow(ctx context.Context, m *state.ModalState, rowIdx 
 		a.handlePaneListModalAction(ctx, m, "pane:focus")
 	case state.ModalBoard:
 		a.handleBoardCardClick(ctx, m, rowIdx, rowAddr)
+	case state.ModalPicker:
+		matches := ui.FilterPickerItems(m.PickerItems, m.Query)
+		if rowIdx >= 0 && rowIdx < len(matches) {
+			sel := matches[rowIdx]
+			a.state.Modal = nil
+			a.resolveCLIPrompt(m.PromptID, cliPromptResult{OK: true, Value: sel.Label, Index: sel.OrigIndex})
+		}
 	case state.ModalNewWorkspace:
 		if rowIdx >= 0 && rowIdx < len(m.DirEntries) {
 			m.Selected = rowIdx

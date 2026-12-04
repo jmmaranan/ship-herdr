@@ -265,7 +265,7 @@ func (a *App) CaptureWorkspaceRecipe(name, desc string) (config.RecipeConfig, er
 		return config.RecipeConfig{}, err
 	}
 	saved, _ := a.cfg.FindRecipe(trimmedName)
-	if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+	if err := a.saveConfig(); err != nil {
 		return saved, fmt.Errorf("save config.toml: %w", err)
 	}
 	return saved, nil

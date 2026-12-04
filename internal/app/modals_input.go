@@ -62,6 +62,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleCoreHealthModalKey(m, ev)
 	case state.ModalBoard:
 		a.handleBoardModalKey(ctx, m, ev)
+	case state.ModalPicker:
+		a.handlePickerModalKey(m, ev)
 	}
 }
 
@@ -371,7 +373,7 @@ func (a *App) resetSelectedKeybind(m *state.ModalState) {
 }
 
 func (a *App) saveKeybindsToConfig(m *state.ModalState) {
-	if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+	if err := a.saveConfig(); err != nil {
 		a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)
 		return
 	}
@@ -688,7 +690,7 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 	case "keybindings":
 		a.state.Modal = &state.ModalState{Kind: state.ModalHelp, Title: "Keybindings"}
 	case "save":
-		if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+		if err := a.saveConfig(); err != nil {
 			a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)
 		} else {
 			a.state.SetToast("Saved config.toml", false, 2*time.Second)
@@ -862,7 +864,7 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 			rec := buildSquadRecipe(val, panes, true)
 			if err := a.cfg.UpsertRecipe(rec); err != nil {
 				a.state.SetToast("Save squad recipe failed: "+err.Error(), true, 4*time.Second)
-			} else if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+			} else if err := a.saveConfig(); err != nil {
 				a.state.SetToast("Save config failed: "+err.Error(), true, 4*time.Second)
 			} else {
 				a.state.SetToast(fmt.Sprintf("Saved squad recipe %q (%d panes)", rec.Name, len(panes)), false, 2500*time.Millisecond)
@@ -876,12 +878,17 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 		if val != "" {
 			a.putLocalFileToPane(val, m.TargetPane, m.TargetAddr)
 		}
+	case state.InputCLIPrompt:
+		a.resolveCLIPrompt(m.PromptID, cliPromptResult{OK: true, Value: m.Query})
 	}
 }
 
 func (a *App) handleInputModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
 	switch ev.Key() {
 	case tcell.KeyEscape:
+		if m.PromptID != 0 {
+			a.resolveCLIPrompt(m.PromptID, cliPromptResult{Cancelled: true})
+		}
 		a.state.Modal = nil
 	case tcell.KeyBackspace, tcell.KeyBackspace2:
 		runes := []rune(m.Query)

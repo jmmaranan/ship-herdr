@@ -113,4 +113,4 @@ ship do ui.notifications --action list --filter unread
 ship do ui.toast --message "PR ready for review"
 ```
 
-Run `ship commands` (or `ship do <command> --help`) to inspect every command and its exact arguments, and `ship doctor [--report|--json]` to verify `hc` daemon, control socket, config, and agent health.
+Run `ship commands` (or `ship do <command> --help`) to inspect every command and its exact arguments, `ship doctor [--report|--json]` to verify `hc` daemon, control socket, config, and agent health, `ship prompt` / `ship pick` for interactive user prompts, and `ship skill install` to install or update this skill file.

@@ -265,6 +265,9 @@ func (a *App) handleControlRequest(appCtx, reqCtx context.Context, path string, 
 	if req.Op == "do" && strings.HasPrefix(req.Command, "worktree.") {
 		return a.handleWorktreeControlRequest(appCtx, reqCtx, req)
 	}
+	if req.Op == "do" && (req.Command == "ui.prompt" || req.Command == "ui.pick") {
+		return a.handleInteractivePromptControlRequest(appCtx, reqCtx, req)
+	}
 	resCh := make(chan control.Response, 1)
 	a.post(func() {
 		if a.quit {

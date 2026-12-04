@@ -44,6 +44,7 @@ type GlobalOptions struct {
 	ForceText       bool
 	CallerTerminal  string
 	StdoutIsTTY     bool
+	Stdin           io.Reader
 	UpdateCheckOpts *update.CheckOptions
 	RunUpdateCmd    func(ctx context.Context, cmd string, stdout, stderr io.Writer) error
 }
@@ -54,7 +55,7 @@ func IsSubcommand(arg string) bool {
 	case "ls", "status", "tab", "split", "pane", "ws", "workspace", "wt", "worktree",
 		"focus", "rename", "close", "zoom", "broadcast", "sidebar", "layout",
 		"files", "changes", "diff", "drawer", "panels", "recipe",
-		"toast", "pin", "unread", "do", "commands", "completion", "doctor", "update", "help":
+		"toast", "pin", "unread", "prompt", "pick", "skill", "do", "commands", "completion", "doctor", "update", "help":
 		return true
 	default:
 		return false
@@ -134,6 +135,12 @@ func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr 
 		return runCompletion(rest, opts, stdout, stderr)
 	case "doctor":
 		return runDoctor(ctx, rest, opts, stdout, stderr)
+	case "prompt":
+		return runPrompt(ctx, rest, opts, stdout, stderr)
+	case "pick":
+		return runPick(ctx, rest, opts, stdout, stderr)
+	case "skill":
+		return runSkill(rest, opts, stdout, stderr)
 	case "update":
 		return runUpdate(ctx, rest, opts, stdout, stderr)
 	case "ls":
@@ -1659,6 +1666,32 @@ func runDo(ctx context.Context, args []string, opts GlobalOptions, stdout, stder
 }
 
 func execDo(ctx context.Context, command string, args map[string]any, opts GlobalOptions, stdout, stderr io.Writer) int {
+	if command == "ui.prompt" || command == "ui.pick" {
+		timeout := 5 * time.Minute
+		if raw, ok := args["timeout_ms"]; ok {
+			var ms int64
+			switch v := raw.(type) {
+			case float64:
+				ms = int64(v)
+			case int:
+				ms = int64(v)
+			case int64:
+				ms = v
+			}
+			if ms > 0 {
+				if ms < 1000 {
+					ms = 1000
+				}
+				if ms > 15*60*1000 {
+					ms = 15 * 60 * 1000
+				}
+				timeout = time.Duration(ms) * time.Millisecond
+			}
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout+2*time.Second)
+		defer cancel()
+	}
 	rep, err := sendControl(ctx, opts, control.Request{
 		Op:             "do",
 		Command:        command,
@@ -2185,6 +2218,9 @@ Usage:
   ship commands [--json]                       List all 'ship do' commands (works offline)
   ship completion <bash|zsh|fish>              Generate shell completion scripts
   ship doctor [--report|--json|--text]         Check hc daemon, socket, config, terminal & agent health
+  ship prompt [--title T] [--default V] [msg]  Prompt the user for text input via TUI modal
+  ship pick [--title T] [choice1 choice2 ...]  Present a filterable picker modal (or read choices from stdin)
+  ship skill install [--target T] [--dir DIR]  Install/update the ship runtime agent skill (SKILL.md)
   ship update [--check|--dry-run|--version vX] Check for or install ship updates
   ship --skill                                 Print the agent skill guide (ship + hc)
   ship --version                               Print version

@@ -113,7 +113,7 @@ _ship_completions() {
   fi
 
   local global_flags="--session --socket --control-socket --hc --config --theme --layout --json --text --nested --takeover --skill --version --help"
-  local subcommands="ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread do commands completion doctor update help"
+  local subcommands="ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread prompt pick skill do commands completion doctor update help"
   local agents="claude codex gemini opencode pi agy cursor copilot amp aider"
   local themes="%s"
 
@@ -407,6 +407,21 @@ _ship_completions() {
     doctor)
       COMPREPLY=( $(compgen -W "--report --json --text --help" -- "$cur") )
       ;;
+    prompt)
+      COMPREPLY=( $(compgen -W "--title --default --timeout --json --text --help" -- "$cur") )
+      ;;
+    pick)
+      COMPREPLY=( $(compgen -W "--title --prompt --timeout --json --text --help" -- "$cur") )
+      ;;
+    skill)
+      if [[ $cword -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "install print path --help" -- "$cur") )
+      elif [[ "$prev" == "--target" ]]; then
+        COMPREPLY=( $(compgen -W "claude codex gemini agy agents all" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "--target --dir --force -f --dry-run --json --text --help" -- "$cur") )
+      fi
+      ;;
     update)
       COMPREPLY=( $(compgen -W "--check --dry-run --version -v --force -f --json --text --help" -- "$cur") )
       ;;
@@ -505,6 +520,9 @@ _ship() {
     'commands:List all ship do commands offline'
     'completion:Generate shell completion scripts (bash, zsh, fish)'
     'doctor:Check hc daemon, socket, config, terminal and agent health'
+    'prompt:Prompt the user for text input via TUI modal'
+    'pick:Present a filterable picker modal and return the selected item'
+    'skill:Install, print, or locate the ship runtime agent skill'
     'update:Check for or install ship-herdr updates'
     'help:Show CLI usage and help'
   )
@@ -804,6 +822,35 @@ _ship() {
             '--text[Force human-readable output]' \
             '(-h --help)'{-h,--help}'[Show help]'
           ;;
+        prompt)
+          _arguments \
+            '--title[Dialog title]:title:' \
+            '--default[Initial pre-filled value]:value:' \
+            '--timeout[Timeout duration (e.g. 60s, 5m)]:duration:' \
+            '--json[Force JSON output]' \
+            '--text[Force human-readable output]' \
+            '(-h --help)'{-h,--help}'[Show help]'
+          ;;
+        pick)
+          _arguments \
+            '--title[Dialog title]:title:' \
+            '--prompt[Filter placeholder text]:hint:' \
+            '--timeout[Timeout duration (e.g. 60s, 5m)]:duration:' \
+            '--json[Force JSON output]' \
+            '--text[Force human-readable output]' \
+            '(-h --help)'{-h,--help}'[Show help]'
+          ;;
+        skill)
+          _arguments \
+            '1:action:(install print path)' \
+            '--target[Target agent skill dir]:target:(claude codex gemini agy agents all)' \
+            '--dir[Explicit destination directory or file]:dir:_files -/' \
+            '(-f --force)'{-f,--force}'[Overwrite existing non-ship-herdr SKILL.md]' \
+            '--dry-run[Show target paths without writing]' \
+            '--json[Force JSON output]' \
+            '--text[Force human-readable output]' \
+            '(-h --help)'{-h,--help}'[Show help]'
+          ;;
         update)
           _arguments \
             '--check[Check for updates without installing]' \
@@ -848,7 +895,7 @@ function __ship_targets
   '
 end
 
-set -l __ship_subcmds ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread do commands completion doctor update help
+set -l __ship_subcmds ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread prompt pick skill do commands completion doctor update help
 set -l __ship_agents claude codex gemini opencode pi agy cursor copilot amp aider
 
 complete -c ship -f
@@ -898,6 +945,9 @@ complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a do -d '
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a commands -d 'List all ship do commands offline'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a completion -d 'Generate shell completions (bash, zsh, fish)'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a doctor -d 'Check hc daemon, socket, config, terminal and agent health'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a prompt -d 'Prompt the user for text input via TUI modal'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a pick -d 'Present a filterable picker modal'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a skill -d 'Install or print the ship runtime agent skill'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a update -d 'Check for or install ship updates'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a help -d 'Show help'
 
@@ -1010,6 +1060,19 @@ complete -c ship -n '__fish_seen_subcommand_from unread' -l toggle -d 'Toggle un
 complete -c ship -n '__fish_seen_subcommand_from doctor' -l report -d 'Print sanitized Markdown bug-report bundle'
 complete -c ship -n '__fish_seen_subcommand_from doctor' -l json -d 'Force JSON output'
 complete -c ship -n '__fish_seen_subcommand_from doctor' -l text -d 'Force human-readable output'
+complete -c ship -n '__fish_seen_subcommand_from prompt' -l title -r -d 'Dialog title'
+complete -c ship -n '__fish_seen_subcommand_from prompt' -l default -r -d 'Initial value'
+complete -c ship -n '__fish_seen_subcommand_from prompt' -l timeout -r -d 'Timeout duration'
+complete -c ship -n '__fish_seen_subcommand_from prompt' -l json -d 'Force JSON output'
+complete -c ship -n '__fish_seen_subcommand_from pick' -l title -r -d 'Dialog title'
+complete -c ship -n '__fish_seen_subcommand_from pick' -l prompt -r -d 'Filter hint'
+complete -c ship -n '__fish_seen_subcommand_from pick' -l timeout -r -d 'Timeout duration'
+complete -c ship -n '__fish_seen_subcommand_from pick' -l json -d 'Force JSON output'
+complete -c ship -n '__fish_seen_subcommand_from skill' -a 'install print path' -d 'Skill action'
+complete -c ship -n '__fish_seen_subcommand_from skill' -l target -r -a 'claude codex gemini agy agents all' -d 'Target agent directory'
+complete -c ship -n '__fish_seen_subcommand_from skill' -l dir -r -d 'Explicit destination directory'
+complete -c ship -n '__fish_seen_subcommand_from skill' -s f -l force -d 'Overwrite existing non-ship-herdr SKILL.md'
+complete -c ship -n '__fish_seen_subcommand_from skill' -l dry-run -d 'Preview target paths without writing'
 complete -c ship -n '__fish_seen_subcommand_from update' -l check -d 'Check for updates without installing'
 complete -c ship -n '__fish_seen_subcommand_from update' -l dry-run -d 'Print upgrade command without running it'
 complete -c ship -n '__fish_seen_subcommand_from update' -s v -l version -r -d 'Install a specific release tag'

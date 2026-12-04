@@ -249,6 +249,7 @@ const (
 	ModalPaneList
 	ModalCoreHealth
 	ModalBoard
+	ModalPicker
 )
 
 // InputAction identifies what a text input modal applies to on Enter.
@@ -268,6 +269,7 @@ const (
 	InputSaveSquadRecipe
 	InputWatchOutput
 	InputPutFile
+	InputCLIPrompt
 )
 
 // ConfirmAction identifies what a confirmation dialog performs on confirm.
@@ -373,6 +375,8 @@ type ModalState struct {
 	TargetWS         int
 	TargetTab        int
 	TargetPane       layout.PaneID
+	PickerItems      []string
+	PromptID         uint64
 	TargetAddr       string
 	Items            []NavigatorItem
 	LauncherItems    []LauncherItem

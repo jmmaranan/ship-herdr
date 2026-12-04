@@ -313,7 +313,7 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		a.ensureDrawerListVisible()
 		a.state.SetToast("Row spacing: "+a.cfg.RowDensity, false, 2*time.Second)
 	case it.ID == "cmd:save_config":
-		if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+		if err := a.saveConfig(); err != nil {
 			a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)
 		} else {
 			a.state.SetToast("Saved config.toml", false, 2*time.Second)

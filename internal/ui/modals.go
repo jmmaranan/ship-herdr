@@ -83,6 +83,8 @@ func RenderModal(
 	case state.ModalBoard:
 		mg = renderBoardModal(screen, full, st, m, cfg, isMobile, pal, now)
 		return 0, 0, false, mg
+	case state.ModalPicker:
+		return renderPickerModal(screen, full, m, pal)
 	}
 	return 0, 0, false, ModalGeometry{}
 }
