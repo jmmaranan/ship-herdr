@@ -6,6 +6,7 @@
 
 [![Release](https://img.shields.io/github/v/release/jmmaranan/ship-herdr?style=flat-square)](https://github.com/jmmaranan/ship-herdr/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/jmmaranan/ship-herdr/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/jmmaranan/ship-herdr/actions/workflows/ci.yml)
+[![Wiki](https://img.shields.io/badge/Docs-Wiki-blue?style=flat-square)](https://github.com/jmmaranan/ship-herdr/wiki)
 [![Go](https://img.shields.io/badge/Go-1.24.2+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
@@ -70,7 +71,7 @@ Once inside `ship` (default `prefix` = `ctrl+b`):
 
 ### Quick Install (`curl | sh`)
 
-Downloads the latest signed release binary (`linux` / `darwin`, `amd64` / `arm64`) with SHA-256 verification into `~/.local/bin` (override with `SHIP_INSTALL_DIR` or pin with `SHIP_VERSION=v0.3.1`):
+Downloads the latest signed release binary (`linux` / `darwin`, `amd64` / `arm64`) with SHA-256 verification into `~/.local/bin` (override with `SHIP_INSTALL_DIR` or pin with `SHIP_VERSION=v0.3.6`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/jmmaranan/ship-herdr/main/install.sh | sh
@@ -111,11 +112,23 @@ brew install --formula packaging/homebrew/ship-herdr.rb
 #### Build From Source
 
 ```sh
-go build -ldflags "-s -w -X main.version=0.3.1 -X main.commit=$(git rev-parse --short HEAD) -X main.buildDate=$(date -u +%Y-%m-%d)" -o ship ./cmd/ship
+go build -ldflags "-s -w -X main.version=0.3.6 -X main.commit=$(git rev-parse --short HEAD) -X main.buildDate=$(date -u +%Y-%m-%d)" -o ship ./cmd/ship
 ./ship
 ```
 
 </details>
+
+---
+
+## Documentation (Wiki)
+
+Full guides and field-by-field references live in the [**ship-herdr Wiki**](https://github.com/jmmaranan/ship-herdr/wiki):
+
+- [**Configuration**](https://github.com/jmmaranan/ship-herdr/wiki/Configuration) — `config.toml` options, themes, keybindings, `[agent_models]`, and custom `[agents.<key>]` overrides
+- [**Squads & Recipes**](https://github.com/jmmaranan/ship-herdr/wiki/Squads-and-Recipes) — Multi-agent Squad tabs, per-pane model picker, `[[recipe]]` templates & `{{task}}`
+- [**Agent Board & HERD**](https://github.com/jmmaranan/ship-herdr/wiki/Agent-Board-and-Herd) — HERD inbox triage, Kanban Board, working timers, pins, snooze & notifications
+- [**CLI & Doctor**](https://github.com/jmmaranan/ship-herdr/wiki/CLI-and-Doctor) — Live socket CLI (`ship ls`, `tab`, `split`, `do`), headless fallbacks, `ship doctor --report` & completions
+- [**Remote SSH & Worktrees**](https://github.com/jmmaranan/ship-herdr/wiki/Remote-SSH-and-Worktrees) — Remote `hc` hosts, `ship wt` layouts, `.ship.toml` trust hooks & clipboard image paste
 
 ---
 
@@ -188,7 +201,12 @@ ship wt prune
 # Workspace layout & multi-agent Squad recipes (supports per-pane model/args/task + {{task}})
 ship recipe save fullstack
 ship recipe run fullstack --here --task "Implement OAuth refresh" --cwd ~/code/my-app
+
+# Diagnostics & sanitized bug-report bundle
+ship doctor --report
 ```
+
+See [**CLI & Doctor**](https://github.com/jmmaranan/ship-herdr/wiki/CLI-and-Doctor) for full flag reference and headless behavior.
 
 <details>
 <summary><strong>All CLI flags & subcommands</strong></summary>
@@ -235,49 +253,17 @@ ship completion bash|zsh|fish
 
 Global settings live in `~/.config/ship-herdr/config.toml` (also editable live via `prefix s` and `prefix ?`).
 
-### Workspace Layout Recipes (`config.toml`)
-
-Save any active multi-tab / BSP split workspace with `ship recipe save <name>` or declare `[[recipe]]` blocks directly:
-
 ```toml
 theme = "auto" # built-in theme name, or "auto" / "omarchy" for live Omarchy sync
+dim_inactive_panes = false
 
 [worktree]
 layout = "sibling" # "sibling" (<parent>/.worktrees) or "dedicated" ($XDG_DATA_HOME)
-
-[[recipe]]
-name = "fullstack"
-description = "Claude + test watcher + logs"
-cwd = "~/code/my-app"
-
-[[recipe.tabs]]
-name = "Code"
-
-[[recipe.tabs.panes]]
-name = "Agent"
-agent = "claude"
-model = "opus"
-task = "{{task}}"
-
-[[recipe.tabs.panes]]
-name = "Tests"
-command = "go test ./..."
-split = "vertical"
-ratio = 0.65
-target = 0
-
-[[recipe.tabs.panes]]
-name = "Logs"
-command = "tail -f dev.log"
-split = "horizontal"
-ratio = 0.50
-target = 1
 
 # Optional per-agent model picker presets (used by ^l Model in Launcher)
 [agent_models]
 claude = ["opus", "sonnet", "haiku"]
 codex = ["gpt-5.4", "o3"]
-antigravity = ["gemini-3.1-pro", "claude-opus-4-6"]
 
 # Optional custom coding agents or overrides for built-in CLI flags (no Go rebuild needed)
 [agents.mybot]
@@ -285,19 +271,11 @@ name = "MyBot"
 run = ["mybot", "--interactive"]
 model_flag = "--model"
 models = ["fast", "deep"]
-# Set model_flag = "-" to disable --model on a built-in agent, or disabled = true to hide it
 ```
 
-### Per-Repository Worktree Config (`.ship.toml`)
-
-Repositories can optionally ship a `.ship.toml` to configure worktree defaults, untracked file copying, and setup hooks (first-time `setup_cmd` execution requires explicit trust and is verified via SHA-256):
-
-```toml
-[worktree]
-layout = "sibling"
-copy_files = [".env", ".env.local"]
-setup_cmd = "npm ci"
-```
+- Full `config.toml` & `[agents.<key>]` reference: [**Configuration**](https://github.com/jmmaranan/ship-herdr/wiki/Configuration)
+- Multi-pane `[[recipe]]` & Squad templates: [**Squads & Recipes**](https://github.com/jmmaranan/ship-herdr/wiki/Squads-and-Recipes)
+- Per-repository `.ship.toml` worktree hooks (`copy_files`, `setup_cmd`): [**Remote SSH & Worktrees**](https://github.com/jmmaranan/ship-herdr/wiki/Remote-SSH-and-Worktrees)
 
 ---
 
