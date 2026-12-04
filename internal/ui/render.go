@@ -233,6 +233,11 @@ func ComputeGeometry(w, h int, st *state.AppState) ViewGeometry {
 
 // ComputeGeometryWithConfig calculates all screen regions using cfg's icon/status/layout settings.
 func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) ViewGeometry {
+	return ComputeGeometryWithConfigAt(w, h, st, cfg, time.Now())
+}
+
+// ComputeGeometryWithConfigAt calculates all screen regions using cfg and now for live tab timers.
+func ComputeGeometryWithConfigAt(w, h int, st *state.AppState, cfg config.Config, now time.Time) ViewGeometry {
 	g := ViewGeometry{
 		Full:           layout.Rect{X: 0, Y: 0, W: w, H: h},
 		SidebarResizeX: -1,
@@ -438,7 +443,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 	}
 	g.TerminalArea = layout.Rect{X: mainX, Y: termY, W: mainW, H: termH}
 	if !g.TabBarRect.Empty() {
-		g.computeTabBarHits(st, cfg)
+		g.computeTabBarHitsAt(st, cfg, now)
 	}
 
 	if g.IsMobile && st.MobileInboxOpen && !g.TerminalArea.Empty() {
@@ -512,7 +517,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 					}
 				}
 				if rawPanes[i].IsFocused && r.W >= 8 && hitEndX > r.X+1 {
-					hitRect, arrowX := focusedPaneTitleHit(st, tab, tab.Panes[rawPanes[i].ID], rawPanes[i], g.PaneCycleRect, true, g.IsMobile, cfg)
+					hitRect, arrowX := focusedPaneTitleHit(st, tab, tab.Panes[rawPanes[i].ID], rawPanes[i], g.PaneCycleRect, true, g.IsMobile, cfg, now)
 					if !hitRect.Empty() {
 						g.PaneHeaderHits = append(g.PaneHeaderHits, PaneHeaderHit{
 							PaneID: rawPanes[i].ID,
@@ -547,7 +552,7 @@ func ComputeGeometryWithConfig(w, h int, st *state.AppState, cfg config.Config) 
 						}
 					}
 					if rawPanes[i].IsFocused && hitEndX > r.X {
-						hitRect, arrowX := focusedPaneTitleHit(st, tab, tab.Panes[rawPanes[i].ID], rawPanes[i], g.PaneCycleRect, false, g.IsMobile, cfg)
+						hitRect, arrowX := focusedPaneTitleHit(st, tab, tab.Panes[rawPanes[i].ID], rawPanes[i], g.PaneCycleRect, false, g.IsMobile, cfg, now)
 						if g.IsMobile {
 							// Full header bar (left of cycle badge) stays tappable on mobile.
 							hitRect = layout.Rect{X: r.X, Y: r.Y, W: hitEndX - r.X, H: 1}
@@ -1486,7 +1491,42 @@ func codeToggleButtonParts(st *state.AppState, compact, leftSide bool) (label st
 	return " « ", 0
 }
 
-func tabPillParts(st *state.AppState, tab *state.Tab, idx int, cfg config.Config, compact bool, maxNameW int) (prefix string, icon rune, prog programs.Info, name string, status string, unseen bool) {
+func tabWorkingAge(st *state.AppState, tab *state.Tab, now time.Time) string {
+	if st == nil || tab == nil {
+		return ""
+	}
+	var bestMs uint64
+	if tab.Layout != nil {
+		if fp := tab.Panes[tab.Layout.Focus]; fp != nil {
+			if word, _, _, _ := st.TerminalStatus(fp.TerminalAddr); word == "working" {
+				if t := st.Terminals[fp.TerminalAddr]; t != nil && t.StatusMs != nil && *t.StatusMs > 0 {
+					bestMs = *t.StatusMs
+				}
+			}
+		}
+	}
+	if bestMs == 0 {
+		// Pick the longest-running (oldest StatusMs) working pane in the tab.
+		for _, p := range tab.Panes {
+			if p == nil {
+				continue
+			}
+			if word, _, _, _ := st.TerminalStatus(p.TerminalAddr); word == "working" {
+				if t := st.Terminals[p.TerminalAddr]; t != nil && t.StatusMs != nil && *t.StatusMs > 0 {
+					if bestMs == 0 || *t.StatusMs < bestMs {
+						bestMs = *t.StatusMs
+					}
+				}
+			}
+		}
+	}
+	if bestMs == 0 {
+		return ""
+	}
+	return formatRelativeAge(now.Sub(time.UnixMilli(int64(bestMs))))
+}
+
+func tabPillPartsAt(st *state.AppState, tab *state.Tab, idx int, cfg config.Config, compact bool, maxNameW int, now time.Time) (prefix string, icon rune, prog programs.Info, name string, status string, unseen bool, workAge string) {
 	_, _, prog = st.TabLeadPane(tab)
 	icon = prog.Icon(programs.IconStyle(cfg.IconStyle))
 	name = st.TabDisplayName(tab)
@@ -1515,6 +1555,9 @@ func tabPillParts(st *state.AppState, tab *state.Tab, idx int, cfg config.Config
 		}
 	}
 	status, unseen = st.TabStatus(tab)
+	if status == "working" && !compact {
+		workAge = tabWorkingAge(st, tab, now)
+	}
 	if compact {
 		prefix = fmt.Sprintf(" %d:", idx+1)
 	} else {
@@ -1523,7 +1566,7 @@ func tabPillParts(st *state.AppState, tab *state.Tab, idx int, cfg config.Config
 	return
 }
 
-func tabPillWidth(prefix string, icon rune, name, status string) int {
+func tabPillWidth(prefix string, icon rune, name, status, workAge string) int {
 	w := runewidth.StringWidth(prefix)
 	if icon != 0 {
 		w += 2 // icon + space
@@ -1531,6 +1574,9 @@ func tabPillWidth(prefix string, icon rune, name, status string) int {
 	w += runewidth.StringWidth(name) + 1 // trailing space
 	if status == "working" || status == "blocked" || status == "error" || status == "done" {
 		w += 2 // space + dot
+		if status == "working" && workAge != "" {
+			w += 1 + runewidth.StringWidth(workAge)
+		}
 	}
 	return w
 }
@@ -1593,7 +1639,7 @@ func tabBarMachinePill(st *state.AppState, availW int, mobile bool) (label strin
 	return " " + dot + " " + truncateRunewidth(compactLbl, maxInt(4, maxPillW-4)) + " ", true, stateStr
 }
 
-func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) {
+func (g *ViewGeometry) computeTabBarHitsAt(st *state.AppState, cfg config.Config, now time.Time) {
 	g.TabMachineSepX = -1
 	if g.TabBarRect.Empty() {
 		return
@@ -1761,8 +1807,8 @@ func (g *ViewGeometry) computeTabBarHits(st *state.AppState, cfg config.Config) 
 
 	widths := make([]int, n)
 	for i, tab := range ws.Tabs {
-		prefix, icon, _, name, status, _ := tabPillParts(st, tab, i, cfg, g.IsMobile, maxNameW)
-		widths[i] = tabPillWidth(prefix, icon, name, status)
+		prefix, icon, _, name, status, _, workAge := tabPillPartsAt(st, tab, i, cfg, g.IsMobile, maxNameW, now)
+		widths[i] = tabPillWidth(prefix, icon, name, status, workAge)
 		// Reserve 2 cols for the trailing '▾' dropdown arrow on the active desktop tab pill.
 		if !g.IsMobile && i == ws.ActiveTab {
 			widths[i] += 2
@@ -1890,7 +1936,7 @@ func Render(
 	now time.Time,
 ) ViewGeometry {
 	w, h := screen.Size()
-	geom := ComputeGeometryWithConfig(w, h, st, cfg)
+	geom := ComputeGeometryWithConfigAt(w, h, st, cfg, now)
 
 	clearTabBarGap := func() {
 		gapBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
@@ -2190,7 +2236,7 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 			// for the trailing '▾' dropdown cue + prefix/icon/dot so '▾' never collides or disappears.
 			pillMaxName = maxInt(2, hit.Rect.W-8)
 		}
-		prefix, icon, prog, name, status, unseen := tabPillParts(st, tab, hit.TabIdx, cfg, geom.IsMobile, pillMaxName)
+		prefix, icon, prog, name, status, unseen, workAge := tabPillPartsAt(st, tab, hit.TabIdx, cfg, geom.IsMobile, pillMaxName, now)
 
 		pillBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceLow)
 		pillFg := pal.Subtext0
@@ -2236,6 +2282,14 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		nameLimit := contentEnd - col
 		if hasDot && nameLimit > 3 {
 			nameLimit -= 2
+			if status == "working" && workAge != "" {
+				ageReserve := 1 + runewidth.StringWidth(workAge)
+				if nameLimit-ageReserve >= 4 {
+					nameLimit -= ageReserve
+				} else {
+					workAge = ""
+				}
+			}
 		}
 		if nameLimit > 0 {
 			shownName := name
@@ -2252,6 +2306,14 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 				dotCol = pillFg
 			}
 			lb.setRune(col+1, dot, tcell.StyleDefault.Background(pillBg).Foreground(dotCol))
+			col += 2
+			if status == "working" && workAge != "" && col+1+runewidth.StringWidth(workAge) <= contentEnd {
+				ageFg := pal.Overlay1
+				if isActive {
+					ageFg = pillFg
+				}
+				lb.drawText(col+1, runewidth.StringWidth(workAge), workAge, tcell.StyleDefault.Background(pillBg).Foreground(ageFg))
+			}
 		}
 		if hasDropdown {
 			lb.setRune(endCol-2, '▾', baseStyle)

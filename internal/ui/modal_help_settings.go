@@ -264,6 +264,7 @@ func BuildSettingsRows(cfg config.Config) []SettingsRow {
 		{"icon_style", "Agent icons", cfg.IconStyle},
 		{"status_indicators", "Status indicators", cfg.StatusIndicators},
 		{"animate_spinner", "Working spinner", boolStr(cfg.AnimateSpinner)},
+		{"dim_inactive_panes", "Dim inactive panes", boolStr(cfg.DimInactivePanes)},
 		{"notifications", "Desktop alerts", cfg.Notifications},
 		{"bell_on_alert", "Alert bell", boolStr(cfg.BellOnAlert)},
 		{"layout_mode", "Layout mode", cfg.LayoutMode},

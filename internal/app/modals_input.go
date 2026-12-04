@@ -515,6 +515,8 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		}
 	case "animate_spinner":
 		a.cfg.AnimateSpinner = !a.cfg.AnimateSpinner
+	case "dim_inactive_panes":
+		a.cfg.DimInactivePanes = !a.cfg.DimInactivePanes
 	case "notifications":
 		modes := []string{"auto", "osc", "desktop", "off"}
 		cur := 0

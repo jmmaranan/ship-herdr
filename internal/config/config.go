@@ -19,7 +19,8 @@ type Config struct {
 	PillStyle            string              `toml:"pill_style"`            // "tonal" (universal M3 blocks) or "nerd" (rounded Powerline half-caps)
 	StatusIndicators     string              `toml:"status_indicators"`     // "dots", "symbols"
 	AnimateSpinner       bool                `toml:"animate_spinner"`
-	Notifications        string              `toml:"notifications"` // "auto", "osc", "desktop", "off"
+	DimInactivePanes     bool                `toml:"dim_inactive_panes"` // subtly dim unfocused split panes so the active pane stands out
+	Notifications        string              `toml:"notifications"`      // "auto", "osc", "desktop", "off"
 	BellOnAlert          bool                `toml:"bell_on_alert"`
 	LayoutMode           string              `toml:"layout_mode"`       // "auto", "desktop", "mobile"
 	PanelOrientation     string              `toml:"panel_orientation"` // "auto", "horizontal", "vertical"
@@ -180,6 +181,7 @@ func Default() Config {
 		PillStyle:            "tonal",
 		StatusIndicators:     "dots",
 		AnimateSpinner:       true,
+		DimInactivePanes:     false,
 		Notifications:        "auto",
 		BellOnAlert:          false,
 		LayoutMode:           "auto",

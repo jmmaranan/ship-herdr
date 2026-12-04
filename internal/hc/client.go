@@ -1097,6 +1097,13 @@ func (c *Client) Exec(ctx context.Context, params ExecParams) (ExecResult, error
 	return res, err
 }
 
+// FileRead reads a bounded range of lines from a text file locally or on a remote machine via herdr-core's file.read RPC.
+func (c *Client) FileRead(ctx context.Context, params FileReadParams) (FileReadResult, error) {
+	var res FileReadResult
+	err := c.Call(ctx, "file.read", params, &res)
+	return res, err
+}
+
 // Attach opens a live stream to a running terminal.
 func (c *Client) Attach(ctx context.Context, params AttachParams) (*Stream, error) {
 	var res AttachResult

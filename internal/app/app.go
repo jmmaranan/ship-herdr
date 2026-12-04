@@ -710,8 +710,8 @@ func (a *App) Run(ctx context.Context) error {
 					a.markDirty()
 				}
 			}
-			if a.windowFocused && a.state.SidebarVisible && len(a.state.Terminals) > 0 {
-				if a.needsFrequentElapsedTick() || elapsedTicks%15 == 0 {
+			if a.windowFocused && len(a.state.Terminals) > 0 {
+				if a.activeWorkspaceHasWorkingTerminal() || (a.state.SidebarVisible && (a.needsFrequentElapsedTick() || elapsedTicks%15 == 0)) {
 					a.markDirty()
 				}
 			}
@@ -748,6 +748,27 @@ func (a *App) Run(ctx context.Context) error {
 		cancel()
 	}
 	return nil
+}
+
+func (a *App) activeWorkspaceHasWorkingTerminal() bool {
+	ws := a.state.CurrentWorkspace()
+	if ws == nil {
+		return false
+	}
+	for _, tab := range ws.Tabs {
+		if tab == nil {
+			continue
+		}
+		for _, p := range tab.Panes {
+			if p == nil {
+				continue
+			}
+			if word, _, _, _ := a.state.TerminalStatus(p.TerminalAddr); word == "working" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *App) needsFrequentElapsedTick() bool {

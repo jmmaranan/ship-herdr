@@ -3986,3 +3986,107 @@ func TestBoardViewDesktopAndNarrowRender(t *testing.T) {
 			foundBarClose, foundSnooze, actionBarY, gTiny.Modal.Buttons)
 	}
 }
+
+func TestGlanceableMultiAgentPanesTimersModelsAndDimming(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 32)
+
+	cfg := config.Default()
+	cfg.AnimateSpinner = true
+	cfg.DimInactivePanes = true
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+	now := time.Unix(1700000042, 0)
+	workStartMs := uint64(now.Add(-42 * time.Second).UnixMilli())
+
+	st := state.NewAppState()
+	st.Terminals["t1"] = &hc.Terminal{
+		Address:  "t1",
+		State:    "live",
+		Status:   &hc.Status{State: "working", App: "claude"},
+		StatusMs: &workStartMs,
+		Argv:     []string{"claude", "--model", "opus"},
+		Labels:   map[string]string{"ship.name": "Claude"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2",
+		State:   "live",
+		Status:  &hc.Status{State: "idle", App: "codex"},
+		Argv:    []string{"codex", "--model", "gpt-5.4"},
+		Labels:  map[string]string{"ship.name": "Codex"},
+	}
+	_, tab, p1 := st.AddWorkspace("repo", "/tmp/repo", "", "t1")
+	p2 := st.SplitFocusedPane(layout.SplitVertical, "t2")
+	tab.Layout.SetFocus(p1.ID)
+
+	vt1 := vt.NewPaneVT(60, 24, 100)
+	vt2 := vt.NewPaneVT(60, 24, 100)
+	defer vt1.Close()
+	defer vt2.Close()
+	vt1.Write([]byte("focused output"))
+	vt2.Write([]byte("inactive output"))
+	vts := mapVT{p1.ID: vt1, p2.ID: vt2}
+
+	geom := Render(sim, st, vts, cfg, pal, km, now)
+	txt := screenText(sim)
+	for _, want := range []string{"42s", "opus", "gpt-5.4"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("expected multi-agent pane/tab view to contain %q:\n%s", want, txt)
+		}
+	}
+
+	// Verify unfocused pane cells carry AttrDim while focused pane cells do not.
+	var p1Inner, p2Inner layout.Rect
+	for _, pr := range geom.Panes {
+		if pr.ID == p1.ID {
+			p1Inner = pr.Inner
+		} else if pr.ID == p2.ID {
+			p2Inner = pr.Inner
+		}
+	}
+	_, _, focusedStyle, _ := sim.GetContent(p1Inner.X, p1Inner.Y)
+	_, _, inactiveStyle, _ := sim.GetContent(p2Inner.X, p2Inner.Y)
+	_, _, focusedAttrs := focusedStyle.Decompose()
+	_, _, inactiveAttrs := inactiveStyle.Decompose()
+	if focusedAttrs&tcell.AttrDim != 0 {
+		t.Errorf("focused pane cell should not be dimmed, attrs=%v", focusedAttrs)
+	}
+	if inactiveAttrs&tcell.AttrDim == 0 {
+		t.Errorf("unfocused pane cell should be dimmed when DimInactivePanes=true, attrs=%v", inactiveAttrs)
+	}
+
+	// Toggling DimInactivePanes=false clears AttrDim cleanly (and invalidates pane render cache).
+	cfg.DimInactivePanes = false
+	Render(sim, st, vts, cfg, pal, km, now)
+	_, _, unDimmedStyle, _ := sim.GetContent(p2Inner.X, p2Inner.Y)
+	_, _, unDimmedAttrs := unDimmedStyle.Decompose()
+	if unDimmedAttrs&tcell.AttrDim != 0 {
+		t.Errorf("unfocused pane cell should not be dimmed when DimInactivePanes=false, attrs=%v", unDimmedAttrs)
+	}
+
+	// Blocked unfocused panes stay bright even when DimInactivePanes=true.
+	cfg.DimInactivePanes = true
+	st.Terminals["t2"].Status = &hc.Status{State: "blocked", App: "codex"}
+	Render(sim, st, vts, cfg, pal, km, now)
+	_, _, blockedStyle, _ := sim.GetContent(p2Inner.X, p2Inner.Y)
+	_, _, blockedAttrs := blockedStyle.Decompose()
+	if blockedAttrs&tcell.AttrDim != 0 {
+		t.Errorf("blocked unfocused pane cell should stay bright, attrs=%v", blockedAttrs)
+	}
+
+	// Settings modal includes Dim inactive panes row.
+	foundSetting := false
+	for _, row := range BuildSettingsRows(cfg) {
+		if row.Key == "dim_inactive_panes" {
+			foundSetting = true
+			break
+		}
+	}
+	if !foundSetting {
+		t.Errorf("expected dim_inactive_panes in BuildSettingsRows")
+	}
+}

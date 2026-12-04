@@ -1056,3 +1056,117 @@ func TestReadFilePreviewPNGImageAndCorruptFallback(t *testing.T) {
 		t.Fatalf("expected corrupt PNG to fall back cleanly to binary metadata without Image, got %+v", bad)
 	}
 }
+
+type mockFileReaderExec struct {
+	mockExecutor
+	fileReadCalls []hc.FileReadParams
+	fileReadFn    func(hc.FileReadParams) (hc.FileReadResult, error)
+}
+
+func (m *mockFileReaderExec) FileRead(_ context.Context, params hc.FileReadParams) (hc.FileReadResult, error) {
+	m.fileReadCalls = append(m.fileReadCalls, params)
+	return m.fileReadFn(params)
+}
+
+func TestRemoteReadFilePreviewUsesNativeFileReadAndFallsBackCleanly(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Native file.read text preview (uses wc -c for SizeBytes only when truncated).
+	ex := &mockFileReaderExec{
+		mockExecutor: mockExecutor{
+			handler: func(params hc.ExecParams) (hc.ExecResult, error) {
+				if len(params.Argv) >= 2 && params.Argv[0] == "wc" {
+					return execOK([]byte("98765 " + params.Argv[len(params.Argv)-1] + "\n")), nil
+				}
+				if len(params.Argv) >= 2 && params.Argv[0] == "head" && params.Argv[len(params.Argv)-1] == "logo.png" {
+					var buf bytes.Buffer
+					_ = png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 64, 32)))
+					return execOK(buf.Bytes()), nil
+				}
+				if len(params.Argv) >= 2 && params.Argv[0] == "head" && params.Argv[len(params.Argv)-1] == "bin.dat" {
+					return execOK([]byte{0x25, 0x50, 0x44, 0x46, 0x00, 0x01}), nil
+				}
+				return execOK([]byte("fallback text\n")), nil
+			},
+		},
+		fileReadFn: func(p hc.FileReadParams) (hc.FileReadResult, error) {
+			switch p.Path {
+			case "small.go":
+				return hc.FileReadResult{Text: "package main\n", First: 1, Last: 1, Lines: 1}, nil
+			case "main.go":
+				return hc.FileReadResult{Text: "package main\nfunc main() {}\n", First: 1, Last: 2, Lines: 50}, nil
+			case "widelog.jsonl":
+				// 64 probe lines already exceed maxBytes=128 -> must NOT issue a second file.read.
+				return hc.FileReadResult{Text: strings.Repeat("{\"msg\":\"wide\"}\n", 12), First: 1, Last: 64, Lines: 500}, nil
+			case "twostep.go":
+				if p.Offset == nil {
+					return hc.FileReadResult{Text: "line1\n", First: 1, Last: 64, Lines: 80}, nil
+				}
+				return hc.FileReadResult{Text: "line65\n", First: 65, Last: 80, Lines: 80}, nil
+			case "bin.dat":
+				return hc.FileReadResult{}, &hc.RPCError{Code: -32000, Message: "not_text", Data: hc.RPCErrorData{Kind: "not_text"}}
+			case "missing.go":
+				return hc.FileReadResult{}, &hc.RPCError{Code: -32000, Message: "not_found", Data: hc.RPCErrorData{Kind: "not_found"}}
+			case "legacy.txt":
+				return hc.FileReadResult{}, &hc.RPCError{Code: -32000, Message: "needs_update", Data: hc.RPCErrorData{Kind: "needs_update"}}
+			default:
+				return hc.FileReadResult{}, nil
+			}
+		},
+	}
+
+	smallPrev, err := ReadFilePreview(ctx, ex, "prod", "/srv/app", "small.go", 4096, 20)
+	if err != nil || smallPrev.Truncated || smallPrev.SizeBytes != int64(len("package main\n")) || len(ex.calls) != 0 {
+		t.Fatalf("expected small file.read without any exec calls, got prev=%+v err=%v execs=%d", smallPrev, err, len(ex.calls))
+	}
+
+	prev, err := ReadFilePreview(ctx, ex, "prod", "/srv/app", "main.go", 4096, 20)
+	if err != nil {
+		t.Fatalf("ReadFilePreview(main.go): %v", err)
+	}
+	if !prev.Truncated || prev.TotalLines != 50 || len(prev.Lines) != 2 || prev.SizeBytes != 98765 {
+		t.Fatalf("unexpected native file.read truncated preview: %+v", prev)
+	}
+
+	// 2. not_text falls back to head/wc so binary files still report non-zero SizeBytes.
+	execBeforeBin := len(ex.calls)
+	binPrev, err := ReadFilePreview(ctx, ex, "prod", "/srv/app", "bin.dat", 4096, 20)
+	if err != nil || !binPrev.Binary || binPrev.SizeBytes != 6 || len(ex.calls) != execBeforeBin+1 {
+		t.Fatalf("expected binary preview with SizeBytes=6 via head fallback, got prev=%+v err=%v execs=%d", binPrev, err, len(ex.calls))
+	}
+
+	// 3. not_found RPC error propagates immediately without exec fallback.
+	execBeforeMissing := len(ex.calls)
+	if _, err := ReadFilePreview(ctx, ex, "prod", "/srv/app", "missing.go", 4096, 20); err == nil || len(ex.calls) != execBeforeMissing {
+		t.Fatalf("expected not_found error without exec fallback, got err=%v execs=%d", err, len(ex.calls))
+	}
+
+	// 4. needs_update falls back seamlessly to machine.exec head.
+	execBeforeLeg := len(ex.calls)
+	legPrev, err := ReadFilePreview(ctx, ex, "prod", "/srv/app", "legacy.txt", 4096, 20)
+	if err != nil || len(legPrev.Lines) != 1 || legPrev.Lines[0] != "fallback text" || len(ex.calls) != execBeforeLeg+1 {
+		t.Fatalf("expected needs_update fallback to exec, got prev=%+v err=%v execs=%d", legPrev, err, len(ex.calls))
+	}
+
+	// 5. Image files bypass file.read so PNG dimensions are still decoded from raw bytes.
+	imgPrev, err := ReadFilePreview(ctx, ex, "prod", "/srv/app", "logo.png", 4096, 20)
+	if err != nil || !imgPrev.Binary || imgPrev.Image == nil || imgPrev.Image.Width != 64 || imgPrev.Image.Height != 32 {
+		t.Fatalf("expected remote image metadata via exec, got prev=%+v err=%v", imgPrev, err)
+	}
+
+	// 6. Two-step probe bounds wide files at Limit=64 and fetches offset=65 only when under maxBytes.
+	frBefore := len(ex.fileReadCalls)
+	widePrev, err := ReadFilePreview(ctx, ex, "prod", "/srv/app", "widelog.jsonl", 128, 200)
+	if err != nil || !widePrev.Truncated || len(ex.fileReadCalls) != frBefore+1 {
+		t.Fatalf("expected single probe file.read when 64 lines hit maxBytes, got prev=%+v err=%v calls=%d", widePrev, err, len(ex.fileReadCalls)-frBefore)
+	}
+	if ex.fileReadCalls[frBefore].Limit == nil || *ex.fileReadCalls[frBefore].Limit != fileReadProbeLines {
+		t.Fatalf("expected probe Limit=%d, got %+v", fileReadProbeLines, ex.fileReadCalls[frBefore].Limit)
+	}
+
+	frBeforeTwo := len(ex.fileReadCalls)
+	twoPrev, err := ReadFilePreview(ctx, ex, "prod", "/srv/app", "twostep.go", 4096, 200)
+	if err != nil || len(twoPrev.Lines) != 2 || len(ex.fileReadCalls) != frBeforeTwo+2 {
+		t.Fatalf("expected two-step file.read to fetch remaining lines, got prev=%+v err=%v calls=%d", twoPrev, err, len(ex.fileReadCalls)-frBeforeTwo)
+	}
+}

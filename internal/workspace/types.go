@@ -26,8 +26,17 @@ type Executor interface {
 	Exec(ctx context.Context, params hc.ExecParams) (hc.ExecResult, error)
 }
 
-// Compile-time check that *hc.Client directly satisfies Executor.
-var _ Executor = (*hc.Client)(nil)
+// FileReader is optionally implemented by Executors (such as *hc.Client) that support
+// herdr-core's native file.read RPC for remote text previews without spawning a shell.
+type FileReader interface {
+	FileRead(ctx context.Context, params hc.FileReadParams) (hc.FileReadResult, error)
+}
+
+// Compile-time checks that *hc.Client satisfies Executor and FileReader.
+var (
+	_ Executor   = (*hc.Client)(nil)
+	_ FileReader = (*hc.Client)(nil)
+)
 
 // LocalExecutor implements Executor using local os/exec, matching herdr-core's machine.exec
 // base64 stdout/stderr and exit-status semantics so local workspaces and tests work without an hc daemon.

@@ -539,6 +539,13 @@ func ReadFilePreview(ctx context.Context, exec Executor, machine, rootDir, relPa
 		if rerr != nil {
 			return FilePreview{}, rerr
 		}
+		if !isSupportedImageExt(cleanRel) {
+			if fr, ok := ex.(FileReader); ok {
+				if preview, handled, ferr := readRemoteViaFileRead(ctx, ex, fr, machine, rootDir, cleanRel, maxBytes, maxLines); handled {
+					return preview, ferr
+				}
+			}
+		}
 		raw, sizeBytes, truncatedByBytes, err = readRemoteBounded(ctx, ex, machine, rootDir, cleanRel, maxBytes)
 		if err != nil {
 			return FilePreview{}, err
@@ -648,22 +655,103 @@ func readRemoteBounded(ctx context.Context, ex Executor, machine, rootDir, clean
 	if len(data) > maxBytes {
 		data = data[:maxBytes]
 		truncated = true
-		// Best-effort full file size lookup when truncated.
-		if wcRes, wcErr := ex.Exec(ctx, hc.ExecParams{
-			Argv: []string{"wc", "-c", "--", cleanRel},
-			On:   machine,
-			Cwd:  rootDir,
-		}); wcErr == nil && wcRes.Code != nil && *wcRes.Code == 0 {
-			if wcOut, derr := decodeExecOutput(wcRes.Stdout); derr == nil {
-				if fields := strings.Fields(string(wcOut)); len(fields) > 0 {
-					if n, perr := strconv.ParseInt(fields[0], 10, 64); perr == nil && n >= int64(len(data)) {
-						sizeBytes = n
-					}
+		sizeBytes = lookupRemoteFileSize(ctx, ex, machine, rootDir, cleanRel, sizeBytes)
+	}
+	return data, sizeBytes, truncated, nil
+}
+
+// lookupRemoteFileSize runs a best-effort `wc -c` on remote files when a preview is truncated,
+// returning fallback if the command fails or is unavailable.
+func lookupRemoteFileSize(ctx context.Context, ex Executor, machine, rootDir, cleanRel string, fallback int64) int64 {
+	wcRes, wcErr := ex.Exec(ctx, hc.ExecParams{
+		Argv: []string{"wc", "-c", "--", cleanRel},
+		On:   machine,
+		Cwd:  rootDir,
+	})
+	if wcErr == nil && wcRes.Code != nil && *wcRes.Code == 0 {
+		if wcOut, derr := decodeExecOutput(wcRes.Stdout); derr == nil {
+			if fields := strings.Fields(string(wcOut)); len(fields) > 0 {
+				if n, perr := strconv.ParseInt(fields[0], 10, 64); perr == nil && n >= fallback {
+					return n
 				}
 			}
 		}
 	}
-	return data, sizeBytes, truncated, nil
+	return fallback
+}
+
+const fileReadProbeLines = 64
+
+// readRemoteViaFileRead reads a remote text file using herdr-core's native file.read RPC.
+// Returns handled=false for binary files (not_text) or when the daemon/remote does not support
+// file.read so callers fall back to readRemoteBounded (machine.exec head/wc).
+func readRemoteViaFileRead(ctx context.Context, ex Executor, fr FileReader, machine, rootDir, cleanRel string, maxBytes, maxLines int) (FilePreview, bool, error) {
+	// file.read has no max_bytes parameter yet, so probe with a small first chunk when
+	// maxLines > fileReadProbeLines: if 64 lines already meet maxBytes (e.g. wide logs/JSONL),
+	// we avoid pulling up to 8 MB over SSH.
+	firstLimit := maxLines
+	if firstLimit > fileReadProbeLines {
+		firstLimit = fileReadProbeLines
+	}
+	res, err := fr.FileRead(ctx, hc.FileReadParams{
+		Path:  cleanRel,
+		Cwd:   rootDir,
+		On:    machine,
+		Limit: &firstLimit,
+	})
+	if err != nil {
+		var rpcErr *hc.RPCError
+		if errors.As(err, &rpcErr) {
+			switch rpcErr.Data.Kind {
+			case "not_found":
+				return FilePreview{}, true, err
+			case "not_text", "needs_update", "invalid_params":
+				// not_text falls back to head/wc so binary files still report accurate SizeBytes.
+				return FilePreview{}, false, nil
+			}
+			// Method not found (-32601) on older hc daemons -> fall back cleanly.
+			if rpcErr.Code == -32601 {
+				return FilePreview{}, false, nil
+			}
+			return FilePreview{}, true, err
+		}
+		return FilePreview{}, true, err
+	}
+
+	text := res.Text
+	if maxLines > firstLimit && res.Lines > uint64(firstLimit) && len(text) < maxBytes {
+		offset := firstLimit + 1
+		remLimit := maxLines - firstLimit
+		if res2, err2 := fr.FileRead(ctx, hc.FileReadParams{
+			Path:   cleanRel,
+			Cwd:    rootDir,
+			On:     machine,
+			Offset: &offset,
+			Limit:  &remLimit,
+		}); err2 == nil {
+			text += res2.Text
+			if res2.Lines > res.Lines {
+				res.Lines = res2.Lines
+			}
+		}
+	}
+
+	raw := []byte(text)
+	sizeBytes := int64(len(raw))
+	truncatedByBytes := false
+	if len(raw) > maxBytes {
+		raw = raw[:maxBytes]
+		truncatedByBytes = true
+	}
+	preview := buildFilePreview(cleanRel, raw, sizeBytes, truncatedByBytes, maxLines)
+	if res.Lines > uint64(len(preview.Lines)) {
+		preview.Truncated = true
+		preview.TotalLines = int(res.Lines)
+	}
+	if preview.Truncated {
+		preview.SizeBytes = lookupRemoteFileSize(ctx, ex, machine, rootDir, cleanRel, preview.SizeBytes)
+	}
+	return preview, true, nil
 }
 
 func buildFilePreview(relPath string, raw []byte, sizeBytes int64, truncatedByBytes bool, maxLines int) FilePreview {

@@ -445,6 +445,21 @@ type ExecResult struct {
 	Ms        uint64 `json:"ms"`
 }
 
+type FileReadParams struct {
+	Path   string `json:"path"`
+	Cwd    string `json:"cwd,omitempty"`
+	On     string `json:"on,omitempty"`
+	Offset *int   `json:"offset,omitempty"`
+	Limit  *int   `json:"limit,omitempty"`
+}
+
+type FileReadResult struct {
+	Text  string `json:"text"`
+	First uint64 `json:"first"`
+	Last  uint64 `json:"last"`
+	Lines uint64 `json:"lines"`
+}
+
 // EventNotification represents a decoded notification from events.subscribe.
 type EventNotification struct {
 	Method string // "event", "heartbeat", "missed"

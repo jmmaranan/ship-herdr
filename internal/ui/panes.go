@@ -42,6 +42,7 @@ type cachedPaneSurface struct {
 	renderGen uint64
 	w, h      int
 	bg, fg    tcell.Color
+	dimmed    bool
 	cells     []cachedPaneCell
 	lastFrame uint64
 }
@@ -320,6 +321,13 @@ func renderSinglePane(
 	matchStyle := tcell.StyleDefault.Background(pal.Yellow).Foreground(pal.AccentFg)
 	curMatchStyle := tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
 
+	broadcasting := tab != nil && tab.Broadcast && !tab.Zoomed && multiPane
+	paneStatus := ""
+	if pane != nil {
+		paneStatus, _, _, _ = st.TerminalStatus(pane.TerminalAddr)
+	}
+	dimPane := cfg.DimInactivePanes && multiPane && !pr.IsFocused && !broadcasting && paneStatus != "blocked" && paneStatus != "error"
+
 	// Fast path: when no Copy Mode, selection, or scrollback overlay is active and the pane's
 	// lock-free RenderGen + dimensions match our cached surface, replay converted tcell cells
 	// without acquiring PaneVT's mutex or re-running ConvertStyle.
@@ -332,6 +340,7 @@ func renderSinglePane(
 			entry.h == content.H &&
 			entry.bg == paneBg &&
 			entry.fg == pal.Text &&
+			entry.dimmed == dimPane &&
 			len(entry.cells) == content.W*content.H {
 			entry.lastFrame = cache.frame
 			for vy := 0; vy < content.H; vy++ {
@@ -467,6 +476,9 @@ func renderSinglePane(
 				} else if selActive && inRange(absRow, vx, selR0, selC0, selR1, selC1) {
 					cellStyle = selStyle
 				}
+				if dimPane {
+					cellStyle = cellStyle.Dim(true)
+				}
 
 				screen.Put(content.X+vx, screenY, str, cellStyle)
 				if cacheCells != nil {
@@ -488,6 +500,7 @@ func renderSinglePane(
 			cacheEntry.h = content.H
 			cacheEntry.bg = paneBg
 			cacheEntry.fg = pal.Text
+			cacheEntry.dimmed = dimPane
 			cacheEntry.lastFrame = cache.frame
 		}
 	})
@@ -601,6 +614,57 @@ func buildPaneTitleInfo(
 	return prog, title, word, addr
 }
 
+// paneRightBadgeText formats the right-aligned pane header metadata:
+// live working duration (when working), verified CLI model tag, and terminal address,
+// progressively dropping optional tags so the centered pane title always keeps >= 6 cols.
+func paneRightBadgeText(
+	st *state.AppState,
+	pane *state.Pane,
+	word, title, addr string,
+	maxRightW int,
+	isMobile bool,
+	now time.Time,
+) string {
+	if maxRightW < 3 {
+		return ""
+	}
+	var workAge, modelTag string
+	if t := st.Terminals[pane.TerminalAddr]; t != nil {
+		if word == "working" && t.StatusMs != nil && *t.StatusMs > 0 {
+			workAge = formatRelativeAge(now.Sub(time.UnixMilli(int64(*t.StatusMs))))
+		}
+		if !isMobile && len(t.Argv) > 0 {
+			if m := programs.ExtractModelFromArgv(t.Argv); m != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(m)) {
+				modelTag = truncateRunewidth(m, 14)
+			}
+		}
+	}
+	joinParts := func(parts ...string) string {
+		var nonEmpty []string
+		for _, p := range parts {
+			if p != "" {
+				nonEmpty = append(nonEmpty, p)
+			}
+		}
+		if len(nonEmpty) == 0 {
+			return ""
+		}
+		return " " + strings.Join(nonEmpty, " · ") + " "
+	}
+	candidates := []string{
+		joinParts(workAge, modelTag, addr),
+		joinParts(workAge, addr),
+		joinParts(modelTag, addr),
+		joinParts(addr),
+	}
+	for _, cand := range candidates {
+		if cand != "" && runewidth.StringWidth(cand) <= maxRightW {
+			return cand
+		}
+	}
+	return ""
+}
+
 // focusedPaneTitleHit computes the clickable rect around the focused pane's centered
 // "title ▾" segment and the exact screen X of the '▾' glyph for anchored popover placement.
 func focusedPaneTitleHit(
@@ -611,13 +675,14 @@ func focusedPaneTitleHit(
 	cycleRect layout.Rect,
 	boxed, isMobile bool,
 	cfg config.Config,
+	now time.Time,
 ) (layout.Rect, int) {
 	r := pr.Rect
 	if pane == nil || r.W < 4 {
 		return layout.Rect{}, 0
 	}
 	broadcasting := tab != nil && tab.Broadcast && !tab.Zoomed && tab.Layout != nil && tab.Layout.PaneCount() > 1
-	prog, title, _, addr := buildPaneTitleInfo(st, tab, pane, pr.IsFocused, broadcasting, isMobile)
+	prog, title, word, addr := buildPaneTitleInfo(st, tab, pane, pr.IsFocused, broadcasting, isMobile)
 	icon := prog.Icon(programs.IconStyle(cfg.IconStyle))
 
 	if boxed {
@@ -641,13 +706,8 @@ func focusedPaneTitleHit(
 			}
 			leftCol++
 		}
-		rw := 0
-		if addr != "" {
-			cand := " " + addr + " "
-			if cw := runewidth.StringWidth(cand); cw > 0 && maxCol-leftCol-cw-2 >= 6 {
-				rw = cw
-			}
-		}
+		rightText := paneRightBadgeText(st, pane, word, title, addr, maxCol-leftCol-8, isMobile, now)
+		rw := runewidth.StringWidth(rightText)
 		titleLimit := maxCol
 		if rw > 0 {
 			titleLimit = maxCol - rw - 1
@@ -701,13 +761,8 @@ func focusedPaneTitleHit(
 			leftCol += 2
 		}
 	}
-	rw := 0
-	if addr != "" {
-		cand := " " + addr + " "
-		if cw := runewidth.StringWidth(cand); cw > 0 && maxCol-leftCol-cw >= 6 {
-			rw = cw
-		}
-	}
+	rightText := paneRightBadgeText(st, pane, word, title, addr, maxCol-leftCol-6, isMobile, now)
+	rw := runewidth.StringWidth(rightText)
 	titleLimit := maxCol
 	if rw > 0 {
 		titleLimit = maxCol - rw
@@ -768,6 +823,10 @@ func renderPaneBoxFrame(
 	}
 	broadcasting := tab.Broadcast && !tab.Zoomed && len(geom.Panes) > 1
 	paneFocused := pr.IsFocused && st.Mode != state.ModeNavigate && st.Mode != state.ModeDrawer
+	paneStatus := ""
+	if pane != nil {
+		paneStatus, _, _, _ = st.TerminalStatus(pane.TerminalAddr)
+	}
 
 	borderFg := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
 	borderStyle := tcell.StyleDefault.Background(paneBg).Foreground(borderFg)
@@ -777,6 +836,8 @@ func renderPaneBoxFrame(
 		borderStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Yellow)
 	} else if pr.IsFocused && multiPane {
 		borderStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Overlay1)
+	} else if cfg.DimInactivePanes && multiPane && !pr.IsFocused && paneStatus != "blocked" && paneStatus != "error" {
+		borderStyle = borderStyle.Dim(true)
 	}
 	padStyle := tcell.StyleDefault.Background(paneBg)
 
@@ -826,14 +887,8 @@ func renderPaneBoxFrame(
 			leftCol++
 		}
 
-		// Right-aligned: pane ID (no status text).
-		rightText := ""
-		if addr != "" {
-			cand := " " + addr + " "
-			if runewidth.StringWidth(cand) > 0 && maxCol-leftCol-runewidth.StringWidth(cand)-2 >= 6 {
-				rightText = cand
-			}
-		}
+		// Right-aligned: working timer, model tag, and pane ID.
+		rightText := paneRightBadgeText(st, pane, word, title, addr, maxCol-leftCol-8, geom.IsMobile, now)
 		rw := runewidth.StringWidth(rightText)
 		titleLimit := maxCol
 		if rw > 0 {
@@ -998,14 +1053,8 @@ func renderPaneHeader(
 		}
 	}
 
-	// Right-aligned: pane ID (no status text).
-	rightText := ""
-	if addr != "" {
-		cand := " " + addr + " "
-		if runewidth.StringWidth(cand) > 0 && maxCol-leftCol-runewidth.StringWidth(cand) >= 6 {
-			rightText = cand
-		}
-	}
+	// Right-aligned: working timer, model tag, and pane ID.
+	rightText := paneRightBadgeText(st, pane, word, title, addr, maxCol-leftCol-6, geom.IsMobile, now)
 	rw := runewidth.StringWidth(rightText)
 	titleLimit := maxCol
 	if rw > 0 {
