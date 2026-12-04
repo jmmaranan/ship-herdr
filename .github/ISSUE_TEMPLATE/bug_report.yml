@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a crash, rendering glitch, or unexpected behavior in ship-herdr
+title: "bug: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill out the details below so we can reproduce it quickly.
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Output of `ship --version` and `hc --version`
+      placeholder: "ship-herdr 0.3.6 / hc 0.1.23"
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS & Terminal
+      description: OS, terminal emulator, and whether local or SSH/mobile
+      placeholder: "Arch Linux / Ghostty 1.x / local"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to trigger the issue
+      placeholder: |
+        1. Run `ship`
+        2. Press `prefix + ...`
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+      description: What you expected to happen and what actually happened
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: Screenshots, relevant `config.toml` snippets, or logs (optional)

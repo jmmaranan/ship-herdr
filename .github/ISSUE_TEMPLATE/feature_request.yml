@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest an improvement or workflow enhancement for ship-herdr
+title: "feat: "
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `ship-herdr` aims to stay a lean, fast TUI frontend and CLI controller over `herdr-core`. Please describe the workflow problem first.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / workflow
+      description: What are you trying to do today that is awkward or missing?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How should it work (TUI, CLI, or `config.toml`)?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Can this already be done with `hc` templates, `[[recipe]]`, or `[[command]]`? (optional)
