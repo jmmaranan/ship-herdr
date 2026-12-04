@@ -48,6 +48,8 @@ GOOS=linux  GOARCH=arm64 go build ./...
 go build -o ship ./cmd/ship
 ```
 
+- **macOS Unix socket path limit in tests:** Never bind Unix domain sockets (`control.Listen`, `net.Listen("unix", ...)`) inside `t.TempDir()` — on macOS `/var/folders/.../T/<TestName>/...` exceeds the 104-byte `sun_path` limit and fails `CI (macos-latest)` with `bind: invalid argument`. Always allocate a short `os.MkdirTemp("/tmp", "sh-*")` directory with `t.Cleanup(func() { _ = os.RemoveAll(dir) })`.
+
 ---
 
 ## Architectural & Concurrency Invariants
@@ -96,4 +98,6 @@ When changing user-facing features, keep related files in sync in the same PR:
 
 - **Commits:** Use concise Conventional Commit prefixes (`feat(ui):`, `fix(hc):`, `refactor(app):`, `test(vt):`, `chore(deps):`). Signed commits are required on `main` (`protect-main` ruleset); never force-push `main`.
 - **Clean tree:** Never commit local build artifacts (`./ship`) or unrelated scratch files.
+- **Pre-commit review & local binary:** When a peer reviewer agent (e.g. `ship-reviewer`) is active in the `hc` session, always send uncommitted changes for review and wait for LGTM before committing/pushing, and rebuild `./ship` (`go build -o ship ./cmd/ship`) so the user can test immediately.
+- **Post-push CI & pipeline verification:** After every push to `main` or release tag (`v*`), routinely check `gh run list --limit 5` to verify `CI`, `CodeQL`, and `Release` workflows succeed; inspect `gh run view <id> --log-failed` immediately on any failure.
 - **GitHub Actions:** Pin every `uses:` action in `.github/workflows/` to a full 40-character commit SHA (with version comment), set `persist-credentials: false` on `actions/checkout`, and declare minimal job-level `permissions`.
