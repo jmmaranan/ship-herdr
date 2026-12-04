@@ -16,7 +16,11 @@ import (
 
 func TestDoctorTextJSONReportAndRedaction(t *testing.T) {
 	defer programs.ResetOverrides()
-	tmpDir := t.TempDir()
+	tmpDir, err := os.MkdirTemp("/tmp", "sh-doc-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
 	cfgPath := filepath.Join(tmpDir, "config.toml")
 	// Include a deliberate keybind conflict so doctor flags it cleanly.
 	rawCfg := `theme = "catppuccin"
@@ -101,7 +105,11 @@ model_flag = "--model"
 
 func TestDoctorControlStatusDefaultSessionAndReportRedaction(t *testing.T) {
 	defer programs.ResetOverrides()
-	tmpDir := t.TempDir()
+	tmpDir, err := os.MkdirTemp("/tmp", "sh-doc-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
 	fakeHome := filepath.Join(tmpDir, "secret-user-home")
 	if err := os.MkdirAll(fakeHome, 0o700); err != nil {
 		t.Fatal(err)

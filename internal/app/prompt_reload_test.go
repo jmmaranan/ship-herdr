@@ -137,7 +137,12 @@ func TestInteractiveCLIPromptAndPickControlRPC(t *testing.T) {
 	defer sim.Fini()
 	sim.SetSize(100, 30)
 
-	sockPath := filepath.Join(t.TempDir(), "ctrl.sock")
+	sockDir, err := os.MkdirTemp("/tmp", "sh-pr-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "c.sock")
 	a := New(sim, nil, Options{
 		ControlSocket: sockPath,
 		ConfigPath:    filepath.Join(t.TempDir(), "config.toml"),

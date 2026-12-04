@@ -108,7 +108,12 @@ func TestSkillInstallTargetsAndDryRun(t *testing.T) {
 }
 
 func TestCLIPromptAndPickPlainAndJSON(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "ctrl.sock")
+	sockDir, err := os.MkdirTemp("/tmp", "sh-pk-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "c.sock")
 	srv, err := control.Listen(sock, func(ctx context.Context, req control.Request) control.Response {
 		switch req.Command {
 		case "ui.prompt":
