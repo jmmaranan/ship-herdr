@@ -245,6 +245,7 @@ func renderWorktreesModal(
 		btns = append(btns,
 			modalActionBtn{"wt:prune", HotkeyChip{KeyHint: "p", Label: "Prune", HotkeyIdx: -1, Tone: ChipIdle}},
 			modalActionBtn{"wt:refresh", HotkeyChip{KeyHint: "r", Label: "Refresh", HotkeyIdx: -1, Tone: ChipIdle}},
+			modalCloseBtn(),
 		)
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}

@@ -252,17 +252,15 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 
 	// Sub-cell (~1-2px) vertical title bar padding using Unicode 1/8 block elements:
 	//   r.Y   : '▁' (lower 1/8 block in headerBg over dimmed scrim bg) = ~2px top padding
-	//   r.Y+1 : centered title text + ✕ close button in headerBg
+	//   r.Y+1 : centered title text in headerBg
 	//   r.Y+2 : '▔' (upper 1/8 block in headerBg over modalBodyBg) = ~2px bottom padding + breathing gap
 	// Falls back cleanly to a 1-row title bar on ultra-short boxes (r.H < 6).
 	useSubCellPad := r.H >= 6
 	hdrH := 1
 	titleY := r.Y
-	closeHitH := 1
 	if useSubCellPad {
 		hdrH = 3
 		titleY = r.Y + 1
-		closeHitH = 3
 		for x := r.X; x < r.X+r.W; x++ {
 			_, _, existSt, _ := screen.GetContent(x, r.Y)
 			_, existBg, _ := existSt.Decompose()
@@ -283,23 +281,10 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 		hdrPadX = 1
 	}
 
-	closeStartX := r.X + r.W - hdrPadX
-	if r.W >= 12 {
-		cw := 3
-		cx := r.X + r.W - hdrPadX - cw
-		if cx < r.X+1 {
-			cx = r.X + r.W - cw
-		}
-		drawText(screen, cx, titleY, cw, " ✕ ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0).Bold(true))
-		mg.Buttons = append(mg.Buttons, ModalButtonHit{
-			ID:   "close",
-			Rect: layout.Rect{X: cx, Y: r.Y, W: cw, H: closeHitH},
-		})
-		closeStartX = cx - 1
-	}
 	if title != "" {
 		leftMin := r.X + hdrPadX
-		maxTitleW := closeStartX - leftMin
+		rightMax := r.X + r.W - hdrPadX
+		maxTitleW := rightMax - leftMin
 		if maxTitleW > 0 {
 			shown := title
 			if runewidth.StringWidth(shown) > maxTitleW {
@@ -310,8 +295,8 @@ func drawBox(screen tcell.Screen, r layout.Rect, title, footer string, pal confi
 			if tx < leftMin {
 				tx = leftMin
 			}
-			if tx+tw > closeStartX {
-				tx = maxInt(leftMin, closeStartX-tw)
+			if tx+tw > rightMax {
+				tx = maxInt(leftMin, rightMax-tw)
 			}
 			drawText(screen, tx, titleY, maxTitleW, shown, tcell.StyleDefault.Background(headerBg).Foreground(pal.Text).Bold(true))
 		}
@@ -360,8 +345,23 @@ func modalFooterBarLayout(inner layout.Rect, minBodyH int) (barH, ruleY, barY in
 	return 0, -1, -1
 }
 
-// drawModalActionBar draws the optional horizontal divider and left-aligned action buttons
-// with 1-cell spacing between buttons.
+// modalCloseBtn returns the standard bottom-right dismiss chip:
+// "[esc Close]" on desktop and "[Close]" on mobile (via modalChip).
+func modalCloseBtn() modalActionBtn {
+	return modalActionBtn{"close", HotkeyChip{KeyHint: "esc", Label: "Close", HotkeyIdx: -1, Tone: ChipIdle}}
+}
+
+func isModalDismissID(id string) bool {
+	switch id {
+	case "close", "cancel", "wt:cancel", "model:cancel", "update:later":
+		return true
+	}
+	return false
+}
+
+// drawModalActionBar draws the optional horizontal divider and action buttons with 1-cell spacing.
+// Any trailing dismiss button (Close / Cancel / Back / Later) is pinned to the lower-right first so
+// it stays consistently positioned and is never dropped on narrow mobile viewports.
 func drawModalActionBar(
 	screen tcell.Screen,
 	inner layout.Rect,
@@ -381,6 +381,19 @@ func drawModalActionBar(
 	}
 	bx := inner.X
 	maxX := inner.X + inner.W
+	if n := len(buttons); n > 0 && isModalDismissID(buttons[n-1].id) {
+		dismiss := buttons[n-1]
+		resolved := dismiss.chip
+		if mg != nil {
+			resolved = modalChip(*mg, resolved)
+		}
+		if cw := resolved.Width(); cw > 0 && maxX-cw >= bx {
+			dismissX := maxX - cw
+			drawModalHotkeyChip(screen, dismissX, barY, maxX, dismiss.chip, pal, dismiss.id, mg)
+			maxX = dismissX - 1
+			buttons = buttons[:n-1]
+		}
+	}
 	for _, b := range buttons {
 		if cw := drawModalHotkeyChip(screen, bx, barY, maxX, b.chip, pal, b.id, mg); cw > 0 {
 			bx += cw + 1
@@ -455,8 +468,8 @@ func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalSta
 			confirmTone = ChipDangerFill
 		}
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{
-			{"cancel", HotkeyChip{KeyHint: "n", Label: "Cancel", HotkeyIdx: -1, Tone: cancelTone}},
 			{"confirm", HotkeyChip{KeyHint: "y", Label: "Confirm", HotkeyIdx: -1, Tone: confirmTone}},
+			{"cancel", HotkeyChip{KeyHint: "n", Label: "Cancel", HotkeyIdx: -1, Tone: cancelTone}},
 		})
 	}
 	return mg

@@ -534,12 +534,12 @@ func TestSidebarScrollingGroupHeadersStatusMsgAndTabOverflow(t *testing.T) {
 	}
 	st.Mode = state.ModeNormal
 
-	// Settings modal displays all 5 sidebar/layout controls.
-	sim.SetSize(110, 30)
+	// Settings modal displays all 5 sidebar/layout controls and lower-right esc Close.
+	sim.SetSize(110, 36)
 	st.Modal = &state.ModalState{Kind: state.ModalSettings}
 	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txtSet := screenText(sim)
-	for _, want := range []string{"Layout mode", "Sidebar group", "Sidebar sort", "Sort order", "Attention filter"} {
+	for _, want := range []string{"Layout mode", "Sidebar group", "Sidebar sort", "Sort order", "Attention filter", "esc Close"} {
 		if !strings.Contains(txtSet, want) {
 			t.Errorf("settings modal missing %q\nscreen:\n%s", want, txtSet)
 		}
@@ -1723,12 +1723,12 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 		t.Fatalf("expected 4 clickable rows in mobile Ship menu dialog, got %d", len(gMenu.Modal.Rows))
 	}
 	menuTxt := screenText(sim)
-	for _, want := range []string{"Ship", "New Tab / Launch Agent", "Command Palette", "Agent Board", "Check Updates", "✕"} {
+	for _, want := range []string{"Ship", "New Tab / Launch Agent", "Command Palette", "Agent Board", "Check Updates", "Close"} {
 		if !strings.Contains(menuTxt, want) {
 			t.Errorf("mobile Ship menu dialog missing %q:\n%s", want, menuTxt)
 		}
 	}
-	for _, unwanted := range []string{"Quick Sheet", "━━━━━━━━", "Close Sheet"} {
+	for _, unwanted := range []string{"Quick Sheet", "━━━━━━━━", "Close Sheet", "✕"} {
 		if strings.Contains(menuTxt, unwanted) {
 			t.Errorf("mobile Ship menu dialog should not contain %q:\n%s", unwanted, menuTxt)
 		}
@@ -2186,17 +2186,17 @@ func TestM3DesignSystemDesktopRailMobileNavTilesAndSheets(t *testing.T) {
 	}
 	gSheet := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	sheetTxt := screenText(sim)
-	// Mobile dialogs fill the screen with a 4-cell margin on every side (46x30 -> {X:4, Y:4, W:38, H:22}).
-	if gSheet.Modal.Box.X != 4 || gSheet.Modal.Box.Y != 4 || gSheet.Modal.Box.W != 38 || gSheet.Modal.Box.H != 22 || len(gSheet.Modal.Rows) != 6 {
-		t.Fatalf("expected full-screen mobile Row Action dialog with 4-cell margin & 6 items, got box=%+v rows=%d",
+	// Mobile Row Action dialog uses 4-cell side margins and auto-fits rows + bottom Close bar.
+	if gSheet.Modal.Box.X != 4 || gSheet.Modal.Box.W != 38 || len(gSheet.Modal.Rows) != 6 {
+		t.Fatalf("expected mobile Row Action dialog with 4-cell margin & 6 items, got box=%+v rows=%d",
 			gSheet.Modal.Box, len(gSheet.Modal.Rows))
 	}
-	for _, want := range []string{"Open Terminal", "Unpin Agent", "Send Reply Line", "✕"} {
+	for _, want := range []string{"Open Terminal", "Unpin Agent", "Send Reply Line", "Close"} {
 		if !strings.Contains(sheetTxt, want) {
 			t.Errorf("mobile Row Action dialog missing %q\n%s", want, sheetTxt)
 		}
 	}
-	for _, unwanted := range []string{"━━━", "Close Sheet"} {
+	for _, unwanted := range []string{"━━━", "Close Sheet", "✕"} {
 		if strings.Contains(sheetTxt, unwanted) {
 			t.Errorf("mobile Row Action dialog should not contain %q\n%s", unwanted, sheetTxt)
 		}
@@ -2723,7 +2723,7 @@ func TestFocusedPaneBoxBordersPaddingAndMobileWrapAction(t *testing.T) {
 		for _, b := range gNW.Modal.Buttons {
 			btnIDs[b.ID] = true
 		}
-		for _, wantID := range []string{"nw:up", "nw:home", "nw:hidden", "nw:create", "cancel", "close"} {
+		for _, wantID := range []string{"nw:up", "nw:home", "nw:hidden", "nw:create", "cancel"} {
 			if !btnIDs[wantID] {
 				t.Errorf("%dx%d: New Workspace modal missing button %q (got %+v)", sz[0], sz[1], wantID, gNW.Modal.Buttons)
 			}
@@ -3236,10 +3236,13 @@ func TestDialogTitleCenteringDesktopCtrlChipsMobileMarginsAndBorderlessPanes(t *
 	st.Modal = &state.ModalState{Kind: state.ModalBoard, Title: "Agent Board", BoardCol: 0}
 	gDesk := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txtDesk := screenText(sim)
-	for _, want := range []string{"Agent Board", "Focus", "Reply", "✕"} {
+	for _, want := range []string{"Agent Board", "Focus", "Reply", "esc Close"} {
 		if !strings.Contains(txtDesk, want) {
 			t.Errorf("expected desktop Agent Board button %q:\n%s", want, txtDesk)
 		}
+	}
+	if strings.Contains(txtDesk, "✕") {
+		t.Errorf("desktop Agent Board should not render header ✕:\n%s", txtDesk)
 	}
 	box := gDesk.Modal.Box
 	_, _, stHdrLeft, _ := sim.GetContent(box.X, box.Y+1)
@@ -3268,12 +3271,12 @@ func TestDialogTitleCenteringDesktopCtrlChipsMobileMarginsAndBorderlessPanes(t *
 		}
 	}
 
-	// 3. Mobile Menu dialog: 4-cell side margin, height auto-fitted to 4 centered 3-row items (4 chrome + 12 = 16), zero void gap below title.
+	// 3. Mobile Menu dialog: 4-cell side margin, height auto-fitted to 4 centered 3-row items + 3-row bottom Close bar (4 chrome + 12 + 3 = 19).
 	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship"}
 	gMenu := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txtMenu := screenText(sim)
-	if gMenu.Modal.Box.X != 4 || gMenu.Modal.Box.W != 40 || gMenu.Modal.Box.H != 16 {
-		t.Fatalf("expected auto-fitted mobile Menu dialog (48x30 -> X=4 W=40 H=16), got %+v", gMenu.Modal.Box)
+	if gMenu.Modal.Box.X != 4 || gMenu.Modal.Box.W != 40 || gMenu.Modal.Box.H != 19 {
+		t.Fatalf("expected auto-fitted mobile Menu dialog (48x30 -> X=4 W=40 H=19), got %+v", gMenu.Modal.Box)
 	}
 	if strings.Contains(txtMenu, "Claude · Codex · Gemini") {
 		t.Errorf("expected mobile Menu dialog rows to omit extra subtitle lines:\n%s", txtMenu)
@@ -3367,11 +3370,11 @@ func TestDialogFooterAlignmentLauncherTasKMobileTabListAndSymmetricDrawers(t *te
 	if cancelBtn.Rect.Empty() || confirmBtn.Rect.Empty() {
 		t.Fatalf("expected cancel & confirm buttons, got %+v", gConf.Modal.Buttons)
 	}
-	if cancelBtn.Rect.X != gConf.Modal.Box.X+2 {
-		t.Errorf("expected left-aligned dialog footer buttons at inner.X (%d), got X=%d", gConf.Modal.Box.X+2, cancelBtn.Rect.X)
+	if confirmBtn.Rect.X != gConf.Modal.Box.X+2 {
+		t.Errorf("expected left-aligned confirm button at inner.X (%d), got X=%d", gConf.Modal.Box.X+2, confirmBtn.Rect.X)
 	}
-	if gap := confirmBtn.Rect.X - (cancelBtn.Rect.X + cancelBtn.Rect.W); gap != 1 {
-		t.Errorf("expected 1-cell spacing between dialog footer buttons, got %d", gap)
+	if wantRight := gConf.Modal.Box.X + gConf.Modal.Box.W - 2; cancelBtn.Rect.X+cancelBtn.Rect.W != wantRight {
+		t.Errorf("expected cancel button pinned lower-right at %d, got right=%d (rect=%+v)", wantRight, cancelBtn.Rect.X+cancelBtn.Rect.W, cancelBtn.Rect)
 	}
 	// Vertically centered: 1 blank row below buttons (box bottom) and 1 blank row above buttons before divider rule.
 	if cancelBtn.Rect.Y != gConf.Modal.Box.Y+gConf.Modal.Box.H-2 {
@@ -4089,4 +4092,108 @@ func TestGlanceableMultiAgentPanesTimersModelsAndDimming(t *testing.T) {
 	if !foundSetting {
 		t.Errorf("expected dim_inactive_panes in BuildSettingsRows")
 	}
+}
+
+func TestDialogFooterConsistencyNoHeaderCloseAndBottomLauncherControls(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+	st := state.NewAppState()
+	st.AddWorkspace("app", "/tmp/app", "", "t1")
+
+	findBtn := func(btns []ModalButtonHit, id string) (ModalButtonHit, bool) {
+		for _, b := range btns {
+			if b.ID == id {
+				return b, true
+			}
+		}
+		return ModalButtonHit{}, false
+	}
+
+	assertLowerRightDismiss := func(t *testing.T, label string, w, h int, modal *state.ModalState, wantID, wantText string) {
+		t.Helper()
+		sim.SetSize(w, h)
+		st.Modal = modal
+		g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		txt := screenText(sim)
+		if strings.Contains(txt, "✕") {
+			t.Errorf("%s (%dx%d): dialog header should not contain ✕:\n%s", label, w, h, txt)
+		}
+		btn, ok := findBtn(g.Modal.Buttons, wantID)
+		if !ok {
+			t.Fatalf("%s (%dx%d): missing %q button in %+v", label, w, h, wantID, g.Modal.Buttons)
+		}
+		wantY := g.Modal.Box.Y + g.Modal.Box.H - 2
+		if btn.Rect.Y != wantY {
+			t.Errorf("%s (%dx%d): expected %q button at bottom row Y=%d, got Y=%d (box=%+v)", label, w, h, wantID, wantY, btn.Rect.Y, g.Modal.Box)
+		}
+		wantRight := g.Modal.Box.X + g.Modal.Box.W - 2
+		if btn.Rect.X+btn.Rect.W != wantRight {
+			t.Errorf("%s (%dx%d): expected %q button flush lower-right at %d, got right=%d (rect=%+v, box=%+v)", label, w, h, wantID, wantRight, btn.Rect.X+btn.Rect.W, btn.Rect, g.Modal.Box)
+		}
+		if !strings.Contains(txt, wantText) {
+			t.Errorf("%s (%dx%d): expected screen to contain %q:\n%s", label, w, h, wantText, txt)
+		}
+		if w < 80 && strings.Contains(txt, "esc "+wantText) {
+			t.Errorf("%s (%dx%d): mobile dismiss button should omit 'esc ' prefix:\n%s", label, w, h, txt)
+		}
+	}
+
+	// 1. Settings: [esc Close] on desktop, [Close] on mobile, lower-right.
+	assertLowerRightDismiss(t, "Settings desktop", 120, 34, &state.ModalState{Kind: state.ModalSettings}, "close", "esc Close")
+	assertLowerRightDismiss(t, "Settings mobile", 44, 28, &state.ModalState{Kind: state.ModalSettings}, "close", "Close")
+
+	// 2. Keybindings: [esc Close] on desktop, [Close] on mobile, lower-right.
+	assertLowerRightDismiss(t, "Keybindings desktop", 120, 34, &state.ModalState{Kind: state.ModalHelp}, "close", "esc Close")
+	assertLowerRightDismiss(t, "Keybindings mobile", 44, 28, &state.ModalState{Kind: state.ModalHelp}, "close", "Close")
+
+	// 3. Rename dialogs (workspace, tab, pane): [esc Cancel] on desktop, [Cancel] on mobile, lower-right.
+	for _, title := range []string{"Rename Workspace", "Rename Tab", "Rename Pane"} {
+		assertLowerRightDismiss(t, title+" desktop", 120, 34, &state.ModalState{Kind: state.ModalInput, Title: title, Query: "foo"}, "cancel", "esc Cancel")
+		assertLowerRightDismiss(t, title+" mobile", 44, 28, &state.ModalState{Kind: state.ModalInput, Title: title, Query: "foo"}, "cancel", "Cancel")
+	}
+
+	// 4. Launch Agent / Terminal: control buttons positioned at the bottom below all list rows + lower-right Close.
+	launcherModal := &state.ModalState{
+		Kind:         state.ModalLauncher,
+		LaunchTarget: "tab",
+		LauncherItems: []state.LauncherItem{
+			{Kind: "agent", Name: "Claude Code", Installed: true, Hotkey: '1'},
+			{Kind: "agent", Name: "Codex", Installed: true, Hotkey: '2'},
+			{Kind: "shell", Name: "Shell", Installed: true, Hotkey: '3'},
+		},
+	}
+	launcherModal.LauncherItems[0].Program.Key = "claude"
+	launcherModal.LauncherItems[0].Program.ModelFlag = "--model"
+	sim.SetSize(120, 34)
+	st.Modal = launcherModal
+	gLaunch := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtLaunch := screenText(sim)
+	if strings.Contains(txtLaunch, "✕") {
+		t.Errorf("Launcher modal should not render header ✕:\n%s", txtLaunch)
+	}
+	if len(gLaunch.Modal.Rows) < 3 {
+		t.Fatalf("expected 3 launcher rows, got %d", len(gLaunch.Modal.Rows))
+	}
+	lastRowBottom := gLaunch.Modal.Rows[len(gLaunch.Modal.Rows)-1].Rect.Y + gLaunch.Modal.Rows[len(gLaunch.Modal.Rows)-1].Rect.H
+	wantFooterY := gLaunch.Modal.Box.Y + gLaunch.Modal.Box.H - 2
+	for _, id := range []string{"target:tab", "target:split-v", "target:split-h", "prompt", "model", "squad:add", "close"} {
+		btn, ok := findBtn(gLaunch.Modal.Buttons, id)
+		if !ok {
+			t.Fatalf("Launcher desktop missing bottom control button %q in %+v", id, gLaunch.Modal.Buttons)
+		}
+		if btn.Rect.Y != wantFooterY {
+			t.Errorf("Launcher control %q should sit on bottom bar Y=%d, got Y=%d", id, wantFooterY, btn.Rect.Y)
+		}
+		if btn.Rect.Y <= lastRowBottom {
+			t.Errorf("Launcher control %q (Y=%d) should be below list rows (lastRowBottom=%d)", id, btn.Rect.Y, lastRowBottom)
+		}
+	}
+	assertLowerRightDismiss(t, "Launcher mobile", 44, 28, launcherModal, "close", "Close")
 }

@@ -664,18 +664,18 @@ func renderRowActionsModal(
 
 	var box layout.Rect
 	if isMobile {
-		desiredH := modalChromeH + maxInt(1, len(items))*3
+		desiredH := modalChromeH + maxInt(1, len(items))*3 + 3
 		if desiredH > full.H-8 {
-			desiredH = modalChromeH + len(items)
+			desiredH = modalChromeH + len(items) + 3
 		}
 		box = mobileModalRect(full, desiredH)
 	} else {
 		rowStep := 3
-		boxH := modalChromeH + len(items)*rowStep
+		boxH := modalChromeH + len(items)*rowStep + 3
 		maxBoxH := full.H - 4
 		if boxH > maxBoxH {
 			rowStep = 1
-			boxH = minInt(full.H, modalChromeH+len(items))
+			boxH = minInt(full.H, modalChromeH+len(items)+3)
 		}
 		if boxH > full.H {
 			boxH = full.H
@@ -703,7 +703,9 @@ func renderRowActionsModal(
 	}
 
 	bg := modalBodyBg(pal)
-	rowH, yOff, visRows := dialogRowLayout(len(items), inner.H)
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 3)
+	listH := maxInt(0, inner.H-actionBarH)
+	rowH, yOff, visRows := dialogRowLayout(len(items), listH)
 	top := m.Scroll
 	if sel < top {
 		top = sel
@@ -719,7 +721,7 @@ func renderRowActionsModal(
 	}
 	m.Scroll = top
 	y := inner.Y + yOff
-	maxY := inner.Y + inner.H
+	maxY := inner.Y + listH
 	for ri := 0; ri < visRows && top+ri < len(items); ri++ {
 		if y >= maxY {
 			break
@@ -771,6 +773,9 @@ func renderRowActionsModal(
 			drawText(screen, col, textY, avail, it.Label, tcell.StyleDefault.Background(rowBg).Foreground(lblCol).Bold(true))
 		}
 		y += hitH
+	}
+	if actionBarH > 0 {
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
 	}
 	return mg
 }

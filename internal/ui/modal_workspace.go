@@ -43,8 +43,8 @@ func renderPaneTransferModal(
 	if full.W >= 80 {
 		pitch = 1
 	}
-	desiredH := modalChromeH + 2 + maxInt(1, len(items))*pitch
-	box := centeredRect(full, 78, minInt(24, desiredH))
+	desiredH := modalChromeH + 5 + maxInt(1, len(items))*pitch
+	box := centeredRect(full, 78, minInt(26, desiredH))
 	footer := modalFooter(box.W, "↑↓ move  tab split:"+splitLabel+"  enter/click apply  esc close", "↑↓ · tab dir · enter · esc")
 	inner, mg := drawBox(screen, box, title, footer, pal)
 	if inner.Empty() {
@@ -82,9 +82,13 @@ func renderPaneTransferModal(
 		}
 	}
 
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 4)
 	listY := inner.Y + 2
-	listH := inner.H - 2
+	listH := inner.H - 2 - actionBarH
 	if listH <= 0 {
+		if actionBarH > 0 {
+			drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
+		}
 		return curX, curY, true, mg
 	}
 	sel := m.Selected
@@ -116,6 +120,9 @@ func renderPaneTransferModal(
 
 	if len(items) == 0 {
 		drawText(screen, inner.X+2, listY, inner.W-4, "no matching targets", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		if actionBarH > 0 {
+			drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
+		}
 		return curX, curY, true, mg
 	}
 
@@ -192,6 +199,9 @@ func renderPaneTransferModal(
 			}
 		}
 	}
+	if actionBarH > 0 {
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
+	}
 	return curX, curY, true, mg
 }
 
@@ -208,8 +218,8 @@ func renderNavigatorModal(
 	if full.W < 80 {
 		pitch = 3
 	}
-	desiredH := modalChromeH + 2 + maxInt(1, len(items))*pitch
-	box := centeredRect(full, 78, minInt(24, desiredH))
+	desiredH := modalChromeH + 5 + maxInt(1, len(items))*pitch
+	box := centeredRect(full, 78, minInt(26, desiredH))
 	inner, mg := drawBox(screen, box, "Session Navigator", modalFooter(box.W, "↑↓ move  enter/click jump  esc close", "↑↓ · tap/enter · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false, mg
@@ -232,9 +242,13 @@ func renderNavigatorModal(
 		}
 	}
 
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 4)
 	listY := inner.Y + 2
-	listH := inner.H - 2
+	listH := inner.H - 2 - actionBarH
 	if listH <= 0 {
+		if actionBarH > 0 {
+			drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
+		}
 		return curX, curY, true, mg
 	}
 	sel := m.Selected
@@ -266,6 +280,9 @@ func renderNavigatorModal(
 
 	if len(items) == 0 {
 		drawText(screen, inner.X+2, listY, inner.W-4, "no matches", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		if actionBarH > 0 {
+			drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
+		}
 		return curX, curY, true, mg
 	}
 
@@ -343,6 +360,9 @@ func renderNavigatorModal(
 		}
 	}
 
+	if actionBarH > 0 {
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
+	}
 	return curX, curY, true, mg
 }
 
@@ -753,6 +773,7 @@ func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppSta
 				modalActionBtn{"remove", remChip},
 			)
 		}
+		btns = append(btns, modalCloseBtn())
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 	return mg
@@ -779,9 +800,9 @@ func renderTabListModal(
 		tabCount = len(ws.Tabs)
 	}
 	desiredH := modalChromeH + tabCount*modalRowPitch(full, tabCount) + 3
-	maxW := 62
+	maxW := 70
 	if m.HasAnchor {
-		maxW = 54
+		maxW = 64
 	}
 	box := anchoredModalRect(full, maxW, minInt(22, desiredH), m)
 	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter switch  n new  r rename  d close tab  esc close", "tap · n new · r rename · d close"), pal)
@@ -934,6 +955,7 @@ func renderTabListModal(
 				btns = append(btns, modalActionBtn{"tab:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
 		}
+		btns = append(btns, modalCloseBtn())
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 	return mg
@@ -966,7 +988,7 @@ func renderPaneListModal(
 		paneCount = 1
 	}
 	desiredH := modalChromeH + paneCount*modalRowPitch(full, paneCount) + 3
-	box := anchoredModalRect(full, 84, minInt(22, desiredH), m)
+	box := anchoredModalRect(full, 96, minInt(22, desiredH), m)
 	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter focus  v/- split  z zoom  ! break  r rename  d close pane  esc close", "tap · v split · r rename · d close"), pal)
 	if inner.Empty() {
 		return mg
@@ -1129,7 +1151,7 @@ func renderPaneListModal(
 			zoomLbl = "Unzoom"
 		}
 		switch {
-		case inner.W >= 78:
+		case inner.W >= 88:
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
@@ -1145,7 +1167,7 @@ func renderPaneListModal(
 				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
 				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close Pane", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
-		case inner.W >= 62:
+		case inner.W >= 72:
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
@@ -1158,7 +1180,7 @@ func renderPaneListModal(
 				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
 				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
-		case inner.W >= 32:
+		case inner.W >= 42:
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
@@ -1167,7 +1189,7 @@ func renderPaneListModal(
 				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
 				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
-		case inner.W >= 26:
+		case inner.W >= 34:
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
@@ -1178,13 +1200,14 @@ func renderPaneListModal(
 			}
 		default:
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
+				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary, Compact: inner.W < 28}})
 			}
-			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
+			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Split", HotkeyIdx: -1, Tone: ChipIdle, Compact: inner.W < 28}})
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger, Compact: inner.W < 28}})
 			}
 		}
+		btns = append(btns, modalCloseBtn())
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 	return mg

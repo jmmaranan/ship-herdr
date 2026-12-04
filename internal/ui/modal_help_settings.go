@@ -217,7 +217,7 @@ func renderHelpModal(
 			return 0, 0, false, mg
 		}
 
-		// Standard action chips: Rebind, Reset, Save / Save* (left-aligned, 1-cell spacing).
+		// Standard action chips: Rebind, Reset, Save / Save* on left, Close pinned lower-right.
 		saveChip := HotkeyChip{KeyHint: "^s", Label: "Save", HotkeyIdx: -1, Tone: ChipSuccess}
 		if m.KeysDirty {
 			saveChip = HotkeyChip{KeyHint: "^s", Label: "Save*", HotkeyIdx: -1, Tone: ChipSuccessFill}
@@ -226,6 +226,7 @@ func renderHelpModal(
 			{"rebind", HotkeyChip{KeyHint: "↵", Label: "Rebind", HotkeyIdx: -1, Tone: ChipPrimary}},
 			{"reset", HotkeyChip{KeyHint: "^r", Label: "Reset", HotkeyIdx: -1, Tone: ChipIdle}},
 			{"save", saveChip},
+			modalCloseBtn(),
 		})
 	}
 	return curX, inner.Y, true, mg
@@ -329,7 +330,7 @@ func renderSettingsModal(
 	if full.W < 80 {
 		pitch = 3
 	}
-	desiredH := modalChromeH + 2 + maxInt(1, len(rows))*pitch
+	desiredH := modalChromeH + 5 + maxInt(1, len(rows))*pitch
 	box := centeredRect(full, 68, minInt(30, desiredH))
 	inner, mg := drawBox(screen, box, "Settings", modalFooter(box.W, "type to search  ↑↓ select  ←→/enter/tap change  esc close", "/ search · ↑↓ · tap · esc"), pal)
 	if inner.Empty() {
@@ -387,15 +388,22 @@ func renderSettingsModal(
 		}
 	}
 
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 4)
 	listY := inner.Y + 2
-	listH := inner.H - 2
+	listH := inner.H - 2 - actionBarH
 	if listH <= 0 {
+		if actionBarH > 0 {
+			drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
+		}
 		return curX, inner.Y, true, mg
 	}
 	if len(rows) == 0 {
 		m.Selected = 0
 		m.Scroll = 0
 		drawText(screen, inner.X+2, listY, maxInt(1, inner.W-4), "No matching settings — press Esc to clear search", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+		if actionBarH > 0 {
+			drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
+		}
 		return curX, inner.Y, true, mg
 	}
 
@@ -485,6 +493,9 @@ func renderSettingsModal(
 		if availVal := inner.X + inner.W - vx - rightPad; availVal > 0 {
 			drawText(screen, vx, textY, availVal, valText, valStyle)
 		}
+	}
+	if actionBarH > 0 {
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
 	}
 	return curX, inner.Y, true, mg
 }

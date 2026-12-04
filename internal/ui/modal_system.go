@@ -23,8 +23,8 @@ func renderPaletteModal(
 	if full.W < 80 {
 		pitch = 3
 	}
-	desiredH := modalChromeH + 2 + maxInt(1, len(m.PaletteItems))*pitch
-	box := centeredRect(full, 78, minInt(24, desiredH))
+	desiredH := modalChromeH + 5 + maxInt(1, len(m.PaletteItems))*pitch
+	box := centeredRect(full, 78, minInt(26, desiredH))
 	inner, mg := drawBox(screen, box, "Command Palette", modalFooter(box.W, "↑↓ move  enter/tap run  esc close", "↑↓ · tap/enter · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false, mg
@@ -47,15 +47,22 @@ func renderPaletteModal(
 		}
 	}
 
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 4)
 	listY := inner.Y + 2
-	listH := inner.H - 2
+	listH := inner.H - 2 - actionBarH
 	if listH <= 0 {
+		if actionBarH > 0 {
+			drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
+		}
 		return curX, inner.Y, true, mg
 	}
 
 	items := m.PaletteItems
 	if len(items) == 0 {
 		drawText(screen, inner.X+2, listY, inner.W-4, "no matching commands", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		if actionBarH > 0 {
+			drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
+		}
 		return curX, inner.Y, true, mg
 	}
 	sel := m.Selected
@@ -143,6 +150,9 @@ func renderPaletteModal(
 		if sw > 0 && maxX-sw >= x {
 			drawText(screen, maxX-sw, textY, sw, it.Shortcut, tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow))
 		}
+	}
+	if actionBarH > 0 {
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
 	}
 	return curX, inner.Y, true, mg
 }
@@ -443,7 +453,7 @@ func renderShipMenuModal(
 	}
 
 	rowStep := 1
-	contentRows := len(items)*rowStep + 3
+	contentRows := len(items)*rowStep + 3 + 3
 	boxH := contentRows + modalChromeH
 	bottomDockH := 1
 	maxH := full.H - bottomDockH
@@ -503,11 +513,13 @@ func renderShipMenuModal(
 			top--
 		}
 	}
-	if inner.H > 0 && selLine >= top+inner.H {
-		top = selLine - inner.H + 1
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 3)
+	listH := maxInt(0, inner.H-actionBarH)
+	if listH > 0 && selLine >= top+listH {
+		top = selLine - listH + 1
 	}
-	if top > len(lines)-inner.H {
-		top = len(lines) - inner.H
+	if top > len(lines)-listH {
+		top = len(lines) - listH
 	}
 	if top < 0 {
 		top = 0
@@ -515,10 +527,10 @@ func renderShipMenuModal(
 	if m != nil {
 		m.Scroll = top
 	}
-	mg.ListH = inner.H
+	mg.ListH = listH
 
 	y := inner.Y
-	maxY := inner.Y + inner.H
+	maxY := inner.Y + listH
 	for li := top; li < len(lines) && y < maxY; li++ {
 		ln := lines[li]
 		if ln.isBlank {
@@ -584,6 +596,9 @@ func renderShipMenuModal(
 		}
 		y++
 	}
+	if actionBarH > 0 {
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
+	}
 	return mg
 }
 
@@ -598,7 +613,7 @@ func renderMobileShipQuickSheet(
 	sel int,
 	pal config.Palette,
 ) ModalGeometry {
-	desiredH := modalChromeH + maxInt(1, len(items))*3
+	desiredH := modalChromeH + maxInt(1, len(items))*3 + 3
 	box := mobileModalRect(full, desiredH)
 
 	title := "Ship"
@@ -611,7 +626,9 @@ func renderMobileShipQuickSheet(
 	}
 
 	bg := modalBodyBg(pal)
-	rowH, yOff, visRows := dialogRowLayout(len(items), inner.H)
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 3)
+	listH := maxInt(0, inner.H-actionBarH)
+	rowH, yOff, visRows := dialogRowLayout(len(items), listH)
 	top := 0
 	if m != nil {
 		top = m.Scroll
@@ -632,7 +649,7 @@ func renderMobileShipQuickSheet(
 		m.Scroll = top
 	}
 	y := inner.Y + yOff
-	maxY := inner.Y + inner.H
+	maxY := inner.Y + listH
 
 	for ri := 0; ri < visRows && top+ri < len(items); ri++ {
 		if y >= maxY {
@@ -706,6 +723,9 @@ func renderMobileShipQuickSheet(
 		y += hitH
 	}
 
+	if actionBarH > 0 {
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{modalCloseBtn()})
+	}
 	return mg
 }
 

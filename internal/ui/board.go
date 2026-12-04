@@ -59,49 +59,6 @@ func boardColumnAccent(col int, pal config.Palette) (rune, tcell.Color) {
 	}
 }
 
-func drawBoardActionBar(
-	screen tcell.Screen,
-	inner layout.Rect,
-	ruleY, barY int,
-	pal config.Palette,
-	mg *ModalGeometry,
-	btns []modalActionBtn,
-) {
-	bg := modalBodyBg(pal)
-	if ruleY >= inner.Y && ruleY < inner.Y+inner.H {
-		ruleStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Surface1)
-		for sx := inner.X; sx < inner.X+inner.W; sx++ {
-			screen.SetContent(sx, ruleY, '─', nil, ruleStyle)
-		}
-	}
-	if barY < inner.Y || barY >= inner.Y+inner.H {
-		return
-	}
-	x := inner.X
-	maxX := inner.X + inner.W
-	// Reserve any trailing close button right-aligned first so it is never dropped on 32-col phones.
-	if n := len(btns); n > 0 && btns[n-1].id == "close" {
-		closeBtn := btns[n-1]
-		resolved := closeBtn.chip
-		if mg != nil {
-			resolved = modalChip(*mg, resolved)
-		}
-		if cw := resolved.Width(); cw > 0 && maxX-cw >= x {
-			closeX := maxX - cw
-			drawModalHotkeyChip(screen, closeX, barY, maxX, closeBtn.chip, pal, closeBtn.id, mg)
-			maxX = closeX - 1
-			btns = btns[:n-1]
-		}
-	}
-	for _, b := range btns {
-		w := drawModalHotkeyChip(screen, x, barY, maxX, b.chip, pal, b.id, mg)
-		if w <= 0 {
-			continue
-		}
-		x += w + 1
-	}
-}
-
 func renderBoardModal(
 	screen tcell.Screen,
 	full layout.Rect,
@@ -592,16 +549,17 @@ func renderBoardModal(
 			canSettle := selectedEntry.Status != "working" && selectedEntry.Status != "blocked" && selectedEntry.Status != "error"
 			canSnooze := selectedEntry.Status != "blocked" && selectedEntry.Status != "error"
 			if isMobile {
-				btns = append(btns, modalActionBtn{"board:focus", HotkeyChip{Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
+				compactMob := inner.W < 40
+				btns = append(btns, modalActionBtn{"board:focus", HotkeyChip{Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary, Compact: compactMob}})
 				if selectedEntry.Status == "blocked" {
 					btns = append(btns,
-						modalActionBtn{"board:yes", HotkeyChip{Label: "Yes", HotkeyIdx: -1, Tone: ChipPrimaryTonal}},
-						modalActionBtn{"board:no", HotkeyChip{Label: "No", HotkeyIdx: -1, Tone: ChipDanger}},
+						modalActionBtn{"board:yes", HotkeyChip{Label: "Yes", HotkeyIdx: -1, Tone: ChipPrimaryTonal, Compact: compactMob}},
+						modalActionBtn{"board:no", HotkeyChip{Label: "No", HotkeyIdx: -1, Tone: ChipDanger, Compact: compactMob}},
 					)
 				}
-				btns = append(btns, modalActionBtn{"board:reply", HotkeyChip{Label: "Reply", HotkeyIdx: -1, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"board:reply", HotkeyChip{Label: "Reply", HotkeyIdx: -1, Tone: ChipIdle, Compact: compactMob}})
 				if selectedEntry.Status == "working" || selectedEntry.Status == "error" {
-					btns = append(btns, modalActionBtn{"board:interrupt", HotkeyChip{Label: "Int", HotkeyIdx: -1, Tone: ChipIdle}})
+					btns = append(btns, modalActionBtn{"board:interrupt", HotkeyChip{Label: "Int", HotkeyIdx: -1, Tone: ChipIdle, Compact: compactMob}})
 				}
 				if canSettle {
 					settleLbl := "Settle"
@@ -614,14 +572,14 @@ func renderBoardModal(
 							settleLbl = "Uns"
 						}
 					}
-					btns = append(btns, modalActionBtn{"board:settle", HotkeyChip{Label: settleLbl, HotkeyIdx: -1, Tone: ChipIdle}})
+					btns = append(btns, modalActionBtn{"board:settle", HotkeyChip{Label: settleLbl, HotkeyIdx: -1, Tone: ChipIdle, Compact: compactMob}})
 				}
 				if canSnooze {
 					snoozeLbl := "Snooze"
 					if inner.W < 34 {
 						snoozeLbl = "Zzz"
 					}
-					btns = append(btns, modalActionBtn{"board:snooze", HotkeyChip{Label: snoozeLbl, HotkeyIdx: -1, Tone: ChipIdle}})
+					btns = append(btns, modalActionBtn{"board:snooze", HotkeyChip{Label: snoozeLbl, HotkeyIdx: -1, Tone: ChipIdle, Compact: compactMob}})
 				}
 			} else {
 				btns = append(btns, modalActionBtn{"board:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
@@ -651,14 +609,8 @@ func renderBoardModal(
 				}
 			}
 		}
-		if isMobile {
-			btns = append(btns, modalActionBtn{"close", HotkeyChip{Label: "×", HotkeyIdx: -1, Tone: ChipIdle}})
-		} else if inner.W < 72 {
-			btns = append(btns, modalActionBtn{"close", HotkeyChip{KeyHint: "esc", Label: "", HotkeyIdx: -1, Tone: ChipIdle}})
-		} else {
-			btns = append(btns, modalActionBtn{"close", HotkeyChip{KeyHint: "esc", Label: "Close", HotkeyIdx: -1, Tone: ChipIdle}})
-		}
-		drawBoardActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
+		btns = append(btns, modalCloseBtn())
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 
 	return mg
