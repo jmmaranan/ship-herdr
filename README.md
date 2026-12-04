@@ -157,7 +157,7 @@ go build -ldflags "-s -w -X main.version=0.3.1 -X main.commit=$(git rev-parse --
 | `prefix G` / `S` / `F` | Cycle sidebar grouping (`type`/`agent`/`none`), sort, or attention filter (`!`) |
 | `prefix e` | Open focused pane scrollback in `$EDITOR` |
 | `prefix V` | Paste clipboard image as file path (local & SSH) |
-| `prefix m` / `t` / `:` | Machines / Templates / Run custom command |
+| `prefix m` / `t` (or `A`) / `:` | Machines / Agent & Template Launcher / Run custom command |
 | `prefix *` / `prefix u` / `prefix ctrl+k` / `prefix ctrl+n` | Pin agent / Toggle read-unread / Toggle `--keep` / Rename agent |
 | `^l` / `^a` / `^x` / `^w` *(in Launcher)* | Pick agent model / Queue pane in Multi-Agent Squad tab / Pop pane / Save Squad as `[[recipe]]` |
 | `z` / `e` *(in HERD / Board)* | Cycle agent snooze (`+15m` / `+1h` / until change) / Toggle settle into shelf |

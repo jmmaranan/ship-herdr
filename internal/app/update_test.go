@@ -88,8 +88,8 @@ func TestUpdatePopupStatusClickSkipAndRunInTab(t *testing.T) {
 		}, nil
 	}
 
-	runErr := make(chan error, 1)
-	go func() { runErr <- a.Run(ctx) }()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	waitFor := func(desc string, cond func() bool) {
 		t.Helper()
@@ -245,8 +245,8 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 		return &update.Result{CurrentVersion: "0.1.4", LatestVersion: "0.1.4", HasUpdate: false}, nil
 	}
 
-	runErr := make(chan error, 1)
-	go func() { runErr <- a.Run(ctx) }()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	waitFor := func(desc string, cond func() bool) {
 		t.Helper()
@@ -768,8 +768,8 @@ func TestPeriodicUpdateCheckAndTypingSafeNotification(t *testing.T) {
 		}, nil
 	}
 
-	runErr := make(chan error, 1)
-	go func() { runErr <- a.Run(ctx) }()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	waitFor := func(desc string, cond func() bool) {
 		t.Helper()
@@ -1296,14 +1296,8 @@ func TestTriageFirstMessageBrokenTemplatesWatchAndCoreHealth(t *testing.T) {
 		t.Fatalf("unexpected ctrl+c/still_working toast: %q isErr=%v", msg, isErr)
 	}
 
-	// 2. Broken template is refused in both Templates modal and Quick Launcher with its actual error.
+	// 2. Broken template is refused in Quick Launcher with its actual error.
 	a.state.Templates = []hc.TemplateInfo{{Name: "badtpl", Error: "bad frontmatter"}}
-	mTpl := &state.ModalState{Kind: state.ModalTemplates, Selected: 0}
-	a.state.Modal = mTpl
-	a.launchSelectedTemplate(ctx, mTpl)
-	if a.state.Modal != mTpl || a.state.Toast == nil || !strings.Contains(a.state.Toast.Message, "bad frontmatter") {
-		t.Fatalf("expected broken template launch to stay open and toast error, got modal=%+v toast=%+v", a.state.Modal, a.state.Toast)
-	}
 	mLaunch := &state.ModalState{
 		Kind:          state.ModalLauncher,
 		Selected:      0,
@@ -1311,8 +1305,8 @@ func TestTriageFirstMessageBrokenTemplatesWatchAndCoreHealth(t *testing.T) {
 	}
 	a.state.Modal = mLaunch
 	a.launchLauncherSelected(ctx, mLaunch, "tab")
-	if a.state.Toast == nil || !strings.Contains(a.state.Toast.Message, "bad frontmatter") {
-		t.Fatalf("expected launcher broken template to toast actual error, got %+v", a.state.Toast)
+	if a.state.Modal != mLaunch || a.state.Toast == nil || !strings.Contains(a.state.Toast.Message, "bad frontmatter") {
+		t.Fatalf("expected launcher broken template to stay open and toast actual error, got modal=%+v toast=%+v", a.state.Modal, a.state.Toast)
 	}
 
 	// 3. handleFirstMessageOutcome(sent=false) stores failed task, pushes Alert Inbox notification,
@@ -1857,15 +1851,15 @@ func TestLauncherModelPickerSquadBuilderAndRecipeTaskLaunch(t *testing.T) {
 	// Select Antigravity -> ^l -> type "pro" -> Enter -> ^a (Pane 1).
 	m.Selected = findIdx("antigravity")
 	a.handleLauncherModalKey(ctx, m, tcell.NewEventKey(tcell.KeyCtrlL, 0, tcell.ModCtrl))
-	if !m.ModelMode || m.ModelTargetKey != "antigravity" {
-		t.Fatalf("expected ModelMode for antigravity, got %+v", m)
+	if m.LauncherMode != state.LauncherModel || m.ModelTargetKey != "antigravity" {
+		t.Fatalf("expected LauncherModel for antigravity, got %+v", m)
 	}
 	for _, r := range "pro" {
 		a.handleLauncherModalKey(ctx, m, tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
 	}
 	a.handleLauncherModalKey(ctx, m, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
-	if m.ModelMode || m.LauncherModels["antigravity"] != "pro" {
-		t.Fatalf("expected antigravity model saved as 'pro', got mode=%v models=%+v", m.ModelMode, m.LauncherModels)
+	if m.LauncherMode != state.LauncherFilter || m.LauncherModels["antigravity"] != "pro" {
+		t.Fatalf("expected antigravity model saved as 'pro', got mode=%v models=%+v", m.LauncherMode, m.LauncherModels)
 	}
 	a.handleLauncherModalKey(ctx, m, tcell.NewEventKey(tcell.KeyCtrlA, 0, tcell.ModCtrl))
 
@@ -2014,15 +2008,15 @@ func TestLauncherModelPickerSquadBuilderAndRecipeTaskLaunch(t *testing.T) {
 	m2.Selected = findIdx("claude")
 	a.handleLauncherModalKey(ctx, m2, tcell.NewEventKey(tcell.KeyCtrlK, 0, tcell.ModCtrl))
 	a.handleLauncherModalKey(ctx, m2, tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
-	if m2.TaskPrompt != "" || m2.PromptMode {
-		t.Fatalf("expected Esc in PromptMode to clear TaskPrompt, got prompt=%q mode=%v", m2.TaskPrompt, m2.PromptMode)
+	if m2.TaskPrompt != "" || m2.LauncherMode != state.LauncherFilter {
+		t.Fatalf("expected Esc in LauncherTask to clear TaskPrompt, got prompt=%q mode=%v", m2.TaskPrompt, m2.LauncherMode)
 	}
-	// Shells-only Squad must refuse PromptMode on Tab/^k.
+	// Shells-only Squad must refuse LauncherTask on Tab/^k.
 	shellItem := m2.LauncherItems[0]
 	m2.SquadPanes = []state.SquadPaneSpec{{Item: shellItem}, {Item: shellItem}}
 	a.handleLauncherModalKey(ctx, m2, tcell.NewEventKey(tcell.KeyCtrlK, 0, tcell.ModCtrl))
-	if m2.PromptMode {
-		t.Fatalf("expected shells-only Squad to skip PromptMode")
+	if m2.LauncherMode != state.LauncherFilter {
+		t.Fatalf("expected shells-only Squad to skip LauncherTask")
 	}
 	// Failed Squad preflight (e.g. invalid model on shell/unsupported pane) must keep modal, queue, and prompt intact.
 	m2.SquadPanes = []state.SquadPaneSpec{{Item: shellItem, Model: "opus"}, {Item: agyItem}}

@@ -105,10 +105,8 @@ func TestPillar6PaneOpsUnreadToggleAndDetachPersist(t *testing.T) {
 		InitialCwd:    tmpDir,
 	})
 
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- a.Run(ctx)
-	}()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	readState := func(fn func(*state.AppState) bool) bool {
 		ch := make(chan bool, 1)

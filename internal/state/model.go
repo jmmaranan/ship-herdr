@@ -239,7 +239,6 @@ const (
 	ModalMachines
 	ModalWorktrees
 	ModalNewWorktree
-	ModalTemplates
 	ModalLauncher
 	ModalPalette
 	ModalPaneTransfer
@@ -349,6 +348,15 @@ type SquadPaneSpec struct {
 	Model string
 }
 
+// LauncherMode identifies the active sub-mode inside ModalLauncher.
+type LauncherMode int
+
+const (
+	LauncherFilter LauncherMode = iota // filter agents/templates, queue Squad panes
+	LauncherTask                       // type an optional task prompt (^k / Tab)
+	LauncherModel                      // pick or type a per-agent --model value (^l)
+)
+
 // ModalState stores UI state for the currently open modal overlay.
 type ModalState struct {
 	Kind             ModalKind
@@ -368,12 +376,11 @@ type ModalState struct {
 	Items            []NavigatorItem
 	LauncherItems    []LauncherItem
 	PaletteItems     []PaletteItem
-	PromptMode       bool
+	LauncherMode     LauncherMode
 	TaskPrompt       string
 	TaskPromptTarget string            // agent key / name (or "squad") that TaskPrompt was typed for
-	ModelMode        bool              // Launcher inline model picker/input sub-mode (^l)
-	ModelInput       string            // Launcher model text buffer while ModelMode is true
-	ModelTargetKey   string            // canonical agent key being edited in ModelMode
+	ModelInput       string            // Launcher model text buffer while LauncherMode == LauncherModel
+	ModelTargetKey   string            // canonical agent key being edited in LauncherModel
 	LauncherModels   map[string]string // per-agent-key chosen model IDs during Launcher session
 	SquadPanes       []SquadPaneSpec   // queued panes for multi-agent Squad tab (^a to add)
 	LaunchTarget     string            // "", "tab", "split-v", "split-h" (Launcher target chip)

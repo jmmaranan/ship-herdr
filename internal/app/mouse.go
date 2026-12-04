@@ -1532,8 +1532,6 @@ func (a *App) scrollModalBy(m *state.ModalState, delta int) {
 		count = 1 + len(a.state.Machines)
 	case state.ModalWorktrees:
 		count = len(m.Worktrees)
-	case state.ModalTemplates:
-		count = len(a.state.Templates)
 	case state.ModalLauncher:
 		count = len(m.LauncherItems)
 	case state.ModalPalette:
@@ -1698,14 +1696,14 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		case "target:tab", "target:split-v", "target:split-h":
 			m.LaunchTarget = strings.TrimPrefix(b.ID, "target:")
 		case "prompt":
-			if m.PromptMode {
-				m.PromptMode = false
+			if m.LauncherMode == state.LauncherTask {
+				m.LauncherMode = state.LauncherFilter
 			} else {
 				a.enterLauncherPromptMode(m)
 			}
 		case "model":
-			if m.ModelMode {
-				m.ModelMode = false
+			if m.LauncherMode == state.LauncherModel {
+				m.LauncherMode = state.LauncherFilter
 				m.ModelInput = ""
 			} else {
 				a.openLauncherModelPicker(m)
@@ -1715,7 +1713,7 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		case "model:apply":
 			a.applyLauncherModel(m, m.ModelInput)
 		case "model:cancel":
-			m.ModelMode = false
+			m.LauncherMode = state.LauncherFilter
 			m.ModelInput = ""
 		case "squad:add":
 			a.addSelectedToSquad(m)
@@ -1833,15 +1831,12 @@ func (a *App) activateModalRow(ctx context.Context, m *state.ModalState, rowIdx 
 	case state.ModalPaneTransfer:
 		m.Selected = rowIdx
 		a.confirmPaneTransferSelection(ctx, m)
-	case state.ModalTemplates:
-		m.Selected = rowIdx
-		a.launchSelectedTemplate(ctx, m)
 	case state.ModalPalette:
 		m.Selected = rowIdx
 		a.confirmPaletteSelection(ctx, m)
 	case state.ModalLauncher:
 		m.Selected = rowIdx
-		if m.ModelMode {
+		if m.LauncherMode == state.LauncherModel {
 			a.openLauncherModelPicker(m)
 		} else if len(m.SquadPanes) == 0 {
 			a.launchLauncherSelected(ctx, m, "")

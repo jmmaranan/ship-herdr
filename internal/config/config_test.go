@@ -329,3 +329,32 @@ func TestLegacyOpenNotificationsMigratesToOpenBoard(t *testing.T) {
 		t.Fatalf("expected merged prefix+shift+i -> ActionOpenBoard, got %+v ok=%v", b, ok)
 	}
 }
+
+func TestLegacyOpenTemplatesMigratesToOpenLauncher(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	raw := "[keys]\nopen_templates = [\"prefix+y\"]\nrun_command = [\"prefix+t\"]\n"
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, km, diags := Load(path)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected load diags: %v", diags)
+	}
+	if len(cfg.Keys.OpenTemplates) != 0 {
+		t.Fatalf("expected deprecated OpenTemplates cleared after migration, got %v", cfg.Keys.OpenTemplates)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'y', tcell.ModNone)); !ok || b.Action != ActionOpenLauncher {
+		t.Fatalf("expected migrated prefix+y -> ActionOpenLauncher, got %+v ok=%v", b, ok)
+	}
+	// User moved Templates off prefix+t and bound prefix+t to run_command: must NOT be hijacked.
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 't', tcell.ModNone)); !ok || b.Action != ActionRunCommand {
+		t.Fatalf("expected prefix+t -> ActionRunCommand when user moved open_templates off prefix+t, got %+v ok=%v", b, ok)
+	}
+	// Default bindings include both prefix+shift+a and prefix+t.
+	defCfg := Default()
+	defKM, _ := BuildKeymap(defCfg.Keys)
+	if b, ok := defKM.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 't', tcell.ModNone)); !ok || b.Action != ActionOpenLauncher {
+		t.Fatalf("expected default prefix+t -> ActionOpenLauncher, got %+v ok=%v", b, ok)
+	}
+}

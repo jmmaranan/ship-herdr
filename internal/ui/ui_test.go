@@ -291,7 +291,7 @@ func TestRenderLauncherModalAndAnimatedSpinner(t *testing.T) {
 	}
 
 	// Task prompt mode inside launcher modal.
-	st.Modal.PromptMode = true
+	st.Modal.LauncherMode = state.LauncherTask
 	st.Modal.Extra = "Claude Code"
 	st.Modal.TaskPrompt = "audit auth flow"
 	Render(sim, st, mapVT{p1.ID: vt1}, cfg, pal, km, t1)
@@ -739,7 +739,6 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 		{Kind: state.ModalInput, Title: "Rename Tab", Prompt: "Tab name:", Query: "api"},
 		{Kind: state.ModalConfirm, Title: "Close Tab", ConfirmMessage: "Close tab 'mobile-app' and kill all 3 panes?"},
 		{Kind: state.ModalMachines},
-		{Kind: state.ModalTemplates},
 		{Kind: state.ModalLauncher, LauncherItems: st.BuildLauncherItems(map[string]bool{"claude": true}, "")},
 	}
 	for _, m := range modals {
@@ -3394,9 +3393,9 @@ func TestDialogFooterAlignmentLauncherTasKMobileTabListAndSymmetricDrawers(t *te
 			t.Errorf("expected desktop Launcher chip %q:\n%s", want, txtLaunch)
 		}
 	}
-	// 2b. Launcher ModelMode inline picker + Squad Tray rendering.
+	// 2b. Launcher LauncherModel inline picker + Squad Tray rendering.
 	st.Modal.Selected = 1 // Claude Code
-	st.Modal.ModelMode = true
+	st.Modal.LauncherMode = state.LauncherModel
 	st.Modal.Extra = "Claude Code"
 	st.Modal.ModelInput = "opus"
 	gModPick := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
@@ -3415,7 +3414,7 @@ func TestDialogFooterAlignmentLauncherTasKMobileTabListAndSymmetricDrawers(t *te
 			t.Errorf("expected Launcher ModelMode button %q in %+v", want, gModPick.Modal.Buttons)
 		}
 	}
-	st.Modal.ModelMode = false
+	st.Modal.LauncherMode = state.LauncherFilter
 	st.Modal.LauncherModels = map[string]string{"claude": "opus"}
 	st.Modal.SquadPanes = []state.SquadPaneSpec{
 		{Item: state.LauncherItem{Kind: "agent", Name: "Antigravity"}, Model: "pro"},
@@ -3827,15 +3826,7 @@ func TestBrokenTemplatesAndCoreHealthModalRender(t *testing.T) {
 		{Name: "broken", Error: "invalid YAML frontmatter"},
 	}
 
-	// 1. ModalTemplates displays broken template error text.
-	st.Modal = &state.ModalState{Kind: state.ModalTemplates, Title: "Templates"}
-	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	txt := screenText(sim)
-	if !strings.Contains(txt, "broken") || !strings.Contains(txt, "invalid YAML frontmatter") {
-		t.Fatalf("expected ModalTemplates to show broken template error:\n%s", txt)
-	}
-
-	// 2. ModalLauncher marks broken template with error badge & description.
+	// 1. ModalLauncher marks broken template with error badge & description.
 	st.Modal = &state.ModalState{
 		Kind:          state.ModalLauncher,
 		Title:         "Launch",

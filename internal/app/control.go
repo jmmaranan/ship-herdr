@@ -425,8 +425,6 @@ func modalString(k state.ModalKind) string {
 		return "worktrees"
 	case state.ModalNewWorktree:
 		return "new_worktree"
-	case state.ModalTemplates:
-		return "templates"
 	case state.ModalLauncher:
 		return "launcher"
 	case state.ModalPalette:

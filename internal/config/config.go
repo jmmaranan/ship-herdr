@@ -150,7 +150,7 @@ type KeysConfig struct {
 	ClearPane              []string              `toml:"clear_pane"`
 	OpenMachines           []string              `toml:"open_machines"`
 	OpenWorktrees          []string              `toml:"open_worktrees"`
-	OpenTemplates          []string              `toml:"open_templates"`
+	OpenTemplates          []string              `toml:"open_templates,omitempty"` // legacy alias migrated to OpenLauncher
 	OpenLauncher           []string              `toml:"open_launcher"`
 	PasteImage             []string              `toml:"paste_image"`
 	RunCommand             []string              `toml:"run_command"`
@@ -269,6 +269,27 @@ func Load(path string) (Config, *Keymap, []string) {
 			}
 		}
 		cfg.Keys.OpenNotifications = nil
+
+		// Migrate legacy `keys.open_templates` (retired Templates modal) onto `keys.open_launcher`.
+		// If only `open_templates` was defined, drop the default `prefix+t` alias before merging
+		// so a user who rebound `prefix+t` to another action isn't silently hijacked.
+		if md.IsDefined("keys", "open_templates") && len(cfg.Keys.OpenTemplates) > 0 {
+			if !md.IsDefined("keys", "open_launcher") {
+				cfg.Keys.OpenLauncher = []string{"prefix+shift+a"}
+			}
+			seen := make(map[string]bool, len(cfg.Keys.OpenLauncher))
+			for _, s := range cfg.Keys.OpenLauncher {
+				seen[strings.ToLower(strings.TrimSpace(s))] = true
+			}
+			for _, s := range cfg.Keys.OpenTemplates {
+				norm := strings.ToLower(strings.TrimSpace(s))
+				if norm != "" && !seen[norm] {
+					cfg.Keys.OpenLauncher = append(cfg.Keys.OpenLauncher, s)
+					seen[norm] = true
+				}
+			}
+		}
+		cfg.Keys.OpenTemplates = nil
 	}
 
 	cfg.FocusColor = NormalizeFocusColor(cfg.FocusColor)

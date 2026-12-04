@@ -389,10 +389,8 @@ func TestPillar5LiveGitContextRecipesPaletteAndCLIEndToEnd(t *testing.T) {
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 	defer a.CloseClient()
 
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- a.Run(ctx)
-	}()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	postSync := func(fn func()) {
 		done := make(chan struct{})

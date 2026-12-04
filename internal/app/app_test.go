@@ -41,6 +41,25 @@ func simText(s tcell.SimulationScreen) string {
 	return sb.String()
 }
 
+func startTestAppRun(t *testing.T, a *App, ctx context.Context, cancel context.CancelFunc) (<-chan error, func()) {
+	t.Helper()
+	errCh := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		errCh <- a.Run(ctx)
+	}()
+	return errCh, func() {
+		t.Helper()
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("a.Run did not exit within 5s after cancel")
+		}
+	}
+}
+
 func TestAppEndToEndWithLiveHerdrCore(t *testing.T) {
 	hcPath, err := exec.LookPath("hc")
 	if err != nil {
@@ -102,10 +121,8 @@ func TestAppEndToEndWithLiveHerdrCore(t *testing.T) {
 	})
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- a.Run(ctx)
-	}()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	readScreen := func() string {
 		ch := make(chan string, 1)
@@ -302,10 +319,8 @@ func TestAppInheritsHerdrAppTabNamesAndLiveRenames(t *testing.T) {
 	})
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- a.Run(ctx)
-	}()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	readScreen := func() string {
 		ch := make(chan string, 1)
@@ -428,10 +443,8 @@ func TestAppInteropLabelsLiveAdoptionSubAgentsAndReconnect(t *testing.T) {
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 	defer a.CloseClient()
 
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- a.Run(ctx)
-	}()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	readScreen := func() string {
 		ch := make(chan string, 1)
@@ -626,10 +639,8 @@ func TestNoDuplicateAttachOnRapidRecomputeAndTypedEcho(t *testing.T) {
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 	defer a.CloseClient()
 
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- a.Run(ctx)
-	}()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	// Hammer recomputeAndSync / resizes immediately at startup to provoke any concurrent-attach race.
 	for i := 0; i < 6; i++ {
@@ -756,10 +767,8 @@ func TestAppLauncherFocusWindowAlertsAndShiftEnterLive(t *testing.T) {
 		alerts <- alertEvent{mode: mode, bell: bell, title: title, body: body}
 	}
 
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- a.Run(ctx)
-	}()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	readScreen := func() string {
 		ch := make(chan string, 1)
@@ -988,10 +997,8 @@ func TestAppControlSocketAndCLIEndToEnd(t *testing.T) {
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 	defer a.CloseClient()
 
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- a.Run(ctx)
-	}()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	waitFor := func(desc string, cond func() bool) {
 		t.Helper()
@@ -1213,10 +1220,8 @@ func TestDirectionalFocusArrowsStayZoomedAndRapidKeyBurst(t *testing.T) {
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 	defer a.CloseClient()
 
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- a.Run(ctx)
-	}()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	readState := func(fn func(*state.AppState) bool) bool {
 		ch := make(chan bool, 1)
@@ -1396,10 +1401,8 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 	defer a.CloseClient()
 
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- a.Run(ctx)
-	}()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	readState := func(fn func(*state.AppState) bool) bool {
 		ch := make(chan bool, 1)
@@ -1613,7 +1616,7 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 	sim.InjectMouse(tabX, tabY, tcell.ButtonNone, tcell.ModNone)
 	waitFor("right-click opened Close Tab confirm modal", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.Modal != nil && st.Modal.Kind == state.ModalConfirm && st.Modal.ConfirmAction == state.ConfirmCloseTab
+			return st.Modal != nil && st.Modal.Kind == state.ModalConfirm && st.Modal.ConfirmAction == state.ConfirmCloseTab && !a.geom.Modal.Box.Empty()
 		})
 	})
 	// Click outside modal box (top-left corner 0,0) -> skips closing.
@@ -1715,10 +1718,8 @@ func TestResponsiveMobileInboxDrawerAutoZoomAndResizeTransitions(t *testing.T) {
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 	defer a.CloseClient()
 
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- a.Run(ctx)
-	}()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	readState := func(fn func(*state.AppState) bool) bool {
 		ch := make(chan bool, 1)
@@ -1992,10 +1993,8 @@ func TestTouchModalsKeybindEditorAndCommandPalette(t *testing.T) {
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 	defer a.CloseClient()
 
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- a.Run(ctx)
-	}()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	readState := func(fn func(*state.AppState) bool) bool {
 		ch := make(chan bool, 1)
@@ -2380,8 +2379,8 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 		InitialCwd:    repoDir,
 	})
 
-	runErr := make(chan error, 1)
-	go func() { runErr <- a.Run(ctx) }()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	readState := func(fn func(*state.AppState) bool) bool {
 		ch := make(chan bool, 1)
@@ -2819,8 +2818,8 @@ func TestTerminalLinksMultiClickSelectionAndScrollbackSearch(t *testing.T) {
 		return nil
 	}
 
-	runErr := make(chan error, 1)
-	go func() { runErr <- a.Run(ctx) }()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	waitFor := func(desc string, cond func() bool) {
 		t.Helper()
@@ -3072,8 +3071,8 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 	})
 	a.alertFn = func(string, bool, tcell.Screen, string, string) {}
 
-	runErr := make(chan error, 1)
-	go func() { runErr <- a.Run(ctx) }()
+	runErr, stopApp := startTestAppRun(t, a, ctx, cancel)
+	defer stopApp()
 
 	waitFor := func(desc string, cond func() bool) {
 		t.Helper()

@@ -1,0 +1,864 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/mattn/go-runewidth"
+
+	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/state"
+)
+
+func renderPaletteModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	m *state.ModalState,
+	pal config.Palette,
+) (int, int, bool, ModalGeometry) {
+	pitch := 1
+	if full.W < 80 {
+		pitch = 3
+	}
+	desiredH := modalChromeH + 2 + maxInt(1, len(m.PaletteItems))*pitch
+	box := centeredRect(full, 78, minInt(24, desiredH))
+	inner, mg := drawBox(screen, box, "Command Palette", modalFooter(box.W, "↑↓ move  enter/tap run  esc close", "↑↓ · tap/enter · esc"), pal)
+	if inner.Empty() {
+		return 0, 0, false, mg
+	}
+	bg := modalBodyBg(pal)
+	drawText(screen, inner.X, inner.Y, 3, " / ", tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
+	if m.Query == "" {
+		drawText(screen, inner.X+3, inner.Y, inner.W-4, "search commands, themes, layouts…", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+	} else {
+		drawText(screen, inner.X+3, inner.Y, inner.W-4, m.Query, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+	}
+	curX := inner.X + 3 + runewidth.StringWidth(m.Query)
+	if curX >= inner.X+inner.W {
+		curX = inner.X + inner.W - 1
+	}
+
+	if inner.H > 1 {
+		for x := inner.X; x < inner.X+inner.W; x++ {
+			screen.SetContent(x, inner.Y+1, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+		}
+	}
+
+	listY := inner.Y + 2
+	listH := inner.H - 2
+	if listH <= 0 {
+		return curX, inner.Y, true, mg
+	}
+
+	items := m.PaletteItems
+	if len(items) == 0 {
+		drawText(screen, inner.X+2, listY, inner.W-4, "no matching commands", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		return curX, inner.Y, true, mg
+	}
+	sel := m.Selected
+	if sel >= len(items) {
+		sel = len(items) - 1
+	}
+	if sel < 0 {
+		sel = 0
+	}
+	step := modalListRowStep(full, listH)
+	slots := VisibleRowSlots(listH, step)
+	if slots < 1 {
+		slots = 1
+	}
+	top := m.Scroll
+	if sel < top {
+		top = sel
+	}
+	if sel >= top+slots {
+		top = sel - slots + 1
+	}
+	if top > len(items)-slots {
+		top = len(items) - slots
+	}
+	if top < 0 {
+		top = 0
+	}
+	m.Scroll = top
+
+	listBottom := listY + listH
+	for slot := 0; slot < slots && top+slot < len(items); slot++ {
+		idx := top + slot
+		it := items[idx]
+		y := listY + slot*step
+		rowBg := bg
+		if idx == sel {
+			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHighest)
+		}
+		hitH := minInt(step, listBottom-y)
+		if hitH < 1 {
+			hitH = 1
+		}
+		textY := y + hitH/2
+		mg.Rows = append(mg.Rows, HitRow{Index: idx, Rect: layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}})
+		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}, ' ', tcell.StyleDefault.Background(rowBg))
+		if idx == sel {
+			for dy := 0; dy < hitH; dy++ {
+				putActiveBar(screen, inner.X, y+dy, pal.Accent)
+			}
+		}
+
+		x := inner.X + 2
+		maxX := inner.X + inner.W - 1
+		if inner.W >= 44 && it.Category != "" {
+			catCol := pal.Mauve
+			switch it.Category {
+			case "Theme":
+				catCol = pal.Green
+			case "Layout":
+				catCol = pal.Accent
+			case "Sidebar":
+				catCol = pal.Peach
+			case "Custom":
+				catCol = pal.Yellow
+			}
+			drawText(screen, x, textY, 8, fmt.Sprintf("%-7s", it.Category), tcell.StyleDefault.Background(rowBg).Foreground(catCol))
+			x += 8
+		}
+
+		sw := 0
+		if it.Shortcut != "" && inner.W >= 40 {
+			sw = minInt(runewidth.StringWidth(it.Shortcut), maxInt(8, inner.W/3))
+		}
+		avail := maxX - x - sw
+		if sw > 0 {
+			avail -= 2
+		}
+		lblStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text)
+		if idx == sel {
+			lblStyle = lblStyle.Bold(true)
+		}
+		if avail > 0 {
+			drawText(screen, x, textY, avail, it.Label, lblStyle)
+		}
+		if sw > 0 && maxX-sw >= x {
+			drawText(screen, maxX-sw, textY, sw, it.Shortcut, tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow))
+		}
+	}
+	return curX, inner.Y, true, mg
+}
+
+func formatRelativeAge(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+}
+
+func wrapPlainText(s string, maxW int) []string {
+	if maxW <= 4 {
+		return []string{s}
+	}
+	var lines []string
+	rem := s
+	for len(rem) > 0 {
+		if runewidth.StringWidth(rem) <= maxW {
+			lines = append(lines, rem)
+			break
+		}
+		// Find last rune boundary within maxW (preferring whitespace if nearby).
+		cut := 0
+		lastSpace := -1
+		w := 0
+		for i, r := range rem {
+			rw := runewidth.RuneWidth(r)
+			if w+rw > maxW {
+				break
+			}
+			w += rw
+			cut = i + len(string(r))
+			if r == ' ' {
+				lastSpace = cut
+			}
+		}
+		if cut == 0 {
+			for i := range rem {
+				if i > 0 {
+					cut = i
+					break
+				}
+			}
+			if cut == 0 {
+				cut = len(rem)
+			}
+		} else if lastSpace > cut/2 {
+			cut = lastSpace
+		}
+		lines = append(lines, strings.TrimRight(rem[:cut], " "))
+		rem = strings.TrimLeft(rem[cut:], " ")
+	}
+	return lines
+}
+
+func renderUpdateModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	pal config.Palette,
+) ModalGeometry {
+	u := st.Update
+	title := "Software Update"
+	footerWide := "u/enter run in tab  c copy  o notes  s skip  esc later"
+	footerCompact := "u run · c copy · o notes · s skip · esc"
+	switch {
+	case st.UpdateChecking:
+		title = "Checking for Updates…"
+		footerWide = "esc close"
+		footerCompact = "esc close"
+	case u != nil && u.HasUpdate:
+		title = fmt.Sprintf("Update Available · ship v%s → v%s", u.CurrentVersion, u.LatestVersion)
+	case u != nil && u.Error != "":
+		title = "Update Check Failed"
+		footerWide = "r retry  esc close"
+		footerCompact = "r retry · esc"
+	case u != nil:
+		title = "ship is Up to Date"
+		footerWide = "r recheck  esc close"
+		footerCompact = "r recheck · esc"
+	}
+
+	desiredH := 19
+	if st.UpdateChecking || u == nil {
+		desiredH = modalChromeH + 3 + 3
+	} else if u.Error != "" {
+		desiredH = modalChromeH + 4 + 3
+	} else if !u.HasUpdate {
+		desiredH = modalChromeH + 5 + 3
+	}
+	box := centeredRect(full, 80, desiredH)
+	compact := box.W < 56
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, footerWide, footerCompact), pal)
+	if inner.Empty() {
+		return mg
+	}
+	bg := modalBodyBg(pal)
+	y := inner.Y
+	contentW := maxInt(1, inner.W-4)
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 4)
+	btnY := actionBarY
+	if btnY < inner.Y {
+		btnY = inner.Y + inner.H - 1
+	}
+
+	switch {
+	case st.UpdateChecking:
+		drawText(screen, inner.X+2, y+1, contentW, "Checking GitHub Releases for a newer version of ship-herdr…", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+	case u == nil:
+		drawText(screen, inner.X+2, y+1, contentW, "No update status available yet.", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+	case u.Error != "":
+		drawText(screen, inner.X+2, y, contentW, "Could not reach GitHub Releases:", tcell.StyleDefault.Background(bg).Foreground(pal.Red).Bold(true))
+		drawText(screen, inner.X+2, y+1, contentW, u.Error, tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+	case !u.HasUpdate:
+		cur := u.CurrentVersion
+		if cur == "" {
+			cur = st.ShipVersion
+		}
+		drawText(screen, inner.X+2, y, contentW, fmt.Sprintf("● Running the latest release (v%s).", cur), tcell.StyleDefault.Background(bg).Foreground(pal.Green).Bold(true))
+		if u.InstallMethod != "" {
+			drawText(screen, inner.X+2, y+2, contentW, "Installed via: "+u.InstallMethod, tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+		}
+		if u.ExecPath != "" {
+			drawText(screen, inner.X+2, y+3, contentW, "Binary:        "+u.ExecPath, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+		}
+	default:
+		// Version comparison line.
+		verLine := fmt.Sprintf("↑ New release ready:  v%s  →  v%s", u.CurrentVersion, u.LatestVersion)
+		drawText(screen, inner.X+2, y, contentW, verLine, tcell.StyleDefault.Background(bg).Foreground(pal.Yellow).Bold(true))
+		y++
+		if u.InstallMethod != "" && y < btnY-2 {
+			drawText(screen, inner.X+2, y, contentW, "Installed via: "+u.InstallMethod, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
+			y++
+		}
+		if u.ExecPath != "" && y < btnY-2 {
+			drawText(screen, inner.X+2, y, contentW, "Binary:        "+u.ExecPath, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+			y++
+		}
+		if y < btnY-2 {
+			y++ // blank spacer
+		}
+		if u.UpdateCommand != "" && y < btnY-1 {
+			drawText(screen, inner.X+2, y, contentW, "Upgrade command:", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+			y++
+			cmdLines := wrapPlainText(u.UpdateCommand, maxInt(12, contentW-4))
+			maxCmdLines := minInt(len(cmdLines), maxInt(1, btnY-y-2))
+			for i := 0; i < maxCmdLines && y < btnY-1; i++ {
+				fillRect(screen, layout.Rect{X: inner.X + 2, Y: y, W: contentW, H: 1}, ' ', tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Text))
+				prefix := "  "
+				if i == 0 {
+					prefix = "▸ "
+				}
+				drawText(screen, inner.X+3, y, maxInt(1, contentW-2), prefix+cmdLines[i], tcell.StyleDefault.Background(pal.Surface0).Foreground(pal.Green).Bold(i == 0))
+				y++
+			}
+		}
+		if y+1 < btnY {
+			y++
+			drawText(screen, inner.X+2, y, contentW, "Terminals stay alive in herdr-core — detach (ctrl+b q) and re-run ship after updating.", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+		}
+	}
+
+	// Bottom separator + clickable action chips (left-aligned, vertically centered, 1-cell spacing).
+	if actionBarH > 0 {
+		var btns []modalActionBtn
+		if !st.UpdateChecking && u != nil && u.HasUpdate {
+			if u.CanRunInTab {
+				btns = append(btns, modalActionBtn{"update:run", HotkeyChip{KeyHint: "↵", Label: "Run in tab", HotkeyIdx: -1, Tone: ChipSuccessFill, Compact: compact}})
+			}
+			btns = append(btns,
+				modalActionBtn{"update:copy", HotkeyChip{KeyHint: "c", Label: "Copy", HotkeyIdx: -1, Tone: ChipActive, Compact: compact}},
+				modalActionBtn{"update:notes", HotkeyChip{KeyHint: "o", Label: "Notes", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+				modalActionBtn{"update:skip", HotkeyChip{KeyHint: "s", Label: "Skip", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+				modalActionBtn{"update:later", HotkeyChip{KeyHint: "l", Label: "Later", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+			)
+		} else if !st.UpdateChecking {
+			btns = append(btns,
+				modalActionBtn{"update:recheck", HotkeyChip{KeyHint: "r", Label: "Recheck", HotkeyIdx: -1, Tone: ChipActive, Compact: compact}},
+				modalActionBtn{"update:later", HotkeyChip{KeyHint: "esc", Label: "Close", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+			)
+		} else {
+			btns = append(btns, modalActionBtn{"update:later", HotkeyChip{KeyHint: "esc", Label: "Close", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}})
+		}
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
+	}
+	return mg
+}
+
+// ShipMenuItem defines one selectable entry in the Ship quick-navigation menu modal
+// (or the mobile M3 Ship Quick Sheet opened from the top-left ≡ hamburger button).
+type ShipMenuItem struct {
+	ID          string
+	Section     string // "NAVIGATE" or "ACTIONS" (desktop)
+	Icon        string
+	Label       string
+	Sublabel    string
+	Badge       string
+	BadgeDanger bool
+	Hotkey      rune
+}
+
+// BuildShipMenuItems returns the desktop Ship quick-menu entries.
+func BuildShipMenuItems(st *state.AppState) []ShipMenuItem {
+	return BuildShipMenuItemsForViewport(st, false)
+}
+
+// BuildShipMenuItemsForViewport returns the Ship menu items tailored to the viewport:
+//   - Mobile (< 80 cols): M3 Ship Quick Sheet (New Tab / Launch Agent, Command Palette, Agent Board, Check Updates)
+//     since Ship / Spaces / Herd / Code live in the Bottom Navigation Bar.
+//   - Desktop: full navigation + action menu.
+func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenuItem {
+	updBadge := ""
+	updSub := "Check for newer ship releases"
+	if st != nil && st.Update != nil && st.Update.HasUpdate && !st.Update.Skipped {
+		updBadge = "↑v" + st.Update.LatestVersion
+		updSub = "Update available: v" + st.Update.LatestVersion
+	} else if st != nil && st.ShipVersion != "" {
+		updBadge = "v" + st.ShipVersion
+		updSub = "Up to date · check releases"
+	}
+
+	if isMobile {
+		attnCount := 0
+		if st != nil {
+			attnCount, _ = st.AttentionSummary()
+		}
+		boardSub := "Kanban · Needs You · Working · Done"
+		boardBadge := "›"
+		boardDanger := false
+		if attnCount == 1 {
+			boardSub = "1 agent waiting for attention"
+			boardBadge = "1"
+			boardDanger = true
+		} else if attnCount > 1 {
+			boardSub = fmt.Sprintf("%d agents waiting for attention", attnCount)
+			boardBadge = fmt.Sprintf("%d", attnCount)
+			boardDanger = true
+		}
+		return []ShipMenuItem{
+			{ID: "menu:new_tab", Label: "New Tab / Launch Agent", Sublabel: "Claude · Codex · Gemini · Shell", Badge: "›", Hotkey: '1'},
+			{ID: "menu:palette", Label: "Command Palette", Sublabel: "Layouts · Themes · Recipes · Settings", Badge: "›", Hotkey: '2'},
+			{ID: "menu:board", Label: "Agent Board", Sublabel: boardSub, Badge: boardBadge, BadgeDanger: boardDanger, Hotkey: '3'},
+			{ID: "menu:check_updates", Label: "Check Updates", Sublabel: updSub, Badge: updBadge, Hotkey: '4'},
+		}
+	}
+
+	tabBadge := ""
+	if st != nil {
+		if tab := st.CurrentTab(); tab != nil {
+			tabBadge = truncateRunewidth(st.TabDisplayName(tab), 12)
+		}
+	}
+	return []ShipMenuItem{
+		{ID: "menu:active_tab", Section: "NAVIGATE", Icon: "↩", Label: "Back to Tab", Badge: tabBadge, Hotkey: '1'},
+		{ID: "menu:spaces", Section: "NAVIGATE", Icon: "▤", Label: "Spaces", Hotkey: '2'},
+		{ID: "menu:herd", Section: "NAVIGATE", Icon: "✦", Label: "Herd", Hotkey: '3'},
+		{ID: "menu:files", Section: "NAVIGATE", Icon: "⊞", Label: "Files", Hotkey: '4'},
+		{ID: "menu:changes", Section: "NAVIGATE", Icon: "⎇", Label: "Changes", Hotkey: '5'},
+		{ID: "menu:new_tab", Section: "ACTIONS", Icon: "+", Label: "New Tab / Launch Agent", Hotkey: '6'},
+		{ID: "menu:new_space", Section: "ACTIONS", Icon: "＋", Label: "New Space", Hotkey: '7'},
+		{ID: "menu:run_cmd", Section: "ACTIONS", Icon: ">", Label: "Run Command", Hotkey: '8'},
+		{ID: "menu:check_updates", Section: "ACTIONS", Icon: "↑", Label: "Check Updates", Badge: updBadge, Hotkey: '9'},
+	}
+}
+
+func renderShipMenuModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	isMobile bool,
+	pal config.Palette,
+) ModalGeometry {
+	items := BuildShipMenuItemsForViewport(st, isMobile)
+	m := st.Modal
+	sel := 0
+	if m != nil {
+		sel = m.Selected
+	}
+	if sel < 0 {
+		sel = 0
+	}
+	if sel >= len(items) && len(items) > 0 {
+		sel = len(items) - 1
+	}
+
+	if isMobile {
+		return renderMobileShipQuickSheet(screen, full, st, m, items, sel, pal)
+	}
+
+	rowStep := 1
+	contentRows := len(items)*rowStep + 3
+	boxH := contentRows + modalChromeH
+	bottomDockH := 1
+	maxH := full.H - bottomDockH
+	if maxH < 7 {
+		maxH = full.H
+	}
+	if boxH > maxH {
+		boxH = maxH
+	}
+	boxW := 38
+	if full.W-2 < boxW {
+		boxW = maxInt(22, full.W-2)
+	}
+	boxX := full.X + (full.W-boxW)/2
+	boxY := full.Y + (full.H-boxH)/2
+	box := layout.Rect{X: boxX, Y: boxY, W: boxW, H: boxH}
+
+	title := "Ship"
+	if st != nil && st.ShipVersion != "" {
+		title = "Ship " + st.ShipVersion
+	}
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓/1-9 select · enter open · esc close", "tap · 1-9 · esc"), pal)
+	if inner.Empty() {
+		return mg
+	}
+
+	bg := modalBodyBg(pal)
+	type shipLine struct {
+		isHeader bool
+		isBlank  bool
+		section  string
+		itemIdx  int
+	}
+	var lines []shipLine
+	lastSection := ""
+	selLine := 0
+	for i, it := range items {
+		if it.Section != lastSection {
+			if lastSection != "" {
+				lines = append(lines, shipLine{isBlank: true})
+			}
+			lines = append(lines, shipLine{isHeader: true, section: it.Section})
+			lastSection = it.Section
+		}
+		if i == sel {
+			selLine = len(lines)
+		}
+		lines = append(lines, shipLine{itemIdx: i})
+	}
+	top := 0
+	if m != nil {
+		top = m.Scroll
+	}
+	if selLine < top {
+		top = selLine
+		if top > 0 && lines[top-1].isHeader {
+			top--
+		}
+	}
+	if inner.H > 0 && selLine >= top+inner.H {
+		top = selLine - inner.H + 1
+	}
+	if top > len(lines)-inner.H {
+		top = len(lines) - inner.H
+	}
+	if top < 0 {
+		top = 0
+	}
+	if m != nil {
+		m.Scroll = top
+	}
+	mg.ListH = inner.H
+
+	y := inner.Y
+	maxY := inner.Y + inner.H
+	for li := top; li < len(lines) && y < maxY; li++ {
+		ln := lines[li]
+		if ln.isBlank {
+			y++
+			continue
+		}
+		if ln.isHeader {
+			drawText(screen, inner.X+1, y, inner.W-2, ln.section, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true))
+			y++
+			continue
+		}
+		i := ln.itemIdx
+		it := items[i]
+		isSel := i == sel
+		rowBg := bg
+		rowFg := pal.Text
+		if isSel {
+			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHighest)
+		} else if i%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+			rowBg = pal.AltRowBg
+		}
+		fillRect(screen, layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(rowBg).Foreground(rowFg))
+		mg.Rows = append(mg.Rows, HitRow{Index: i, Rect: layout.Rect{X: inner.X, Y: y, W: inner.W, H: 1}})
+
+		col := inner.X
+		if isSel {
+			putActiveBar(screen, col, y, pal.Focus)
+		}
+		col += 2
+
+		keyStr := string(it.Hotkey)
+		drawText(screen, col, y, 2, keyStr, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+		col += 2
+
+		iconCol := pal.Accent
+		if it.Section == "ACTIONS" {
+			iconCol = pal.Focus
+		}
+		if it.ID == "menu:check_updates" && it.Badge != "" {
+			iconCol = pal.Yellow
+		}
+		drawText(screen, col, y, 2, it.Icon, tcell.StyleDefault.Background(rowBg).Foreground(iconCol).Bold(true))
+		col += 2
+
+		rightLimit := inner.X + inner.W - 1
+		if it.Badge != "" {
+			bw := runewidth.StringWidth(it.Badge)
+			if rightLimit-bw > col+3 {
+				badgeStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1)
+				if it.ID == "menu:check_updates" {
+					badgeStyle = tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow).Bold(true)
+				}
+				drawText(screen, rightLimit-bw, y, bw, it.Badge, badgeStyle)
+				rightLimit -= bw + 1
+			}
+		}
+		if avail := rightLimit - col; avail > 0 {
+			stLbl := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
+			if isSel {
+				stLbl = stLbl.Bold(true)
+			}
+			drawText(screen, col, y, avail, it.Label, stLbl)
+		}
+		y++
+	}
+	return mg
+}
+
+// renderMobileShipQuickSheet draws the mobile hamburger popup opened from the top-left ≡ button,
+// auto-fitted to content with 4-cell side margins and clean, vertically centered rows.
+func renderMobileShipQuickSheet(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	m *state.ModalState,
+	items []ShipMenuItem,
+	sel int,
+	pal config.Palette,
+) ModalGeometry {
+	desiredH := modalChromeH + maxInt(1, len(items))*3
+	box := mobileModalRect(full, desiredH)
+
+	title := "Ship"
+	if st != nil && st.ShipVersion != "" {
+		title = "Ship v" + st.ShipVersion
+	}
+	inner, mg := drawBox(screen, box, title, "", pal)
+	if inner.Empty() {
+		return mg
+	}
+
+	bg := modalBodyBg(pal)
+	rowH, yOff, visRows := dialogRowLayout(len(items), inner.H)
+	top := 0
+	if m != nil {
+		top = m.Scroll
+	}
+	if sel < top {
+		top = sel
+	}
+	if visRows > 0 && sel >= top+visRows {
+		top = sel - visRows + 1
+	}
+	if top > len(items)-visRows {
+		top = len(items) - visRows
+	}
+	if top < 0 {
+		top = 0
+	}
+	if m != nil {
+		m.Scroll = top
+	}
+	y := inner.Y + yOff
+	maxY := inner.Y + inner.H
+
+	for ri := 0; ri < visRows && top+ri < len(items); ri++ {
+		if y >= maxY {
+			break
+		}
+		i := top + ri
+		it := items[i]
+		isSel := i == sel
+		rowBg := bg
+		if isSel {
+			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
+		}
+		hitH := minInt(rowH, maxY-y)
+		if hitH < 1 {
+			hitH = 1
+		}
+		textY := y + hitH/2
+		rowRect := layout.Rect{X: inner.X, Y: y, W: inner.W, H: hitH}
+		fillRect(screen, rowRect, ' ', tcell.StyleDefault.Background(rowBg).Foreground(pal.Text))
+		mg.Rows = append(mg.Rows, HitRow{Index: i, Rect: rowRect})
+
+		if isSel {
+			for dy := 0; dy < hitH; dy++ {
+				putActiveBar(screen, rowRect.X, y+dy, pal.Focus)
+			}
+		}
+
+		col := rowRect.X + 2
+		if it.Icon != "" {
+			iconCol := pal.Accent
+			if it.BadgeDanger {
+				iconCol = pal.Red
+			} else if it.ID == "menu:check_updates" && strings.HasPrefix(it.Badge, "↑") {
+				iconCol = pal.Yellow
+			}
+			drawText(screen, col, textY, 2, it.Icon, tcell.StyleDefault.Background(rowBg).Foreground(iconCol).Bold(true))
+			col += 2
+		}
+
+		rightEnd := rowRect.X + rowRect.W - 2
+		if rightEnd < col {
+			rightEnd = rowRect.X + rowRect.W - 1
+		}
+		if it.Badge != "" {
+			if it.BadgeDanger {
+				pill := " " + it.Badge + " "
+				pw := runewidth.StringWidth(pill)
+				if rightEnd-pw > col+4 {
+					drawText(screen, rightEnd-pw, textY, pw, pill, tcell.StyleDefault.Background(pal.Red).Foreground(pal.AccentFg).Bold(true))
+					rightEnd -= pw + 1
+				}
+			} else {
+				bw := runewidth.StringWidth(it.Badge)
+				if rightEnd-bw > col+4 {
+					bCol := pal.Overlay1
+					if it.ID == "menu:check_updates" {
+						bCol = pal.Green
+						if strings.HasPrefix(it.Badge, "↑") {
+							bCol = pal.Yellow
+						}
+					}
+					drawText(screen, rightEnd-bw, textY, bw, it.Badge, tcell.StyleDefault.Background(rowBg).Foreground(bCol).Bold(it.ID == "menu:check_updates"))
+					rightEnd -= bw + 1
+				}
+			}
+		}
+		if avail := rightEnd - col; avail > 0 {
+			lblStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text).Bold(true)
+			drawText(screen, col, textY, avail, it.Label, lblStyle)
+		}
+		y += hitH
+	}
+
+	return mg
+}
+
+func formatUptimeMs(ms uint64) string {
+	d := time.Duration(ms) * time.Millisecond
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
+	hours := int(d.Hours())
+	if hours >= 24 {
+		return fmt.Sprintf("%dd %dh", hours/24, hours%24)
+	}
+	return fmt.Sprintf("%dh %dm", hours, int(d.Minutes())%60)
+}
+
+func posixQuoteModalArg(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func renderCoreHealthModal(screen tcell.Screen, full layout.Rect, m *state.ModalState, pal config.Palette) ModalGeometry {
+	desiredH := 16
+	showCopyLinger := false
+	if m != nil && m.CoreStatus != nil {
+		extra := len(m.CoreStatus.Holders)
+		if extra > 4 {
+			extra = 4
+		}
+		desiredH = 14 + extra
+		if m.CoreStatus.KeepsRunningAfterLogout != nil && !*m.CoreStatus.KeepsRunningAfterLogout {
+			showCopyLinger = true
+			desiredH += 2
+		}
+	}
+	box := centeredRect(full, 72, minInt(22, desiredH))
+	footer := modalFooter(box.W, "r refresh  esc close", "r · esc")
+	if showCopyLinger {
+		footer = modalFooter(box.W, "r refresh  c copy linger cmd  esc close", "r · c · esc")
+	}
+	inner, mg := drawBox(screen, box, "herdr-core Health", footer, pal)
+	if inner.Empty() {
+		return mg
+	}
+	bg := modalBodyBg(pal)
+	lblStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1)
+	valStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
+	okStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Green)
+	warnStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Yellow)
+	errStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Red)
+
+	actionRuleY := inner.Y + inner.H - 2
+	actionBarY := inner.Y + inner.H - 1
+	bodyBottom := actionRuleY
+	if inner.H < 5 {
+		bodyBottom = inner.Y + inner.H
+	}
+
+	y := inner.Y + 1
+	labelW := 14
+	valX := inner.X + 2 + labelW
+	valW := inner.X + inner.W - valX - 1
+	putKV := func(k, v string, st tcell.Style) {
+		if y >= bodyBottom {
+			return
+		}
+		drawText(screen, inner.X+2, y, labelW-1, k, lblStyle)
+		if valW > 1 {
+			drawText(screen, valX, y, valW, v, st)
+		}
+		y++
+	}
+
+	switch {
+	case m == nil || m.CoreStatusLoading:
+		drawText(screen, inner.X+2, y, inner.W-4, "Querying herdr-core server.status…", lblStyle)
+	case m.CoreStatusErr != "":
+		drawText(screen, inner.X+2, y, inner.W-4, "Error: "+m.CoreStatusErr, errStyle)
+	case m.CoreStatus != nil:
+		st := m.CoreStatus
+		coreDesc := st.Core.Name
+		if st.Core.ID != "" {
+			if coreDesc != "" {
+				coreDesc += " (" + st.Core.ID + ")"
+			} else {
+				coreDesc = st.Core.ID
+			}
+		}
+		putKV("Core", coreDesc, valStyle.Bold(true))
+		putKV("Version", fmt.Sprintf("%s  (pid %d, up %s)", st.Version, st.PID, formatUptimeMs(st.UptimeMs)), valStyle)
+		putKV("Terminals", fmt.Sprintf("%d live, %d finished", st.Live, st.Finished), valStyle)
+
+		installDesc := "plain install (hc update supported)"
+		if st.InstalledBy != nil && strings.TrimSpace(*st.InstalledBy) != "" {
+			installDesc = strings.TrimSpace(*st.InstalledBy) + " (managed externally)"
+		}
+		putKV("Installed by", installDesc, valStyle)
+
+		// Logout persistence / systemd linger.
+		if st.KeepsRunningAfterLogout != nil {
+			if *st.KeepsRunningAfterLogout {
+				putKV("At logout", "keeps running (linger enabled)", okStyle)
+			} else {
+				putKV("At logout", "! stops at logout (linger disabled)", warnStyle.Bold(true))
+				lingerUser := "<user>"
+				if st.LogoutLingerUser != nil && strings.TrimSpace(*st.LogoutLingerUser) != "" {
+					lingerUser = posixQuoteModalArg(strings.TrimSpace(*st.LogoutLingerUser))
+				}
+				putKV("Enable cmd", "sudo loginctl enable-linger -- "+lingerUser, valStyle)
+			}
+		} else {
+			putKV("At logout", "n/a", lblStyle)
+		}
+
+		// Holders (current + draining after an hc upgrade).
+		draining := 0
+		for _, h := range st.Holders {
+			if !h.Current {
+				draining++
+			}
+		}
+		holderSummary := fmt.Sprintf("%d active", len(st.Holders))
+		holderSt := okStyle
+		if draining > 0 {
+			holderSummary = fmt.Sprintf("%d total (%d draining from older hc build)", len(st.Holders), draining)
+			holderSt = warnStyle
+		}
+		putKV("Holders", holderSummary, holderSt)
+		for _, h := range st.Holders {
+			if y >= bodyBottom {
+				break
+			}
+			tag := "current"
+			hSt := valStyle
+			if !h.Current {
+				tag = "draining"
+				hSt = warnStyle
+			}
+			line := fmt.Sprintf("pid %-6d  %-8s  %d live", h.PID, tag, h.Terminals)
+			putKV("", line, hSt)
+		}
+	}
+
+	if inner.H >= 5 {
+		btns := []modalActionBtn{
+			{"core:refresh", HotkeyChip{KeyHint: "r", Label: "Refresh", HotkeyIdx: -1, Tone: ChipPrimary}},
+		}
+		if showCopyLinger {
+			btns = append(btns, modalActionBtn{"core:copy_linger", HotkeyChip{KeyHint: "c", Label: "Copy Linger Cmd", HotkeyIdx: -1, Tone: ChipIdle}})
+		}
+		btns = append(btns, modalActionBtn{"close", HotkeyChip{KeyHint: "esc", Label: "Close", HotkeyIdx: -1, Tone: ChipIdle}})
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
+	}
+	return mg
+}

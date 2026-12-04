@@ -82,7 +82,6 @@ const (
 	ActionClearPane
 	ActionOpenMachines
 	ActionOpenWorktrees
-	ActionOpenTemplates
 	ActionOpenLauncher
 	ActionPasteImage
 	ActionRunCommand
@@ -207,8 +206,7 @@ func DefaultKeyBindings() KeysConfig {
 		EditScrollback:         []string{"prefix+e"},
 		OpenMachines:           []string{"prefix+m"},
 		OpenWorktrees:          []string{"prefix+ctrl+w"},
-		OpenTemplates:          []string{"prefix+t"},
-		OpenLauncher:           []string{"prefix+shift+a"},
+		OpenLauncher:           []string{"prefix+shift+a", "prefix+t"},
 		PasteImage:             []string{"prefix+shift+v"},
 		RunCommand:             []string{"prefix+:"},
 		KeepToggle:             []string{"prefix+ctrl+k"},
@@ -341,7 +339,6 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("clear_pane", ActionClearPane, cfg.ClearPane, false)
 	addList("open_machines", ActionOpenMachines, cfg.OpenMachines, false)
 	addList("open_worktrees", ActionOpenWorktrees, cfg.OpenWorktrees, false)
-	addList("open_templates", ActionOpenTemplates, cfg.OpenTemplates, false)
 	addList("open_launcher", ActionOpenLauncher, cfg.OpenLauncher, false)
 	addList("paste_image", ActionPasteImage, cfg.PasteImage, false)
 	addList("run_command", ActionRunCommand, cfg.RunCommand, false)
@@ -623,8 +620,7 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionOpenBoard, Field: "open_board", Group: "global", Label: "agent board view (kanban)"},
 		{Action: ActionOpenMachines, Field: "open_machines", Group: "global", Label: "machines (local & SSH)"},
 		{Action: ActionOpenWorktrees, Field: "open_worktrees", Group: "global", Label: "git worktrees"},
-		{Action: ActionOpenLauncher, Field: "open_launcher", Group: "global", Label: "quick agent launcher"},
-		{Action: ActionOpenTemplates, Field: "open_templates", Group: "global", Label: "launch agent template"},
+		{Action: ActionOpenLauncher, Field: "open_launcher", Group: "global", Label: "quick agent & template launcher"},
 		{Action: ActionPasteImage, Field: "paste_image", Group: "global", Label: "paste clipboard image path"},
 		{Action: ActionRunCommand, Field: "run_command", Group: "global", Label: "run custom command in split"},
 
@@ -834,9 +830,7 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.OpenMachines
 	case "open_worktrees":
 		return &keys.OpenWorktrees
-	case "open_templates":
-		return &keys.OpenTemplates
-	case "open_launcher":
+	case "open_launcher", "open_templates":
 		return &keys.OpenLauncher
 	case "paste_image":
 		return &keys.PasteImage
