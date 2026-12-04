@@ -342,6 +342,9 @@ func modalFooterBarLayout(inner layout.Rect, minBodyH int) (barH, ruleY, barY in
 	if inner.H >= minBodyH+1 {
 		return 1, -1, inner.Y + inner.H - 1
 	}
+	if inner.H >= 2 {
+		return 1, -1, inner.Y + inner.H - 1
+	}
 	return 0, -1, -1
 }
 
@@ -381,21 +384,46 @@ func drawModalActionBar(
 	}
 	bx := inner.X
 	maxX := inner.X + inner.W
+	// Auto-compact chips when the full bar exceeds inner.W so narrow phone widths keep all actions + Close.
+	autoCompact := false
+	if len(buttons) > 0 {
+		totalW := 0
+		for i, b := range buttons {
+			c := b.chip
+			if mg != nil {
+				c = modalChip(*mg, c)
+			}
+			totalW += c.Width()
+			if i > 0 {
+				totalW++
+			}
+		}
+		if totalW > inner.W {
+			autoCompact = true
+		}
+	}
+	chipFor := func(c HotkeyChip) HotkeyChip {
+		if autoCompact {
+			c.Compact = true
+		}
+		return c
+	}
 	if n := len(buttons); n > 0 && isModalDismissID(buttons[n-1].id) {
 		dismiss := buttons[n-1]
-		resolved := dismiss.chip
+		dChip := chipFor(dismiss.chip)
+		resolved := dChip
 		if mg != nil {
 			resolved = modalChip(*mg, resolved)
 		}
 		if cw := resolved.Width(); cw > 0 && maxX-cw >= bx {
 			dismissX := maxX - cw
-			drawModalHotkeyChip(screen, dismissX, barY, maxX, dismiss.chip, pal, dismiss.id, mg)
+			drawModalHotkeyChip(screen, dismissX, barY, maxX, dChip, pal, dismiss.id, mg)
 			maxX = dismissX - 1
 			buttons = buttons[:n-1]
 		}
 	}
 	for _, b := range buttons {
-		if cw := drawModalHotkeyChip(screen, bx, barY, maxX, b.chip, pal, b.id, mg); cw > 0 {
+		if cw := drawModalHotkeyChip(screen, bx, barY, maxX, chipFor(b.chip), pal, b.id, mg); cw > 0 {
 			bx += cw + 1
 		}
 	}
@@ -417,6 +445,13 @@ func renderInputModal(
 		drawText(screen, inner.X, inner.Y, inner.W, state.MaskTargetIP(m.Prompt), tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	}
 	fieldY := inner.Y + 2
+	if inner.H <= 3 {
+		if m.Prompt != "" && inner.H >= 2 {
+			fieldY = inner.Y + 1
+		} else {
+			fieldY = inner.Y
+		}
+	}
 	if fieldY >= inner.Y+inner.H {
 		fieldY = inner.Y
 	}
@@ -426,7 +461,7 @@ func renderInputModal(
 	if curX >= inner.X+inner.W {
 		curX = inner.X + inner.W - 1
 	}
-	if barH, ruleY, barY := modalFooterBarLayout(inner, 3); barH > 0 {
+	if barH, ruleY, barY := modalFooterBarLayout(inner, 3); barH > 0 && barY > fieldY {
 		drawModalActionBar(screen, inner, ruleY, barY, pal, &mg, []modalActionBtn{
 			{"ok", HotkeyChip{KeyHint: "↵", Label: "OK", HotkeyIdx: -1, Tone: ChipPrimary}},
 			{"cancel", HotkeyChip{KeyHint: "esc", Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}},

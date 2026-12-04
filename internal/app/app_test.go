@@ -1794,7 +1794,7 @@ func TestResponsiveMobileInboxDrawerAutoZoomAndResizeTransitions(t *testing.T) {
 			tab := a.state.CurrentTab()
 			ch <- a.geom.IsMobile &&
 				a.geom.SidebarRect.Empty() &&
-				!a.geom.StatusModeRect.Empty() &&
+				a.geom.StatusModeRect.Empty() &&
 				!a.geom.MobileNavRect.Empty() &&
 				!a.geom.PaneCycleRect.Empty() &&
 				len(a.geom.Panes) == 1 &&

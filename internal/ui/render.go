@@ -1665,21 +1665,13 @@ func (g *ViewGeometry) computeTabBarHitsAt(st *state.AppState, cfg config.Config
 	hasSideRailOrDrawer := !g.SidebarRect.Empty() || !g.NavRailRect.Empty()
 	hasCodeRailOrDrawer := g.DrawerOpen || !g.CodeRailRect.Empty()
 	if g.IsMobile && !g.MobileNavRect.Empty() {
-		// Mobile Top App Bar: [≡] [«] [‹] [Active Tab ▾] [›] [+] [»]
-		// Keeps Ship Menu (≡) 1 tap away, [«]/[»] focus Left/Right drawers,
-		// [‹]/[›] step previous/next tab, tapping [Active Tab] opens ModalTabList, [+] opens Launcher.
+		// Mobile Top App Bar: [«] [‹] [Active Tab ▾] [›] [+] [»]
+		// [«]/[»] focus Left/Right drawers, [‹]/[›] step previous/next tab,
+		// tapping [Active Tab] opens ModalTabList, [+] opens Launcher.
+		// The mobile Ship menu opens by re-tapping the active Ship pill in the bottom nav bar.
 		gap := 1
 		if maxX-startX < 34 {
 			gap = 0
-		}
-		if startX+3 <= maxX {
-			g.StatusModeRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: 3, H: hitH}
-			startX += 3
-			if st.Update != nil && st.Update.HasUpdate && !st.Update.Skipped && startX+2+18 <= maxX {
-				g.StatusUpdateRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: 2, H: hitH}
-				startX += 2
-			}
-			startX += gap
 		}
 		// Right-side controls allocated right-to-left: [›] [+] [»]
 		if maxX-startX >= 3 {
@@ -2071,25 +2063,8 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 	centerFocused := !spacesFocused && !codeFocused
 
 	if geom.IsMobile && !geom.MobileNavRect.Empty() {
-		// Mobile Top App Bar: [≡] [«] [‹] [Active Tab ▾] [›] [+] [»]
+		// Mobile Top App Bar: [«] [‹] [Active Tab ▾] [›] [+] [»]
 		chipBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceHigh)
-		if !geom.StatusModeRect.Empty() {
-			mx := geom.StatusModeRect.X - area.X
-			menuBg := chipBg
-			menuFg := pal.Text
-			if st.Modal != nil && st.Modal.Kind == state.ModalShipMenu {
-				menuBg = m3SurfaceBg(pal, pal.Focus, pal.SecondaryContainer)
-				menuFg = pal.OnSecondaryContainer
-				if menuFg == tcell.ColorDefault {
-					menuFg = pal.FocusFg
-				}
-			}
-			lb.drawText(mx, geom.StatusModeRect.W, " ≡ ", tcell.StyleDefault.Background(menuBg).Foreground(menuFg).Bold(true))
-			if !geom.StatusUpdateRect.Empty() {
-				ux := geom.StatusUpdateRect.X - area.X
-				lb.drawText(ux, geom.StatusUpdateRect.W, "↑ ", tcell.StyleDefault.Background(menuBg).Foreground(pal.Yellow).Bold(true))
-			}
-		}
 		if !geom.TabLeftDrawerRect.Empty() {
 			lx := geom.TabLeftDrawerRect.X - area.X
 			lStyle := tcell.StyleDefault.Background(chipBg).Foreground(pal.Subtext0).Bold(true)

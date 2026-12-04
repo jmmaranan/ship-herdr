@@ -125,6 +125,9 @@ func renderBoardModal(
 	mg.BoardShownAddr = shownAddr
 	mg.DesktopCtrl = !isMobile
 	if inner.Empty() || inner.H < 5 {
+		if !inner.Empty() {
+			drawModalActionBar(screen, inner, -1, inner.Y+inner.H-1, pal, &mg, []modalActionBtn{modalCloseBtn()})
+		}
 		return mg
 	}
 
@@ -135,10 +138,14 @@ func renderBoardModal(
 		iconStyle = programs.IconStyleUnicode
 	}
 
-	// Reserve bottom 2 rows for action bar when height allows.
-	actionRuleY := inner.Y + inner.H - 2
+	// Reserve bottom 2 rows for action bar when height allows, or a compact 1-row bar on ultra-short screens
+	// so full-screen mobile Board always exposes a touchable Close button.
 	actionBarY := inner.Y + inner.H - 1
-	showActionBar := inner.H >= 8
+	actionRuleY := inner.Y + inner.H - 2
+	showActionBar := inner.H >= 2
+	if inner.H < 8 {
+		actionRuleY = -1
+	}
 
 	drawFilterRow := func(y int, leftLabel string, leftColor tcell.Color, leftBold bool) {
 		rightX := inner.X + inner.W - 1
@@ -530,7 +537,11 @@ func renderBoardModal(
 
 		listBottom := inner.Y + inner.H
 		if showActionBar {
-			listBottom = actionRuleY
+			if actionRuleY >= inner.Y {
+				listBottom = actionRuleY
+			} else {
+				listBottom = actionBarY
+			}
 		}
 		listH := listBottom - listY
 		if listH > 0 {

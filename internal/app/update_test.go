@@ -273,7 +273,7 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 	waitFor("bootstrapped with 1 workspace and 1 tab", func() bool {
 		return readState(func() bool {
 			ws := a.state.CurrentWorkspace()
-			return ws != nil && len(ws.Tabs) >= 1 && !a.geom.StatusModeRect.Empty()
+			return ws != nil && len(ws.Tabs) >= 1 && !a.geom.MobileNavRect.Empty() && a.geom.StatusModeRect.Empty()
 		})
 	})
 	a.post(func() {
@@ -295,26 +295,39 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 		})
 	})
 
-	// 1. Tap top-left ≡ hamburger chip -> opens mobile M3 Ship Quick Sheet with 4 items
-	//    (New Tab / Launch Agent, Command Palette, Alert Inbox, Check Updates).
+	// 1. Re-tap Ship in the bottom nav bar -> opens bottom-anchored mobile Ship menu with 7 consolidated items.
 	posCh := make(chan [2]int, 1)
-	a.post(func() { posCh <- [2]int{a.geom.StatusModeRect.X + 1, a.geom.StatusModeRect.Y} })
-	pos := <-posCh
-	clickAt(pos[0], pos[1])
-	waitFor("mobile Ship Quick Sheet opened with 4 items", func() bool {
+	tapShipNav := func() {
+		a.post(func() {
+			for _, b := range a.geom.MobileNavButtons {
+				if b.ID == "nav:ship" {
+					posCh <- [2]int{b.Rect.X + b.Rect.W/2, b.Rect.Y + b.Rect.H/2}
+					return
+				}
+			}
+			posCh <- [2]int{-1, -1}
+		})
+		p := <-posCh
+		if p[0] < 0 {
+			t.Fatalf("nav:ship button missing from MobileNavButtons")
+		}
+		clickAt(p[0], p[1])
+	}
+	tapShipNav()
+	waitFor("mobile Ship menu opened with 7 items", func() bool {
 		return readState(func() bool {
-			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) == 4
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) == 7
 		})
 	})
 
-	// 1b. Tap "Command Palette" (index 1) -> opens Command Palette; Esc closes it.
+	// 1b. Tap "Command Palette" (index 2) -> opens Command Palette; Esc closes it.
 	a.post(func() {
-		r := a.geom.Modal.Rows[1].Rect
+		r := a.geom.Modal.Rows[2].Rect
 		posCh <- [2]int{r.X + 2, r.Y}
 	})
-	pos = <-posCh
+	pos := <-posCh
 	clickAt(pos[0], pos[1])
-	waitFor("Command Palette opened from mobile Ship Quick Sheet", func() bool {
+	waitFor("Command Palette opened from mobile Ship menu", func() bool {
 		return readState(func() bool {
 			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalPalette
 		})
@@ -324,22 +337,20 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 		return readState(func() bool { return a.state.Modal == nil })
 	})
 
-	// 1c. Reopen ≡ hamburger -> tap "Agent Board" (index 2) -> opens Agent Board; Esc closes it.
-	a.post(func() { posCh <- [2]int{a.geom.StatusModeRect.X + 1, a.geom.StatusModeRect.Y} })
-	pos = <-posCh
-	clickAt(pos[0], pos[1])
-	waitFor("mobile Ship Quick Sheet reopened", func() bool {
+	// 1c. Re-tap Ship -> tap "Agent Board" (index 0) -> opens Agent Board; Esc closes it.
+	tapShipNav()
+	waitFor("mobile Ship menu reopened", func() bool {
 		return readState(func() bool {
-			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) == 4
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) == 7
 		})
 	})
 	a.post(func() {
-		r := a.geom.Modal.Rows[2].Rect
+		r := a.geom.Modal.Rows[0].Rect
 		posCh <- [2]int{r.X + 2, r.Y}
 	})
 	pos = <-posCh
 	clickAt(pos[0], pos[1])
-	waitFor("Agent Board opened from mobile Ship Quick Sheet", func() bool {
+	waitFor("Agent Board opened from mobile Ship menu", func() bool {
 		return readState(func() bool {
 			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalBoard
 		})

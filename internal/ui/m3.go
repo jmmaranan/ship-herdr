@@ -193,8 +193,16 @@ func renderMobileNavBar(screen tcell.Screen, st *state.AppState, geom *ViewGeome
 		chgBadge = fmt.Sprintf("±%d", dirtyCount)
 	}
 
+	shipLabel := "Ship"
+	if activeDest == "nav:ship" {
+		shipLabel = "Ship ▴"
+	}
+	shipBadge := ""
+	if st.Update != nil && st.Update.HasUpdate && !st.Update.Skipped {
+		shipBadge = "↑"
+	}
 	dests := []navDest{
-		{id: "nav:ship", label: "Ship", shortLabel: "Ship"},
+		{id: "nav:ship", label: shipLabel, shortLabel: "Ship", badge: shipBadge, badgeColor: pal.Yellow},
 		{id: "nav:spaces", label: "Spaces", shortLabel: "Spc"},
 		{id: "nav:herd", label: "Herd", shortLabel: "Herd", badge: herdBadge, badgeColor: herdBadgeCol},
 		{id: "nav:files", label: "Files", shortLabel: "Files"},

@@ -644,14 +644,17 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 		t.Fatalf("mobile auto-zoom must show 1 pane non-destructively: panes=%d borders=%d zoomed=%v count=%d",
 			len(mobGeom.Panes), len(mobGeom.SplitBorders), tab0.Zoomed, tab0.Layout.PaneCount())
 	}
-	if mobGeom.PaneCycleRect.Empty() || mobGeom.StatusModeRect.Empty() || mobGeom.NewTabRect.Empty() || mobGeom.MobileNavRect.Empty() {
-		t.Fatalf("mobile interactive rects missing: cycle=%+v menu=%+v plus=%+v nav=%+v",
+	if mobGeom.PaneCycleRect.Empty() || !mobGeom.StatusModeRect.Empty() || mobGeom.NewTabRect.Empty() || mobGeom.MobileNavRect.Empty() {
+		t.Fatalf("mobile interactive rects invalid: cycle=%+v menu=%+v plus=%+v nav=%+v",
 			mobGeom.PaneCycleRect, mobGeom.StatusModeRect, mobGeom.NewTabRect, mobGeom.MobileNavRect)
 	}
-	for _, want := range []string{"≡", "1/3", "PANE-ONE-BODY", "Ship", "Spaces", "Herd", "Files"} {
+	for _, want := range []string{"1/3", "PANE-ONE-BODY", "Ship", "Spaces", "Herd", "Files"} {
 		if !strings.Contains(mobTxt, want) {
 			t.Errorf("mobile frame missing %q\nscreen:\n%s", want, mobTxt)
 		}
+	}
+	if strings.Contains(mobTxt, "≡") {
+		t.Errorf("mobile top bar should omit removed ≡ hamburger button\nscreen:\n%s", mobTxt)
 	}
 	if strings.Contains(mobTxt, "PANE-TWO-BODY") || strings.Contains(mobTxt, "/srv/mobile-app") || strings.Contains(mobTxt, "8 live") {
 		t.Errorf("mobile frame should auto-zoom single pane and omit desktop cwd/live suffix\nscreen:\n%s", mobTxt)
@@ -712,18 +715,15 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 	}
 	st.Drawer.Open = false
 
-	// Mobile Update indicator shows clickable `☰` menu chip + `↑` update badge on top-left.
+	// Mobile Update indicator shows `↑` badge on the bottom-nav Ship pill (no top-left ≡ hamburger).
 	st.Mode = state.ModeNormal
 	st.Update = &state.UpdateNotice{CurrentVersion: "0.1.2", LatestVersion: "0.1.3", HasUpdate: true}
 	mobUpdGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
-	if mobUpdGeom.StatusModeRect.Empty() || mobUpdGeom.StatusModeRect.X != 0 {
-		t.Fatalf("expected clickable top-left ☰ menu chip on mobile, got %+v", mobUpdGeom.StatusModeRect)
+	if !mobUpdGeom.StatusModeRect.Empty() {
+		t.Fatalf("expected no top-left ≡ menu chip on mobile, got %+v", mobUpdGeom.StatusModeRect)
 	}
-	if mobUpdGeom.StatusUpdateRect.Empty() || mobUpdGeom.StatusUpdateRect.X != mobUpdGeom.StatusModeRect.W {
-		t.Fatalf("expected clickable ↑ update badge beside ☰ chip on mobile, got mode=%+v upd=%+v", mobUpdGeom.StatusModeRect, mobUpdGeom.StatusUpdateRect)
-	}
-	if updTxt := screenText(sim); !strings.Contains(updTxt, "≡ ↑") {
-		t.Errorf("expected ≡ ↑ chip on mobile top app bar:\n%s", updTxt)
+	if updTxt := screenText(sim); !strings.Contains(updTxt, "↑") {
+		t.Errorf("expected ↑ update badge on mobile Ship nav pill:\n%s", updTxt)
 	}
 	st.Update = nil
 
@@ -1712,18 +1712,18 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 		}
 	}
 
-	// 3. Mobile Ship hamburger popup uses the unified borderless pane-header dialog style (no Quick Sheet, drag handle, or Close Sheet).
+	// 3. Mobile Ship menu (opened by re-tapping Ship in bottom nav) is bottom-anchored with 7 consolidated items + lower-right Close.
 	sim.SetSize(46, 32)
 	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship"}
 	gMenu := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	if gMenu.StatusModeRect.Empty() {
-		t.Fatalf("expected StatusModeRect (≡ hamburger) to be populated on mobile top bar")
+	if !gMenu.StatusModeRect.Empty() {
+		t.Fatalf("expected StatusModeRect (≡ hamburger) to be removed on mobile top bar, got %+v", gMenu.StatusModeRect)
 	}
-	if len(gMenu.Modal.Rows) != 4 {
-		t.Fatalf("expected 4 clickable rows in mobile Ship menu dialog, got %d", len(gMenu.Modal.Rows))
+	if len(gMenu.Modal.Rows) != 7 {
+		t.Fatalf("expected 7 clickable rows in mobile Ship menu dialog, got %d", len(gMenu.Modal.Rows))
 	}
 	menuTxt := screenText(sim)
-	for _, want := range []string{"Ship", "New Tab / Launch Agent", "Command Palette", "Agent Board", "Check Updates", "Close"} {
+	for _, want := range []string{"Ship", "Agent Board", "Git Worktrees", "Command Palette", "Copy / Search", "Settings & Theme", "Check Updates", "Detach Session", "Close"} {
 		if !strings.Contains(menuTxt, want) {
 			t.Errorf("mobile Ship menu dialog missing %q:\n%s", want, menuTxt)
 		}
@@ -3271,18 +3271,18 @@ func TestDialogTitleCenteringDesktopCtrlChipsMobileMarginsAndBorderlessPanes(t *
 		}
 	}
 
-	// 3. Mobile Menu dialog: 4-cell side margin, height auto-fitted to 4 centered 3-row items + 3-row bottom Close bar (4 chrome + 12 + 3 = 19).
+	// 3. Mobile Menu dialog: bottom-anchored above nav bar, 4-cell side margins, 7 consolidated rows + 3-row Close bar (4 chrome + 7 + 3 = 14).
 	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship"}
 	gMenu := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txtMenu := screenText(sim)
-	if gMenu.Modal.Box.X != 4 || gMenu.Modal.Box.W != 40 || gMenu.Modal.Box.H != 19 {
-		t.Fatalf("expected auto-fitted mobile Menu dialog (48x30 -> X=4 W=40 H=19), got %+v", gMenu.Modal.Box)
+	if gMenu.Modal.Box.X != 4 || gMenu.Modal.Box.W != 40 || gMenu.Modal.Box.H != 14 || gMenu.Modal.Box.Y+gMenu.Modal.Box.H != 27 {
+		t.Fatalf("expected bottom-anchored mobile Menu dialog (48x30 -> X=4 Y=13 W=40 H=14), got %+v", gMenu.Modal.Box)
 	}
 	if strings.Contains(txtMenu, "Claude · Codex · Gemini") {
 		t.Errorf("expected mobile Menu dialog rows to omit extra subtitle lines:\n%s", txtMenu)
 	}
-	if len(gMenu.Modal.Rows) != 4 || gMenu.Modal.Rows[0].Rect.H != 3 || gMenu.Modal.Rows[0].Rect.Y != gMenu.Modal.Box.Y+3 {
-		t.Errorf("expected 4 vertically-centered 3-row items flush below title bar in mobile Menu dialog, got box=%+v rows=%+v", gMenu.Modal.Box, gMenu.Modal.Rows)
+	if len(gMenu.Modal.Rows) != 7 || gMenu.Modal.Rows[0].Rect.Y != gMenu.Modal.Box.Y+3 {
+		t.Errorf("expected 7 rows flush below title bar in mobile Menu dialog, got box=%+v rows=%+v", gMenu.Modal.Box, gMenu.Modal.Rows)
 	}
 
 	// 4. Mobile Agent Board: full-bleed on narrow phone, all 4 column tabs + compact actions fit without ^ Ctrl prefixes.
@@ -3431,15 +3431,15 @@ func TestDialogFooterAlignmentLauncherTasKMobileTabListAndSymmetricDrawers(t *te
 		}
 	}
 
-	// 3. Mobile single-tab Ship bar [≡] [«] [‹] [Active Tab ▾] [›] [+] [»] + ModalTabList.
+	// 3. Mobile single-tab Ship bar [«] [‹] [Active Tab ▾] [›] [+] [»] + ModalTabList (no top-left ≡ hamburger).
 	st.Modal = nil
 	sim.SetSize(48, 30)
 	gMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if len(gMob.TabHits) != 1 || gMob.TabHits[0].TabIdx != 1 {
 		t.Fatalf("expected mobile Ship bar to show only single active tab (idx=1), got %+v", gMob.TabHits)
 	}
-	if gMob.StatusModeRect.Empty() || gMob.TabLeftDrawerRect.Empty() || gMob.TabPrevRect.Empty() || gMob.TabNextRect.Empty() || gMob.NewTabRect.Empty() || gMob.TabRightDrawerRect.Empty() {
-		t.Fatalf("expected all mobile top bar controls [≡][«][‹][tab][›][+][»], got menu=%+v left=%+v prev=%+v next=%+v new=%+v right=%+v",
+	if !gMob.StatusModeRect.Empty() || gMob.TabLeftDrawerRect.Empty() || gMob.TabPrevRect.Empty() || gMob.TabNextRect.Empty() || gMob.NewTabRect.Empty() || gMob.TabRightDrawerRect.Empty() {
+		t.Fatalf("expected mobile top bar controls [«][‹][tab][›][+][»] without ≡, got menu=%+v left=%+v prev=%+v next=%+v new=%+v right=%+v",
 			gMob.StatusModeRect, gMob.TabLeftDrawerRect, gMob.TabPrevRect, gMob.TabNextRect, gMob.NewTabRect, gMob.TabRightDrawerRect)
 	}
 	st.Modal = &state.ModalState{Kind: state.ModalTabList, Title: "Tabs", Selected: 1}
@@ -4196,4 +4196,87 @@ func TestDialogFooterConsistencyNoHeaderCloseAndBottomLauncherControls(t *testin
 		}
 	}
 	assertLowerRightDismiss(t, "Launcher mobile", 44, 28, launcherModal, "close", "Close")
+
+	// 5. Short-height touch modals (40x8, 40x10, 100x8) must still expose a touchable "close" button.
+	shortCases := []struct {
+		name  string
+		w, h  int
+		modal *state.ModalState
+	}{
+		{"Board 40x8", 40, 8, &state.ModalState{Kind: state.ModalBoard, Title: "Agent Board"}},
+		{"Board 40x10", 40, 10, &state.ModalState{Kind: state.ModalBoard, Title: "Agent Board"}},
+		{"Help 40x8", 40, 8, &state.ModalState{Kind: state.ModalHelp}},
+		{"Settings 100x8", 100, 8, &state.ModalState{Kind: state.ModalSettings}},
+		{"Palette 100x8", 100, 8, &state.ModalState{Kind: state.ModalPalette}},
+		{"Launcher 100x8", 100, 8, launcherModal},
+	}
+	for _, tc := range shortCases {
+		sim.SetSize(tc.w, tc.h)
+		st.Modal = tc.modal
+		g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		if _, ok := findBtn(g.Modal.Buttons, "close"); !ok {
+			t.Errorf("%s: missing touchable close button in %+v", tc.name, g.Modal.Buttons)
+		}
+	}
+
+	// 6. Narrow phone width table test {32, 36, 40, 46}: pinned Close must not evict touch-only actions.
+	for _, w := range []int{32, 36, 40, 46} {
+		sim.SetSize(w, 24)
+		// Keybindings: Rebind, Reset, Save, Close.
+		st.Modal = &state.ModalState{Kind: state.ModalHelp}
+		gH := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		if w >= 36 {
+			for _, id := range []string{"rebind", "reset", "save", "close"} {
+				if _, ok := findBtn(gH.Modal.Buttons, id); !ok {
+					t.Errorf("Keybindings w=%d missing %q in %+v", w, id, gH.Modal.Buttons)
+				}
+			}
+		}
+		// Tabs: Switch/Go, New, Rename/Ren, Del, Close.
+		st.Modal = &state.ModalState{Kind: state.ModalTabList, Title: "Tabs"}
+		gT := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		for _, id := range []string{"tab:switch", "tab:new", "tab:rename", "tab:close", "close"} {
+			if _, ok := findBtn(gT.Modal.Buttons, id); !ok {
+				t.Errorf("Tabs w=%d missing %q in %+v", w, id, gT.Modal.Buttons)
+			}
+		}
+		// Panes: Go, Split/Spl, Ren, Del, Close.
+		st.Modal = &state.ModalState{Kind: state.ModalPaneList, Title: "Panes"}
+		gP := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		for _, id := range []string{"pane:focus", "pane:split_v", "pane:rename", "pane:close", "close"} {
+			if _, ok := findBtn(gP.Modal.Buttons, id); !ok {
+				t.Errorf("Panes w=%d missing %q in %+v", w, id, gP.Modal.Buttons)
+			}
+		}
+		// Launcher: Tab, V, H, Task, +Sq, Close.
+		st.Modal = launcherModal
+		gL := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		wantL := []string{"target:tab", "target:split-v", "target:split-h", "prompt", "close"}
+		if w >= 36 {
+			wantL = append(wantL, "squad:add")
+		}
+		for _, id := range wantL {
+			if _, ok := findBtn(gL.Modal.Buttons, id); !ok {
+				t.Errorf("Launcher w=%d missing %q in %+v", w, id, gL.Modal.Buttons)
+			}
+		}
+	}
+
+	// 7. Standard 80-col desktop Panes modal keeps H-Split visible.
+	sim.SetSize(80, 24)
+	st.Modal = &state.ModalState{Kind: state.ModalPaneList, Title: "Panes"}
+	gP80 := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if _, ok := findBtn(gP80.Modal.Buttons, "pane:split_h"); !ok {
+		t.Errorf("Panes 80x24 missing pane:split_h in %+v", gP80.Modal.Buttons)
+	}
+
+	// 8. Short-height Rename dialogs (5 and 7 rows) must never overwrite the input field with OK/Cancel.
+	for _, h := range []int{5, 7} {
+		sim.SetSize(50, h)
+		st.Modal = &state.ModalState{Kind: state.ModalInput, Title: "Rename Tab", Prompt: "New tab name:", Query: "my-branch"}
+		Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		if txt := screenText(sim); !strings.Contains(txt, "my-branch") {
+			t.Errorf("Rename Tab 50x%d: input text overwritten by footer:\n%s", h, txt)
+		}
+	}
 }

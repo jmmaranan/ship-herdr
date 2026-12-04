@@ -515,13 +515,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		a.modalMouseDown = true
 		return
 	}
-	// 5e. Mobile top-left ≡ hamburger button -> open mobile M3 Ship Quick Sheet (desktop status bar does not open it).
-	if a.geom.IsMobile && !a.geom.StatusModeRect.Empty() && a.geom.StatusModeRect.Contains(x, y) {
-		a.openShipMenuModal()
-		a.modalMouseDown = true
-		return
-	}
-	// 5f. Status-bar `KEYS` button beside SHIP -> toggle Help / Keybindings modal.
+	// 5e. Status-bar `KEYS` button beside SHIP -> toggle Help / Keybindings modal.
 	if !a.geom.StatusKeysRect.Empty() && a.geom.StatusKeysRect.Contains(x, y) {
 		a.executeBinding(ctx, config.Binding{Action: config.ActionHelp})
 		a.modalMouseDown = true

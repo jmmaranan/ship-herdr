@@ -932,7 +932,7 @@ func renderTabListModal(
 	if actionBarH > 0 {
 		var btns []modalActionBtn
 		hasTabs := ws != nil && len(ws.Tabs) > 0
-		if inner.W >= 46 {
+		if inner.W >= 54 {
 			if hasTabs {
 				btns = append(btns, modalActionBtn{"tab:switch", HotkeyChip{KeyHint: "↵", Label: "Switch", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
@@ -942,17 +942,17 @@ func renderTabListModal(
 				btns = append(btns, modalActionBtn{"tab:close", HotkeyChip{KeyHint: "d", Label: "Close Tab", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
 		} else {
+			swLbl, renLbl := "Switch", "Rename"
+			if inner.W < 28 {
+				swLbl, renLbl = "Go", "Ren"
+			}
 			if hasTabs {
-				swLbl := "Switch"
-				if inner.W < 31 {
-					swLbl = "Go"
-				}
 				btns = append(btns, modalActionBtn{"tab:switch", HotkeyChip{KeyHint: "↵", Label: swLbl, HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
 			btns = append(btns, modalActionBtn{"tab:new", HotkeyChip{KeyHint: "n", Label: "New", HotkeyIdx: -1, Tone: ChipIdle}})
 			if hasTabs {
-				btns = append(btns, modalActionBtn{"tab:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
-				btns = append(btns, modalActionBtn{"tab:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger}})
+				btns = append(btns, modalActionBtn{"tab:rename", HotkeyChip{KeyHint: "r", Label: renLbl, HotkeyIdx: -1, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"tab:close", HotkeyChip{KeyHint: "d", Label: "Del", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
 		}
 		btns = append(btns, modalCloseBtn())
@@ -1167,7 +1167,7 @@ func renderPaneListModal(
 				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
 				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close Pane", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
-		case inner.W >= 72:
+		case inner.W >= 62:
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
@@ -1178,16 +1178,7 @@ func renderPaneListModal(
 			}
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
-				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger}})
-			}
-		case inner.W >= 42:
-			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
-			}
-			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
-			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
-				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Del", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
 		case inner.W >= 34:
 			if hasPanes {
@@ -1196,15 +1187,16 @@ func renderPaneListModal(
 			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Ren", HotkeyIdx: -1, Tone: ChipIdle}})
-				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Del", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
 		default:
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary, Compact: inner.W < 28}})
+				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
-			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Split", HotkeyIdx: -1, Tone: ChipIdle, Compact: inner.W < 28}})
+			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Spl", HotkeyIdx: -1, Tone: ChipIdle}})
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger, Compact: inner.W < 28}})
+				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Ren", HotkeyIdx: -1, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Del", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
 		}
 		btns = append(btns, modalCloseBtn())

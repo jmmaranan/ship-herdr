@@ -186,6 +186,24 @@ func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
 		closeMobileOverlays()
 		a.state.Mode = state.ModeNormal
 		a.openBoardModal()
+	case "menu:worktrees":
+		closeMobileOverlays()
+		a.state.Mode = state.ModeNormal
+		a.executeBinding(ctx, config.Binding{Action: config.ActionOpenWorktrees})
+	case "menu:copy_mode":
+		closeMobileOverlays()
+		a.executeBinding(ctx, config.Binding{Action: config.ActionCopyMode})
+	case "menu:settings":
+		closeMobileOverlays()
+		a.state.Mode = state.ModeNormal
+		a.executeBinding(ctx, config.Binding{Action: config.ActionSettings})
+	case "menu:detach":
+		a.state.Modal = &state.ModalState{
+			Kind:           state.ModalConfirm,
+			Title:          "Detach Session",
+			ConfirmMessage: "Detach from ship? Your terminals keep running in herdr-core.",
+			ConfirmAction:  state.ConfirmDetach,
+		}
 	case "menu:new_space":
 		closeMobileOverlays()
 		a.state.Mode = state.ModeNormal
@@ -1019,6 +1037,8 @@ func (a *App) confirmModalAction(ctx context.Context, m *state.ModalState, confi
 		a.submitNewWorktreeModal(ctx, m, true)
 	case state.ConfirmInterruptAgent:
 		a.quickInterruptAgent(ctx, targetAddr, extra)
+	case state.ConfirmDetach:
+		a.executeBinding(ctx, config.Binding{Action: config.ActionDetach})
 	}
 }
 

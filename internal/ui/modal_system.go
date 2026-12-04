@@ -370,8 +370,8 @@ func BuildShipMenuItems(st *state.AppState) []ShipMenuItem {
 }
 
 // BuildShipMenuItemsForViewport returns the Ship menu items tailored to the viewport:
-//   - Mobile (< 80 cols): M3 Ship Quick Sheet (New Tab / Launch Agent, Command Palette, Agent Board, Check Updates)
-//     since Ship / Spaces / Herd / Code live in the Bottom Navigation Bar.
+//   - Mobile (< 80 cols): bottom-anchored Ship menu opened by re-tapping Ship in the nav bar,
+//     consolidating Agent Board, Git Worktrees, Command Palette, Copy/Search, Settings, Updates, and Detach.
 //   - Desktop: full navigation + action menu.
 func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenuItem {
 	updBadge := ""
@@ -402,10 +402,13 @@ func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenu
 			boardDanger = true
 		}
 		return []ShipMenuItem{
-			{ID: "menu:new_tab", Label: "New Tab / Launch Agent", Sublabel: "Claude · Codex · Gemini · Shell", Badge: "›", Hotkey: '1'},
-			{ID: "menu:palette", Label: "Command Palette", Sublabel: "Layouts · Themes · Recipes · Settings", Badge: "›", Hotkey: '2'},
-			{ID: "menu:board", Label: "Agent Board", Sublabel: boardSub, Badge: boardBadge, BadgeDanger: boardDanger, Hotkey: '3'},
-			{ID: "menu:check_updates", Label: "Check Updates", Sublabel: updSub, Badge: updBadge, Hotkey: '4'},
+			{ID: "menu:board", Label: "Agent Board", Sublabel: boardSub, Badge: boardBadge, BadgeDanger: boardDanger, Hotkey: '1'},
+			{ID: "menu:worktrees", Label: "Git Worktrees", Sublabel: "Create · Switch · Prune", Badge: "›", Hotkey: '2'},
+			{ID: "menu:palette", Label: "Command Palette", Sublabel: "Layouts · Themes · Recipes", Badge: "›", Hotkey: '3'},
+			{ID: "menu:copy_mode", Label: "Copy / Search", Sublabel: "Scrollback · Search · Copy", Badge: "›", Hotkey: '4'},
+			{ID: "menu:settings", Label: "Settings & Theme", Sublabel: "Theme · Layout · Keybindings", Badge: "›", Hotkey: '5'},
+			{ID: "menu:check_updates", Label: "Check Updates", Sublabel: updSub, Badge: updBadge, Hotkey: '6'},
+			{ID: "menu:detach", Label: "Detach Session", Sublabel: "Keep terminals running in hc", Badge: "›", Hotkey: '7'},
 		}
 	}
 
@@ -602,8 +605,8 @@ func renderShipMenuModal(
 	return mg
 }
 
-// renderMobileShipQuickSheet draws the mobile hamburger popup opened from the top-left ≡ button,
-// auto-fitted to content with 4-cell side margins and clean, vertically centered rows.
+// renderMobileShipQuickSheet draws the bottom-anchored mobile Ship menu opened by re-tapping
+// the active Ship pill in the bottom navigation bar.
 func renderMobileShipQuickSheet(
 	screen tcell.Screen,
 	full layout.Rect,
@@ -613,8 +616,22 @@ func renderMobileShipQuickSheet(
 	sel int,
 	pal config.Palette,
 ) ModalGeometry {
+	navReserve := 0
+	if full.H >= 16 {
+		navReserve = 3
+	} else if full.H >= 8 {
+		navReserve = 1
+	}
+	maxSheetH := maxInt(6, full.H-navReserve-2)
 	desiredH := modalChromeH + maxInt(1, len(items))*3 + 3
+	if desiredH > maxSheetH {
+		desiredH = minInt(maxSheetH, modalChromeH+maxInt(1, len(items))+3)
+	}
 	box := mobileModalRect(full, desiredH)
+	if box.H > maxSheetH {
+		box.H = maxSheetH
+	}
+	box.Y = maxInt(full.Y+1, full.Y+full.H-navReserve-box.H)
 
 	title := "Ship"
 	if st != nil && st.ShipVersion != "" {
@@ -877,7 +894,7 @@ func renderCoreHealthModal(screen tcell.Screen, full layout.Rect, m *state.Modal
 		if showCopyLinger {
 			btns = append(btns, modalActionBtn{"core:copy_linger", HotkeyChip{KeyHint: "c", Label: "Copy Linger Cmd", HotkeyIdx: -1, Tone: ChipIdle}})
 		}
-		btns = append(btns, modalActionBtn{"close", HotkeyChip{KeyHint: "esc", Label: "Close", HotkeyIdx: -1, Tone: ChipIdle}})
+		btns = append(btns, modalCloseBtn())
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 	return mg

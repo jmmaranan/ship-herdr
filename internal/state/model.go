@@ -282,6 +282,7 @@ const (
 	ConfirmRemoveWorktree
 	ConfirmTrustWorktreeHook
 	ConfirmInterruptAgent
+	ConfirmDetach
 )
 
 // NavigatorItem is a searchable entry in the fuzzy session navigator (`prefix+g`).

@@ -31,6 +31,14 @@ func (a *App) selectFirstHerdEntryIfNeeded() {
 func (a *App) handleMobileNavButton(ctx context.Context, id string) {
 	switch id {
 	case "nav:ship":
+		if a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu {
+			a.state.Modal = nil
+			return
+		}
+		if !a.state.MobileInboxOpen && !a.state.Drawer.Open {
+			a.openShipMenuModal()
+			return
+		}
 		a.state.MobileInboxOpen = false
 		if a.state.Drawer.Open {
 			a.closeDrawer(ctx)

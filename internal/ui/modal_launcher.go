@@ -396,17 +396,6 @@ func renderLauncherModal(
 				taskTone = ChipSecondary
 			}
 			btns = append(btns, modalActionBtn{"prompt", HotkeyChip{KeyHint: "^k", Label: taskLbl, HotkeyIdx: -1, Tone: taskTone}})
-			if selItem == nil || selItem.Kind != "agent" || selItem.Program.ModelFlag != "" {
-				modelLbl := "Model"
-				modelTone := ChipIdle
-				if selItem != nil && selItem.Kind == "agent" && m.LauncherModels != nil {
-					if chosen := strings.TrimSpace(m.LauncherModels[selItem.Program.Key]); chosen != "" {
-						modelLbl = truncateRunewidth(chosen, 12)
-						modelTone = ChipSecondary
-					}
-				}
-				btns = append(btns, modalActionBtn{"model", HotkeyChip{KeyHint: "^l", Label: modelLbl, HotkeyIdx: -1, Tone: modelTone}})
-			}
 			sqLbl := "+Squad"
 			if inner.W < 62 {
 				sqLbl = "+Sq"
@@ -414,15 +403,41 @@ func renderLauncherModal(
 			sqTone := ChipIdle
 			if len(m.SquadPanes) > 0 {
 				sqLbl = fmt.Sprintf("+Squad(%d)", len(m.SquadPanes))
-				if inner.W < 62 {
+				if inner.W < 30 {
+					sqLbl = fmt.Sprintf("Sq%d", len(m.SquadPanes))
+				} else if inner.W < 62 {
 					sqLbl = fmt.Sprintf("+Sq(%d)", len(m.SquadPanes))
 				}
 				sqTone = ChipPrimaryTonal
 			}
-			btns = append(btns,
-				modalActionBtn{"squad:add", HotkeyChip{KeyHint: "^a", Label: sqLbl, HotkeyIdx: -1, Tone: sqTone}},
-				modalCloseBtn(),
-			)
+			showModel := selItem == nil || selItem.Kind != "agent" || selItem.Program.ModelFlag != ""
+			var modelBtn modalActionBtn
+			if showModel {
+				modelLbl := "Model"
+				if inner.W < 46 {
+					modelLbl = "Mdl"
+				}
+				modelTone := ChipIdle
+				if selItem != nil && selItem.Kind == "agent" && m.LauncherModels != nil {
+					if chosen := strings.TrimSpace(m.LauncherModels[selItem.Program.Key]); chosen != "" {
+						modelLbl = truncateRunewidth(chosen, 12)
+						modelTone = ChipSecondary
+					}
+				}
+				modelBtn = modalActionBtn{"model", HotkeyChip{KeyHint: "^l", Label: modelLbl, HotkeyIdx: -1, Tone: modelTone}}
+			}
+			if inner.W < 46 {
+				btns = append(btns, modalActionBtn{"squad:add", HotkeyChip{KeyHint: "^a", Label: sqLbl, HotkeyIdx: -1, Tone: sqTone}})
+				if showModel {
+					btns = append(btns, modelBtn)
+				}
+			} else {
+				if showModel {
+					btns = append(btns, modelBtn)
+				}
+				btns = append(btns, modalActionBtn{"squad:add", HotkeyChip{KeyHint: "^a", Label: sqLbl, HotkeyIdx: -1, Tone: sqTone}})
+			}
+			btns = append(btns, modalCloseBtn())
 			drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 		}
 	}
