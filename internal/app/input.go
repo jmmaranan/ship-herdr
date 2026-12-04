@@ -2722,7 +2722,7 @@ func (a *App) handleMachinesModalKey(ctx context.Context, m *state.ModalState, e
 			}
 		case 'a':
 			a.machineAddPrompt()
-		case 'c':
+		case 'c', 'r':
 			a.machineReconnectSelected(m)
 		case 'd':
 			a.machineRemoveSelected(m)

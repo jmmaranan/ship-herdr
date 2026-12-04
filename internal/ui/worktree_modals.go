@@ -236,15 +236,15 @@ func renderWorktreesModal(
 			if m.Selected >= 0 && m.Selected < len(m.Worktrees) && m.Worktrees[m.Selected].WorkspaceIdx >= 0 {
 				openLbl = "Switch"
 			}
-			btns = append(btns, modalActionBtn{"wt:open", HotkeyChip{Label: openLbl, HotkeyIdx: 0, Tone: ChipPrimary}})
+			btns = append(btns, modalActionBtn{"wt:open", HotkeyChip{KeyHint: "↵", Label: openLbl, HotkeyIdx: -1, Tone: ChipPrimary}})
 		}
-		btns = append(btns, modalActionBtn{"wt:new", HotkeyChip{Label: "New", HotkeyIdx: 0, Tone: ChipIdle}})
+		btns = append(btns, modalActionBtn{"wt:new", HotkeyChip{KeyHint: "n", Label: "New", HotkeyIdx: -1, Tone: ChipIdle}})
 		if m.Selected >= 0 && m.Selected < len(m.Worktrees) && !m.Worktrees[m.Selected].Info.Main {
-			btns = append(btns, modalActionBtn{"wt:remove", HotkeyChip{Label: "Delete", HotkeyIdx: 0, Tone: ChipDanger}})
+			btns = append(btns, modalActionBtn{"wt:remove", HotkeyChip{KeyHint: "d", Label: "Delete", HotkeyIdx: -1, Tone: ChipDanger}})
 		}
 		btns = append(btns,
-			modalActionBtn{"wt:prune", HotkeyChip{Label: "Prune", HotkeyIdx: 0, Tone: ChipIdle}},
-			modalActionBtn{"wt:refresh", HotkeyChip{Label: "Refresh", HotkeyIdx: 0, Tone: ChipIdle}},
+			modalActionBtn{"wt:prune", HotkeyChip{KeyHint: "p", Label: "Prune", HotkeyIdx: -1, Tone: ChipIdle}},
+			modalActionBtn{"wt:refresh", HotkeyChip{KeyHint: "r", Label: "Refresh", HotkeyIdx: -1, Tone: ChipIdle}},
 		)
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
@@ -441,8 +441,8 @@ func renderNewWorktreeModal(
 	// Bottom action buttons (left-aligned, vertically centered, 1-cell spacing).
 	if barH, ruleY, barY := modalFooterBarLayout(inner, 9); barH > 0 {
 		drawModalActionBar(screen, inner, ruleY, barY, pal, &mg, []modalActionBtn{
-			{"wt:create", HotkeyChip{Label: "Create & Open", HotkeyIdx: -1, Tone: ChipPrimary}},
-			{"wt:cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}},
+			{"wt:create", HotkeyChip{KeyHint: "↵", Label: "Create & Open", HotkeyIdx: -1, Tone: ChipPrimary}},
+			{"wt:cancel", HotkeyChip{KeyHint: "esc", Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}},
 		})
 	}
 

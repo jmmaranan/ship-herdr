@@ -3382,14 +3382,14 @@ func TestDialogFooterAlignmentLauncherTasKMobileTabListAndSymmetricDrawers(t *te
 		t.Errorf("expected horizontal divider 2 rows above footer buttons (leaving 1 blank row above & below), got %q", rRule)
 	}
 
-	// 2. Desktop Launcher modal: shows Tas^K and ^Tab / Split ^V / ^Split H.
+	// 2. Desktop Launcher modal: shows unified key-prefix chips (^t Tab, ^v Split V, ^s Split H, ^k Task).
 	st.Modal = &state.ModalState{
 		Kind:          state.ModalLauncher,
 		LauncherItems: st.BuildLauncherItems(nil, ""),
 	}
 	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txtLaunch := screenText(sim)
-	for _, want := range []string{"^Tab", "Split ^V", "^Split H", "Tas^K"} {
+	for _, want := range []string{"^t Tab", "^v Split V", "^s Split H", "^k Task"} {
 		if !strings.Contains(txtLaunch, want) {
 			t.Errorf("expected desktop Launcher chip %q:\n%s", want, txtLaunch)
 		}
@@ -3708,7 +3708,7 @@ func TestAlwaysVisibleCenteredPaneTitleAndPaneListModal(t *testing.T) {
 	if len(gPanes.Modal.Rows) != 2 {
 		t.Fatalf("expected ModalPaneList to render 2 pane rows, got %d", len(gPanes.Modal.Rows))
 	}
-	for _, want := range []string{"ship-herdr", "agy-review", "^Focus", "^V-Split", "H-^Split", "^Zoom", "Break", "^Rename", "^Close Pane"} {
+	for _, want := range []string{"ship-herdr", "agy-review", "↵ Focus", "v V-Split", "- H-Split", "z Zoom", "! Break", "r Rename", "d Close Pane"} {
 		if !strings.Contains(txtPanes, want) {
 			t.Errorf("ModalPaneList missing %q:\n%s", want, txtPanes)
 		}
@@ -3741,7 +3741,7 @@ func TestAlwaysVisibleCenteredPaneTitleAndPaneListModal(t *testing.T) {
 		t.Errorf("expected desktop anchored ModalTabList directly beneath Y=0 spanning AnchorX=25, got %+v", gTabsDesk.Modal.Box)
 	}
 	txtTabsDesk := screenText(sim)
-	for _, want := range []string{"^Switch", "^New Tab", "^Rename", "^Close Tab"} {
+	for _, want := range []string{"↵ Switch", "n New Tab", "r Rename", "d Close Tab"} {
 		if !strings.Contains(txtTabsDesk, want) {
 			t.Errorf("desktop ModalTabList missing %q:\n%s", want, txtTabsDesk)
 		}
@@ -3908,12 +3908,14 @@ func TestBoardViewDesktopAndNarrowRender(t *testing.T) {
 		t.Errorf("expected 1 active-column card hit on narrow board, got %d", len(gNarrow.Modal.Rows))
 	}
 
-	// Phone viewport (38 cols): all 4 equal-width segmented tabs + Go/Yes/No/Reply action chips fit without clipping.
+	// Phone viewport (38 cols): all 4 equal-width segmented tabs + full "Shelved 1" + Go/Yes/No/Reply action chips fit without clipping.
 	sim.SetSize(38, 22)
 	gPhone := Render(sim, st, mapVT{}, cfg, pal, km, now)
 	txtPhone := screenText(sim)
-	if !strings.Contains(txtPhone, "Needs You (1)") {
-		t.Errorf("phone Board View missing active column title:\n%s", txtPhone)
+	for _, want := range []string{"Needs You (1)", "Shelved 1"} {
+		if !strings.Contains(txtPhone, want) {
+			t.Errorf("phone Board View missing %q:\n%s", want, txtPhone)
+		}
 	}
 	phoneBtns := make(map[string]bool)
 	for _, b := range gPhone.Modal.Buttons {
@@ -3924,20 +3926,38 @@ func TestBoardViewDesktopAndNarrowRender(t *testing.T) {
 			t.Errorf("phone (38-col) Board View missing button %q in %+v", want, gPhone.Modal.Buttons)
 		}
 	}
-
-	// Ultra-narrow phone viewport (32 cols) on Done column: action-bar close button stays reserved & clickable.
-	sim.SetSize(32, 22)
+	// Phone viewport (38 cols) on Done column: shows full "Snooze" and "Shelved 1".
 	st.Modal.BoardCol = 2
+	Render(sim, st, mapVT{}, cfg, pal, km, now)
+	txtPhoneDone := screenText(sim)
+	for _, want := range []string{"Shelved 1", "Settle", "Snooze"} {
+		if !strings.Contains(txtPhoneDone, want) {
+			t.Errorf("phone (38-col) Done Board View missing %q:\n%s", want, txtPhoneDone)
+		}
+	}
+
+	// Ultra-narrow phone viewport (32 cols) on Done column: shows "Shelved 1", "Zzz" fallback, and reserved action-bar close button.
+	sim.SetSize(32, 22)
 	gTiny := Render(sim, st, mapVT{}, cfg, pal, km, now)
+	txtTiny := screenText(sim)
+	for _, want := range []string{"Shelved 1", "Zzz"} {
+		if !strings.Contains(txtTiny, want) {
+			t.Errorf("tiny phone (32-col) Done Board View missing %q:\n%s", want, txtTiny)
+		}
+	}
 	actionBarY := gTiny.Modal.Box.Y + gTiny.Modal.Box.H - 2
 	foundBarClose := false
+	foundSnooze := false
 	for _, b := range gTiny.Modal.Buttons {
 		if b.ID == "close" && b.Rect.Y == actionBarY {
 			foundBarClose = true
-			break
+		}
+		if b.ID == "board:snooze" && b.Rect.Y == actionBarY {
+			foundSnooze = true
 		}
 	}
-	if !foundBarClose {
-		t.Errorf("tiny phone (32-col) Done Board View dropped action-bar close button (y=%d) in %+v", actionBarY, gTiny.Modal.Buttons)
+	if !foundBarClose || !foundSnooze {
+		t.Errorf("tiny phone (32-col) Done Board View missing action-bar buttons close=%v snooze=%v (y=%d) in %+v",
+			foundBarClose, foundSnooze, actionBarY, gTiny.Modal.Buttons)
 	}
 }

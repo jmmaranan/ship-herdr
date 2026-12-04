@@ -433,7 +433,7 @@ func renderPaneTransferModal(
 	bg := modalBodyBg(pal)
 
 	// Prompt line with clickable split-direction toggle chip on the right.
-	dirChip := HotkeyChip{Label: "split: " + splitLabel, HotkeyIdx: -1, Tone: ChipActive}
+	dirChip := modalChip(mg, HotkeyChip{KeyHint: "tab", Label: "split: " + splitLabel, HotkeyIdx: -1, Tone: ChipActive})
 	chipW := dirChip.Width()
 	queryRight := inner.X + inner.W - 1
 	if inner.W >= chipW+14 {
@@ -887,8 +887,8 @@ func renderHelpModal(
 				barBg := pal.Surface0
 				fillRect(screen, layout.Rect{X: inner.X, Y: barY, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(barBg))
 				// Place Override / Cancel chips on the right, conflict message on the left.
-				overChip := modalChip(mg, HotkeyChip{Label: "Override", HotkeyIdx: -1, Tone: ChipDangerFill})
-				cancelChip := modalChip(mg, HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle})
+				overChip := modalChip(mg, HotkeyChip{KeyHint: "y", Label: "Override", HotkeyIdx: -1, Tone: ChipDangerFill})
+				cancelChip := modalChip(mg, HotkeyChip{KeyHint: "n", Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle})
 				btnStart := maxX - cancelChip.Width() - overChip.Width() - 1
 				if btnStart < inner.X+10 {
 					btnStart = inner.X + 10
@@ -908,12 +908,12 @@ func renderHelpModal(
 				} else if m.CaptureDirect {
 					modeTag = "direct"
 				}
-				cancelChip := modalChip(mg, HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle})
+				cancelChip := modalChip(mg, HotkeyChip{KeyHint: "esc", Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle})
 				dTone := ChipIdle
 				if m.CaptureDirect {
 					dTone = ChipPrimary
 				}
-				directChip := modalChip(mg, HotkeyChip{Label: "Direct", HotkeyIdx: 0, Tone: dTone})
+				directChip := modalChip(mg, HotkeyChip{KeyHint: "^d", Label: "Direct", HotkeyIdx: -1, Tone: dTone})
 				directW := 0
 				if m.CaptureField != "prefix" && inner.W >= 44 {
 					directW = directChip.Width() + 1
@@ -932,13 +932,13 @@ func renderHelpModal(
 		}
 
 		// Standard action chips: Rebind, Reset, Save / Save* (left-aligned, 1-cell spacing).
-		saveChip := HotkeyChip{Label: "Save", HotkeyIdx: 0, Tone: ChipSuccess}
+		saveChip := HotkeyChip{KeyHint: "^s", Label: "Save", HotkeyIdx: -1, Tone: ChipSuccess}
 		if m.KeysDirty {
-			saveChip = HotkeyChip{Label: "Save*", HotkeyIdx: 0, Tone: ChipSuccessFill}
+			saveChip = HotkeyChip{KeyHint: "^s", Label: "Save*", HotkeyIdx: -1, Tone: ChipSuccessFill}
 		}
 		drawModalActionBar(screen, inner, -1, barY, pal, &mg, []modalActionBtn{
-			{"rebind", HotkeyChip{Label: "Rebind", HotkeyIdx: -1, Tone: ChipPrimary}},
-			{"reset", HotkeyChip{Label: "Reset", HotkeyIdx: 0, Tone: ChipIdle}},
+			{"rebind", HotkeyChip{KeyHint: "↵", Label: "Rebind", HotkeyIdx: -1, Tone: ChipPrimary}},
+			{"reset", HotkeyChip{KeyHint: "^r", Label: "Reset", HotkeyIdx: -1, Tone: ChipIdle}},
 			{"save", saveChip},
 		})
 	}
@@ -1229,8 +1229,8 @@ func renderInputModal(
 	}
 	if barH, ruleY, barY := modalFooterBarLayout(inner, 3); barH > 0 {
 		drawModalActionBar(screen, inner, ruleY, barY, pal, &mg, []modalActionBtn{
-			{"ok", HotkeyChip{Label: "OK", HotkeyIdx: -1, Tone: ChipPrimary}},
-			{"cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}},
+			{"ok", HotkeyChip{KeyHint: "↵", Label: "OK", HotkeyIdx: -1, Tone: ChipPrimary}},
+			{"cancel", HotkeyChip{KeyHint: "esc", Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}},
 		})
 	}
 	return curX, fieldY, true, mg
@@ -1500,8 +1500,8 @@ func renderNewWorkspaceModal(
 			openLbl = "Open"
 		}
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{
-			{"nw:create", HotkeyChip{Label: openLbl, HotkeyIdx: -1, Tone: ChipPrimary}},
-			{"cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}},
+			{"nw:create", HotkeyChip{KeyHint: "↵", Label: openLbl, HotkeyIdx: -1, Tone: ChipPrimary}},
+			{"cancel", HotkeyChip{KeyHint: "esc", Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}},
 		})
 	}
 
@@ -1541,8 +1541,8 @@ func renderConfirmModal(screen tcell.Screen, full layout.Rect, m *state.ModalSta
 			confirmTone = ChipDangerFill
 		}
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{
-			{"cancel", HotkeyChip{Label: "Cancel", HotkeyIdx: -1, Tone: cancelTone}},
-			{"confirm", HotkeyChip{Label: "Confirm", HotkeyIdx: -1, Tone: confirmTone}},
+			{"cancel", HotkeyChip{KeyHint: "n", Label: "Cancel", HotkeyIdx: -1, Tone: cancelTone}},
+			{"confirm", HotkeyChip{KeyHint: "y", Label: "Confirm", HotkeyIdx: -1, Tone: confirmTone}},
 		})
 	}
 	return mg
@@ -1606,7 +1606,7 @@ func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppSta
 	pitch := modalRowPitch(full, rowCount)
 	desiredH := modalChromeH + rowCount*pitch + 3
 	box := centeredRect(full, 74, minInt(22, desiredH))
-	inner, mg := drawBox(screen, box, "Machines (Local & SSH)", modalFooter(box.W, "enter open workspace  a add  c reconnect  d remove  esc close", "tap/enter · a/c/d · esc"), pal)
+	inner, mg := drawBox(screen, box, "Machines (Local & SSH)", modalFooter(box.W, "enter open workspace  a add  r reconnect  d remove  esc close", "tap/enter · a/r/d · esc"), pal)
 	if inner.Empty() {
 		return mg
 	}
@@ -1721,15 +1721,15 @@ func renderMachinesModal(screen tcell.Screen, full layout.Rect, st *state.AppSta
 
 	if actionBarH > 0 {
 		btns := []modalActionBtn{
-			{"open", HotkeyChip{Label: "Open", HotkeyIdx: 0, Tone: ChipPrimary}},
-			{"add", HotkeyChip{Label: "Add", HotkeyIdx: 0, Tone: ChipIdle}},
+			{"open", HotkeyChip{KeyHint: "↵", Label: "Open", HotkeyIdx: -1, Tone: ChipPrimary}},
+			{"add", HotkeyChip{KeyHint: "a", Label: "Add", HotkeyIdx: -1, Tone: ChipIdle}},
 		}
 		if sel > 0 {
-			reconnChip := HotkeyChip{Label: "Reconnect", HotkeyIdx: 0, Tone: ChipWarn}
-			remChip := HotkeyChip{Label: "Delete", HotkeyIdx: 0, Tone: ChipDanger}
+			reconnChip := HotkeyChip{KeyHint: "r", Label: "Reconnect", HotkeyIdx: -1, Tone: ChipWarn}
+			remChip := HotkeyChip{KeyHint: "d", Label: "Delete", HotkeyIdx: -1, Tone: ChipDanger}
 			if inner.W < 46 {
-				reconnChip = HotkeyChip{Label: "Retry", HotkeyIdx: 0, Tone: ChipWarn}
-				remChip = HotkeyChip{Label: "Del", HotkeyIdx: 0, Tone: ChipDanger}
+				reconnChip = HotkeyChip{KeyHint: "r", Label: "Retry", HotkeyIdx: -1, Tone: ChipWarn}
+				remChip = HotkeyChip{KeyHint: "d", Label: "Del", HotkeyIdx: -1, Tone: ChipDanger}
 			}
 			btns = append(btns,
 				modalActionBtn{"reconnect", reconnChip},
@@ -1877,30 +1877,28 @@ func renderLauncherModal(
 			target = "tab"
 		}
 		vLbl, hLbl := "Split V", "Split H"
-		vKey, hKey := 6, 0
 		if inner.W < 42 {
-			vLbl, hLbl = "V", "S"
-			vKey, hKey = 0, 0
+			vLbl, hLbl = "V", "H"
 		}
 		bx := inner.X
 		maxX := inner.X + inner.W
-		drawTarget := func(lbl, val string, keyIdx int) {
+		drawTarget := func(keyHint, lbl, val string) {
 			tone := ChipIdle
 			if target == val {
 				tone = ChipPrimary
 			}
-			if w := drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{Label: lbl, HotkeyIdx: keyIdx, Tone: tone}, pal, "target:"+val, &mg); w > 0 {
+			if w := drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{KeyHint: keyHint, Label: lbl, HotkeyIdx: -1, Tone: tone}, pal, "target:"+val, &mg); w > 0 {
 				bx += w + 1
 			}
 		}
-		drawTarget("Tab", "tab", 0)
-		drawTarget(vLbl, "split-v", vKey)
-		drawTarget(hLbl, "split-h", hKey)
+		drawTarget("^t", "Tab", "tab")
+		drawTarget("^v", vLbl, "split-v")
+		drawTarget("^s", hLbl, "split-h")
 		taskTone := ChipWarn
 		if m.PromptMode {
 			taskTone = ChipWarnFill
 		}
-		drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{Label: "TasK", HotkeyIdx: 3, Tone: taskTone}, pal, "prompt", &mg)
+		drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{KeyHint: "^k", Label: "Task", HotkeyIdx: -1, Tone: taskTone}, pal, "prompt", &mg)
 	}
 
 	if ruleY < inner.Y+inner.H {
@@ -2362,21 +2360,21 @@ func renderUpdateModal(
 		var btns []modalActionBtn
 		if !st.UpdateChecking && u != nil && u.HasUpdate {
 			if u.CanRunInTab {
-				btns = append(btns, modalActionBtn{"update:run", HotkeyChip{Label: "Run in tab", HotkeyIdx: 0, Tone: ChipSuccessFill, Compact: compact}})
+				btns = append(btns, modalActionBtn{"update:run", HotkeyChip{KeyHint: "↵", Label: "Run in tab", HotkeyIdx: -1, Tone: ChipSuccessFill, Compact: compact}})
 			}
 			btns = append(btns,
-				modalActionBtn{"update:copy", HotkeyChip{Label: "Copy", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
-				modalActionBtn{"update:notes", HotkeyChip{Label: "Notes", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
-				modalActionBtn{"update:skip", HotkeyChip{Label: "Skip", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}},
-				modalActionBtn{"update:later", HotkeyChip{Label: "Later", HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}},
+				modalActionBtn{"update:copy", HotkeyChip{KeyHint: "c", Label: "Copy", HotkeyIdx: -1, Tone: ChipActive, Compact: compact}},
+				modalActionBtn{"update:notes", HotkeyChip{KeyHint: "o", Label: "Notes", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+				modalActionBtn{"update:skip", HotkeyChip{KeyHint: "s", Label: "Skip", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+				modalActionBtn{"update:later", HotkeyChip{KeyHint: "l", Label: "Later", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
 			)
 		} else if !st.UpdateChecking {
 			btns = append(btns,
-				modalActionBtn{"update:recheck", HotkeyChip{Label: "Recheck", HotkeyIdx: 0, Tone: ChipActive, Compact: compact}},
-				modalActionBtn{"update:later", HotkeyChip{Label: "Close", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+				modalActionBtn{"update:recheck", HotkeyChip{KeyHint: "r", Label: "Recheck", HotkeyIdx: -1, Tone: ChipActive, Compact: compact}},
+				modalActionBtn{"update:later", HotkeyChip{KeyHint: "esc", Label: "Close", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
 			)
 		} else {
-			btns = append(btns, modalActionBtn{"update:later", HotkeyChip{Label: "Close", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}})
+			btns = append(btns, modalActionBtn{"update:later", HotkeyChip{KeyHint: "esc", Label: "Close", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}})
 		}
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
@@ -2906,25 +2904,25 @@ func renderTabListModal(
 		hasTabs := ws != nil && len(ws.Tabs) > 0
 		if inner.W >= 46 {
 			if hasTabs {
-				btns = append(btns, modalActionBtn{"tab:switch", HotkeyChip{Label: "Switch", HotkeyIdx: 0, Tone: ChipPrimary}})
+				btns = append(btns, modalActionBtn{"tab:switch", HotkeyChip{KeyHint: "↵", Label: "Switch", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
-			btns = append(btns, modalActionBtn{"tab:new", HotkeyChip{Label: "New Tab", HotkeyIdx: 0, Tone: ChipIdle}})
+			btns = append(btns, modalActionBtn{"tab:new", HotkeyChip{KeyHint: "n", Label: "New Tab", HotkeyIdx: -1, Tone: ChipIdle}})
 			if hasTabs {
-				btns = append(btns, modalActionBtn{"tab:rename", HotkeyChip{Label: "Rename", HotkeyIdx: 0, Tone: ChipIdle}})
-				btns = append(btns, modalActionBtn{"tab:close", HotkeyChip{Label: "Close Tab", HotkeyIdx: 0, Tone: ChipDanger}})
+				btns = append(btns, modalActionBtn{"tab:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"tab:close", HotkeyChip{KeyHint: "d", Label: "Close Tab", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
 		} else {
 			if hasTabs {
-				swLbl, swIdx := "Switch", 0
+				swLbl := "Switch"
 				if inner.W < 31 {
-					swLbl, swIdx = "Go", -1
+					swLbl = "Go"
 				}
-				btns = append(btns, modalActionBtn{"tab:switch", HotkeyChip{Label: swLbl, HotkeyIdx: swIdx, Tone: ChipPrimary}})
+				btns = append(btns, modalActionBtn{"tab:switch", HotkeyChip{KeyHint: "↵", Label: swLbl, HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
-			btns = append(btns, modalActionBtn{"tab:new", HotkeyChip{Label: "New", HotkeyIdx: 0, Tone: ChipIdle}})
+			btns = append(btns, modalActionBtn{"tab:new", HotkeyChip{KeyHint: "n", Label: "New", HotkeyIdx: -1, Tone: ChipIdle}})
 			if hasTabs {
-				btns = append(btns, modalActionBtn{"tab:rename", HotkeyChip{Label: "Rename", HotkeyIdx: 0, Tone: ChipIdle}})
-				btns = append(btns, modalActionBtn{"tab:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
+				btns = append(btns, modalActionBtn{"tab:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"tab:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
 		}
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
@@ -2959,8 +2957,8 @@ func renderPaneListModal(
 		paneCount = 1
 	}
 	desiredH := modalChromeH + paneCount*modalRowPitch(full, paneCount) + 3
-	box := anchoredModalRect(full, 76, minInt(22, desiredH), m)
-	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter focus  v/s split  z zoom  ! break  r rename  d close pane  esc close", "tap · v split · r rename · d close"), pal)
+	box := anchoredModalRect(full, 84, minInt(22, desiredH), m)
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter focus  v/- split  z zoom  ! break  r rename  d close pane  esc close", "tap · v split · r rename · d close"), pal)
 	if inner.Empty() {
 		return mg
 	}
@@ -3117,69 +3115,65 @@ func renderPaneListModal(
 		var btns []modalActionBtn
 		hasPanes := tab != nil && len(paneIDs) > 0
 		multiOrZoomed := tab != nil && (len(paneIDs) > 1 || tab.Zoomed)
+		zoomLbl := "Zoom"
+		if tab != nil && tab.Zoomed {
+			zoomLbl = "Unzoom"
+		}
 		switch {
-		case inner.W >= 72:
+		case inner.W >= 78:
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{Label: "Focus", HotkeyIdx: 0, Tone: ChipPrimary}})
+				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
-			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{Label: "V-Split", HotkeyIdx: 0, Tone: ChipIdle}})
-			btns = append(btns, modalActionBtn{"pane:split_h", HotkeyChip{Label: "H-Split", HotkeyIdx: 2, Tone: ChipIdle}})
+			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "V-Split", HotkeyIdx: -1, Tone: ChipIdle}})
+			btns = append(btns, modalActionBtn{"pane:split_h", HotkeyChip{KeyHint: "-", Label: "H-Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			if multiOrZoomed {
-				zoomLbl, zoomIdx := "Zoom", 0
-				if tab.Zoomed {
-					zoomLbl, zoomIdx = "Unzoom", 2
-				}
-				btns = append(btns, modalActionBtn{"pane:zoom", HotkeyChip{Label: zoomLbl, HotkeyIdx: zoomIdx, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"pane:zoom", HotkeyChip{KeyHint: "z", Label: zoomLbl, HotkeyIdx: -1, Tone: ChipIdle}})
 			}
 			if tab != nil && len(paneIDs) > 1 {
-				btns = append(btns, modalActionBtn{"pane:break", HotkeyChip{Label: "Break", HotkeyIdx: -1, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"pane:break", HotkeyChip{KeyHint: "!", Label: "Break", HotkeyIdx: -1, Tone: ChipIdle}})
 			}
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{Label: "Rename", HotkeyIdx: 0, Tone: ChipIdle}})
-				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close Pane", HotkeyIdx: 0, Tone: ChipDanger}})
+				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close Pane", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
-		case inner.W >= 60:
+		case inner.W >= 62:
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{Label: "Focus", HotkeyIdx: 0, Tone: ChipPrimary}})
+				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
-			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{Label: "V-Split", HotkeyIdx: 0, Tone: ChipIdle}})
-			btns = append(btns, modalActionBtn{"pane:split_h", HotkeyChip{Label: "H-Split", HotkeyIdx: 2, Tone: ChipIdle}})
+			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "V-Split", HotkeyIdx: -1, Tone: ChipIdle}})
+			btns = append(btns, modalActionBtn{"pane:split_h", HotkeyChip{KeyHint: "-", Label: "H-Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			if multiOrZoomed {
-				zoomLbl, zoomIdx := "Zoom", 0
-				if tab.Zoomed {
-					zoomLbl, zoomIdx = "Unzoom", 2
-				}
-				btns = append(btns, modalActionBtn{"pane:zoom", HotkeyChip{Label: zoomLbl, HotkeyIdx: zoomIdx, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"pane:zoom", HotkeyChip{KeyHint: "z", Label: zoomLbl, HotkeyIdx: -1, Tone: ChipIdle}})
 			}
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{Label: "Rename", HotkeyIdx: 0, Tone: ChipIdle}})
-				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
+				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
 		case inner.W >= 32:
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{Label: "Focus", HotkeyIdx: 0, Tone: ChipPrimary}})
+				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
-			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
+			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{Label: "Rename", HotkeyIdx: 0, Tone: ChipIdle}})
-				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
+				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
 		case inner.W >= 26:
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
+				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
-			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
+			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{Label: "Ren", HotkeyIdx: -1, Tone: ChipIdle}})
-				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
+				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Ren", HotkeyIdx: -1, Tone: ChipIdle}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
 		default:
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
+				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
-			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
+			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			if hasPanes {
-				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{Label: "Close", HotkeyIdx: 0, Tone: ChipDanger}})
+				btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close", HotkeyIdx: -1, Tone: ChipDanger}})
 			}
 		}
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
@@ -3330,12 +3324,12 @@ func renderCoreHealthModal(screen tcell.Screen, full layout.Rect, m *state.Modal
 
 	if inner.H >= 5 {
 		btns := []modalActionBtn{
-			{"core:refresh", HotkeyChip{Label: "Refresh", HotkeyIdx: 0, Tone: ChipPrimary}},
+			{"core:refresh", HotkeyChip{KeyHint: "r", Label: "Refresh", HotkeyIdx: -1, Tone: ChipPrimary}},
 		}
 		if showCopyLinger {
-			btns = append(btns, modalActionBtn{"core:copy_linger", HotkeyChip{Label: "Copy Linger Cmd", HotkeyIdx: 0, Tone: ChipIdle}})
+			btns = append(btns, modalActionBtn{"core:copy_linger", HotkeyChip{KeyHint: "c", Label: "Copy Linger Cmd", HotkeyIdx: -1, Tone: ChipIdle}})
 		}
-		btns = append(btns, modalActionBtn{"close", HotkeyChip{Label: "Close", HotkeyIdx: -1, Tone: ChipIdle}})
+		btns = append(btns, modalActionBtn{"close", HotkeyChip{KeyHint: "esc", Label: "Close", HotkeyIdx: -1, Tone: ChipIdle}})
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 	return mg

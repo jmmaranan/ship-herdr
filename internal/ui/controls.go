@@ -13,37 +13,48 @@ import (
 type ChipTone int
 
 const (
-	ChipIdle ChipTone = iota // Surface0 bg; Text + Accent hotkey (if HotkeyIdx >= 0) or Subtext0 glyph
-	ChipActive               // Surface1 bg; bold Text + Accent hotkey (open / toggled-on state)
-	ChipPrimary              // Accent bg; AccentFg bold (modal CTA / active segmented pill)
-	ChipFocused              // Focus bg; FocusFg bold (currently focused panel/tab)
-	ChipSuccess              // Surface0 bg; Text + Green bold hotkey
-	ChipWarn                 // Surface0 bg; Text + Yellow bold hotkey
-	ChipDanger               // Surface0 bg; Text + Red bold hotkey
-	ChipSuccessFill          // Green bg; AccentFg bold (dirty Save*)
-	ChipWarnFill             // Yellow bg; AccentFg bold (active attention filter / Task prompt)
-	ChipDangerFill           // Red bg; AccentFg bold (destructive Confirm / Override)
-	ChipSecondary            // M3 SecondaryContainer bg; OnSecondaryContainer bold (active nav pill / connected tab)
-	ChipPrimaryTonal         // M3 PrimaryContainer bg; OnPrimaryContainer bold (FAB / tonal CTA)
-	ChipSuccessTonal         // M3 TertiaryContainer bg; OnTertiaryContainer bold
-	ChipErrorTonal           // M3 ErrorContainer bg; OnErrorContainer bold
+	ChipIdle         ChipTone = iota // Surface0 bg; Text + Accent hotkey (if HotkeyIdx >= 0) or Subtext0 glyph
+	ChipActive                       // Surface1 bg; bold Text + Accent hotkey (open / toggled-on state)
+	ChipPrimary                      // Accent bg; AccentFg bold (modal CTA / active segmented pill)
+	ChipFocused                      // Focus bg; FocusFg bold (currently focused panel/tab)
+	ChipSuccess                      // Surface0 bg; Text + Green bold hotkey
+	ChipWarn                         // Surface0 bg; Text + Yellow bold hotkey
+	ChipDanger                       // Surface0 bg; Text + Red bold hotkey
+	ChipSuccessFill                  // Green bg; AccentFg bold (dirty Save*)
+	ChipWarnFill                     // Yellow bg; AccentFg bold (active attention filter / Task prompt)
+	ChipDangerFill                   // Red bg; AccentFg bold (destructive Confirm / Override)
+	ChipSecondary                    // M3 SecondaryContainer bg; OnSecondaryContainer bold (active nav pill / connected tab)
+	ChipPrimaryTonal                 // M3 PrimaryContainer bg; OnPrimaryContainer bold (FAB / tonal CTA)
+	ChipSuccessTonal                 // M3 TertiaryContainer bg; OnTertiaryContainer bold
+	ChipErrorTonal                   // M3 ErrorContainer bg; OnErrorContainer bold
 )
 
-// HotkeyChip describes a bracket-free soft chip control with an optional btop-style
-// highlighted hotkey rune at HotkeyIdx (0-based rune index into Label, -1 = none).
-// When CtrlPrefix is true and HotkeyIdx >= 0, a '^' Ctrl prefix is rendered right before
-// the hotkey rune (e.g. "^Jump", "^Clear") for desktop dialog buttons.
+// HotkeyChip describes a bracket-free soft chip control with either:
+//   - KeyHint: an explicit leading key mnemonic rendered beside Label on desktop dialogs
+//     (e.g. "↵ Focus", "r Reply", "^r Reset", "esc Close"), automatically hidden on mobile; or
+//   - HotkeyIdx: a btop-style highlighted hotkey rune inside Label (0-based rune index, -1 = none).
+//
+// When KeyHint is empty and CtrlPrefix is true with HotkeyIdx >= 0, a '^' Ctrl prefix is rendered
+// right before the hotkey rune.
 type HotkeyChip struct {
 	Label      string
+	KeyHint    string
 	HotkeyIdx  int
 	Tone       ChipTone
 	Compact    bool // true omits outer 1-cell padding for ultra-narrow dividers
 	CtrlPrefix bool
 }
 
-// modalChip applies the desktop Ctrl '^' prefix when rendering inside a desktop modal
+// modalChip applies desktop mnemonic visibility when rendering inside a modal
 // so right-aligned callers computing chip.Width() match drawModalHotkeyChip exactly.
 func modalChip(mg ModalGeometry, c HotkeyChip) HotkeyChip {
+	if c.KeyHint != "" {
+		if !mg.DesktopCtrl {
+			c.KeyHint = ""
+		}
+		c.CtrlPrefix = false
+		return c
+	}
 	if mg.DesktopCtrl && c.HotkeyIdx >= 0 {
 		c.CtrlPrefix = true
 	}
@@ -53,7 +64,14 @@ func modalChip(mg ModalGeometry, c HotkeyChip) HotkeyChip {
 // Width returns the terminal cell width occupied by the rendered chip.
 func (c HotkeyChip) Width() int {
 	w := runewidth.StringWidth(c.Label)
-	if c.CtrlPrefix && c.HotkeyIdx >= 0 {
+	if c.KeyHint != "" {
+		kw := runewidth.StringWidth(c.KeyHint)
+		if w > 0 {
+			w += kw + 1
+		} else {
+			w = kw
+		}
+	} else if c.CtrlPrefix && c.HotkeyIdx >= 0 {
 		w++
 	}
 	if !c.Compact {
@@ -63,6 +81,7 @@ func (c HotkeyChip) Width() int {
 }
 
 func chipStyles(c HotkeyChip, pal config.Palette) (baseStyle, keyStyle tcell.Style) {
+	hasKey := c.KeyHint != "" || c.HotkeyIdx >= 0
 	switch c.Tone {
 	case ChipActive:
 		bg := pal.Surface1
@@ -70,9 +89,15 @@ func chipStyles(c HotkeyChip, pal config.Palette) (baseStyle, keyStyle tcell.Sty
 			tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
 	case ChipPrimary:
 		s := tcell.StyleDefault.Background(pal.Accent).Foreground(pal.AccentFg).Bold(true)
+		if c.KeyHint != "" {
+			return s, s.Underline(true)
+		}
 		return s, s
 	case ChipFocused:
 		s := tcell.StyleDefault.Background(pal.Focus).Foreground(pal.FocusFg).Bold(true)
+		if c.KeyHint != "" {
+			return s, s.Underline(true)
+		}
 		return s, s
 	case ChipSuccess:
 		bg := pal.Surface0
@@ -88,28 +113,43 @@ func chipStyles(c HotkeyChip, pal config.Palette) (baseStyle, keyStyle tcell.Sty
 			tcell.StyleDefault.Background(bg).Foreground(pal.Red).Bold(true)
 	case ChipSuccessFill:
 		s := tcell.StyleDefault.Background(pal.Green).Foreground(pal.AccentFg).Bold(true)
+		if c.KeyHint != "" {
+			return s, s.Underline(true)
+		}
 		return s, s
 	case ChipWarnFill:
 		s := tcell.StyleDefault.Background(pal.Yellow).Foreground(pal.AccentFg).Bold(true)
+		if c.KeyHint != "" {
+			return s, s.Underline(true)
+		}
 		return s, s
 	case ChipDangerFill:
 		s := tcell.StyleDefault.Background(pal.Red).Foreground(pal.AccentFg).Bold(true)
+		if c.KeyHint != "" {
+			return s, s.Underline(true)
+		}
 		return s, s
 	case ChipSecondary:
 		s := tcell.StyleDefault.Background(pal.SecondaryContainer).Foreground(pal.OnSecondaryContainer).Bold(true)
-		if c.HotkeyIdx >= 0 {
+		if hasKey {
 			return s, tcell.StyleDefault.Background(pal.SecondaryContainer).Foreground(pal.Accent).Bold(true)
 		}
 		return s, s
 	case ChipPrimaryTonal:
 		s := tcell.StyleDefault.Background(pal.PrimaryContainer).Foreground(pal.OnPrimaryContainer).Bold(true)
+		if c.KeyHint != "" {
+			return s, tcell.StyleDefault.Background(pal.PrimaryContainer).Foreground(pal.Accent).Bold(true)
+		}
 		return s, s
 	case ChipSuccessTonal:
 		s := tcell.StyleDefault.Background(pal.TertiaryContainer).Foreground(pal.OnTertiaryContainer).Bold(true)
+		if c.KeyHint != "" {
+			return s, tcell.StyleDefault.Background(pal.TertiaryContainer).Foreground(pal.Green).Bold(true)
+		}
 		return s, s
 	case ChipErrorTonal:
 		s := tcell.StyleDefault.Background(pal.ErrorContainer).Foreground(pal.OnErrorContainer).Bold(true)
-		if c.HotkeyIdx >= 0 {
+		if hasKey {
 			return s, tcell.StyleDefault.Background(pal.ErrorContainer).Foreground(pal.Red).Bold(true)
 		}
 		return s, s
@@ -118,7 +158,7 @@ func chipStyles(c HotkeyChip, pal config.Palette) (baseStyle, keyStyle tcell.Sty
 		if bg == tcell.ColorDefault {
 			bg = pal.Surface0
 		}
-		if c.HotkeyIdx >= 0 {
+		if hasKey {
 			return tcell.StyleDefault.Background(bg).Foreground(pal.Text),
 				tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
 		}
@@ -203,6 +243,34 @@ func drawHotkeyChipInto(lb *lineBuf, colStart int, c HotkeyChip, pal config.Pale
 	if !c.Compact {
 		endCol--
 	}
+	if c.KeyHint != "" {
+		for _, r := range c.KeyHint {
+			rw := runewidth.RuneWidth(r)
+			if rw == 0 {
+				continue
+			}
+			if col+rw > endCol {
+				break
+			}
+			lb.setRune(col, r, keyStyle)
+			col += rw
+		}
+		if c.Label != "" && col < endCol {
+			col++
+		}
+		for _, r := range c.Label {
+			rw := runewidth.RuneWidth(r)
+			if rw == 0 {
+				continue
+			}
+			if col+rw > endCol {
+				break
+			}
+			lb.setRune(col, r, baseStyle)
+			col += rw
+		}
+		return w
+	}
 	rIdx := 0
 	for _, r := range c.Label {
 		rw := runewidth.RuneWidth(r)
@@ -240,8 +308,8 @@ func drawModalHotkeyChip(
 	id string,
 	mg *ModalGeometry,
 ) int {
-	if mg != nil && mg.DesktopCtrl && c.HotkeyIdx >= 0 {
-		c.CtrlPrefix = true
+	if mg != nil {
+		c = modalChip(*mg, c)
 	}
 	w := c.Width()
 	if w <= 0 || x+w > maxX {
@@ -258,29 +326,57 @@ func drawModalHotkeyChip(
 	if !c.Compact {
 		endCol--
 	}
-	rIdx := 0
-	for _, r := range c.Label {
-		rw := runewidth.RuneWidth(r)
-		if rw == 0 {
-			continue
-		}
-		if c.CtrlPrefix && rIdx == c.HotkeyIdx {
-			if col+1 > endCol {
+	if c.KeyHint != "" {
+		for _, r := range c.KeyHint {
+			rw := runewidth.RuneWidth(r)
+			if rw == 0 {
+				continue
+			}
+			if col+rw > endCol {
 				break
 			}
-			screen.SetContent(col, y, '^', nil, keyStyle)
+			screen.SetContent(col, y, r, nil, keyStyle)
+			col += rw
+		}
+		if c.Label != "" && col < endCol {
 			col++
 		}
-		if col+rw > endCol {
-			break
+		for _, r := range c.Label {
+			rw := runewidth.RuneWidth(r)
+			if rw == 0 {
+				continue
+			}
+			if col+rw > endCol {
+				break
+			}
+			screen.SetContent(col, y, r, nil, baseStyle)
+			col += rw
 		}
-		st := baseStyle
-		if rIdx == c.HotkeyIdx {
-			st = keyStyle
+	} else {
+		rIdx := 0
+		for _, r := range c.Label {
+			rw := runewidth.RuneWidth(r)
+			if rw == 0 {
+				continue
+			}
+			if c.CtrlPrefix && rIdx == c.HotkeyIdx {
+				if col+1 > endCol {
+					break
+				}
+				screen.SetContent(col, y, '^', nil, keyStyle)
+				col++
+			}
+			if col+rw > endCol {
+				break
+			}
+			st := baseStyle
+			if rIdx == c.HotkeyIdx {
+				st = keyStyle
+			}
+			screen.SetContent(col, y, r, nil, st)
+			col += rw
+			rIdx++
 		}
-		screen.SetContent(col, y, r, nil, st)
-		col += rw
-		rIdx++
 	}
 	if mg != nil && id != "" {
 		mg.Buttons = append(mg.Buttons, ModalButtonHit{
