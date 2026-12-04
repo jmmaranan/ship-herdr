@@ -562,22 +562,67 @@ func resolveArgv(argv []string, reported bool) (Info, bool) {
 		return resolveArgv(argv[4:], reported)
 	}
 
-	// Unwrap interpreters (`node .../claude.js`, `npx codex`, `uv run pytest`, `env ...`).
-	if interpreters[strings.ToLower(first)] {
-		for _, arg := range argv[1:] {
+	// Unwrap command wrappers (`env FOO=1 ...`, `sudo -u bob ...`, `nice -n 10 ...`, `time ...`, `watch -n 2 ...`).
+	firstLow := strings.ToLower(first)
+	if commandWrappers[firstLow] {
+		skipNext := false
+		for i, arg := range argv[1:] {
+			if skipNext {
+				skipNext = false
+				continue
+			}
+			if arg == "--" {
+				if i+2 < len(argv) {
+					return resolveArgv(argv[i+2:], reported)
+				}
+				break
+			}
 			if strings.HasPrefix(arg, "-") {
+				if takesFlagValue(firstLow, arg) {
+					skipNext = true
+				}
+				continue
+			}
+			if firstLow == "env" && strings.Contains(arg, "=") {
+				continue
+			}
+			return resolveArgv(argv[i+1:], reported)
+		}
+	}
+
+	// Unwrap interpreters (`node .../claude.js`, `npx codex`, `uvx --from aider-chat aider`, `python3 -X utf8 -m aider`).
+	// Skip value-taking flags and runner subcommands; stop once we hit an unmatched script path/file
+	// so positional arguments passed to user scripts (`python3 manage.py agent`, `node cli.js codex`) never false-match.
+	if interpreters[firstLow] {
+		skipNext := false
+		for _, arg := range argv[1:] {
+			if skipNext {
+				skipNext = false
+				continue
+			}
+			if arg == "--" {
+				continue
+			}
+			if strings.HasPrefix(arg, "-") {
+				if takesFlagValue(firstLow, arg) {
+					skipNext = true
+				}
 				continue
 			}
 			b := baseExec(arg)
 			stem := stripScriptExt(b)
+			if runnerSubcommands[strings.ToLower(b)] && !strings.ContainsAny(arg, `/\`) {
+				continue
+			}
 			if info, ok := lookup(stem); ok && !interpreters[strings.ToLower(info.Key)] {
 				return info, true
 			}
-			// Check path segments like `.../node_modules/@anthropic-ai/claude-code/...`
-			for _, seg := range strings.Split(strings.ReplaceAll(arg, "\\", "/"), "/") {
-				if info, ok := lookup(stripScriptExt(seg)); ok && info.IsAgent {
-					return info, true
-				}
+			// Check top-level package dir inside package-install roots (`.../node_modules/@anthropic-ai/claude-code/...`).
+			if info, ok := matchPackageInstallSegment(arg); ok {
+				return info, true
+			}
+			if strings.ContainsAny(arg, `/\`) || stem != b {
+				break
 			}
 		}
 	}
@@ -602,6 +647,80 @@ func resolveArgv(argv []string, reported bool) (Info, bool) {
 	out.Key = strings.ToLower(first)
 	out.Name = first
 	return out, true
+}
+
+var commandWrappers = map[string]bool{
+	"env": true, "sudo": true, "nice": true, "time": true, "watch": true,
+}
+
+// flagValueArgs lists flags that consume the next argv token as their value
+// for command wrappers and script interpreters. `--flag=value` forms do not consume
+// a separate token and are handled by checking for '='.
+var flagValueArgs = map[string]map[string]bool{
+	"sudo":    {"-u": true, "-g": true, "-h": true, "-p": true, "-C": true, "-D": true, "-r": true, "-t": true, "-U": true},
+	"nice":    {"-n": true},
+	"env":     {"-u": true, "-C": true, "-S": true},
+	"watch":   {"-n": true},
+	"time":    {"-f": true, "-o": true},
+	"uv":      {"--from": true, "--with": true, "--with-requirements": true, "--python": true, "-p": true, "--index": true, "--extra-index-url": true},
+	"uvx":     {"--from": true, "--with": true, "--with-requirements": true, "--python": true, "-p": true, "--index": true, "--extra-index-url": true},
+	"npx":     {"-p": true, "--package": true},
+	"pnpm":    {"-p": true, "--package": true},
+	"bunx":    {"-p": true, "--package": true},
+	"python":  {"-X": true, "-W": true},
+	"python3": {"-X": true, "-W": true},
+	"node":    {"-r": true, "--require": true, "--import": true, "--loader": true, "--experimental-loader": true},
+	"bun":     {"-r": true, "--require": true, "--import": true, "--loader": true, "--experimental-loader": true},
+	"deno":    {"-r": true, "--require": true, "--import": true, "--loader": true, "--experimental-loader": true},
+}
+
+func takesFlagValue(cmd, flag string) bool {
+	if strings.Contains(flag, "=") {
+		return false
+	}
+	return flagValueArgs[cmd][flag]
+}
+
+// matchPackageInstallSegment matches ONLY the top-level package directory immediately
+// following a known package-install root (node_modules, site-packages, dist-packages,
+// .bun/install, .npm/_npx, pipx/venvs, uv/tools) — handling `@scope/pkg` and nested
+// pnpm `node_modules` while preventing deeper library subdirectories (e.g.
+// `node_modules/some-lib/agent/x.js`) or user folders (`~/workspace/gemini/...`) from matching.
+func matchPackageInstallSegment(arg string) (Info, bool) {
+	if !strings.ContainsAny(arg, `/\`) {
+		return Info{}, false
+	}
+	segs := strings.Split(strings.ReplaceAll(arg, "\\", "/"), "/")
+	for i, seg := range segs {
+		low := strings.ToLower(seg)
+		isRoot := false
+		switch low {
+		case "node_modules", "site-packages", "dist-packages":
+			isRoot = true
+		case "install":
+			isRoot = i > 0 && strings.ToLower(segs[i-1]) == ".bun"
+		case "_npx":
+			isRoot = i > 0 && strings.ToLower(segs[i-1]) == ".npm"
+		case "venvs":
+			isRoot = i > 0 && strings.ToLower(segs[i-1]) == "pipx"
+		case "tools":
+			isRoot = i > 0 && strings.ToLower(segs[i-1]) == "uv"
+		}
+		if !isRoot || i+1 >= len(segs) {
+			continue
+		}
+		pkgIdx := i + 1
+		if strings.HasPrefix(segs[pkgIdx], "@") {
+			pkgIdx++
+			if pkgIdx >= len(segs) {
+				continue
+			}
+		}
+		if info, ok := lookup(stripScriptExt(segs[pkgIdx])); ok && info.IsAgent {
+			return info, true
+		}
+	}
+	return Info{}, false
 }
 
 func stripScriptExt(name string) string {

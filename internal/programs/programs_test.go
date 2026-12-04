@@ -555,3 +555,60 @@ func TestApplyOverridesNeverHijacksShellsOrInterpreters(t *testing.T) {
 		t.Fatalf("expected yarn dlx @acme/dlx-bot -> dlxbot, got %+v", got)
 	}
 }
+
+func TestResolveArgvGenericPathSegmentsDoNotFalseMatchAgents(t *testing.T) {
+	// Ordinary project/user directory names and script positional args must not hijack unrelated scripts.
+	nonAgents := []struct {
+		argv    []string
+		wantKey string
+	}{
+		{[]string{"node", "/opt/agent/bin/myjs.js"}, "node"},
+		{[]string{"python3", "/home/alice/work/agent/run.py"}, "python"},
+		{[]string{"node", `C:\work\agent\server.js`}, "node"},
+		{[]string{"python3", "/home/pi/app.py"}, "python"},
+		{[]string{"node", "/home/dev/workspace/gemini/ship-herdr/scripts/build.js"}, "node"},
+		{[]string{"python3", "/home/dev/src/claude/tools/lint.py"}, "python"},
+		{[]string{"node", "/home/dev/src/codex/scripts/gen.js"}, "node"},
+		{[]string{"python3", "/home/goose/app.py"}, "python"},
+		{[]string{"python3", "manage.py", "agent"}, "python"},
+		{[]string{"node", "cli.js", "codex"}, "node"},
+		{[]string{"python3", "run.py", "claude", "--help"}, "python"},
+		{[]string{"node", "/home/dev/proj/node_modules/some-lib/agent/x.js"}, "node"},
+	}
+	for _, tc := range nonAgents {
+		got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: tc.argv[0], Argv: tc.argv}})
+		if got.IsAgent || got.Key != tc.wantKey {
+			t.Errorf("Resolve(%v) = {Key:%q IsAgent:%v}, want {Key:%q IsAgent:false}", tc.argv, got.Key, got.IsAgent, tc.wantKey)
+		}
+	}
+
+	// Explicit executable basenames, wrapper/value-flag invocations, and package-install paths still resolve to agents.
+	agents := []struct {
+		argv    []string
+		wantKey string
+	}{
+		{[]string{"agent"}, "cursor"},
+		{[]string{"/usr/local/bin/agent"}, "cursor"},
+		{[]string{"cursor-agent"}, "cursor"},
+		{[]string{"node", "/opt/tools/bin/agent.js"}, "cursor"},
+		{[]string{"pi"}, "pi"},
+		{[]string{"env", "NODE_ENV=prod", "node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"}, "claude"},
+		{[]string{"node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"}, "claude"},
+		{[]string{"node", "/usr/lib/node_modules/@google/gemini-cli/dist/index.js"}, "gemini"},
+		{[]string{"uvx", "--from", "aider-chat", "aider"}, "aider"},
+		{[]string{"uv", "run", "--with", "rich", "aider"}, "aider"},
+		{[]string{"uv", "tool", "run", "--python", "3.12", "aider"}, "aider"},
+		{[]string{"python3", "-X", "utf8", "-m", "aider"}, "aider"},
+		{[]string{"node", "--require", "dotenv/config", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"}, "claude"},
+		{[]string{"sudo", "-u", "bob", "claude"}, "claude"},
+		{[]string{"nice", "-n", "10", "codex"}, "codex"},
+		{[]string{"env", "-u", "FOO", "claude"}, "claude"},
+		{[]string{"watch", "-n", "2", "codex"}, "codex"},
+	}
+	for _, tc := range agents {
+		got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: tc.argv[0], Argv: tc.argv}})
+		if !got.IsAgent || got.Key != tc.wantKey {
+			t.Errorf("Resolve(%v) = {Key:%q IsAgent:%v}, want {Key:%q IsAgent:true}", tc.argv, got.Key, got.IsAgent, tc.wantKey)
+		}
+	}
+}
