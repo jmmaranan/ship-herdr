@@ -358,3 +358,48 @@ func TestLegacyOpenTemplatesMigratesToOpenLauncher(t *testing.T) {
 		t.Fatalf("expected default prefix+t -> ActionOpenLauncher, got %+v ok=%v", b, ok)
 	}
 }
+
+func TestAgentOverridesConfigLoadAndModels(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	raw := `
+[agents.MyBot]
+name = "MyBot"
+run = ["mybot", "--chat"]
+model_flag = "--model"
+model_aliases = ["-m"]
+models = ["fast", "deep"]
+icon = "★"
+color = "#ff8800"
+`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, _, diags := Load(path)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diags: %v", diags)
+	}
+	ovs := cfg.ProgramOverrides()
+	ov, ok := ovs["mybot"]
+	if !ok || ov.Name != "MyBot" || ov.UnicodeIcon != '★' || ov.ModelFlag != "--model" || len(ov.Run) != 2 {
+		t.Fatalf("unexpected ProgramOverrides: %+v", ovs)
+	}
+	if models := cfg.ConfiguredModelsForAgent("mybot"); len(models) != 2 || models[0] != "fast" || models[1] != "deep" {
+		t.Fatalf("ConfiguredModelsForAgent(mybot) = %v, want [fast deep]", models)
+	}
+
+	// Malformed icon/color emit clear Load diagnostics.
+	badPath := filepath.Join(dir, "bad_agents.toml")
+	badRaw := `
+[agents.bad]
+icon = "ab"
+color = "red"
+`
+	if err := os.WriteFile(badPath, []byte(badRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, badDiags := Load(badPath)
+	if len(badDiags) < 2 {
+		t.Fatalf("expected diagnostics for bad icon and color, got %v", badDiags)
+	}
+}

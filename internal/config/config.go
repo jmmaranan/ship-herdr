@@ -7,59 +7,123 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/jmmaranan/ship-herdr/internal/programs"
 )
 
 // Config is the user configuration stored at ~/.config/ship-herdr/config.toml.
 type Config struct {
-	Theme                string              `toml:"theme"`
-	FocusColor           string              `toml:"focus_color"`           // "theme", "peach", "coral", "amber", "ember", "rose", "lavender", "sage", "sky", "accent", or "#rrggbb"
-	ThemeFocus           map[string]string   `toml:"theme_focus,omitempty"` // optional per-theme focus overrides when focus_color = "theme"
-	RowDensity           string              `toml:"row_density"`           // "comfortable" (1 blank line between rows) or "compact"
-	IconStyle            string              `toml:"icon_style"`            // "unicode", "nerd", "off"
-	PillStyle            string              `toml:"pill_style"`            // "tonal" (universal M3 blocks) or "nerd" (rounded Powerline half-caps)
-	StatusIndicators     string              `toml:"status_indicators"`     // "dots", "symbols"
-	AnimateSpinner       bool                `toml:"animate_spinner"`
-	DimInactivePanes     bool                `toml:"dim_inactive_panes"` // subtly dim unfocused split panes so the active pane stands out
-	Notifications        string              `toml:"notifications"`      // "auto", "osc", "desktop", "off"
-	BellOnAlert          bool                `toml:"bell_on_alert"`
-	LayoutMode           string              `toml:"layout_mode"`       // "auto", "desktop", "mobile"
-	PanelOrientation     string              `toml:"panel_orientation"` // "auto", "horizontal", "vertical"
-	PanelSwapped         bool                `toml:"panel_swapped"`
-	SidebarVisible       bool                `toml:"sidebar_visible"`
-	SidebarPanelMode     string              `toml:"sidebar_panel_mode"` // "split", "tabbed"
-	SidebarWidth         int                 `toml:"sidebar_width"`
-	SidebarHeight        int                 `toml:"sidebar_height"`
-	SidebarSplitRatio    float64             `toml:"sidebar_split_ratio"`
-	SidebarGroupBy       string              `toml:"sidebar_group_by"`       // "type", "agent", "none"
-	SidebarSortBy        string              `toml:"sidebar_sort_by"`        // "attention", "updated", "name"
-	SidebarSortDir       string              `toml:"sidebar_sort_dir"`       // "desc", "asc"
-	SidebarAttentionOnly bool                `toml:"sidebar_attention_only"` // filter to active/attention entries
-	SidebarPeek          bool                `toml:"sidebar_peek"`           // live Agent Peek preview card in focused HERD
-	DrawerPanelMode      string              `toml:"drawer_panel_mode"`      // "split", "tabbed"
-	DrawerWidth          int                 `toml:"drawer_width"`
-	DrawerHeight         int                 `toml:"drawer_height"`
-	DrawerSplitRatio     float64             `toml:"drawer_split_ratio"`
-	ShowTabBar           bool                `toml:"show_tab_bar"`
-	ShowStatusBar        bool                `toml:"show_status_bar"`
-	ScrollbackLines      int                 `toml:"scrollback_lines"`
-	ConfirmClose         bool                `toml:"confirm_close"`
-	Mouse                bool                `toml:"mouse"`
-	KeepTerminals        bool                `toml:"keep_terminals"`
-	CheckUpdates         bool                `toml:"check_updates"`
-	ToastDurationMs      int                 `toml:"toast_duration_ms"`
-	Editor               string              `toml:"editor"`
-	Worktree             WorktreeConfig      `toml:"worktree"`
-	Keys                 KeysConfig          `toml:"keys"`
-	AgentModels          map[string][]string `toml:"agent_models,omitempty"` // optional per-agent model picker presets
-	Recipes              []RecipeConfig      `toml:"recipe,omitempty"`
+	Theme                string                         `toml:"theme"`
+	FocusColor           string                         `toml:"focus_color"`           // "theme", "peach", "coral", "amber", "ember", "rose", "lavender", "sage", "sky", "accent", or "#rrggbb"
+	ThemeFocus           map[string]string              `toml:"theme_focus,omitempty"` // optional per-theme focus overrides when focus_color = "theme"
+	RowDensity           string                         `toml:"row_density"`           // "comfortable" (1 blank line between rows) or "compact"
+	IconStyle            string                         `toml:"icon_style"`            // "unicode", "nerd", "off"
+	PillStyle            string                         `toml:"pill_style"`            // "tonal" (universal M3 blocks) or "nerd" (rounded Powerline half-caps)
+	StatusIndicators     string                         `toml:"status_indicators"`     // "dots", "symbols"
+	AnimateSpinner       bool                           `toml:"animate_spinner"`
+	DimInactivePanes     bool                           `toml:"dim_inactive_panes"` // subtly dim unfocused split panes so the active pane stands out
+	Notifications        string                         `toml:"notifications"`      // "auto", "osc", "desktop", "off"
+	BellOnAlert          bool                           `toml:"bell_on_alert"`
+	LayoutMode           string                         `toml:"layout_mode"`       // "auto", "desktop", "mobile"
+	PanelOrientation     string                         `toml:"panel_orientation"` // "auto", "horizontal", "vertical"
+	PanelSwapped         bool                           `toml:"panel_swapped"`
+	SidebarVisible       bool                           `toml:"sidebar_visible"`
+	SidebarPanelMode     string                         `toml:"sidebar_panel_mode"` // "split", "tabbed"
+	SidebarWidth         int                            `toml:"sidebar_width"`
+	SidebarHeight        int                            `toml:"sidebar_height"`
+	SidebarSplitRatio    float64                        `toml:"sidebar_split_ratio"`
+	SidebarGroupBy       string                         `toml:"sidebar_group_by"`       // "type", "agent", "none"
+	SidebarSortBy        string                         `toml:"sidebar_sort_by"`        // "attention", "updated", "name"
+	SidebarSortDir       string                         `toml:"sidebar_sort_dir"`       // "desc", "asc"
+	SidebarAttentionOnly bool                           `toml:"sidebar_attention_only"` // filter to active/attention entries
+	SidebarPeek          bool                           `toml:"sidebar_peek"`           // live Agent Peek preview card in focused HERD
+	DrawerPanelMode      string                         `toml:"drawer_panel_mode"`      // "split", "tabbed"
+	DrawerWidth          int                            `toml:"drawer_width"`
+	DrawerHeight         int                            `toml:"drawer_height"`
+	DrawerSplitRatio     float64                        `toml:"drawer_split_ratio"`
+	ShowTabBar           bool                           `toml:"show_tab_bar"`
+	ShowStatusBar        bool                           `toml:"show_status_bar"`
+	ScrollbackLines      int                            `toml:"scrollback_lines"`
+	ConfirmClose         bool                           `toml:"confirm_close"`
+	Mouse                bool                           `toml:"mouse"`
+	KeepTerminals        bool                           `toml:"keep_terminals"`
+	CheckUpdates         bool                           `toml:"check_updates"`
+	ToastDurationMs      int                            `toml:"toast_duration_ms"`
+	Editor               string                         `toml:"editor"`
+	Worktree             WorktreeConfig                 `toml:"worktree"`
+	Keys                 KeysConfig                     `toml:"keys"`
+	AgentModels          map[string][]string            `toml:"agent_models,omitempty"` // optional per-agent model picker presets
+	Agents               map[string]AgentOverrideConfig `toml:"agents,omitempty"`       // optional custom agents or CLI flag overrides ([agents.<key>])
+	Recipes              []RecipeConfig                 `toml:"recipe,omitempty"`
 }
 
-// ConfiguredModelsForAgent returns user-configured model presets from [agent_models]
-// matching any of the provided agent keys/aliases (case-insensitive).
-func (c Config) ConfiguredModelsForAgent(keys ...string) []string {
-	if len(c.AgentModels) == 0 {
+// AgentOverrideConfig defines a user-configured coding agent or overrides a built-in agent's
+// CLI flags/presets in config.toml under `[agents.<key>]` without modifying Go code.
+type AgentOverrideConfig struct {
+	Name          string   `toml:"name,omitempty"`
+	Run           []string `toml:"run,omitempty"`
+	Aliases       []string `toml:"aliases,omitempty"`
+	Icon          string   `toml:"icon,omitempty"`           // single-cell Unicode glyph
+	NerdIcon      string   `toml:"nerd_icon,omitempty"`      // Nerd Font glyph
+	Color         string   `toml:"color,omitempty"`          // "#rrggbb"
+	PromptFlag    string   `toml:"prompt_flag,omitempty"`    // e.g. "--prompt-interactive" ("-" clears)
+	PromptAliases []string `toml:"prompt_aliases,omitempty"` // alternate prompt flags
+	ModelFlag     string   `toml:"model_flag,omitempty"`     // e.g. "--model" ("-" disables)
+	ModelAliases  []string `toml:"model_aliases,omitempty"`  // alternate model flags (e.g. ["-m"])
+	Models        []string `toml:"models,omitempty"`         // model picker presets
+	Disabled      bool     `toml:"disabled,omitempty"`       // hide from Quick Agent Launcher
+}
+
+func isHexRGB(s string) bool {
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for i := 1; i < 7; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// ProgramOverrides converts [agents.<key>] config entries into programs.Override definitions.
+func (c Config) ProgramOverrides() map[string]programs.Override {
+	if len(c.Agents) == 0 {
 		return nil
 	}
+	out := make(map[string]programs.Override, len(c.Agents))
+	for k, ag := range c.Agents {
+		nk := strings.ToLower(strings.TrimSpace(k))
+		if nk == "" {
+			continue
+		}
+		ov := programs.Override{
+			Name:          strings.TrimSpace(ag.Name),
+			Run:           append([]string(nil), ag.Run...),
+			Aliases:       append([]string(nil), ag.Aliases...),
+			ColorHex:      strings.TrimSpace(ag.Color),
+			PromptFlag:    strings.TrimSpace(ag.PromptFlag),
+			PromptAliases: append([]string(nil), ag.PromptAliases...),
+			ModelFlag:     strings.TrimSpace(ag.ModelFlag),
+			ModelAliases:  append([]string(nil), ag.ModelAliases...),
+			Models:        append([]string(nil), ag.Models...),
+			Disabled:      ag.Disabled,
+		}
+		if r := []rune(strings.TrimSpace(ag.Icon)); len(r) == 1 {
+			ov.UnicodeIcon = r[0]
+		}
+		if r := []rune(strings.TrimSpace(ag.NerdIcon)); len(r) == 1 {
+			ov.NerdIcon = r[0]
+		}
+		out[nk] = ov
+	}
+	return out
+}
+
+// ConfiguredModelsForAgent returns user-configured model presets from [agent_models] or [agents.<key>]
+// matching any of the provided agent keys/aliases (case-insensitive).
+func (c Config) ConfiguredModelsForAgent(keys ...string) []string {
 	for _, k := range keys {
 		nk := strings.ToLower(strings.TrimSpace(k))
 		if nk == "" {
@@ -67,6 +131,9 @@ func (c Config) ConfiguredModelsForAgent(keys ...string) []string {
 		}
 		if list := c.AgentModels[nk]; len(list) > 0 {
 			return append([]string(nil), list...)
+		}
+		if ag, ok := c.Agents[nk]; ok && len(ag.Models) > 0 {
+			return append([]string(nil), ag.Models...)
 		}
 	}
 	return nil
@@ -322,6 +389,35 @@ func Load(path string) (Config, *Keymap, []string) {
 			}
 		}
 		cfg.AgentModels = clean
+	}
+	if len(cfg.Agents) > 0 {
+		clean := make(map[string]AgentOverrideConfig, len(cfg.Agents))
+		for k, ag := range cfg.Agents {
+			nk := strings.ToLower(strings.TrimSpace(k))
+			if nk == "" {
+				continue
+			}
+			ag.Name = strings.TrimSpace(ag.Name)
+			ag.Icon = strings.TrimSpace(ag.Icon)
+			ag.NerdIcon = strings.TrimSpace(ag.NerdIcon)
+			ag.Color = strings.TrimSpace(ag.Color)
+			ag.PromptFlag = strings.TrimSpace(ag.PromptFlag)
+			ag.ModelFlag = strings.TrimSpace(ag.ModelFlag)
+			if ag.Icon != "" && len([]rune(ag.Icon)) != 1 {
+				diags = append(diags, fmt.Sprintf("agents.%s.icon: must be a single character", nk))
+				ag.Icon = ""
+			}
+			if ag.NerdIcon != "" && len([]rune(ag.NerdIcon)) != 1 {
+				diags = append(diags, fmt.Sprintf("agents.%s.nerd_icon: must be a single character", nk))
+				ag.NerdIcon = ""
+			}
+			if ag.Color != "" && !isHexRGB(ag.Color) {
+				diags = append(diags, fmt.Sprintf("agents.%s.color: want #rrggbb (got %q)", nk, ag.Color))
+				ag.Color = ""
+			}
+			clean[nk] = ag
+		}
+		cfg.Agents = clean
 	}
 	if len(cfg.ThemeFocus) > 0 {
 		clean := make(map[string]string, len(cfg.ThemeFocus))

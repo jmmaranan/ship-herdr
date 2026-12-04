@@ -223,6 +223,7 @@ ship pin t7 [--off]
 ship unread t7 [--off|--toggle]
 ship do pane.split --direction down --focus false
 ship commands                  # list all 'ship do' commands offline
+ship doctor [--report|--json]  # check hc daemon, socket, config, terminal & agent health
 ship completion bash|zsh|fish
 ```
 
@@ -277,6 +278,14 @@ target = 1
 claude = ["opus", "sonnet", "haiku"]
 codex = ["gpt-5.4", "o3"]
 antigravity = ["gemini-3.1-pro", "claude-opus-4-6"]
+
+# Optional custom coding agents or overrides for built-in CLI flags (no Go rebuild needed)
+[agents.mybot]
+name = "MyBot"
+run = ["mybot", "--interactive"]
+model_flag = "--model"
+models = ["fast", "deep"]
+# Set model_flag = "-" to disable --model on a built-in agent, or disabled = true to hide it
 ```
 
 ### Per-Repository Worktree Config (`.ship.toml`)

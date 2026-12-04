@@ -8,7 +8,9 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/gdamore/tcell/v2"
@@ -164,9 +166,32 @@ var catalog = []entry{
 	{info: Info{Key: "psql", Name: "PostgreSQL", UnicodeIcon: '⛁', NerdIcon: '\ue76e', Color: rgb(65, 105, 225)}, match: []string{"postgres", "mysql", "sqlite3", "mongosh", "redis-cli"}},
 }
 
+// Override defines a user-supplied agent definition or override loaded from config.toml ([agents.<key>]).
+// Setting ModelFlag or PromptFlag to "-" explicitly clears an inherited built-in flag.
+type Override struct {
+	Name          string
+	Run           []string
+	Aliases       []string
+	UnicodeIcon   rune
+	NerdIcon      rune
+	ColorHex      string
+	PromptFlag    string
+	PromptAliases []string
+	ModelFlag     string
+	ModelAliases  []string
+	Models        []string
+	Disabled      bool
+}
+
+type catalogSnapshot struct {
+	active   []entry
+	byKey    map[string]Info
+	byAlias  map[string]Info
+	disabled map[string]bool
+}
+
 var (
-	byKey   map[string]Info
-	byAlias map[string]Info
+	runtimeCatalog atomic.Pointer[catalogSnapshot]
 
 	genericAgent = Info{Key: "agent", Name: "Agent", UnicodeIcon: '✦', NerdIcon: '\U000f06a9', Color: rgb(137, 180, 250), IsAgent: true}
 	genericShell = Info{Key: "shell", Name: "Shell", UnicodeIcon: '❯', NerdIcon: '\uf489', Color: rgb(78, 201, 95), IsShell: true}
@@ -174,27 +199,222 @@ var (
 )
 
 func init() {
-	byKey = make(map[string]Info, len(catalog))
-	byAlias = make(map[string]Info, len(catalog)*2)
-	for _, e := range catalog {
-		k := strings.ToLower(e.info.Key)
-		byKey[k] = e.info
-		for _, a := range e.match {
-			byAlias[strings.ToLower(a)] = e.info
-		}
-	}
+	ApplyOverrides(nil)
 }
 
+func cloneInfo(in Info) Info {
+	cp := in
+	if len(in.Run) > 0 {
+		cp.Run = append([]string(nil), in.Run...)
+	}
+	if len(in.PromptAliases) > 0 {
+		cp.PromptAliases = append([]string(nil), in.PromptAliases...)
+	}
+	if len(in.ModelAliases) > 0 {
+		cp.ModelAliases = append([]string(nil), in.ModelAliases...)
+	}
+	if len(in.Models) > 0 {
+		cp.Models = append([]string(nil), in.Models...)
+	}
+	return cp
+}
+
+func parseHexColor(raw string) (tcell.Color, bool) {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
+	if len(s) != 6 {
+		return tcell.ColorDefault, false
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return tcell.ColorDefault, false
+	}
+	return rgb(int32((v>>16)&0xff), int32((v>>8)&0xff), int32(v&0xff)), true
+}
+
+// ResetOverrides restores the runtime program catalog to built-in defaults.
+func ResetOverrides() {
+	ApplyOverrides(nil)
+}
+
+var runnerSubcommands = map[string]bool{
+	"run": true, "exec": true, "x": true, "dlx": true,
+	"tool": true, "start": true, "test": true,
+}
+
+// autoAliasFromRun derives a safe detection alias from an override's Run argv.
+// Never claims a shell, generic interpreter (bash, python3, npx, uv, pnpm, bun, yarn),
+// or runner subcommand (run, exec, x, dlx, tool); for interpreter wrappers it scans past
+// flags and runner subcommands to the actual target package/binary.
+func autoAliasFromRun(run []string) string {
+	if len(run) == 0 {
+		return ""
+	}
+	first := strings.ToLower(baseExec(run[0]))
+	if first == "" || shells[first] {
+		return ""
+	}
+	if !interpreters[first] {
+		return first
+	}
+	// Interpreter wrapper (e.g. `python3 -m pyagent`, `uv run pyagent`, `uv tool run foo`, `yarn dlx @acme/bot`):
+	for _, arg := range run[1:] {
+		if arg == "" || arg == "--" || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		cand := strings.ToLower(stripScriptExt(baseExec(arg)))
+		if runnerSubcommands[cand] {
+			continue
+		}
+		if cand == "" || shells[cand] || interpreters[cand] {
+			return ""
+		}
+		return cand
+	}
+	return ""
+}
+
+// ApplyOverrides overlays user-configured [agents.<key>] entries onto the built-in catalog.
+// Existing entries can be customized or disabled, and new custom agents can be added without modifying Go code.
+func ApplyOverrides(overrides map[string]Override) {
+	nextCatalog := make([]entry, len(catalog))
+	indexByKey := make(map[string]int, len(catalog)+len(overrides))
+	claimed := make(map[string]bool, len(catalog)*2)
+	for i, e := range catalog {
+		nextCatalog[i] = entry{
+			info:  cloneInfo(e.info),
+			match: append([]string(nil), e.match...),
+		}
+		k := strings.ToLower(e.info.Key)
+		indexByKey[k] = i
+		claimed[k] = true
+		for _, a := range e.match {
+			claimed[strings.ToLower(a)] = true
+		}
+	}
+
+	nextDisabled := make(map[string]bool)
+	if len(overrides) > 0 {
+		keys := make([]string, 0, len(overrides))
+		for k := range overrides {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, rawKey := range keys {
+			k := strings.ToLower(strings.TrimSpace(rawKey))
+			if k == "" {
+				continue
+			}
+			ov := overrides[rawKey]
+			if ov.Disabled {
+				nextDisabled[k] = true
+			}
+			idx, exists := indexByKey[k]
+			var ent entry
+			if exists {
+				ent = nextCatalog[idx]
+			} else {
+				ent = entry{
+					info: Info{
+						Key:         k,
+						Name:        strings.TrimSpace(rawKey),
+						UnicodeIcon: genericAgent.UnicodeIcon,
+						NerdIcon:    genericAgent.NerdIcon,
+						Color:       genericAgent.Color,
+						IsAgent:     true,
+					},
+				}
+			}
+			if name := strings.TrimSpace(ov.Name); name != "" {
+				ent.info.Name = name
+			}
+			if len(ov.Run) > 0 {
+				ent.info.Run = append([]string(nil), ov.Run...)
+				if bin := autoAliasFromRun(ov.Run); bin != "" && bin != k && !claimed[bin] {
+					ent.match = append(ent.match, bin)
+					claimed[bin] = true
+				}
+			}
+			if ov.UnicodeIcon != 0 {
+				ent.info.UnicodeIcon = ov.UnicodeIcon
+			}
+			if ov.NerdIcon != 0 {
+				ent.info.NerdIcon = ov.NerdIcon
+			}
+			if col, ok := parseHexColor(ov.ColorHex); ok {
+				ent.info.Color = col
+			}
+			if ov.PromptFlag == "-" {
+				ent.info.PromptFlag = ""
+				ent.info.PromptAliases = nil
+			} else if pf := strings.TrimSpace(ov.PromptFlag); pf != "" {
+				ent.info.PromptFlag = pf
+			}
+			if len(ov.PromptAliases) > 0 {
+				ent.info.PromptAliases = append([]string(nil), ov.PromptAliases...)
+			}
+			if ov.ModelFlag == "-" {
+				ent.info.ModelFlag = ""
+				ent.info.ModelAliases = nil
+			} else if mf := strings.TrimSpace(ov.ModelFlag); mf != "" {
+				ent.info.ModelFlag = mf
+			}
+			if len(ov.ModelAliases) > 0 {
+				ent.info.ModelAliases = append([]string(nil), ov.ModelAliases...)
+			}
+			if len(ov.Models) > 0 {
+				ent.info.Models = append([]string(nil), ov.Models...)
+			}
+			for _, al := range ov.Aliases {
+				na := strings.ToLower(strings.TrimSpace(al))
+				// Never allow user aliases to hijack shells or generic interpreters.
+				if na != "" && !shells[na] && !interpreters[na] {
+					ent.match = append(ent.match, na)
+					claimed[na] = true
+				}
+			}
+			if exists {
+				nextCatalog[idx] = ent
+			} else {
+				indexByKey[k] = len(nextCatalog)
+				claimed[k] = true
+				nextCatalog = append(nextCatalog, ent)
+			}
+		}
+	}
+
+	nextByKey := make(map[string]Info, len(nextCatalog))
+	nextByAlias := make(map[string]Info, len(nextCatalog)*2)
+	for _, e := range nextCatalog {
+		k := strings.ToLower(e.info.Key)
+		nextByKey[k] = e.info
+		for _, a := range e.match {
+			nextByAlias[strings.ToLower(a)] = e.info
+		}
+	}
+
+	runtimeCatalog.Store(&catalogSnapshot{
+		active:   nextCatalog,
+		byKey:    nextByKey,
+		byAlias:  nextByAlias,
+		disabled: nextDisabled,
+	})
+}
+
+// lookup resolves name against the immutable runtime snapshot with zero locks and zero allocations.
 func lookup(name string) (Info, bool) {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if lower == "" {
 		return Info{}, false
 	}
+	snap := runtimeCatalog.Load()
+	if snap == nil {
+		return Info{}, false
+	}
 	// Cursor's CLI binary is named `agent`: prefer alias match over generic fallback.
-	if info, ok := byKey[lower]; ok && lower != "agent" {
+	if info, ok := snap.byKey[lower]; ok && lower != "agent" {
 		return info, true
 	}
-	if info, ok := byAlias[lower]; ok {
+	if info, ok := snap.byAlias[lower]; ok {
 		return info, true
 	}
 	return Info{}, false
@@ -441,11 +661,15 @@ func IsTellingTitle(rawTitle, addr string, prog Info) (string, bool) {
 	return cleaned, true
 }
 
-// AllCatalog returns all built-in program entries (for tests & verification).
+// AllCatalog returns all active program entries (for tests & verification).
 func AllCatalog() []Info {
-	out := make([]Info, 0, len(catalog)+3)
-	for _, e := range catalog {
-		out = append(out, e.info)
+	snap := runtimeCatalog.Load()
+	if snap == nil {
+		return []Info{genericAgent, genericShell, genericProg}
+	}
+	out := make([]Info, 0, len(snap.active)+3)
+	for _, e := range snap.active {
+		out = append(out, cloneInfo(e.info))
 	}
 	out = append(out, genericAgent, genericShell, genericProg)
 	return out
@@ -482,16 +706,16 @@ func agentOrderRank(key string) int {
 	return len(agentsFirstOrder)
 }
 
-// StartableAgents returns every agent in the catalog with a default launch command,
+// StartableAgents returns every enabled agent in the catalog with a launch command,
 // ordered with the most common agents first (matching herdr-app's new-menu).
 func StartableAgents() []Info {
+	snap := runtimeCatalog.Load()
 	var out []Info
-	for _, e := range catalog {
-		if e.info.IsAgent && len(e.info.Run) > 0 {
-			cp := e.info
-			cp.Run = append([]string(nil), e.info.Run...)
-			cp.PromptAliases = append([]string(nil), e.info.PromptAliases...)
-			out = append(out, cp)
+	if snap != nil {
+		for _, e := range snap.active {
+			if e.info.IsAgent && len(e.info.Run) > 0 && !snap.disabled[strings.ToLower(e.info.Key)] {
+				out = append(out, cloneInfo(e.info))
+			}
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {

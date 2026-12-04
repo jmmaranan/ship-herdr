@@ -411,3 +411,147 @@ func TestApplyAgentOptionsAndExtractModel(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyOverridesCustomAndBuiltIn(t *testing.T) {
+	defer ResetOverrides()
+
+	ApplyOverrides(map[string]Override{
+		"mybot": {
+			Name:         "MyBot",
+			Run:          []string{"mybot-cli", "--chat"},
+			Aliases:      []string{"mb"},
+			UnicodeIcon:  '★',
+			ColorHex:     "#ff8800",
+			ModelFlag:    "--model",
+			ModelAliases: []string{"-m"},
+			PromptFlag:   "--task",
+			Models:       []string{"fast", "deep"},
+		},
+		"claude": {
+			ModelFlag: "-", // explicitly disable built-in --model
+		},
+		"aider": {
+			Disabled: true, // hide from StartableAgents
+		},
+	})
+
+	// Custom agent resolves by key, alias, and Run binary, and supports --model / --task.
+	info, ok := LookupAgent("mybot")
+	if !ok || info.Name != "MyBot" || info.UnicodeIcon != '★' || info.ModelFlag != "--model" {
+		t.Fatalf("LookupAgent(mybot) = %+v ok=%v", info, ok)
+	}
+	if byBin, ok := LookupAgent("mybot-cli"); !ok || byBin.Key != "mybot" {
+		t.Fatalf("LookupAgent(mybot-cli) = %+v ok=%v", byBin, ok)
+	}
+	if byAl, ok := LookupAgent("mb"); !ok || byAl.Key != "mybot" {
+		t.Fatalf("LookupAgent(mb) = %+v ok=%v", byAl, ok)
+	}
+	argv := ApplyAgentOptions([]string{"mybot-cli"}, "deep", nil, "audit")
+	if !reflect.DeepEqual(argv, []string{"mybot-cli", "--model", "deep", "--task", "audit"}) {
+		t.Fatalf("ApplyAgentOptions(mybot-cli) = %#v", argv)
+	}
+	if got := ExtractModelFromArgv([]string{"mybot-cli", "-m", "fast"}); got != "fast" {
+		t.Fatalf("ExtractModelFromArgv(mybot-cli -m fast) = %q, want fast", got)
+	}
+
+	// Built-in claude ModelFlag disabled via "-".
+	if SupportsModelFlag([]string{"claude"}) {
+		t.Fatalf("expected claude SupportsModelFlag == false when overridden with '-'")
+	}
+
+	// Disabled aider omitted from StartableAgents; custom mybot included.
+	foundMyBot, foundAider := false, false
+	for _, ag := range StartableAgents() {
+		if ag.Key == "mybot" {
+			foundMyBot = true
+		}
+		if ag.Key == "aider" {
+			foundAider = true
+		}
+	}
+	if !foundMyBot || foundAider {
+		t.Fatalf("StartableAgents: foundMyBot=%v foundAider=%v", foundMyBot, foundAider)
+	}
+
+	// ResetOverrides restores defaults cleanly.
+	ResetOverrides()
+	if !SupportsModelFlag([]string{"claude"}) {
+		t.Fatalf("expected ResetOverrides to restore claude ModelFlag")
+	}
+	if _, ok := LookupAgent("mybot"); ok {
+		t.Fatalf("expected ResetOverrides to remove custom mybot")
+	}
+}
+
+func TestApplyOverridesNeverHijacksShellsOrInterpreters(t *testing.T) {
+	defer ResetOverrides()
+
+	ApplyOverrides(map[string]Override{
+		"pyagent": {
+			Name:    "PyAgent",
+			Run:     []string{"python3", "-m", "pyagent"},
+			Aliases: []string{"python3"}, // must be ignored
+		},
+		"wrap": {
+			Name:    "WrapTool",
+			Run:     []string{"bash", "-lc", "my-tool"},
+			Aliases: []string{"bash"}, // must be ignored
+		},
+		"myagent": {
+			Name: "MyAgent",
+			Run:  []string{"npx", "my-agent"},
+		},
+		"uvbot": {
+			Name: "UVBot",
+			Run:  []string{"uv", "run", "uvbot-cli"},
+		},
+		"dlxbot": {
+			Name: "DlxBot",
+			Run:  []string{"yarn", "dlx", "@acme/dlx-bot"},
+		},
+		"toolbot": {
+			Name: "ToolBot",
+			Run:  []string{"uv", "tool", "run", "tool-bot"},
+		},
+	})
+
+	// Plain python, bash, unrelated npx/uv/pnpm/bun/yarn commands must NOT be hijacked.
+	if got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: "python3", Argv: []string{"python3", "manage.py", "runserver"}}}); got.Key != "python" || got.IsAgent {
+		t.Fatalf("python3 manage.py hijacked: got %+v", got)
+	}
+	if got := Resolve(&hc.Terminal{Argv: []string{"bash"}}); got.Key != "shell" || got.IsAgent {
+		t.Fatalf("bash hijacked: got %+v", got)
+	}
+	if got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: "npx", Argv: []string{"npx", "some-other-tool"}}}); got.Key == "myagent" || got.IsAgent {
+		t.Fatalf("npx some-other-tool hijacked: got %+v", got)
+	}
+	if got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: "uv", Argv: []string{"uv", "run", "pytest"}}}); got.Key != "python" || got.IsAgent {
+		t.Fatalf("uv run pytest hijacked: got %+v", got)
+	}
+	if got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: "pnpm", Argv: []string{"pnpm", "run", "build"}}}); got.Key != "npm" || got.IsAgent {
+		t.Fatalf("pnpm run build hijacked: got %+v", got)
+	}
+	if got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: "bun", Argv: []string{"bun", "run", "dev"}}}); got.Key != "bun" || got.IsAgent {
+		t.Fatalf("bun run dev hijacked: got %+v", got)
+	}
+	if got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: "yarn", Argv: []string{"yarn", "dlx", "create-vite"}}}); got.Key != "npm" || got.IsAgent {
+		t.Fatalf("yarn dlx create-vite hijacked: got %+v", got)
+	}
+
+	// Actual wrapper targets still resolve to their custom agents.
+	if got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: "npx", Argv: []string{"npx", "my-agent"}}}); got.Key != "myagent" || !got.IsAgent {
+		t.Fatalf("expected npx my-agent -> myagent, got %+v", got)
+	}
+	if got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: "python3", Argv: []string{"python3", "-m", "pyagent"}}}); got.Key != "pyagent" || !got.IsAgent {
+		t.Fatalf("expected python3 -m pyagent -> pyagent, got %+v", got)
+	}
+	if got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: "uv", Argv: []string{"uv", "run", "uvbot-cli"}}}); got.Key != "uvbot" || !got.IsAgent {
+		t.Fatalf("expected uv run uvbot-cli -> uvbot, got %+v", got)
+	}
+	if got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: "uv", Argv: []string{"uv", "tool", "run", "tool-bot"}}}); got.Key != "toolbot" || !got.IsAgent {
+		t.Fatalf("expected uv tool run tool-bot -> toolbot, got %+v", got)
+	}
+	if got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: "yarn", Argv: []string{"yarn", "dlx", "@acme/dlx-bot"}}}); got.Key != "dlxbot" || !got.IsAgent {
+		t.Fatalf("expected yarn dlx @acme/dlx-bot -> dlxbot, got %+v", got)
+	}
+}

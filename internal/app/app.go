@@ -340,6 +340,7 @@ func normalizeLayoutOverride(s string) string {
 // New creates a configured App using the supplied tcell.Screen and connected hc.Client.
 func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 	cfg, km, diags := config.Load(opts.ConfigPath)
+	programs.ApplyOverrides(cfg.ProgramOverrides())
 	if opts.ThemeOverride != "" {
 		cfg.Theme = opts.ThemeOverride
 	}
@@ -3763,6 +3764,7 @@ func (a *App) checkOmarchyThemeReload() bool {
 
 func (a *App) reloadConfig() {
 	cfg, km, diags := config.Load(a.opts.ConfigPath)
+	programs.ApplyOverrides(cfg.ProgramOverrides())
 	if a.opts.ThemeOverride != "" {
 		cfg.Theme = a.opts.ThemeOverride
 	}

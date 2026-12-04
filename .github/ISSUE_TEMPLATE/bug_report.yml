@@ -45,4 +45,4 @@ body:
     id: extra
     attributes:
       label: Additional context
-      description: Screenshots, relevant `config.toml` snippets, or logs (optional)
+      description: Output of `ship doctor --report` (sanitized), screenshots, or relevant `config.toml` snippets (optional)

@@ -54,7 +54,7 @@ func IsSubcommand(arg string) bool {
 	case "ls", "status", "tab", "split", "pane", "ws", "workspace", "wt", "worktree",
 		"focus", "rename", "close", "zoom", "broadcast", "sidebar", "layout",
 		"files", "changes", "diff", "drawer", "panels", "recipe",
-		"toast", "pin", "unread", "do", "commands", "completion", "update", "help":
+		"toast", "pin", "unread", "do", "commands", "completion", "doctor", "update", "help":
 		return true
 	default:
 		return false
@@ -132,6 +132,8 @@ func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr 
 		return 0
 	case "completion":
 		return runCompletion(rest, opts, stdout, stderr)
+	case "doctor":
+		return runDoctor(ctx, rest, opts, stdout, stderr)
 	case "update":
 		return runUpdate(ctx, rest, opts, stdout, stderr)
 	case "ls":
@@ -2182,6 +2184,7 @@ Usage:
   ship do <command> [--arg val ... | '{json}'] Run any ship control command
   ship commands [--json]                       List all 'ship do' commands (works offline)
   ship completion <bash|zsh|fish>              Generate shell completion scripts
+  ship doctor [--report|--json|--text]         Check hc daemon, socket, config, terminal & agent health
   ship update [--check|--dry-run|--version vX] Check for or install ship updates
   ship --skill                                 Print the agent skill guide (ship + hc)
   ship --version                               Print version
