@@ -20,16 +20,42 @@ import (
 // and constructing the requested workspace (or appending tabs to the active workspace when here==true),
 // tabs, BSP splits, ratios, pane names, and agent/command invocations.
 func (a *App) LaunchRecipe(ctx context.Context, recipe config.RecipeConfig, overrideCwd, overrideMachine string, here bool) error {
+	return a.LaunchRecipeWithTask(ctx, recipe, overrideCwd, overrideMachine, "", here)
+}
+
+// preflightRecipe validates and normalizes a recipe and checks that any requested
+// task prompt and per-pane model flags can be honored before spawning terminals.
+func preflightRecipe(recipe config.RecipeConfig, task string) (config.RecipeConfig, error) {
 	if err := recipe.Validate(); err != nil {
-		return err
+		return config.RecipeConfig{}, err
 	}
 	norm := recipe.Normalize()
 	if err := norm.Validate(); err != nil {
+		return config.RecipeConfig{}, err
+	}
+	if strings.TrimSpace(task) != "" && !recipeCanConsumeTask(norm) {
+		return config.RecipeConfig{}, fmt.Errorf("recipe %q has no agent pane accepting --task (add {{task}} or an agent pane without a static task)", norm.Name)
+	}
+	if err := validateRecipePaneModels(norm); err != nil {
+		return config.RecipeConfig{}, err
+	}
+	return norm, nil
+}
+
+// LaunchRecipeWithTask executes a workspace layout recipe with an optional task prompt substituted
+// into `{{task}}` placeholders (or passed to the first agent pane when no pane uses `{{task}}`).
+func (a *App) LaunchRecipeWithTask(ctx context.Context, recipe config.RecipeConfig, overrideCwd, overrideMachine, task string, here bool) error {
+	norm, err := preflightRecipe(recipe, task)
+	if err != nil {
 		return err
 	}
 	if a.currentClient() == nil {
 		return errors.New("not connected to herdr-core")
 	}
+
+	globalTask := strings.TrimSpace(task)
+	hasExplicitPlaceholder := recipeHasTaskPlaceholder(norm)
+	defaultTaskApplied := false
 
 	activeWS := a.state.CurrentWorkspace()
 	if here && activeWS == nil {
@@ -77,8 +103,13 @@ func (a *App) LaunchRecipe(ctx context.Context, recipe config.RecipeConfig, over
 		if len(tabSpec.Panes) == 0 {
 			continue
 		}
+		tabName := expandRecipeLabel(tabSpec.Name, globalTask, 28)
 		p0Spec := tabSpec.Panes[0]
-		p0Cwd, p0Argv, p0Line := resolveRecipePaneCommand(p0Spec, baseCwd, machine)
+		allowDefault0 := globalTask != "" && !hasExplicitPlaceholder && !defaultTaskApplied
+		p0Cwd, p0Argv, p0Line, usedDefault0 := resolveRecipePaneCommandWithTask(p0Spec, baseCwd, machine, globalTask, allowDefault0)
+		if usedDefault0 {
+			defaultTaskApplied = true
+		}
 
 		tabID := a.state.NewSharedTabID(machine)
 		if !here && ti == 0 {
@@ -104,8 +135,8 @@ func (a *App) LaunchRecipe(ctx context.Context, recipe config.RecipeConfig, over
 			}
 			if tab != nil {
 				tab.SourceTabID = tabID
-				if tabSpec.Name != "" {
-					tab.Name = tabSpec.Name
+				if tabName != "" {
+					tab.Name = tabName
 					tab.CustomName = true
 				}
 			}
@@ -113,7 +144,7 @@ func (a *App) LaunchRecipe(ctx context.Context, recipe config.RecipeConfig, over
 			curTabIdx = 0
 		} else {
 			focusTab := firstTabIdx < 0
-			tab, pane0 = a.state.AddTabWithFocus(wsIdx, tabSpec.Name, term0.Address, focusTab)
+			tab, pane0 = a.state.AddTabWithFocus(wsIdx, tabName, term0.Address, focusTab)
 			if tab != nil {
 				tab.SourceTabID = tabID
 			}
@@ -126,8 +157,8 @@ func (a *App) LaunchRecipe(ctx context.Context, recipe config.RecipeConfig, over
 			return fmt.Errorf("recipe %q tab %d: failed to create tab/pane", norm.Name, ti+1)
 		}
 		pane0.LastKnownCwd = p0Cwd
-		if p0Spec.Name != "" {
-			pane0.CustomName = p0Spec.Name
+		if pn := expandRecipeLabel(p0Spec.Name, globalTask, 28); pn != "" {
+			pane0.CustomName = pn
 		}
 		if firstTabIdx < 0 {
 			firstTabIdx = curTabIdx
@@ -147,7 +178,11 @@ func (a *App) LaunchRecipe(ctx context.Context, recipe config.RecipeConfig, over
 			if pSpec.Split == "horizontal" {
 				dir = layout.SplitHorizontal
 			}
-			pCwd, pArgv, pLine := resolveRecipePaneCommand(pSpec, baseCwd, machine)
+			allowDefaultN := globalTask != "" && !hasExplicitPlaceholder && !defaultTaskApplied
+			pCwd, pArgv, pLine, usedDefaultN := resolveRecipePaneCommandWithTask(pSpec, baseCwd, machine, globalTask, allowDefaultN)
+			if usedDefaultN {
+				defaultTaskApplied = true
+			}
 			termN, err := a.spawnTerminalFor(ctx, pCwd, machine, spaceID, tab.SourceTabID, pArgv, pLine, cols, rows)
 			if err != nil {
 				return fmt.Errorf("recipe %q tab %d pane %d: %w", norm.Name, ti+1, pi+1, err)
@@ -158,8 +193,8 @@ func (a *App) LaunchRecipe(ctx context.Context, recipe config.RecipeConfig, over
 				return fmt.Errorf("recipe %q tab %d pane %d: split failed", norm.Name, ti+1, pi+1)
 			}
 			newPane.LastKnownCwd = pCwd
-			if pSpec.Name != "" {
-				newPane.CustomName = pSpec.Name
+			if pn := expandRecipeLabel(pSpec.Name, globalTask, 28); pn != "" {
+				newPane.CustomName = pn
 			}
 			if pSpec.Ratio >= 0.10 && pSpec.Ratio <= 0.90 && tab.Layout != nil {
 				setSplitRatioForPair(tab.Layout.Root, targetPaneID, newPane.ID, pSpec.Ratio)
@@ -295,6 +330,7 @@ func (a *App) capturePaneConfig(ws *state.Workspace, tab *state.Tab, pid layout.
 		prog := programs.Resolve(term)
 		if prog.IsAgent && isStartableAgentKey(prog.Key) {
 			cfg.Agent = prog.Key
+			cfg.Model = programs.ExtractModelFromArgv(term.Argv)
 		} else if len(term.Argv) > 0 && !isInteractiveShellArgv(term.Argv) {
 			cfg.Command = strings.Join(term.Argv, " ")
 		}
@@ -328,7 +364,82 @@ func setSplitRatioForPair(n *layout.Node, firstPane, secondPane layout.PaneID, r
 		setSplitRatioForPair(n.Second, firstPane, secondPane, ratio)
 }
 
+func recipeHasTaskPlaceholder(r config.RecipeConfig) bool {
+	for _, tab := range r.Tabs {
+		for _, p := range tab.Panes {
+			if strings.TrimSpace(p.Agent) != "" && (strings.Contains(p.Task, "{{task}}") || strings.Contains(p.Command, "{{task}}")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func expandRecipeTaskText(tmpl, globalTask string) string {
+	t := strings.TrimSpace(tmpl)
+	if t == "" {
+		return ""
+	}
+	if !strings.Contains(t, "{{task}}") {
+		return t
+	}
+	if globalTask == "" {
+		return ""
+	}
+	return strings.TrimSpace(strings.ReplaceAll(t, "{{task}}", globalTask))
+}
+
+func expandRecipeLabel(tmpl, globalTask string, maxRunes int) string {
+	s := strings.TrimSpace(tmpl)
+	if s == "" || !strings.Contains(s, "{{task}}") {
+		return s
+	}
+	s = strings.TrimSpace(strings.ReplaceAll(s, "{{task}}", globalTask))
+	runes := []rune(s)
+	if maxRunes > 0 && len(runes) > maxRunes {
+		return strings.TrimSpace(string(runes[:maxRunes])) + "…"
+	}
+	return s
+}
+
+func recipeCanConsumeTask(r config.RecipeConfig) bool {
+	if recipeHasTaskPlaceholder(r) {
+		return true
+	}
+	for _, tab := range r.Tabs {
+		for _, p := range tab.Panes {
+			if strings.TrimSpace(p.Agent) != "" && strings.TrimSpace(p.Task) == "" && strings.TrimSpace(p.Command) == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func validateRecipePaneModels(r config.RecipeConfig) error {
+	for ti, tab := range r.Tabs {
+		for pi, p := range tab.Panes {
+			if strings.TrimSpace(p.Model) == "" {
+				continue
+			}
+			if strings.TrimSpace(p.Agent) == "" {
+				return fmt.Errorf("recipe %q tab %d pane %d sets model %q without an agent", r.Name, ti+1, pi+1, p.Model)
+			}
+			agentArgv := resolveAgentArgv(p.Agent)
+			if !programs.SupportsModelFlag(agentArgv) {
+				return fmt.Errorf("recipe %q tab %d pane %d: agent %q has no known --model flag", r.Name, ti+1, pi+1, p.Agent)
+			}
+		}
+	}
+	return nil
+}
+
 func resolveRecipePaneCommand(p config.RecipePaneConfig, baseCwd, machine string) (cwd string, argv []string, line string) {
+	cwd, argv, line, _ = resolveRecipePaneCommandWithTask(p, baseCwd, machine, "", false)
+	return cwd, argv, line
+}
+
+func resolveRecipePaneCommandWithTask(p config.RecipePaneConfig, baseCwd, machine, globalTask string, allowDefaultTask bool) (cwd string, argv []string, line string, usedDefaultTask bool) {
 	cwd = strings.TrimSpace(p.Cwd)
 	if cwd == "" {
 		cwd = baseCwd
@@ -345,13 +456,21 @@ func resolveRecipePaneCommand(p config.RecipePaneConfig, baseCwd, machine string
 
 	if agent := strings.TrimSpace(p.Agent); agent != "" {
 		agentArgv := resolveAgentArgv(agent)
-		argv = programs.WrapAgentArgv(agentArgv, strings.TrimSpace(p.Command), machine)
-		return cwd, argv, ""
+		paneTask := expandRecipeTaskText(p.Task, globalTask)
+		if paneTask == "" && strings.TrimSpace(p.Command) != "" {
+			paneTask = expandRecipeTaskText(p.Command, globalTask)
+		}
+		if paneTask == "" && allowDefaultTask && strings.TrimSpace(globalTask) != "" {
+			paneTask = strings.TrimSpace(globalTask)
+			usedDefaultTask = true
+		}
+		argv = programs.WrapAgentArgvWithOptions(agentArgv, p.Model, p.Args, paneTask, machine)
+		return cwd, argv, "", usedDefaultTask
 	}
 	if cmd := strings.TrimSpace(p.Command); cmd != "" {
-		return cwd, nil, cmd
+		return cwd, nil, cmd, false
 	}
-	return cwd, nil, ""
+	return cwd, nil, "", false
 }
 
 func resolveAgentArgv(agent string) []string {

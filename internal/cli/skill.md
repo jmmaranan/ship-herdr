@@ -35,15 +35,15 @@ work the human did not ask to jump to right away, pass `--no-focus`:
 
 ```sh
 ship tab --name "Tests" --no-focus
-ship tab --no-focus claude "Audit the auth middleware"
-ship split -v --no-focus codex "Check edge cases in internal/vt"
+ship tab --no-focus --model opus claude "Audit the auth middleware"
+ship split -v --no-focus --model gpt-5.4 codex "Check edge cases in internal/vt"
 ship split -h htop
   ship ws new ~/code/api --name api --no-focus
   ship wt ls                                      # list git worktrees + linked ship workspaces
   ship wt new feat/auth --no-focus claude "Add OAuth" # create worktree (sibling|dedicated) + open workspace
   ship wt rm feat/auth --delete-branch            # close workspace & remove worktree
   ship recipe list                               # list saved [[recipe]] layouts (works offline)
-ship recipe run fullstack --cwd ~/code/api     # launch recipe into a new workspace (--here appends tabs)
+ship recipe run fullstack --cwd ~/code/api     # launch recipe into a new workspace (--here appends tabs, --task "..." sets {{task}})
 ship recipe save fullstack --desc "Agent + tests"
 ```
 

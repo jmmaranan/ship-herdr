@@ -352,10 +352,10 @@ func runTab(ctx context.Context, args []string, opts GlobalOptions, stdout, stde
 		return 0
 	}
 	var (
-		name, ws, cwd, task string
-		rawFlag             bool
-		focus               = true
-		pos                 []string
+		name, ws, cwd, model, task string
+		rawFlag                    bool
+		focus                      = true
+		pos                        []string
 	)
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -399,10 +399,19 @@ func runTab(ctx context.Context, args []string, opts GlobalOptions, stdout, stde
 			cwd = strings.TrimPrefix(a, "--cwd=")
 		case strings.HasPrefix(a, "--folder="):
 			cwd = strings.TrimPrefix(a, "--folder=")
+		case a == "--model":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintln(stderr, "ship tab: --model requires a value")
+				return 2
+			}
+			model, i = val, next
+		case strings.HasPrefix(a, "--model="):
+			model = strings.TrimPrefix(a, "--model=")
 		case a == "--task":
 			val, next, ok := takeVal(args, i)
 			if !ok {
-				fmt.Fprintf(stderr, "ship tab: --task requires a value\n", )
+				fmt.Fprintf(stderr, "ship tab: --task requires a value\n")
 				return 2
 			}
 			task, i = val, next
@@ -440,6 +449,9 @@ func runTab(ctx context.Context, args []string, opts GlobalOptions, stdout, stde
 	if len(argv) > 0 {
 		cmdArgs["argv"] = argv
 	}
+	if model != "" {
+		cmdArgs["model"] = model
+	}
 	if resolvedTask != "" {
 		cmdArgs["task"] = resolvedTask
 	}
@@ -452,15 +464,15 @@ func runTab(ctx context.Context, args []string, opts GlobalOptions, stdout, stde
 func runSplit(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
 	if hasLongHelpFlag(args) {
-		fmt.Fprintln(stdout, "usage: ship split [-v|-h|--right|--down] [--pane P] [--cwd DIR] [--task PROMPT] [--raw] [--no-focus] [--json] [agent|template|cmd ...]")
+		fmt.Fprintln(stdout, "usage: ship split [-v|-h|--right|--down] [--pane P] [--cwd DIR] [--model MODEL] [--task PROMPT] [--raw] [--no-focus] [--json] [agent|template|cmd ...]")
 		return 0
 	}
 	var (
-		dir            = "vertical"
-		pane, cwd, task string
-		rawFlag        bool
-		focus          = true
-		pos            []string
+		dir                    = "vertical"
+		pane, cwd, model, task string
+		rawFlag                bool
+		focus                  = true
+		pos                    []string
 	)
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -497,6 +509,15 @@ func runSplit(ctx context.Context, args []string, opts GlobalOptions, stdout, st
 			cwd = strings.TrimPrefix(a, "--cwd=")
 		case strings.HasPrefix(a, "--folder="):
 			cwd = strings.TrimPrefix(a, "--folder=")
+		case a == "--model":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintln(stderr, "ship split: --model requires a value")
+				return 2
+			}
+			model, i = val, next
+		case strings.HasPrefix(a, "--model="):
+			model = strings.TrimPrefix(a, "--model=")
 		case a == "--task":
 			val, next, ok := takeVal(args, i)
 			if !ok {
@@ -535,6 +556,9 @@ func runSplit(ctx context.Context, args []string, opts GlobalOptions, stdout, st
 	if len(argv) > 0 {
 		cmdArgs["argv"] = argv
 	}
+	if model != "" {
+		cmdArgs["model"] = model
+	}
 	if resolvedTask != "" {
 		cmdArgs["task"] = resolvedTask
 	}
@@ -555,14 +579,14 @@ func runWorkspace(ctx context.Context, args []string, opts GlobalOptions, stdout
 	switch action {
 	case "new":
 		if hasHelpFlag(rest) {
-			fmt.Fprintln(stdout, "usage: ship ws new [folder] [--name NAME] [--on MACHINE] [--tab TAB] [--cwd DIR] [--task PROMPT] [--raw] [--no-focus] [agent|cmd ...]")
+			fmt.Fprintln(stdout, "usage: ship ws new [folder] [--name NAME] [--on MACHINE] [--tab TAB] [--cwd DIR] [--model MODEL] [--task PROMPT] [--raw] [--no-focus] [agent|cmd ...]")
 			return 0
 		}
 		var (
-			name, machine, tabName, task, folder string
-			rawFlag                              bool
-			focus                                = true
-			pos                                  []string
+			name, machine, tabName, model, task, folder string
+			rawFlag                                     bool
+			focus                                       = true
+			pos                                         []string
 		)
 		for i := 0; i < len(rest); i++ {
 			a := rest[i]
@@ -615,6 +639,15 @@ func runWorkspace(ctx context.Context, args []string, opts GlobalOptions, stdout
 				folder = strings.TrimPrefix(a, "--cwd=")
 			case strings.HasPrefix(a, "--folder="):
 				folder = strings.TrimPrefix(a, "--folder=")
+			case a == "--model":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintln(stderr, "ship ws new: --model requires a value")
+					return 2
+				}
+				model, i = val, next
+			case strings.HasPrefix(a, "--model="):
+				model = strings.TrimPrefix(a, "--model=")
 			case a == "--task":
 				val, next, ok := takeVal(rest, i)
 				if !ok {
@@ -664,6 +697,9 @@ func runWorkspace(ctx context.Context, args []string, opts GlobalOptions, stdout
 		}
 		if len(argv) > 0 {
 			cmdArgs["argv"] = argv
+		}
+		if model != "" {
+			cmdArgs["model"] = model
 		}
 		if resolvedTask != "" {
 			cmdArgs["task"] = resolvedTask
@@ -1093,7 +1129,7 @@ func runRecipe(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 	}
 	args = filtered
 	if hasHelpFlag(args) {
-		fmt.Fprintln(stdout, "usage: ship recipe [list [--config FILE] | run <name> [--cwd DIR] [--machine M] [--here] | save <name> [--desc TEXT]]")
+		fmt.Fprintln(stdout, "usage: ship recipe [list [--config FILE] | run <name> [--cwd DIR] [--machine M] [--task PROMPT] [--here] | save <name> [--desc TEXT]]")
 		return 0
 	}
 	action := "list"
@@ -1140,8 +1176,8 @@ func runRecipe(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 
 	case "run", "launch":
 		var (
-			name, cwd, machine string
-			here               bool
+			name, cwd, machine, task string
+			here                     bool
 		)
 		for i := 0; i < len(rest); i++ {
 			a := rest[i]
@@ -1168,6 +1204,15 @@ func runRecipe(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 				machine = strings.TrimPrefix(a, "--machine=")
 			case strings.HasPrefix(a, "--on="):
 				machine = strings.TrimPrefix(a, "--on=")
+			case a == "--task" || a == "-t":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintf(stderr, "ship recipe run: %s requires a value\n", a)
+					return 2
+				}
+				task, i = val, next
+			case strings.HasPrefix(a, "--task="):
+				task = strings.TrimPrefix(a, "--task=")
 			case a == "--here":
 				here = true
 			case strings.HasPrefix(a, "--here="):
@@ -1190,7 +1235,7 @@ func runRecipe(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 			}
 		}
 		if name == "" {
-			fmt.Fprintln(stderr, "usage: ship recipe run <name> [--cwd DIR] [--machine M] [--here]")
+			fmt.Fprintln(stderr, "usage: ship recipe run <name> [--cwd DIR] [--machine M] [--task PROMPT] [--here]")
 			return 2
 		}
 		cmdArgs := map[string]any{"action": "run", "name": name, "here": here}
@@ -1202,6 +1247,9 @@ func runRecipe(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 		}
 		if machine != "" {
 			cmdArgs["machine"] = machine
+		}
+		if task != "" {
+			cmdArgs["task"] = task
 		}
 		return execDo(ctx, "ui.recipe", cmdArgs, opts, stdout, stderr)
 

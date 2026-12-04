@@ -2378,6 +2378,19 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 				a.state.SetToast(fmt.Sprintf("Saved recipe %q (%d tabs)", rec.Name, len(rec.Tabs)), false, 2500*time.Millisecond)
 			}
 		}
+	case state.InputSaveSquadRecipe:
+		panes := a.pendingSquadPanes
+		a.pendingSquadPanes = nil
+		if val != "" && len(panes) > 0 {
+			rec := buildSquadRecipe(val, panes, true)
+			if err := a.cfg.UpsertRecipe(rec); err != nil {
+				a.state.SetToast("Save squad recipe failed: "+err.Error(), true, 4*time.Second)
+			} else if err := config.Save(a.opts.ConfigPath, a.cfg); err != nil {
+				a.state.SetToast("Save config failed: "+err.Error(), true, 4*time.Second)
+			} else {
+				a.state.SetToast(fmt.Sprintf("Saved squad recipe %q (%d panes)", rec.Name, len(panes)), false, 2500*time.Millisecond)
+			}
+		}
 	case state.InputWatchOutput:
 		if val != "" {
 			a.startOutputWatch(m.TargetAddr, m.Extra, val)
@@ -2774,15 +2787,17 @@ func (a *App) handleTemplatesModalKey(ctx context.Context, m *state.ModalState, 
 	}
 }
 
-func (a *App) launchLauncherSelected(ctx context.Context, m *state.ModalState, target string) {
+func (a *App) launcherSelectedItem(m *state.ModalState) (state.LauncherItem, bool) {
+	if m == nil {
+		return state.LauncherItem{}, false
+	}
 	items := m.LauncherItems
 	if len(items) == 0 && m.Query == "" {
 		items = a.state.BuildLauncherItems(a.installedAgentsForCurrentWorkspace(), "")
 		m.LauncherItems = items
 	}
 	if len(items) == 0 {
-		a.state.Modal = nil
-		return
+		return state.LauncherItem{}, false
 	}
 	idx := m.Selected
 	if idx < 0 {
@@ -2791,7 +2806,207 @@ func (a *App) launchLauncherSelected(ctx context.Context, m *state.ModalState, t
 	if idx >= len(items) {
 		idx = len(items) - 1
 	}
-	it := items[idx]
+	return items[idx], true
+}
+
+func (a *App) openLauncherModelPicker(m *state.ModalState) {
+	it, ok := a.launcherSelectedItem(m)
+	if !ok || !it.Installed || it.Kind != "agent" {
+		a.state.SetToast("Select an installed AI agent to pick a model", false, 2*time.Second)
+		return
+	}
+	if it.Program.ModelFlag == "" {
+		a.state.SetToast(it.Name+" has no known --model flag", false, 2500*time.Millisecond)
+		return
+	}
+	m.PromptMode = false
+	m.ModelMode = true
+	m.ModelTargetKey = it.Program.Key
+	m.Extra = it.Name
+	m.ModelInput = ""
+	if m.LauncherModels != nil {
+		m.ModelInput = m.LauncherModels[it.Program.Key]
+	}
+}
+
+func (a *App) applyLauncherModel(m *state.ModalState, model string) {
+	if m == nil {
+		return
+	}
+	key := m.ModelTargetKey
+	if key == "" {
+		if it, ok := a.launcherSelectedItem(m); ok {
+			key = it.Program.Key
+		}
+	}
+	if key != "" {
+		if m.LauncherModels == nil {
+			m.LauncherModels = make(map[string]string)
+		}
+		trimmed := strings.TrimSpace(model)
+		if trimmed == "" {
+			delete(m.LauncherModels, key)
+		} else {
+			m.LauncherModels[key] = trimmed
+		}
+	}
+	m.ModelMode = false
+	m.ModelInput = ""
+}
+
+func (a *App) addSelectedToSquad(m *state.ModalState) {
+	it, ok := a.launcherSelectedItem(m)
+	if !ok {
+		return
+	}
+	if !it.Installed {
+		a.state.SetToast(it.Name+" is not installed", true, 2500*time.Millisecond)
+		return
+	}
+	if it.Kind == "template" {
+		a.state.SetToast("Squad tabs support agents and shells (launch templates directly)", false, 2500*time.Millisecond)
+		return
+	}
+	if len(m.SquadPanes) >= 6 {
+		a.state.SetToast("Squad tab max is 6 panes", false, 2*time.Second)
+		return
+	}
+	model := ""
+	if m.LauncherModels != nil && it.Kind == "agent" {
+		model = strings.TrimSpace(m.LauncherModels[it.Program.Key])
+	}
+	m.SquadPanes = append(m.SquadPanes, state.SquadPaneSpec{Item: it, Model: model})
+	lbl := it.Name
+	if model != "" {
+		lbl += " (" + model + ")"
+	}
+	a.state.SetToast(fmt.Sprintf("Added %s to Squad (%d panes) — Enter to launch", lbl, len(m.SquadPanes)), false, 2200*time.Millisecond)
+}
+
+func (a *App) popSquadPane(m *state.ModalState) {
+	if m == nil || len(m.SquadPanes) == 0 {
+		return
+	}
+	m.SquadPanes = m.SquadPanes[:len(m.SquadPanes)-1]
+}
+
+func (a *App) promptSaveSquadRecipe(m *state.ModalState) {
+	if m == nil || len(m.SquadPanes) == 0 {
+		a.state.SetToast("Add at least one agent to Squad first (^a)", false, 2*time.Second)
+		return
+	}
+	a.pendingSquadPanes = append([]state.SquadPaneSpec(nil), m.SquadPanes...)
+	a.state.Modal = &state.ModalState{
+		Kind:        state.ModalInput,
+		Title:       "Save Squad as Recipe",
+		Prompt:      "Recipe name (saved to config.toml with per-pane models):",
+		Query:       "squad",
+		Cursor:      len("squad"),
+		InputAction: state.InputSaveSquadRecipe,
+	}
+}
+
+func squadHasAgent(panes []state.SquadPaneSpec) bool {
+	for _, sp := range panes {
+		if sp.Item.Kind == "agent" {
+			return true
+		}
+	}
+	return false
+}
+
+func launcherTaskForItem(m *state.ModalState, it state.LauncherItem) string {
+	if m == nil {
+		return ""
+	}
+	t := strings.TrimSpace(m.TaskPrompt)
+	if t == "" {
+		return ""
+	}
+	if m.TaskPromptTarget == "" || m.TaskPromptTarget == it.Program.Key || m.TaskPromptTarget == it.Name {
+		return t
+	}
+	return ""
+}
+
+func launcherTaskForSquad(m *state.ModalState) string {
+	if m == nil || !squadHasAgent(m.SquadPanes) {
+		return ""
+	}
+	t := strings.TrimSpace(m.TaskPrompt)
+	if t == "" {
+		return ""
+	}
+	if m.TaskPromptTarget == "" || m.TaskPromptTarget == "squad" {
+		return t
+	}
+	for _, sp := range m.SquadPanes {
+		if sp.Item.Kind == "agent" && (m.TaskPromptTarget == sp.Item.Program.Key || m.TaskPromptTarget == sp.Item.Name) {
+			return t
+		}
+	}
+	return ""
+}
+
+func (a *App) enterLauncherPromptMode(m *state.ModalState) {
+	if m == nil {
+		return
+	}
+	if len(m.SquadPanes) > 0 {
+		if !squadHasAgent(m.SquadPanes) {
+			a.state.SetToast("Add an AI agent to Squad to enter a task prompt", false, 2*time.Second)
+			return
+		}
+		if launcherTaskForSquad(m) == "" {
+			m.TaskPrompt = ""
+		}
+		m.ModelMode = false
+		m.PromptMode = true
+		m.TaskPromptTarget = "squad"
+		m.Extra = "Squad"
+		return
+	}
+	if it, ok := a.launcherSelectedItem(m); ok && it.Installed && it.Kind != "shell" {
+		targetKey := it.Program.Key
+		if targetKey == "" {
+			targetKey = it.Name
+		}
+		if m.TaskPromptTarget != targetKey {
+			m.TaskPrompt = ""
+		}
+		m.TaskPromptTarget = targetKey
+		m.ModelMode = false
+		m.PromptMode = true
+		m.Extra = it.Name
+		return
+	}
+	a.state.SetToast("Select an AI agent to enter a task prompt", false, 2*time.Second)
+}
+
+func (a *App) launchLauncherSelected(ctx context.Context, m *state.ModalState, target string) {
+	if m != nil && len(m.SquadPanes) > 0 {
+		if target == "split-v" || target == "split-h" {
+			a.state.SetToast("Squad launches as a new tab — press Enter to launch or ^x to pop", false, 2500*time.Millisecond)
+			return
+		}
+		panes := append([]state.SquadPaneSpec(nil), m.SquadPanes...)
+		prompt := launcherTaskForSquad(m)
+		if len(panes) > 1 {
+			rec := buildSquadRecipe("squad", panes, false)
+			if _, err := preflightRecipe(rec, prompt); err != nil {
+				a.state.SetToast("Squad launch failed: "+err.Error(), true, 4*time.Second)
+				return
+			}
+		}
+		a.state.Modal = nil
+		a.launchSquadTab(ctx, panes, prompt)
+		return
+	}
+	it, ok := a.launcherSelectedItem(m)
+	if !ok {
+		a.state.Modal = nil
+		return
+	}
 	if it.Error != "" {
 		a.state.SetToast(fmt.Sprintf("Template %s has error: %s", it.Name, it.Error), true, 4*time.Second)
 		return
@@ -2806,12 +3021,13 @@ func (a *App) launchLauncherSelected(ctx context.Context, m *state.ModalState, t
 			target = "tab"
 		}
 	}
-	prompt := ""
-	if m.PromptMode {
-		prompt = m.TaskPrompt
+	prompt := launcherTaskForItem(m, it)
+	model := ""
+	if m.LauncherModels != nil && it.Kind == "agent" && it.Program.ModelFlag != "" {
+		model = strings.TrimSpace(m.LauncherModels[it.Program.Key])
 	}
 	a.state.Modal = nil
-	a.launchItem(ctx, it, target, prompt)
+	a.launchItem(ctx, it, target, model, prompt)
 }
 
 func (a *App) handleLauncherModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
@@ -2820,24 +3036,69 @@ func (a *App) handleLauncherModalKey(ctx context.Context, m *state.ModalState, e
 		items = a.state.BuildLauncherItems(a.installedAgentsForCurrentWorkspace(), "")
 		m.LauncherItems = items
 	}
-	selectedItem := func() (state.LauncherItem, bool) {
-		if len(items) == 0 {
-			return state.LauncherItem{}, false
+
+	if m.ModelMode {
+		cyclePreset := func(delta int) {
+			it, ok := a.launcherSelectedItem(m)
+			if !ok {
+				return
+			}
+			presets := append([]string{""}, a.modelsForLauncherItem(it)...)
+			if len(presets) <= 1 {
+				return
+			}
+			cur := strings.TrimSpace(m.ModelInput)
+			idx := -1
+			for i, p := range presets {
+				if strings.EqualFold(p, cur) {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				if delta > 0 {
+					idx = 1
+				} else {
+					idx = len(presets) - 1
+				}
+			} else {
+				idx = (idx + delta + len(presets)) % len(presets)
+			}
+			m.ModelInput = presets[idx]
 		}
-		idx := m.Selected
-		if idx < 0 {
-			idx = 0
+		switch ev.Key() {
+		case tcell.KeyEscape, tcell.KeyCtrlL:
+			m.ModelMode = false
+			m.ModelInput = ""
+		case tcell.KeyEnter:
+			a.applyLauncherModel(m, m.ModelInput)
+		case tcell.KeyTab, tcell.KeyRight, tcell.KeyDown:
+			cyclePreset(1)
+		case tcell.KeyBacktab, tcell.KeyLeft, tcell.KeyUp:
+			cyclePreset(-1)
+		case tcell.KeyBackspace, tcell.KeyBackspace2:
+			runes := []rune(m.ModelInput)
+			if len(runes) > 0 {
+				m.ModelInput = string(runes[:len(runes)-1])
+			}
+		case tcell.KeyCtrlU:
+			m.ModelInput = ""
+		case tcell.KeyRune:
+			m.ModelInput += string(ev.Rune())
 		}
-		if idx >= len(items) {
-			idx = len(items) - 1
-		}
-		return items[idx], true
+		return
 	}
 
 	if m.PromptMode {
 		switch ev.Key() {
-		case tcell.KeyEscape, tcell.KeyTab, tcell.KeyBacktab, tcell.KeyCtrlK:
+		case tcell.KeyEscape:
+			m.TaskPrompt = ""
+			m.TaskPromptTarget = ""
 			m.PromptMode = false
+		case tcell.KeyTab, tcell.KeyBacktab, tcell.KeyCtrlK:
+			m.PromptMode = false
+		case tcell.KeyCtrlL:
+			a.openLauncherModelPicker(m)
 		case tcell.KeyBackspace, tcell.KeyBackspace2:
 			runes := []rune(m.TaskPrompt)
 			if len(runes) > 0 {
@@ -2888,13 +3149,15 @@ func (a *App) handleLauncherModalKey(ctx context.Context, m *state.ModalState, e
 			rebuild()
 		}
 	case tcell.KeyTab, tcell.KeyCtrlK:
-		if it, ok := selectedItem(); ok && it.Installed && it.Kind != "shell" {
-			m.PromptMode = true
-			m.Extra = it.Name
-			m.TaskPrompt = ""
-		} else {
-			a.state.SetToast("Select an AI agent to enter a task prompt", false, 2*time.Second)
-		}
+		a.enterLauncherPromptMode(m)
+	case tcell.KeyCtrlL:
+		a.openLauncherModelPicker(m)
+	case tcell.KeyCtrlA:
+		a.addSelectedToSquad(m)
+	case tcell.KeyCtrlX:
+		a.popSquadPane(m)
+	case tcell.KeyCtrlW:
+		a.promptSaveSquadRecipe(m)
 	case tcell.KeyEnter:
 		a.launchLauncherSelected(ctx, m, "")
 	case tcell.KeyCtrlT:
@@ -2905,15 +3168,19 @@ func (a *App) handleLauncherModalKey(ctx context.Context, m *state.ModalState, e
 		a.launchLauncherSelected(ctx, m, "split-h")
 	case tcell.KeyRune:
 		r := ev.Rune()
-		if m.Query == "" && r >= '1' && r <= '9' {
+		if m.Query == "" && len(m.SquadPanes) == 0 && r >= '1' && r <= '9' {
 			for _, it := range items {
 				if it.Hotkey == r && it.Installed {
 					target := m.LaunchTarget
 					if target == "" {
 						target = "tab"
 					}
+					model := ""
+					if m.LauncherModels != nil && it.Kind == "agent" && it.Program.ModelFlag != "" {
+						model = strings.TrimSpace(m.LauncherModels[it.Program.Key])
+					}
 					a.state.Modal = nil
-					a.launchItem(ctx, it, target, "")
+					a.launchItem(ctx, it, target, model, launcherTaskForItem(m, it))
 					return
 				}
 			}
@@ -2989,6 +3256,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		{ID: "cmd:flip_sort_dir", Category: "Sidebar", Label: "Flip sidebar sort direction (asc/desc)"},
 		{ID: "cmd:toggle_row_density", Category: "Sidebar", Label: "Toggle row spacing (comfortable / compact)"},
 		{ID: "cmd:drawer_refresh", Category: "Drawer", Label: "Refresh Files & Changes drawer"},
+		{ID: "cmd:squad", Category: "Agent", Label: "Launch Multi-Agent Squad Tab (pick models & splits)"},
 		{ID: "cmd:save_recipe", Category: "Recipe", Label: "Save current workspace as recipe"},
 		{ID: "cmd:watch_output", Category: "Pane", Label: "Watch pane output for text (notify on match)"},
 		{ID: "cmd:put_file", Category: "Pane", Label: "Send local file to focused pane (hc put)"},
@@ -3181,6 +3449,9 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		}
 	case it.ID == "cmd:core_health":
 		a.openCoreHealthModal()
+	case it.ID == "cmd:squad":
+		a.openLauncher(ctx)
+		a.state.SetToast("Pick agents: ^l model · ^a add to squad · ^k task · Enter launch", false, 3500*time.Millisecond)
 	case it.ID == "cmd:save_recipe":
 		defName := ""
 		if ws := a.state.CurrentWorkspace(); ws != nil {

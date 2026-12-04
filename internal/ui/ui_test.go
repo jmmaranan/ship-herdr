@@ -3389,9 +3389,43 @@ func TestDialogFooterAlignmentLauncherTasKMobileTabListAndSymmetricDrawers(t *te
 	}
 	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txtLaunch := screenText(sim)
-	for _, want := range []string{"^t Tab", "^v Split V", "^s Split H", "^k Task"} {
+	for _, want := range []string{"^t Tab", "^v Split V", "^s Split H", "^k Task", "^l Model", "^a +Squad"} {
 		if !strings.Contains(txtLaunch, want) {
 			t.Errorf("expected desktop Launcher chip %q:\n%s", want, txtLaunch)
+		}
+	}
+	// 2b. Launcher ModelMode inline picker + Squad Tray rendering.
+	st.Modal.Selected = 1 // Claude Code
+	st.Modal.ModelMode = true
+	st.Modal.Extra = "Claude Code"
+	st.Modal.ModelInput = "opus"
+	gModPick := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtModPick := screenText(sim)
+	for _, want := range []string{"Model (Claude Code)", "default", "opus", "sonnet", "haiku", "↵ Apply", "esc Back"} {
+		if !strings.Contains(txtModPick, want) {
+			t.Errorf("expected Launcher ModelMode element %q:\n%s", want, txtModPick)
+		}
+	}
+	modPickBtns := make(map[string]bool)
+	for _, b := range gModPick.Modal.Buttons {
+		modPickBtns[b.ID] = true
+	}
+	for _, want := range []string{"model:default", "model:preset:0", "model:apply", "model:cancel"} {
+		if !modPickBtns[want] {
+			t.Errorf("expected Launcher ModelMode button %q in %+v", want, gModPick.Modal.Buttons)
+		}
+	}
+	st.Modal.ModelMode = false
+	st.Modal.LauncherModels = map[string]string{"claude": "opus"}
+	st.Modal.SquadPanes = []state.SquadPaneSpec{
+		{Item: state.LauncherItem{Kind: "agent", Name: "Antigravity"}, Model: "pro"},
+		{Item: state.LauncherItem{Kind: "agent", Name: "Claude Code"}, Model: "opus"},
+	}
+	Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtSquad := screenText(sim)
+	for _, want := range []string{"[opus]", "Squad: 1:Antigravity(pro) · 2:Claude Code(opus)", "↵ Launch", "^x Pop", "^w Save"} {
+		if !strings.Contains(txtSquad, want) {
+			t.Errorf("expected Launcher Squad Tray element %q:\n%s", want, txtSquad)
 		}
 	}
 

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1699,18 +1700,31 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		case "prompt":
 			if m.PromptMode {
 				m.PromptMode = false
-			} else if len(m.LauncherItems) > 0 {
-				idx := m.Selected
-				if idx < 0 || idx >= len(m.LauncherItems) {
-					idx = 0
-				}
-				it := m.LauncherItems[idx]
-				if it.Installed && it.Kind != "shell" {
-					m.PromptMode = true
-					m.Extra = it.Name
-					m.TaskPrompt = ""
-				}
+			} else {
+				a.enterLauncherPromptMode(m)
 			}
+		case "model":
+			if m.ModelMode {
+				m.ModelMode = false
+				m.ModelInput = ""
+			} else {
+				a.openLauncherModelPicker(m)
+			}
+		case "model:default":
+			a.applyLauncherModel(m, "")
+		case "model:apply":
+			a.applyLauncherModel(m, m.ModelInput)
+		case "model:cancel":
+			m.ModelMode = false
+			m.ModelInput = ""
+		case "squad:add":
+			a.addSelectedToSquad(m)
+		case "squad:pop":
+			a.popSquadPane(m)
+		case "squad:save":
+			a.promptSaveSquadRecipe(m)
+		case "squad:launch":
+			a.launchLauncherSelected(ctx, m, "")
 		case "open":
 			a.openSelectedMachine(ctx, m)
 		case "add":
@@ -1765,6 +1779,15 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 		default:
 			if strings.HasPrefix(b.ID, "board:col:") {
 				a.handleBoardModalAction(ctx, m, b.ID)
+			} else if strings.HasPrefix(b.ID, "model:preset:") {
+				if idx, err := strconv.Atoi(strings.TrimPrefix(b.ID, "model:preset:")); err == nil {
+					if it, ok := a.launcherSelectedItem(m); ok {
+						presets := a.modelsForLauncherItem(it)
+						if idx >= 0 && idx < len(presets) {
+							a.applyLauncherModel(m, presets[idx])
+						}
+					}
+				}
 			}
 		}
 		return
@@ -1818,7 +1841,11 @@ func (a *App) activateModalRow(ctx context.Context, m *state.ModalState, rowIdx 
 		a.confirmPaletteSelection(ctx, m)
 	case state.ModalLauncher:
 		m.Selected = rowIdx
-		a.launchLauncherSelected(ctx, m, "")
+		if m.ModelMode {
+			a.openLauncherModelPicker(m)
+		} else if len(m.SquadPanes) == 0 {
+			a.launchLauncherSelected(ctx, m, "")
+		}
 	case state.ModalSettings:
 		m.Selected = rowIdx
 		a.adjustSettingRow(ctx, m, +1)

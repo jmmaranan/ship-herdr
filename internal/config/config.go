@@ -11,45 +11,64 @@ import (
 
 // Config is the user configuration stored at ~/.config/ship-herdr/config.toml.
 type Config struct {
-	Theme                string            `toml:"theme"`
-	FocusColor           string            `toml:"focus_color"`           // "theme", "peach", "coral", "amber", "ember", "rose", "lavender", "sage", "sky", "accent", or "#rrggbb"
-	ThemeFocus           map[string]string `toml:"theme_focus,omitempty"` // optional per-theme focus overrides when focus_color = "theme"
-	RowDensity           string            `toml:"row_density"`           // "comfortable" (1 blank line between rows) or "compact"
-	IconStyle            string            `toml:"icon_style"`            // "unicode", "nerd", "off"
-	PillStyle            string            `toml:"pill_style"`            // "tonal" (universal M3 blocks) or "nerd" (rounded Powerline half-caps)
-	StatusIndicators     string            `toml:"status_indicators"`     // "dots", "symbols"
-	AnimateSpinner       bool              `toml:"animate_spinner"`
-	Notifications        string            `toml:"notifications"` // "auto", "osc", "desktop", "off"
-	BellOnAlert          bool              `toml:"bell_on_alert"`
-	LayoutMode           string            `toml:"layout_mode"`       // "auto", "desktop", "mobile"
-	PanelOrientation     string            `toml:"panel_orientation"` // "auto", "horizontal", "vertical"
-	PanelSwapped         bool              `toml:"panel_swapped"`
-	SidebarVisible       bool              `toml:"sidebar_visible"`
-	SidebarPanelMode     string            `toml:"sidebar_panel_mode"` // "split", "tabbed"
-	SidebarWidth         int               `toml:"sidebar_width"`
-	SidebarHeight        int               `toml:"sidebar_height"`
-	SidebarSplitRatio    float64           `toml:"sidebar_split_ratio"`
-	SidebarGroupBy       string            `toml:"sidebar_group_by"`       // "type", "agent", "none"
-	SidebarSortBy        string            `toml:"sidebar_sort_by"`        // "attention", "updated", "name"
-	SidebarSortDir       string            `toml:"sidebar_sort_dir"`       // "desc", "asc"
-	SidebarAttentionOnly bool              `toml:"sidebar_attention_only"` // filter to active/attention entries
-	SidebarPeek          bool              `toml:"sidebar_peek"`           // live Agent Peek preview card in focused HERD
-	DrawerPanelMode      string            `toml:"drawer_panel_mode"`      // "split", "tabbed"
-	DrawerWidth          int               `toml:"drawer_width"`
-	DrawerHeight         int               `toml:"drawer_height"`
-	DrawerSplitRatio     float64           `toml:"drawer_split_ratio"`
-	ShowTabBar           bool              `toml:"show_tab_bar"`
-	ShowStatusBar        bool              `toml:"show_status_bar"`
-	ScrollbackLines      int               `toml:"scrollback_lines"`
-	ConfirmClose         bool              `toml:"confirm_close"`
-	Mouse                bool              `toml:"mouse"`
-	KeepTerminals        bool              `toml:"keep_terminals"`
-	CheckUpdates         bool              `toml:"check_updates"`
-	ToastDurationMs      int               `toml:"toast_duration_ms"`
-	Editor               string            `toml:"editor"`
-	Worktree             WorktreeConfig    `toml:"worktree"`
-	Keys                 KeysConfig        `toml:"keys"`
-	Recipes              []RecipeConfig    `toml:"recipe,omitempty"`
+	Theme                string              `toml:"theme"`
+	FocusColor           string              `toml:"focus_color"`           // "theme", "peach", "coral", "amber", "ember", "rose", "lavender", "sage", "sky", "accent", or "#rrggbb"
+	ThemeFocus           map[string]string   `toml:"theme_focus,omitempty"` // optional per-theme focus overrides when focus_color = "theme"
+	RowDensity           string              `toml:"row_density"`           // "comfortable" (1 blank line between rows) or "compact"
+	IconStyle            string              `toml:"icon_style"`            // "unicode", "nerd", "off"
+	PillStyle            string              `toml:"pill_style"`            // "tonal" (universal M3 blocks) or "nerd" (rounded Powerline half-caps)
+	StatusIndicators     string              `toml:"status_indicators"`     // "dots", "symbols"
+	AnimateSpinner       bool                `toml:"animate_spinner"`
+	Notifications        string              `toml:"notifications"` // "auto", "osc", "desktop", "off"
+	BellOnAlert          bool                `toml:"bell_on_alert"`
+	LayoutMode           string              `toml:"layout_mode"`       // "auto", "desktop", "mobile"
+	PanelOrientation     string              `toml:"panel_orientation"` // "auto", "horizontal", "vertical"
+	PanelSwapped         bool                `toml:"panel_swapped"`
+	SidebarVisible       bool                `toml:"sidebar_visible"`
+	SidebarPanelMode     string              `toml:"sidebar_panel_mode"` // "split", "tabbed"
+	SidebarWidth         int                 `toml:"sidebar_width"`
+	SidebarHeight        int                 `toml:"sidebar_height"`
+	SidebarSplitRatio    float64             `toml:"sidebar_split_ratio"`
+	SidebarGroupBy       string              `toml:"sidebar_group_by"`       // "type", "agent", "none"
+	SidebarSortBy        string              `toml:"sidebar_sort_by"`        // "attention", "updated", "name"
+	SidebarSortDir       string              `toml:"sidebar_sort_dir"`       // "desc", "asc"
+	SidebarAttentionOnly bool                `toml:"sidebar_attention_only"` // filter to active/attention entries
+	SidebarPeek          bool                `toml:"sidebar_peek"`           // live Agent Peek preview card in focused HERD
+	DrawerPanelMode      string              `toml:"drawer_panel_mode"`      // "split", "tabbed"
+	DrawerWidth          int                 `toml:"drawer_width"`
+	DrawerHeight         int                 `toml:"drawer_height"`
+	DrawerSplitRatio     float64             `toml:"drawer_split_ratio"`
+	ShowTabBar           bool                `toml:"show_tab_bar"`
+	ShowStatusBar        bool                `toml:"show_status_bar"`
+	ScrollbackLines      int                 `toml:"scrollback_lines"`
+	ConfirmClose         bool                `toml:"confirm_close"`
+	Mouse                bool                `toml:"mouse"`
+	KeepTerminals        bool                `toml:"keep_terminals"`
+	CheckUpdates         bool                `toml:"check_updates"`
+	ToastDurationMs      int                 `toml:"toast_duration_ms"`
+	Editor               string              `toml:"editor"`
+	Worktree             WorktreeConfig      `toml:"worktree"`
+	Keys                 KeysConfig          `toml:"keys"`
+	AgentModels          map[string][]string `toml:"agent_models,omitempty"` // optional per-agent model picker presets
+	Recipes              []RecipeConfig      `toml:"recipe,omitempty"`
+}
+
+// ConfiguredModelsForAgent returns user-configured model presets from [agent_models]
+// matching any of the provided agent keys/aliases (case-insensitive).
+func (c Config) ConfiguredModelsForAgent(keys ...string) []string {
+	if len(c.AgentModels) == 0 {
+		return nil
+	}
+	for _, k := range keys {
+		nk := strings.ToLower(strings.TrimSpace(k))
+		if nk == "" {
+			continue
+		}
+		if list := c.AgentModels[nk]; len(list) > 0 {
+			return append([]string(nil), list...)
+		}
+	}
+	return nil
 }
 
 type CustomCommandConfig struct {
@@ -258,6 +277,28 @@ func Load(path string) (Config, *Keymap, []string) {
 		cfg.RowDensity = strings.ToLower(strings.TrimSpace(cfg.RowDensity))
 	default:
 		cfg.RowDensity = "comfortable"
+	}
+	if len(cfg.AgentModels) > 0 {
+		clean := make(map[string][]string, len(cfg.AgentModels))
+		for k, vals := range cfg.AgentModels {
+			nk := strings.ToLower(strings.TrimSpace(k))
+			if nk == "" {
+				continue
+			}
+			var items []string
+			seen := make(map[string]bool, len(vals))
+			for _, v := range vals {
+				nv := strings.TrimSpace(v)
+				if nv != "" && !seen[nv] {
+					seen[nv] = true
+					items = append(items, nv)
+				}
+			}
+			if len(items) > 0 {
+				clean[nk] = items
+			}
+		}
+		cfg.AgentModels = clean
 	}
 	if len(cfg.ThemeFocus) > 0 {
 		clean := make(map[string]string, len(cfg.ThemeFocus))

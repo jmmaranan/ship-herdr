@@ -1749,3 +1749,295 @@ func TestSnoozeWakeTimerArmsAndStops(t *testing.T) {
 		t.Fatalf("expected snoozeTimer stopped and nil when no timed snooze remains")
 	}
 }
+
+func TestLauncherModelPickerSquadBuilderAndRecipeTaskLaunch(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, "config"))
+	t.Setenv("HOME", tmpDir)
+
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+
+	runCh := make(chan hc.RunParams, 4)
+	termSeq := 0
+	go func() {
+		defer serverConn.Close()
+		br := bufio.NewReader(serverConn)
+		if _, err := br.ReadBytes('\n'); err != nil {
+			return
+		}
+		helloReply := `{"jsonrpc":"2.0","id":0,"result":{"generation":1,"framed":true,"version":"test","features":[]}}` + "\n"
+		if _, err := serverConn.Write([]byte(helloReply)); err != nil {
+			return
+		}
+		for {
+			f, err := hc.ReadFrame(serverConn)
+			if err != nil {
+				return
+			}
+			if f.Channel != 0 || f.Kind != hc.FrameData {
+				continue
+			}
+			var req struct {
+				ID     uint64          `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal(f.Payload, &req); err != nil {
+				continue
+			}
+			var res any = map[string]any{}
+			if req.Method == "terminal.run" {
+				var p hc.RunParams
+				_ = json.Unmarshal(req.Params, &p)
+				runCh <- p
+				termSeq++
+				res = hc.Terminal{
+					Address: fmt.Sprintf("tsq%d", termSeq),
+					State:   "running",
+					Cwd:     p.Cwd,
+					Argv:    p.Argv,
+				}
+			}
+			reply, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  res,
+			})
+			if _, err := serverConn.Write(hc.EncodeFrame(0, hc.FrameData, reply)); err != nil {
+				return
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	client, err := hc.NewClient(ctx, clientConn, clientConn, clientConn.Close)
+	if err != nil {
+		t.Fatalf("hc.NewClient: %v", err)
+	}
+	defer client.Close()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 32)
+
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+	a := New(sim, client, Options{ConfigPath: cfgPath})
+	a.state.CoreConnected = true
+	a.state.AddWorkspace("repo", tmpDir, "", "t0")
+	a.installedAgents[""] = map[string]bool{"antigravity": true, "claude": true}
+
+	// 1. Open Launcher, pick Antigravity with custom model "pro", add to Squad (^a),
+	//    then pick Claude Code with Tab-cycled preset "opus", add to Squad (^a),
+	//    set Task prompt ("Fix OAuth"), and launch Squad tab on Enter!
+	m := &state.ModalState{
+		Kind:          state.ModalLauncher,
+		Title:         "Launch Agent / Terminal",
+		LauncherItems: a.state.BuildLauncherItems(a.installedAgents[""], ""),
+	}
+	a.state.Modal = m
+
+	findIdx := func(key string) int {
+		for i, it := range m.LauncherItems {
+			if it.Program.Key == key {
+				return i
+			}
+		}
+		t.Fatalf("launcher missing %q", key)
+		return -1
+	}
+
+	// Select Antigravity -> ^l -> type "pro" -> Enter -> ^a (Pane 1).
+	m.Selected = findIdx("antigravity")
+	a.handleLauncherModalKey(ctx, m, tcell.NewEventKey(tcell.KeyCtrlL, 0, tcell.ModCtrl))
+	if !m.ModelMode || m.ModelTargetKey != "antigravity" {
+		t.Fatalf("expected ModelMode for antigravity, got %+v", m)
+	}
+	for _, r := range "pro" {
+		a.handleLauncherModalKey(ctx, m, tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+	}
+	a.handleLauncherModalKey(ctx, m, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if m.ModelMode || m.LauncherModels["antigravity"] != "pro" {
+		t.Fatalf("expected antigravity model saved as 'pro', got mode=%v models=%+v", m.ModelMode, m.LauncherModels)
+	}
+	a.handleLauncherModalKey(ctx, m, tcell.NewEventKey(tcell.KeyCtrlA, 0, tcell.ModCtrl))
+
+	// Select Claude Code -> ^l -> Tab cycles to first preset ("opus") -> Enter -> ^a (Pane 2).
+	m.Selected = findIdx("claude")
+	a.handleLauncherModalKey(ctx, m, tcell.NewEventKey(tcell.KeyCtrlL, 0, tcell.ModCtrl))
+	a.handleLauncherModalKey(ctx, m, tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone))
+	if m.ModelInput != "opus" {
+		t.Fatalf("expected Tab to cycle to first claude preset 'opus', got %q", m.ModelInput)
+	}
+	a.handleLauncherModalKey(ctx, m, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	a.handleLauncherModalKey(ctx, m, tcell.NewEventKey(tcell.KeyCtrlA, 0, tcell.ModCtrl))
+	if len(m.SquadPanes) != 2 {
+		t.Fatalf("expected 2 SquadPanes queued, got %+v", m.SquadPanes)
+	}
+
+	// Verify Save Squad as Recipe (^w) persists a 2-pane recipe with per-pane models & {{task}}.
+	savedCopy := append([]state.SquadPaneSpec(nil), m.SquadPanes...)
+	a.handleLauncherModalKey(ctx, m, tcell.NewEventKey(tcell.KeyCtrlW, 0, tcell.ModCtrl))
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInput || a.state.Modal.InputAction != state.InputSaveSquadRecipe {
+		t.Fatalf("expected InputSaveSquadRecipe modal, got %+v", a.state.Modal)
+	}
+	a.state.Modal.Query = "dev-review"
+	a.confirmInputModal(ctx, a.state.Modal)
+	rec, ok := a.cfg.FindRecipe("dev-review")
+	if !ok || len(rec.Tabs) != 1 || len(rec.Tabs[0].Panes) != 2 {
+		t.Fatalf("expected saved 2-pane squad recipe 'dev-review', got ok=%v rec=%+v", ok, rec)
+	}
+	if rec.Tabs[0].Panes[0].Agent != "antigravity" || rec.Tabs[0].Panes[0].Model != "pro" || rec.Tabs[0].Panes[0].Task != "{{task}}" {
+		t.Fatalf("unexpected pane 0 in saved squad recipe: %+v", rec.Tabs[0].Panes[0])
+	}
+	if rec.Tabs[0].Panes[1].Agent != "claude" || rec.Tabs[0].Panes[1].Model != "opus" || rec.Tabs[0].Panes[1].Split != "vertical" {
+		t.Fatalf("unexpected pane 1 in saved squad recipe: %+v", rec.Tabs[0].Panes[1])
+	}
+
+	// Launch the Squad tab with a task prompt -> verify both terminal.run RPCs carry exact --model & --prompt-interactive!
+	a.launchSquadTab(ctx, savedCopy, "Fix OAuth refresh")
+	var runs []hc.RunParams
+	for i := 0; i < 2; i++ {
+		select {
+		case p := <-runCh:
+			runs = append(runs, p)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for terminal.run #%d", i+1)
+		}
+	}
+	joined0 := strings.Join(runs[0].Argv, " ")
+	joined1 := strings.Join(runs[1].Argv, " ")
+	if !strings.Contains(joined0, "agy --model pro --prompt-interactive Fix OAuth refresh") {
+		t.Fatalf("pane 0 argv missing agy model/task: %q", joined0)
+	}
+	if !strings.Contains(joined1, "claude --model opus") {
+		t.Fatalf("pane 1 argv missing claude --model opus: %q", joined1)
+	}
+	if gotTabs := len(a.state.CurrentWorkspace().Tabs); gotTabs != 2 {
+		t.Fatalf("expected Squad to add 1 new 2-pane tab in active workspace (2 total), got %d", gotTabs)
+	}
+	if gotPanes := a.state.CurrentTab().Layout.PaneCount(); gotPanes != 2 {
+		t.Fatalf("expected new Squad tab to contain 2 split panes, got %d", gotPanes)
+	}
+
+	// 2. Squad layout ratios produce near-equal pane widths for n=3 and n=6 at 200 cols (no halving cascade).
+	for _, n := range []int{3, 6} {
+		var squad []state.SquadPaneSpec
+		for i := 0; i < n; i++ {
+			squad = append(squad, state.SquadPaneSpec{
+				Item: state.LauncherItem{Kind: "agent", Name: fmt.Sprintf("ag%d", i), Program: a.state.BuildLauncherItems(a.installedAgents[""], "")[1].Program},
+			})
+		}
+		sqRec := buildSquadRecipe("even", squad, false)
+		tree, firstID := layout.NewTileLayout()
+		ids := []layout.PaneID{firstID}
+		for i := 1; i < n; i++ {
+			p := sqRec.Tabs[0].Panes[i]
+			newID := tree.SplitPane(ids[p.Target], layout.SplitVertical, 0.5)
+			setSplitRatioForPair(tree.Root, ids[p.Target], newID, p.Ratio)
+			ids = append(ids, newID)
+		}
+		rects := tree.ComputePanes(layout.Rect{W: 200, H: 40}, false)
+		expectedW := 200 / n
+		for _, pr := range rects {
+			if pr.Rect.W < expectedW-4 || pr.Rect.W > expectedW+4 {
+				t.Fatalf("n=%d pane %d width=%d, expected near %d (all=%+v)", n, pr.ID, pr.Rect.W, expectedW, rects)
+			}
+		}
+	}
+
+	// 3. LaunchRecipeWithTask routes --task to the first agent pane without a static task,
+	//    and errors cleanly when a recipe has no pane that can accept --task.
+	staticPlusFree := config.RecipeConfig{
+		Name: "mixed",
+		Tabs: []config.RecipeTabConfig{{
+			Name: "mix",
+			Panes: []config.RecipePaneConfig{
+				{Name: "static", Agent: "claude", Task: "Keep watching logs"},
+				{Name: "worker", Agent: "agy", Split: "vertical"},
+			},
+		}},
+	}
+	if err := a.LaunchRecipeWithTask(ctx, staticPlusFree, tmpDir, "", "Implement rate limiter", true); err != nil {
+		t.Fatalf("LaunchRecipeWithTask(mixed): %v", err)
+	}
+	p0 := <-runCh
+	p1 := <-runCh
+	if !strings.Contains(strings.Join(p0.Argv, " "), "Keep watching logs") {
+		t.Fatalf("pane 0 lost static task: %#v", p0.Argv)
+	}
+	if !strings.Contains(strings.Join(p1.Argv, " "), "--prompt-interactive Implement rate limiter") {
+		t.Fatalf("pane 1 did not receive --task fallback: %#v", p1.Argv)
+	}
+
+	shellOnly := config.RecipeConfig{
+		Name: "shells",
+		Tabs: []config.RecipeTabConfig{{Panes: []config.RecipePaneConfig{{Name: "sh", Task: "{{task}}"}}}},
+	}
+	if err := a.LaunchRecipeWithTask(ctx, shellOnly, tmpDir, "", "Should fail", true); err == nil {
+		t.Fatalf("expected error when passing --task to shell-only recipe (even if Task field has {{task}})")
+	}
+
+	// 4. Launcher TaskPrompt does not leak to a different agent or unrelated Squad,
+	//    Esc clears TaskPrompt, ^v/^s preserves queued Squad, shells-only Squad rejects prompt mode,
+	//    and a failed Squad preflight keeps modal, queue, and prompt intact.
+	m2 := &state.ModalState{
+		Kind:          state.ModalLauncher,
+		LauncherItems: a.state.BuildLauncherItems(a.installedAgents[""], ""),
+	}
+	a.state.Modal = m2
+	m2.Selected = findIdx("claude")
+	a.handleLauncherModalKey(ctx, m2, tcell.NewEventKey(tcell.KeyCtrlK, 0, tcell.ModCtrl))
+	for _, r := range "Claude only task" {
+		a.handleLauncherModalKey(ctx, m2, tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+	}
+	// Tab exits PromptMode keeping task armed ONLY for Claude; moving to Antigravity must NOT inherit it.
+	a.handleLauncherModalKey(ctx, m2, tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone))
+	agyItem := m2.LauncherItems[findIdx("antigravity")]
+	if got := launcherTaskForItem(m2, agyItem); got != "" {
+		t.Fatalf("expected Claude task not to leak to Antigravity, got %q", got)
+	}
+	// Queuing only Antigravity + Shell must NOT inherit Claude's scoped prompt.
+	m2.SquadPanes = []state.SquadPaneSpec{{Item: agyItem}, {Item: m2.LauncherItems[0]}}
+	if got := launcherTaskForSquad(m2); got != "" {
+		t.Fatalf("expected Claude-scoped prompt not to leak to Antigravity+Shell squad, got %q", got)
+	}
+	m2.SquadPanes = nil
+	// Re-enter PromptMode and press Esc -> clears TaskPrompt completely.
+	m2.Selected = findIdx("claude")
+	a.handleLauncherModalKey(ctx, m2, tcell.NewEventKey(tcell.KeyCtrlK, 0, tcell.ModCtrl))
+	a.handleLauncherModalKey(ctx, m2, tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+	if m2.TaskPrompt != "" || m2.PromptMode {
+		t.Fatalf("expected Esc in PromptMode to clear TaskPrompt, got prompt=%q mode=%v", m2.TaskPrompt, m2.PromptMode)
+	}
+	// Shells-only Squad must refuse PromptMode on Tab/^k.
+	shellItem := m2.LauncherItems[0]
+	m2.SquadPanes = []state.SquadPaneSpec{{Item: shellItem}, {Item: shellItem}}
+	a.handleLauncherModalKey(ctx, m2, tcell.NewEventKey(tcell.KeyCtrlK, 0, tcell.ModCtrl))
+	if m2.PromptMode {
+		t.Fatalf("expected shells-only Squad to skip PromptMode")
+	}
+	// Failed Squad preflight (e.g. invalid model on shell/unsupported pane) must keep modal, queue, and prompt intact.
+	m2.SquadPanes = []state.SquadPaneSpec{{Item: shellItem, Model: "opus"}, {Item: agyItem}}
+	m2.TaskPrompt = "Keep me"
+	m2.TaskPromptTarget = "squad"
+	a.launchLauncherSelected(ctx, m2, "tab")
+	if a.state.Modal != m2 || len(m2.SquadPanes) != 2 || m2.TaskPrompt != "Keep me" {
+		t.Fatalf("expected failed Squad preflight to preserve modal, queue, and prompt; modal=%v panes=%d prompt=%q", a.state.Modal == m2, len(m2.SquadPanes), m2.TaskPrompt)
+	}
+	// Queuing a Squad pane then pressing ^v must keep modal open and preserve SquadPanes.
+	m2.SquadPanes = nil
+	m2.Selected = findIdx("claude")
+	a.handleLauncherModalKey(ctx, m2, tcell.NewEventKey(tcell.KeyCtrlA, 0, tcell.ModCtrl))
+	a.handleLauncherModalKey(ctx, m2, tcell.NewEventKey(tcell.KeyCtrlV, 0, tcell.ModCtrl))
+	if a.state.Modal == nil || len(m2.SquadPanes) != 1 {
+		t.Fatalf("expected ^v while SquadPanes queued to preserve modal and squad, got modal=%v squad=%d", a.state.Modal != nil, len(m2.SquadPanes))
+	}
+}

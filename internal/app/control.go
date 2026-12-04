@@ -1456,7 +1456,8 @@ func (a *App) ctrlRecipe(ctx context.Context, args map[string]any) control.Respo
 			machine = strings.TrimSpace(argString(args, "on"))
 		}
 		here := argBool(args, "here", false)
-		if err := a.LaunchRecipe(ctx, rec, cwd, machine, here); err != nil {
+		task := strings.TrimSpace(argString(args, "task"))
+		if err := a.LaunchRecipeWithTask(ctx, rec, cwd, machine, task, here); err != nil {
 			return control.Response{OK: false, Error: err.Error()}
 		}
 		wsID, wsName := "", ""
@@ -1513,7 +1514,10 @@ func (a *App) ctrlSpaceNew(ctx context.Context, args map[string]any, hasCaller b
 		}
 	}
 	focus := argBool(args, "focus", true)
-	argv := buildControlArgv(args, machine)
+	argv, argvErr := buildControlArgv(args, machine)
+	if argvErr != nil {
+		return control.Response{OK: false, Error: argvErr.Error()}
+	}
 
 	w, h := a.screen.Size()
 	cols, rows := a.defaultPaneSize(w, h)
@@ -1580,7 +1584,10 @@ func (a *App) ctrlTabNew(ctx context.Context, args map[string]any, hasCaller boo
 		}
 	}
 	focus := argBool(args, "focus", true)
-	argv := buildControlArgv(args, ws.Machine)
+	argv, argvErr := buildControlArgv(args, ws.Machine)
+	if argvErr != nil {
+		return control.Response{OK: false, Error: argvErr.Error()}
+	}
 
 	tabID := a.state.NewSharedTabID(ws.Machine)
 	w, h := a.screen.Size()
@@ -1661,7 +1668,10 @@ func (a *App) ctrlPaneSplit(
 		rows = maxInt(4, dh/2)
 	}
 	focus := argBool(args, "focus", true)
-	argv := buildControlArgv(args, ws.Machine)
+	argv, argvErr := buildControlArgv(args, ws.Machine)
+	if argvErr != nil {
+		return control.Response{OK: false, Error: argvErr.Error()}
+	}
 
 	t, err := a.spawnTerminalFor(ctx, cwd, ws.Machine, ws.SourceSpaceID, tab.SourceTabID, argv, "", cols, rows)
 	if err != nil {
@@ -1890,20 +1900,27 @@ func (a *App) closePaneByLocationWithKill(ctx context.Context, loc state.PaneLoc
 	a.syncWhereLabels()
 }
 
-func buildControlArgv(args map[string]any, machine string) []string {
+func buildControlArgv(args map[string]any, machine string) ([]string, error) {
 	argv := argStringSlice(args, "argv")
+	model := strings.TrimSpace(argString(args, "model"))
 	task := strings.TrimSpace(argString(args, "task"))
 	wrap := argBool(args, "wrap_agent", false)
 	if len(argv) == 0 {
-		return nil
+		if model != "" {
+			return nil, fmt.Errorf("--model %q requires an agent command", model)
+		}
+		return nil, nil
+	}
+	if model != "" && !programs.SupportsModelFlag(argv) {
+		return nil, fmt.Errorf("%s has no known --model flag", argv[0])
 	}
 	if wrap {
-		return programs.WrapAgentArgv(argv, task, machine)
+		return programs.WrapAgentArgvWithOptions(argv, model, nil, task, machine), nil
 	}
-	if task != "" {
-		return programs.AppendTaskPrompt(argv, task)
+	if model != "" || task != "" {
+		return programs.ApplyAgentOptions(argv, model, nil, task), nil
 	}
-	return argv
+	return argv, nil
 }
 
 func parseNavDir(raw string) (layout.NavDir, error) {

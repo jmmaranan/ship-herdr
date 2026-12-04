@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/control"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
@@ -3007,6 +3008,29 @@ func (s *AppState) CycleAgent(delta int) bool {
 		next = (curIdx + delta + len(entries)) % len(entries)
 	}
 	return s.FocusAgent(next)
+}
+
+// ModelsForLauncherItem returns the ordered model preset list for a launcher item,
+// preferring user-configured [agent_models] entries over built-in catalog presets.
+// Returns nil when the item is not an agent with a verified model CLI flag.
+func ModelsForLauncherItem(cfg config.Config, it LauncherItem) []string {
+	if it.Kind != "agent" || it.Program.ModelFlag == "" {
+		return nil
+	}
+	var keys []string
+	if it.Program.Key != "" {
+		keys = append(keys, it.Program.Key)
+	}
+	if len(it.Argv) > 0 && it.Argv[0] != "" {
+		keys = append(keys, it.Argv[0])
+	}
+	if configured := cfg.ConfiguredModelsForAgent(keys...); len(configured) > 0 {
+		return configured
+	}
+	if len(it.Program.Models) > 0 {
+		return append([]string(nil), it.Program.Models...)
+	}
+	return nil
 }
 
 // BuildNavigatorItems returns fuzzy-filtered items across workspaces, tabs, panes, and unmounted live terminals.

@@ -198,14 +198,14 @@ _ship_completions() {
       ;;
     tab)
       if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "--name -n --ws --space --cwd --folder --task --raw --no-focus --focus --json --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "--name -n --ws --space --cwd --folder --model --task --raw --no-focus --focus --json --help" -- "$cur") )
       else
         COMPREPLY=( $(compgen -W "$agents" -- "$cur") )
       fi
       ;;
     split)
       if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "-v -h --vertical --horizontal --right --down --pane -p --cwd --folder --task --raw --no-focus --focus --json --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "-v -h --vertical --horizontal --right --down --pane -p --cwd --folder --model --task --raw --no-focus --focus --json --help" -- "$cur") )
       else
         COMPREPLY=( $(compgen -W "$agents" -- "$cur") )
       fi
@@ -217,7 +217,7 @@ _ship_completions() {
         case "${COMP_WORDS[sub_idx+1]}" in
           new)
             if [[ "$cur" == -* ]]; then
-              COMPREPLY=( $(compgen -W "--name -n --on --machine --tab --cwd --folder --task --raw --no-focus --focus --json --help" -- "$cur") )
+              COMPREPLY=( $(compgen -W "--name -n --on --machine --tab --cwd --folder --model --task --raw --no-focus --focus --json --help" -- "$cur") )
             else
               COMPREPLY=( $(compgen -d -- "$cur") )
             fi
@@ -323,7 +323,7 @@ _ship_completions() {
         case "${COMP_WORDS[sub_idx+1]}" in
           run|launch)
             if [[ "$cur" == -* ]]; then
-              COMPREPLY=( $(compgen -W "--cwd --folder --machine --on --here --json --help" -- "$cur") )
+              COMPREPLY=( $(compgen -W "--cwd --folder --machine --on --task -t --here --json --help" -- "$cur") )
             else
               COMPREPLY=( $(compgen -W "$(_ship_dynamic_recipes)" -- "$cur") )
             fi
@@ -536,6 +536,7 @@ _ship() {
             '(-n --name)'{-n,--name}'[Explicit tab name]:name:' \
             '(--ws --space)'{--ws,--space}'[Target workspace]:workspace:' \
             '(--cwd --folder)'{--cwd,--folder}'[Working directory]:dir:_directories' \
+            '--model[Model ID for launched agent]:model:' \
             '--task[Initial prompt for launched agent]:prompt:' \
             '--raw[Run command without agent wrapper]' \
             '--no-focus[Keep current focus]' \
@@ -550,6 +551,7 @@ _ship() {
             '(-h --horizontal --down)'{-h,--horizontal,--down}'[Split horizontally (stacked)]' \
             '(-p --pane)'{-p,--pane}'[Target pane or terminal]:target:_ship_targets' \
             '(--cwd --folder)'{--cwd,--folder}'[Working directory]:dir:_directories' \
+            '--model[Model ID for launched agent]:model:' \
             '--task[Initial prompt for launched agent]:prompt:' \
             '--raw[Run command without agent wrapper]' \
             '--no-focus[Keep current focus]' \
@@ -571,6 +573,7 @@ _ship() {
                   '(--on --machine)'{--on,--machine}'[Remote machine]:machine:' \
                   '--tab[First tab name]:name:' \
                   '(--cwd --folder)'{--cwd,--folder}'[Working directory]:dir:_directories' \
+                  '--model[Model ID for launched agent]:model:' \
                   '--task[Initial prompt]:prompt:' \
                   '--raw[Unwrapped command]' \
                   '--no-focus[Keep current focus]' \
@@ -698,6 +701,7 @@ _ship() {
                 _arguments \
                   '(--cwd --folder)'{--cwd,--folder}'[Override working directory]:dir:_directories' \
                   '(--machine --on)'{--machine,--on}'[Override remote machine]:machine:' \
+                  '(-t --task)'{-t,--task}'[Task prompt substituted into {{task}} or first agent]:prompt:' \
                   '--here[Append recipe tabs into active workspace]' \
                   '--json[Force JSON output]' \
                   '(-h --help)'{-h,--help}'[Show help]' \
@@ -891,6 +895,7 @@ complete -c ship -n '__fish_seen_subcommand_from tab' -l ws -r -d 'Target worksp
 complete -c ship -n '__fish_seen_subcommand_from tab' -l space -r -d 'Target workspace'
 complete -c ship -n '__fish_seen_subcommand_from tab split' -l cwd -r -a '(__fish_complete_directories)' -d 'Working directory'
 complete -c ship -n '__fish_seen_subcommand_from tab split' -l folder -r -a '(__fish_complete_directories)' -d 'Working directory'
+complete -c ship -n '__fish_seen_subcommand_from tab split' -l model -r -d 'Model ID for launched agent'
 complete -c ship -n '__fish_seen_subcommand_from tab split' -l task -r -d 'Initial prompt for launched agent'
 complete -c ship -n '__fish_seen_subcommand_from tab split' -l raw -d 'Run literal command without agent wrapper'
 complete -c ship -n '__fish_seen_subcommand_from tab split' -l no-focus -d 'Keep current focus'
@@ -910,6 +915,7 @@ complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_s
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l tab -r -d 'First tab name'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l cwd -r -a '(__fish_complete_directories)' -d 'Working directory'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l folder -r -a '(__fish_complete_directories)' -d 'Working directory'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l model -r -d 'Model ID for launched agent'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l task -r -d 'Initial prompt for launched agent'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l raw -d 'Run literal command without agent wrapper'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l no-focus -d 'Keep current focus'
@@ -962,6 +968,7 @@ complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcomm
 complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from run launch' -l folder -r -a '(__fish_complete_directories)' -d 'Override working directory'
 complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from run launch' -l machine -r -d 'Override remote machine'
 complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from run launch' -l on -r -d 'Override remote machine'
+complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from run launch' -s t -l task -r -d 'Task prompt for {{task}} or first agent'
 complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from run launch' -l here -d 'Append tabs into current workspace'
 complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from run launch' -a '(__ship_recipes)' -d 'Saved workspace recipe'
 complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from save capture' -s d -l desc -r -d 'Recipe description'

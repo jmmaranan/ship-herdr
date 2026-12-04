@@ -284,36 +284,37 @@ type App struct {
 	postClosed bool
 	postWake   chan struct{}
 
-	renderWake       chan struct{}
-	resizeWake       chan struct{}
-	dirty            atomic.Bool
-	reconnecting     atomic.Bool
-	persistInFlight  bool
-	quit             bool
-	prefixPrevMode   state.InputMode
-	drag             mouseDragState
-	lastClickAt      time.Time
-	lastClickPane    layout.PaneID
-	lastClickRow     int
-	lastClickCol     int
-	lastClickCount   int
-	modalMouseDown   bool
-	modalDragActive  bool
-	modalDragModal   *state.ModalState
-	modalDragLastY   int
-	modalDragMoved   bool
-	modalDragHitIdx  int
-	modalDragHitAddr string
-	snoozeTimer      *time.Timer
-	snoozeTimerDue   time.Time
-	snoozeTimerGen   uint64
-	pasteBuf         strings.Builder
-	inPaste          bool
-	lastSaveAt       time.Time
-	paneCache        ui.PaneRenderCache
-	failedFirstTasks map[string]string
-	outputWatches    map[string]outputWatchEntry
-	outputWatchSeq   uint64
+	renderWake        chan struct{}
+	resizeWake        chan struct{}
+	dirty             atomic.Bool
+	reconnecting      atomic.Bool
+	persistInFlight   bool
+	quit              bool
+	prefixPrevMode    state.InputMode
+	drag              mouseDragState
+	lastClickAt       time.Time
+	lastClickPane     layout.PaneID
+	lastClickRow      int
+	lastClickCol      int
+	lastClickCount    int
+	modalMouseDown    bool
+	modalDragActive   bool
+	modalDragModal    *state.ModalState
+	modalDragLastY    int
+	modalDragMoved    bool
+	modalDragHitIdx   int
+	modalDragHitAddr  string
+	snoozeTimer       *time.Timer
+	snoozeTimerDue    time.Time
+	snoozeTimerGen    uint64
+	pasteBuf          strings.Builder
+	inPaste           bool
+	lastSaveAt        time.Time
+	paneCache         ui.PaneRenderCache
+	failedFirstTasks  map[string]string
+	outputWatches     map[string]outputWatchEntry
+	outputWatchSeq    uint64
+	pendingSquadPanes []state.SquadPaneSpec
 }
 
 type outputWatchEntry struct {
@@ -3244,7 +3245,7 @@ func (a *App) openLauncher(ctx context.Context) {
 	}
 }
 
-func (a *App) launchItem(ctx context.Context, item state.LauncherItem, target string, taskPrompt string) {
+func (a *App) launchItem(ctx context.Context, item state.LauncherItem, target string, model string, taskPrompt string) {
 	if item.Error != "" {
 		a.state.SetToast(fmt.Sprintf("Template %s has error: %s", item.Name, item.Error), true, 4*time.Second)
 		return
@@ -3266,7 +3267,7 @@ func (a *App) launchItem(ctx context.Context, item state.LauncherItem, target st
 	case "shell":
 		argv = nil
 	case "agent":
-		argv = programs.WrapAgentArgv(item.Argv, taskPrompt, machine)
+		argv = programs.WrapAgentArgvWithOptions(item.Argv, model, nil, taskPrompt, machine)
 	}
 	switch target {
 	case "split-v":
@@ -3276,6 +3277,87 @@ func (a *App) launchItem(ctx context.Context, item state.LauncherItem, target st
 	default:
 		a.createTabWithArgv(ctx, argv, "")
 	}
+}
+
+// modelsForLauncherItem delegates to the shared state.ModelsForLauncherItem helper.
+func (a *App) modelsForLauncherItem(it state.LauncherItem) []string {
+	return state.ModelsForLauncherItem(a.cfg, it)
+}
+
+// buildSquadRecipe converts queued ModalLauncher SquadPanes into a single-tab RecipeConfig
+// with balanced equal-width side-by-side splits, per-pane agent/model, and optional {{task}} on pane 0.
+func buildSquadRecipe(name string, panes []state.SquadPaneSpec, includeTaskPlaceholder bool) config.RecipeConfig {
+	recName := strings.TrimSpace(name)
+	if recName == "" {
+		recName = "squad"
+	}
+	n := len(panes)
+	rPanes := make([]config.RecipePaneConfig, 0, n)
+	for i, sp := range panes {
+		rp := config.RecipePaneConfig{
+			Name:  strings.TrimSpace(sp.Item.Name),
+			Model: strings.TrimSpace(sp.Model),
+		}
+		if sp.Item.Kind == "agent" {
+			if sp.Item.Program.Key != "" {
+				rp.Agent = sp.Item.Program.Key
+			} else if len(sp.Item.Argv) > 0 {
+				rp.Agent = sp.Item.Argv[0]
+			}
+			if i == 0 && includeTaskPlaceholder {
+				rp.Task = "{{task}}"
+			}
+		}
+		if i > 0 {
+			rp.Split = "vertical"
+			rp.Target = i - 1
+			// Split the trailing pane so the kept pane gets 1/(n-i+1) of the remaining width,
+			// yielding equal-width columns across all n panes (for n<=6, ratio >= 0.17).
+			rem := n - i + 1
+			if rem > 1 {
+				rp.Ratio = float64(int(100.0/float64(rem)+0.5)) / 100.0
+			}
+		}
+		rPanes = append(rPanes, rp)
+	}
+	tabName := recName
+	if tabName == "squad" && len(panes) > 0 {
+		names := make([]string, 0, len(panes))
+		for _, sp := range panes {
+			if n := strings.TrimSpace(sp.Item.Name); n != "" {
+				names = append(names, n)
+			}
+		}
+		if len(names) > 0 {
+			tabName = strings.Join(names, "+")
+			if runes := []rune(tabName); len(runes) > 26 {
+				tabName = string(runes[:25]) + "…"
+			}
+		}
+	}
+	return config.RecipeConfig{
+		Name: recName,
+		Tabs: []config.RecipeTabConfig{{
+			Name:  tabName,
+			Panes: rPanes,
+		}},
+	}
+}
+
+func (a *App) launchSquadTab(ctx context.Context, panes []state.SquadPaneSpec, task string) {
+	if len(panes) == 0 {
+		return
+	}
+	if len(panes) == 1 {
+		a.launchItem(ctx, panes[0].Item, "tab", panes[0].Model, task)
+		return
+	}
+	rec := buildSquadRecipe("squad", panes, false)
+	if err := a.LaunchRecipeWithTask(ctx, rec, "", "", task, true); err != nil {
+		a.state.SetToast("Squad launch failed: "+err.Error(), true, 4*time.Second)
+		return
+	}
+	a.state.SetToast(fmt.Sprintf("Launched Squad tab (%d panes)", len(panes)), false, 2500*time.Millisecond)
 }
 
 // launchTemplateAsync runs a herdr-core template launch off the TUI event loop so

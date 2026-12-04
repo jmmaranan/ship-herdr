@@ -426,7 +426,11 @@ func (a *App) ctrlWorktreeNewAsync(appCtx, reqCtx context.Context, args map[stri
 				}
 			}
 		} else {
-			argv := buildControlArgv(args, machine)
+			argv, argvErr := buildControlArgv(args, machine)
+			if argvErr != nil {
+				resp = control.Response{OK: false, Error: argvErr.Error()}
+				return
+			}
 			w, h := a.screen.Size()
 			cols, rows := a.defaultPaneSize(w, h)
 			spaceID := a.state.NewSharedSpaceID(machine)

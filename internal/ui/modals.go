@@ -1830,10 +1830,18 @@ func renderLauncherModal(
 	if ws := st.CurrentWorkspace(); ws != nil && ws.Machine != "" {
 		title += " @" + state.MaskTargetIP(ws.Machine)
 	}
-	box := centeredRect(full, 76, minInt(26, modalChromeH+4+maxInt(1, len(m.LauncherItems))*modalRowPitch(full, len(m.LauncherItems))))
-	footer := modalFooter(box.W, "1-9/enter/tap launch  ctrl+v split-v  ctrl+s split-h  tab +prompt  esc close", "1-9/tap · tab prompt · esc")
-	if m.PromptMode {
-		footer = modalFooter(box.W, "enter launch tab  ctrl+v split-v  ctrl+s split-h  tab/esc back", "enter · ^v/^s · esc")
+	extraRows := 4
+	if len(m.SquadPanes) > 0 && !m.ModelMode {
+		extraRows += 2
+	}
+	box := centeredRect(full, 82, minInt(28, modalChromeH+extraRows+maxInt(1, len(m.LauncherItems))*modalRowPitch(full, len(m.LauncherItems))))
+	footer := modalFooter(box.W, "1-9/enter launch  ^l model  ^a +squad  ^k task  ^v/^s split  esc close", "tap · ^l model · ^a squad · esc")
+	if m.ModelMode {
+		footer = modalFooter(box.W, "type model ID or tab cycle presets  enter apply  esc back", "type/tap preset · enter · esc")
+	} else if m.PromptMode {
+		footer = modalFooter(box.W, "enter launch  ^v split-v  ^s split-h  ^l model  tab/esc back", "enter · ^v/^s · esc")
+	} else if len(m.SquadPanes) > 0 {
+		footer = modalFooter(box.W, "enter launch squad tab  ^a add pane  ^x pop  ^w save recipe  ^k task  esc close", "enter launch · ^a add · ^x pop")
 	}
 	inner, mg := drawBox(screen, box, title, footer, pal)
 	if inner.Empty() {
@@ -1841,22 +1849,51 @@ func renderLauncherModal(
 	}
 	bg := modalBodyBg(pal)
 
-	// Top input line: filter query OR optional initial task prompt.
+	items := m.LauncherItems
+	sel := m.Selected
+	if sel >= len(items) {
+		sel = len(items) - 1
+	}
+	if sel < 0 {
+		sel = 0
+	}
+	var selItem *state.LauncherItem
+	if len(items) > 0 {
+		it := items[sel]
+		selItem = &it
+	}
+
+	// Top input line: model picker input, task prompt, or filter query.
 	var promptPrefix, promptText string
-	if m.PromptMode {
+	switch {
+	case m.ModelMode:
+		agentName := m.Extra
+		if agentName == "" && selItem != nil {
+			agentName = selItem.Name
+		}
+		if agentName != "" && inner.W >= 46 {
+			promptPrefix = " Model (" + agentName + ") › "
+		} else {
+			promptPrefix = " Model › "
+		}
+		promptText = m.ModelInput
+	case m.PromptMode:
 		promptPrefix = " Task › "
 		promptText = m.TaskPrompt
-	} else {
+	default:
 		promptPrefix = " / "
 		promptText = m.Query
 	}
 	pw := runewidth.StringWidth(promptPrefix)
 	drawText(screen, inner.X, inner.Y, pw, promptPrefix, tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true))
-	if promptText == "" && !m.PromptMode {
-		drawText(screen, inner.X+pw, inner.Y, inner.W-pw-1, "filter agents, templates, or press 1-9…", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
-	} else if promptText == "" && m.PromptMode {
+	switch {
+	case m.ModelMode && promptText == "":
+		drawText(screen, inner.X+pw, inner.Y, inner.W-pw-1, "type model ID or press Tab for presets (blank = default)…", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+	case m.PromptMode && promptText == "":
 		drawText(screen, inner.X+pw, inner.Y, inner.W-pw-1, "optional initial prompt for "+m.Extra+"…", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
-	} else {
+	case !m.PromptMode && !m.ModelMode && promptText == "":
+		drawText(screen, inner.X+pw, inner.Y, inner.W-pw-1, "filter agents, templates, or press 1-9…", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+	default:
 		drawText(screen, inner.X+pw, inner.Y, inner.W-pw-1, promptText, tcell.StyleDefault.Background(bg).Foreground(pal.Text))
 	}
 	curX := inner.X + pw + runewidth.StringWidth(promptText)
@@ -1864,7 +1901,8 @@ func renderLauncherModal(
 		curX = inner.X + inner.W - 1
 	}
 
-	// Clickable target chips row ([Tab] [Split V] [Split H] [Task]) with a 1-row breathing gap above.
+	// Control chips row: in ModelMode show clickable model presets + Apply/Back;
+	// otherwise show [Tab] [Split V] [Split H] [Task] [Model] [+Squad].
 	ruleY := inner.Y + 1
 	if inner.H >= 6 {
 		chipY := inner.Y + 1
@@ -1872,33 +1910,157 @@ func renderLauncherModal(
 			chipY = inner.Y + 2
 		}
 		ruleY = chipY + 1
-		target := m.LaunchTarget
-		if target == "" {
-			target = "tab"
-		}
-		vLbl, hLbl := "Split V", "Split H"
-		if inner.W < 42 {
-			vLbl, hLbl = "V", "H"
-		}
 		bx := inner.X
 		maxX := inner.X + inner.W
-		drawTarget := func(keyHint, lbl, val string) {
-			tone := ChipIdle
-			if target == val {
-				tone = ChipPrimary
+		if m.ModelMode {
+			defTone := ChipIdle
+			if strings.TrimSpace(m.ModelInput) == "" {
+				defTone = ChipPrimary
 			}
-			if w := drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{KeyHint: keyHint, Label: lbl, HotkeyIdx: -1, Tone: tone}, pal, "target:"+val, &mg); w > 0 {
+			if w := drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{Label: "default", HotkeyIdx: -1, Tone: defTone}, pal, "model:default", &mg); w > 0 {
 				bx += w + 1
 			}
+			var presets []string
+			if selItem != nil {
+				presets = state.ModelsForLauncherItem(cfg, *selItem)
+			}
+			for pi, preset := range presets {
+				pTone := ChipIdle
+				if strings.EqualFold(strings.TrimSpace(m.ModelInput), preset) {
+					pTone = ChipPrimary
+				}
+				w := drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{Label: preset, HotkeyIdx: -1, Tone: pTone}, pal, fmt.Sprintf("model:preset:%d", pi), &mg)
+				if w <= 0 {
+					break
+				}
+				bx += w + 1
+			}
+			applyChip := modalChip(mg, HotkeyChip{KeyHint: "↵", Label: "Apply", HotkeyIdx: -1, Tone: ChipSuccess})
+			backChip := modalChip(mg, HotkeyChip{KeyHint: "esc", Label: "Back", HotkeyIdx: -1, Tone: ChipIdle})
+			rx := maxX
+			if bw := backChip.Width(); rx-bw >= bx {
+				rx -= bw
+				drawModalHotkeyChip(screen, rx, chipY, maxX, backChip, pal, "model:cancel", &mg)
+				rx--
+			}
+			if aw := applyChip.Width(); rx-aw >= bx {
+				rx -= aw
+				drawModalHotkeyChip(screen, rx, chipY, maxX, applyChip, pal, "model:apply", &mg)
+			}
+		} else {
+			target := m.LaunchTarget
+			if target == "" {
+				target = "tab"
+			}
+			vLbl, hLbl := "Split V", "Split H"
+			if inner.W < 46 {
+				vLbl, hLbl = "V", "H"
+			}
+			drawTarget := func(keyHint, lbl, val string) {
+				tone := ChipIdle
+				if target == val && len(m.SquadPanes) == 0 {
+					tone = ChipPrimary
+				}
+				if w := drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{KeyHint: keyHint, Label: lbl, HotkeyIdx: -1, Tone: tone}, pal, "target:"+val, &mg); w > 0 {
+					bx += w + 1
+				}
+			}
+			drawTarget("^t", "Tab", "tab")
+			drawTarget("^v", vLbl, "split-v")
+			drawTarget("^s", hLbl, "split-h")
+			taskLbl := "Task"
+			taskTone := ChipWarn
+			taskArmed := false
+			if strings.TrimSpace(m.TaskPrompt) != "" {
+				if len(m.SquadPanes) > 0 {
+					for _, sp := range m.SquadPanes {
+						if sp.Item.Kind != "agent" {
+							continue
+						}
+						if m.TaskPromptTarget == "" || m.TaskPromptTarget == "squad" || m.TaskPromptTarget == sp.Item.Program.Key || m.TaskPromptTarget == sp.Item.Name {
+							taskArmed = true
+							break
+						}
+					}
+				} else if m.TaskPromptTarget == "" || (selItem != nil && (m.TaskPromptTarget == selItem.Program.Key || m.TaskPromptTarget == selItem.Name)) {
+					taskArmed = true
+				}
+			}
+			if m.PromptMode {
+				taskTone = ChipWarnFill
+			} else if taskArmed {
+				taskLbl = "Task✓"
+				taskTone = ChipSecondary
+			}
+			if w := drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{KeyHint: "^k", Label: taskLbl, HotkeyIdx: -1, Tone: taskTone}, pal, "prompt", &mg); w > 0 {
+				bx += w + 1
+			}
+			if selItem == nil || selItem.Kind != "agent" || selItem.Program.ModelFlag != "" {
+				modelLbl := "Model"
+				modelTone := ChipIdle
+				if selItem != nil && selItem.Kind == "agent" && m.LauncherModels != nil {
+					if chosen := strings.TrimSpace(m.LauncherModels[selItem.Program.Key]); chosen != "" {
+						modelLbl = truncateRunewidth(chosen, 12)
+						modelTone = ChipSecondary
+					}
+				}
+				if w := drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{KeyHint: "^l", Label: modelLbl, HotkeyIdx: -1, Tone: modelTone}, pal, "model", &mg); w > 0 {
+					bx += w + 1
+				}
+			}
+			sqLbl := "+Squad"
+			if inner.W < 52 {
+				sqLbl = "+Sq"
+			}
+			sqTone := ChipIdle
+			if len(m.SquadPanes) > 0 {
+				sqLbl = fmt.Sprintf("+Squad(%d)", len(m.SquadPanes))
+				if inner.W < 52 {
+					sqLbl = fmt.Sprintf("+Sq(%d)", len(m.SquadPanes))
+				}
+				sqTone = ChipPrimaryTonal
+			}
+			drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{KeyHint: "^a", Label: sqLbl, HotkeyIdx: -1, Tone: sqTone}, pal, "squad:add", &mg)
 		}
-		drawTarget("^t", "Tab", "tab")
-		drawTarget("^v", vLbl, "split-v")
-		drawTarget("^s", hLbl, "split-h")
-		taskTone := ChipWarn
-		if m.PromptMode {
-			taskTone = ChipWarnFill
+	}
+
+	// Squad Tray strip when one or more panes are queued for a Multi-Agent Squad tab.
+	if len(m.SquadPanes) > 0 && !m.ModelMode && ruleY+2 < inner.Y+inner.H {
+		trayY := ruleY
+		ruleY = trayY + 1
+		trayBg := m3SurfaceBg(pal, pal.Surface0, pal.Surface)
+		fillRect(screen, layout.Rect{X: inner.X, Y: trayY, W: inner.W, H: 1}, ' ', tcell.StyleDefault.Background(trayBg))
+		rx := inner.X + inner.W
+		saveChip := modalChip(mg, HotkeyChip{KeyHint: "^w", Label: "Save", HotkeyIdx: -1, Tone: ChipIdle})
+		popChip := modalChip(mg, HotkeyChip{KeyHint: "^x", Label: "Pop", HotkeyIdx: -1, Tone: ChipIdle})
+		goChip := modalChip(mg, HotkeyChip{KeyHint: "↵", Label: "Launch", HotkeyIdx: -1, Tone: ChipPrimary})
+		if sw := saveChip.Width(); rx-sw >= inner.X+16 {
+			rx -= sw
+			drawModalHotkeyChip(screen, rx, trayY, inner.X+inner.W, saveChip, pal, "squad:save", &mg)
+			rx--
 		}
-		drawModalHotkeyChip(screen, bx, chipY, maxX, HotkeyChip{KeyHint: "^k", Label: "Task", HotkeyIdx: -1, Tone: taskTone}, pal, "prompt", &mg)
+		if pw := popChip.Width(); rx-pw >= inner.X+16 {
+			rx -= pw
+			drawModalHotkeyChip(screen, rx, trayY, inner.X+inner.W, popChip, pal, "squad:pop", &mg)
+			rx--
+		}
+		if gw := goChip.Width(); rx-gw >= inner.X+12 {
+			rx -= gw
+			drawModalHotkeyChip(screen, rx, trayY, inner.X+inner.W, goChip, pal, "squad:launch", &mg)
+			rx--
+		}
+		var parts []string
+		for i, sp := range m.SquadPanes {
+			lbl := fmt.Sprintf("%d:%s", i+1, sp.Item.Name)
+			if sp.Model != "" {
+				lbl += "(" + sp.Model + ")"
+			}
+			parts = append(parts, lbl)
+		}
+		trayTxt := " Squad: " + strings.Join(parts, " · ")
+		if avail := rx - inner.X; avail > 4 {
+			drawText(screen, inner.X, trayY, avail, trayTxt, tcell.StyleDefault.Background(trayBg).Foreground(pal.Text).Bold(true))
+		}
 	}
 
 	if ruleY < inner.Y+inner.H {
@@ -1913,17 +2075,9 @@ func renderLauncherModal(
 		return curX, inner.Y, true, mg
 	}
 
-	items := m.LauncherItems
 	if len(items) == 0 {
 		drawText(screen, inner.X+2, listY, inner.W-4, "no matching agents or templates", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
 		return curX, inner.Y, true, mg
-	}
-	sel := m.Selected
-	if sel >= len(items) {
-		sel = len(items) - 1
-	}
-	if sel < 0 {
-		sel = 0
 	}
 	step := modalListRowStep(full, listH)
 	slots := VisibleRowSlots(listH, step)
@@ -2015,12 +2169,12 @@ func renderLauncherModal(
 				right = "not installed"
 			}
 			rightCol = pal.Overlay0
-		} else if it.Hotkey != 0 && !m.PromptMode && m.Query == "" {
+		} else if it.Hotkey != 0 && !m.PromptMode && !m.ModelMode && len(m.SquadPanes) == 0 && m.Query == "" {
 			right = string(it.Hotkey)
 		}
 		rw := runewidth.StringWidth(right)
 
-		// Name + description.
+		// Name + optional armed [model] badge + description.
 		nameCol := pal.Text
 		if it.Error != "" {
 			nameCol = pal.Red
@@ -2038,12 +2192,20 @@ func renderLauncherModal(
 		if avail > 0 {
 			nw := runewidth.StringWidth(it.Name)
 			drawText(screen, x, textY, avail, it.Name, nameStyle)
-			if (it.Installed || it.Error != "") && it.Description != "" && nw+2 < avail {
+			colOff := nw
+			if it.Kind == "agent" && m.LauncherModels != nil {
+				if chosen := strings.TrimSpace(m.LauncherModels[it.Program.Key]); chosen != "" && colOff+3 < avail {
+					mTag := "[" + chosen + "]"
+					drawText(screen, x+colOff+1, textY, avail-colOff-1, mTag, tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true))
+					colOff += 1 + runewidth.StringWidth(mTag)
+				}
+			}
+			if (it.Installed || it.Error != "") && it.Description != "" && colOff+2 < avail {
 				descCol := pal.Overlay1
 				if it.Error != "" {
 					descCol = pal.Red
 				}
-				drawText(screen, x+nw+2, textY, avail-nw-2, it.Description, tcell.StyleDefault.Background(rowBg).Foreground(descCol))
+				drawText(screen, x+colOff+2, textY, avail-colOff-2, it.Description, tcell.StyleDefault.Background(rowBg).Foreground(descCol))
 			}
 		}
 		if rw > 0 && maxX-rw >= x {

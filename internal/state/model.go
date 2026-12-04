@@ -266,6 +266,7 @@ const (
 	InputRunCommand
 	InputSendToTerminal
 	InputSaveRecipe
+	InputSaveSquadRecipe
 	InputWatchOutput
 	InputPutFile
 )
@@ -342,6 +343,12 @@ type WorktreeModalItem struct {
 	AgentCount    int
 }
 
+// SquadPaneSpec describes one queued agent/shell pane inside ModalLauncher's multi-agent Squad tab builder.
+type SquadPaneSpec struct {
+	Item  LauncherItem
+	Model string
+}
+
 // ModalState stores UI state for the currently open modal overlay.
 type ModalState struct {
 	Kind             ModalKind
@@ -363,21 +370,27 @@ type ModalState struct {
 	PaletteItems     []PaletteItem
 	PromptMode       bool
 	TaskPrompt       string
-	LaunchTarget     string // "", "tab", "split-v", "split-h" (Launcher target chip)
-	CaptureKey       bool   // Help/Keybind editor: waiting for keypress
-	CaptureDirect    bool   // Help/Keybind editor: record direct combo instead of prefix+KEY
-	CaptureField     string // TOML field being rebound
-	CaptureLabel     string // human label being rebound
-	PendingSpec      string // candidate spec awaiting conflict override confirmation
-	ConflictSummary  string // colliding action label(s)
-	KeysDirty        bool   // unsaved keybinding changes exist
-	Extra            string // secondary field (e.g. machine name or selected launcher key)
-	RowActionKind    string // "agent" or "workspace" (for ModalRowActions)
-	RowActionPinned  bool   // current pin state for ModalRowActions
-	RowActionSettled bool   // current settle state for ModalRowActions
-	RowActionSnoozed bool   // current snooze state for ModalRowActions
-	RowActionStatus  string // current agent status for ModalRowActions
-	HasAnchor        bool   // desktop popover positioning near clicked control (e.g. ▾)
+	TaskPromptTarget string            // agent key / name (or "squad") that TaskPrompt was typed for
+	ModelMode        bool              // Launcher inline model picker/input sub-mode (^l)
+	ModelInput       string            // Launcher model text buffer while ModelMode is true
+	ModelTargetKey   string            // canonical agent key being edited in ModelMode
+	LauncherModels   map[string]string // per-agent-key chosen model IDs during Launcher session
+	SquadPanes       []SquadPaneSpec   // queued panes for multi-agent Squad tab (^a to add)
+	LaunchTarget     string            // "", "tab", "split-v", "split-h" (Launcher target chip)
+	CaptureKey       bool              // Help/Keybind editor: waiting for keypress
+	CaptureDirect    bool              // Help/Keybind editor: record direct combo instead of prefix+KEY
+	CaptureField     string            // TOML field being rebound
+	CaptureLabel     string            // human label being rebound
+	PendingSpec      string            // candidate spec awaiting conflict override confirmation
+	ConflictSummary  string            // colliding action label(s)
+	KeysDirty        bool              // unsaved keybinding changes exist
+	Extra            string            // secondary field (e.g. machine name or selected launcher key)
+	RowActionKind    string            // "agent" or "workspace" (for ModalRowActions)
+	RowActionPinned  bool              // current pin state for ModalRowActions
+	RowActionSettled bool              // current settle state for ModalRowActions
+	RowActionSnoozed bool              // current snooze state for ModalRowActions
+	RowActionStatus  string            // current agent status for ModalRowActions
+	HasAnchor        bool              // desktop popover positioning near clicked control (e.g. ▾)
 	AnchorX          int
 	AnchorY          int
 

@@ -35,6 +35,9 @@ type Info struct {
 	Run           []string    // default launch argv for Quick Agent Launcher
 	PromptFlag    string      // flag preceding an initial interactive task prompt (empty = positional)
 	PromptAliases []string    // existing trailing flags that already consume the task prompt arg
+	ModelFlag     string      // flag preceding an explicit model ID (e.g. "--model")
+	ModelAliases  []string    // alternate model flags recognized for dedup/extraction (e.g. "-m")
+	Models        []string    // curated starter model presets for interactive picking
 	IsAgent       bool
 	IsShell       bool
 }
@@ -106,22 +109,24 @@ var interpreters = map[string]bool{
 // using strictly single-cell-width Unicode glyphs + Nerd Font counterparts.
 var catalog = []entry{
 	// --- AI Coding Agents ---
-	{info: Info{Key: "claude", Name: "Claude Code", UnicodeIcon: '✻', NerdIcon: '\U000f06a9', Color: rgb(217, 119, 87), Run: []string{"claude"}, IsAgent: true}, match: []string{"claude-code"}},
-	{info: Info{Key: "codex", Name: "Codex", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(16, 163, 127), Run: []string{"codex", "--no-daemon"}, IsAgent: true}},
-	{info: Info{Key: "gemini", Name: "Gemini", UnicodeIcon: '✦', NerdIcon: '\U000f04ce', Color: rgb(142, 117, 178), Run: []string{"gemini"}, IsAgent: true}, match: []string{"gemini-cli"}},
-	{info: Info{Key: "antigravity", Name: "Antigravity", UnicodeIcon: '✧', NerdIcon: '\U000f04ce', Color: rgb(66, 133, 244), Run: []string{"agy"}, PromptFlag: "--prompt-interactive", PromptAliases: []string{"-i", "-p", "--print", "--prompt"}, IsAgent: true}, match: []string{"agy"}},
+	// ModelFlag / ModelAliases are populated ONLY for CLIs whose flags are verified
+	// (e.g. amp uses `-m` for --mode, aider uses `-m` for --message, crush/kiro top-level reject --model).
+	{info: Info{Key: "claude", Name: "Claude Code", UnicodeIcon: '✻', NerdIcon: '\U000f06a9', Color: rgb(217, 119, 87), Run: []string{"claude"}, ModelFlag: "--model", Models: []string{"opus", "sonnet", "haiku"}, IsAgent: true}, match: []string{"claude-code"}},
+	{info: Info{Key: "codex", Name: "Codex", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(16, 163, 127), Run: []string{"codex", "--no-daemon"}, ModelFlag: "--model", ModelAliases: []string{"-m"}, IsAgent: true}},
+	{info: Info{Key: "gemini", Name: "Gemini", UnicodeIcon: '✦', NerdIcon: '\U000f04ce', Color: rgb(142, 117, 178), Run: []string{"gemini"}, ModelFlag: "--model", ModelAliases: []string{"-m"}, IsAgent: true}, match: []string{"gemini-cli"}},
+	{info: Info{Key: "antigravity", Name: "Antigravity", UnicodeIcon: '✧', NerdIcon: '\U000f04ce', Color: rgb(66, 133, 244), Run: []string{"agy"}, PromptFlag: "--prompt-interactive", PromptAliases: []string{"-i", "-p", "--print", "--prompt"}, ModelFlag: "--model", IsAgent: true}, match: []string{"agy"}},
 	{info: Info{Key: "opencode", Name: "OpenCode", UnicodeIcon: '◈', NerdIcon: '\U000f06a9', Color: rgb(96, 165, 250), Run: []string{"opencode"}, PromptFlag: "--prompt", IsAgent: true}},
-	{info: Info{Key: "pi", Name: "Pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(245, 158, 11), Run: []string{"pi"}, IsAgent: true}},
+	{info: Info{Key: "pi", Name: "Pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(245, 158, 11), Run: []string{"pi"}, ModelFlag: "--model", IsAgent: true}},
 	{info: Info{Key: "pig", Name: "PiG", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(244, 114, 182), Run: []string{"pig"}, IsAgent: true}},
 	{info: Info{Key: "omp", Name: "oh-my-pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(251, 191, 36), Run: []string{"omp"}, IsAgent: true}, match: []string{"oh-my-pi"}},
 	{info: Info{Key: "cursor", Name: "Cursor", UnicodeIcon: '▸', NerdIcon: '\U000f06a9', Color: rgb(229, 231, 235), Run: []string{"agent"}, IsAgent: true}, match: []string{"agent", "cursor-agent"}},
-	{info: Info{Key: "copilot", Name: "Copilot", UnicodeIcon: '⌘', NerdIcon: '\uf4b8', Color: rgb(167, 139, 250), Run: []string{"copilot"}, PromptFlag: "--interactive", PromptAliases: []string{"-i", "-p", "--prompt"}, IsAgent: true}, match: []string{"github-copilot"}},
-	{info: Info{Key: "amp", Name: "Amp", UnicodeIcon: '↯', NerdIcon: '\uf0e7', Color: rgb(251, 191, 36), Run: []string{"amp"}, IsAgent: true}},
-	{info: Info{Key: "grok", Name: "Grok", UnicodeIcon: '✕', NerdIcon: '\U000f06a9', Color: rgb(226, 232, 240), Run: []string{"grok"}, IsAgent: true}, match: []string{"grok-build"}},
+	{info: Info{Key: "copilot", Name: "Copilot", UnicodeIcon: '⌘', NerdIcon: '\uf4b8', Color: rgb(167, 139, 250), Run: []string{"copilot"}, PromptFlag: "--interactive", PromptAliases: []string{"-i", "-p", "--prompt"}, ModelFlag: "--model", IsAgent: true}, match: []string{"github-copilot"}},
+	{info: Info{Key: "amp", Name: "Amp", UnicodeIcon: '↯', NerdIcon: '\uf0e7', Color: rgb(251, 191, 36), Run: []string{"amp"}, ModelFlag: "--model", IsAgent: true}},
+	{info: Info{Key: "grok", Name: "Grok", UnicodeIcon: '✕', NerdIcon: '\U000f06a9', Color: rgb(226, 232, 240), Run: []string{"grok"}, ModelFlag: "--model", ModelAliases: []string{"-m"}, IsAgent: true}, match: []string{"grok-build"}},
 	{info: Info{Key: "goose", Name: "goose", UnicodeIcon: '❖', NerdIcon: '\U000f06a9', Color: rgb(45, 212, 191), Run: []string{"goose"}, IsAgent: true}},
-	{info: Info{Key: "kimi", Name: "Kimi", UnicodeIcon: '☾', NerdIcon: '\U000f06a9', Color: rgb(56, 189, 248), Run: []string{"kimi"}, IsAgent: true}, match: []string{"kimi-code", "kimicodecli"}},
+	{info: Info{Key: "kimi", Name: "Kimi", UnicodeIcon: '☾', NerdIcon: '\U000f06a9', Color: rgb(56, 189, 248), Run: []string{"kimi"}, ModelFlag: "--model", ModelAliases: []string{"-m"}, IsAgent: true}, match: []string{"kimi-code", "kimicodecli"}},
 	{info: Info{Key: "kiro", Name: "Kiro", UnicodeIcon: '◆', NerdIcon: '\U000f06a9', Color: rgb(168, 85, 247), Run: []string{"kiro-cli"}, IsAgent: true}, match: []string{"kiro-cli"}},
-	{info: Info{Key: "hermes", Name: "Hermes", UnicodeIcon: '⟐', NerdIcon: '\U000f06a9', Color: rgb(250, 204, 21), Run: []string{"hermes"}, IsAgent: true}},
+	{info: Info{Key: "hermes", Name: "Hermes", UnicodeIcon: '⟐', NerdIcon: '\U000f06a9', Color: rgb(250, 204, 21), Run: []string{"hermes"}, ModelFlag: "--model", ModelAliases: []string{"-m"}, IsAgent: true}},
 	{info: Info{Key: "dsh-tui", Name: "DeepSeek", UnicodeIcon: '◉', NerdIcon: '\U000f06a9', Color: rgb(77, 107, 254), Run: []string{"dsh-tui"}, IsAgent: true}, match: []string{"deepseek"}},
 	{info: Info{Key: "mastracode", Name: "Mastra Code", UnicodeIcon: '◇', NerdIcon: '\U000f06a9', Color: rgb(129, 140, 248), IsAgent: true}},
 	{info: Info{Key: "qoder", Name: "Qoder", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(52, 211, 153), Run: []string{"qodercli"}, IsAgent: true}, match: []string{"qodercli"}},
@@ -130,7 +135,7 @@ var catalog = []entry{
 	{info: Info{Key: "command-code", Name: "Command Code", UnicodeIcon: '⌘', NerdIcon: '\U000f06a9', Color: rgb(56, 189, 248), IsAgent: true}},
 	{info: Info{Key: "prime-agent", Name: "Prime", UnicodeIcon: '▲', NerdIcon: '\U000f06a9', Color: rgb(99, 102, 241), IsAgent: true}},
 	{info: Info{Key: "ollama", Name: "Ollama", UnicodeIcon: '◉', NerdIcon: '\U000f06a9', Color: rgb(226, 232, 240), IsAgent: true}},
-	{info: Info{Key: "aider", Name: "Aider", UnicodeIcon: '❖', NerdIcon: '\U000f06a9', Color: rgb(74, 222, 128), Run: []string{"aider"}, IsAgent: true}},
+	{info: Info{Key: "aider", Name: "Aider", UnicodeIcon: '❖', NerdIcon: '\U000f06a9', Color: rgb(74, 222, 128), Run: []string{"aider"}, ModelFlag: "--model", IsAgent: true}},
 
 	// --- Editors & Tools ---
 	{info: Info{Key: "nvim", Name: "Neovim", UnicodeIcon: '✎', NerdIcon: '\ue6ae', Color: rgb(87, 161, 67)}},
@@ -564,6 +569,116 @@ func ParseRemoteDetectOutput(agents []Info, stdout string) (map[string]bool, boo
 	return found, true
 }
 
+// LookupAgent resolves a catalog entry by canonical key or binary/alias (e.g. "agy", "claude").
+func LookupAgent(keyOrBin string) (Info, bool) {
+	info, ok := lookup(keyOrBin)
+	if !ok || !info.IsAgent {
+		return Info{}, false
+	}
+	return info, true
+}
+
+// unwrapAgentWrapper strips ship's interactive shell wrapper (`sh -ic '"$@"; ...' sh <cmd...>`)
+// so flag inspection and model extraction operate on the underlying agent argv.
+func unwrapAgentWrapper(argv []string) []string {
+	for len(argv) > 4 {
+		first := baseExec(argv[0])
+		if shells[strings.ToLower(first)] && strings.HasPrefix(argv[1], "-") && strings.HasSuffix(argv[1], "c") &&
+			(strings.Contains(argv[2], `"$@"`) || strings.Contains(argv[2], "$argv[2..]")) {
+			argv = argv[4:]
+			continue
+		}
+		break
+	}
+	return argv
+}
+
+func modelFlagsForArgv(argv []string) (flag string, aliases []string) {
+	if info, ok := resolveArgv(argv, false); ok && info.ModelFlag != "" {
+		return info.ModelFlag, info.ModelAliases
+	}
+	return "", nil
+}
+
+// SupportsModelFlag reports whether argv resolves to a known agent with a verified model CLI flag.
+func SupportsModelFlag(argv []string) bool {
+	flag, _ := modelFlagsForArgv(argv)
+	return flag != ""
+}
+
+func argvHasModelFlag(argv []string, flag string, aliases []string) bool {
+	isFlag := func(a string) bool {
+		if a == flag || strings.HasPrefix(a, flag+"=") {
+			return true
+		}
+		for _, al := range aliases {
+			if a == al || strings.HasPrefix(a, al+"=") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, a := range argv[1:] {
+		if a == "--" {
+			break
+		}
+		if isFlag(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// ExtractModelFromArgv extracts the verified model flag value from a (possibly shell-wrapped) agent argv.
+func ExtractModelFromArgv(argv []string) string {
+	cmd := unwrapAgentWrapper(argv)
+	if len(cmd) < 2 {
+		return ""
+	}
+	flag, aliases := modelFlagsForArgv(cmd)
+	if flag == "" {
+		return ""
+	}
+	flags := append([]string{flag}, aliases...)
+	for i := 1; i < len(cmd); i++ {
+		a := cmd[i]
+		if a == "--" {
+			break
+		}
+		for _, f := range flags {
+			if a == f && i+1 < len(cmd) {
+				return strings.TrimSpace(cmd[i+1])
+			}
+			if strings.HasPrefix(a, f+"=") {
+				return strings.TrimSpace(strings.TrimPrefix(a, f+"="))
+			}
+		}
+	}
+	return ""
+}
+
+// ApplyAgentOptions returns a copy of argv with an optional model flag (`--model <model>`),
+// extra CLI arguments, and initial interactive task prompt appended without mutating argv.
+func ApplyAgentOptions(argv []string, model string, extraArgs []string, task string) []string {
+	if len(argv) == 0 {
+		return nil
+	}
+	cmd := make([]string, 0, len(argv)+len(extraArgs)+4)
+	cmd = append(cmd, argv...)
+	if m := strings.TrimSpace(model); m != "" {
+		flag, aliases := modelFlagsForArgv(cmd)
+		if flag != "" && !argvHasModelFlag(cmd, flag, aliases) {
+			cmd = append(cmd, flag, m)
+		}
+	}
+	for _, a := range extraArgs {
+		if t := strings.TrimSpace(a); t != "" {
+			cmd = append(cmd, t)
+		}
+	}
+	return AppendTaskPrompt(cmd, task)
+}
+
 // AppendTaskPrompt appends an initial interactive task prompt to an agent argv,
 // inserting the agent's interactive prompt flag (e.g. `--prompt-interactive` for `agy`,
 // `--interactive` for `copilot`, `--prompt` for `opencode`) when required.
@@ -592,7 +707,12 @@ func AppendTaskPrompt(argv []string, task string) []string {
 // a live shell in the same directory (matching herdr-app's unix_agent_argv), optionally passing
 // an initial task prompt. `resolveArgv` unwraps this wrapper transparently.
 func WrapAgentArgv(argv []string, task, machine string) []string {
-	cmd := AppendTaskPrompt(argv, task)
+	return WrapAgentArgvWithOptions(argv, "", nil, task, machine)
+}
+
+// WrapAgentArgvWithOptions wraps an agent command with optional model, extra args, and initial task prompt.
+func WrapAgentArgvWithOptions(argv []string, model string, extraArgs []string, task, machine string) []string {
+	cmd := ApplyAgentOptions(argv, model, extraArgs, task)
 	if len(cmd) == 0 {
 		return nil
 	}

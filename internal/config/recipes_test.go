@@ -101,7 +101,7 @@ func TestRecipeSaveLoadRoundTripAndMalformedDiagnostics(t *testing.T) {
 			{
 				Name: "Work",
 				Panes: []RecipePaneConfig{
-					{Name: "Lead", Agent: "claude", Command: "check api"},
+					{Name: "Lead", Agent: "claude", Model: "opus", Args: []string{"--verbose"}, Task: "Review {{task}}"},
 					{Name: "Tests", Command: "go test ./...", Split: "vertical", Ratio: 0.65, Target: 0},
 					{Name: "Logs", Cwd: "logs", Command: "tail -f dev.log", Split: "horizontal", Ratio: 0.40, Target: 1},
 				},
@@ -138,6 +138,26 @@ func TestRecipeSaveLoadRoundTripAndMalformedDiagnostics(t *testing.T) {
 	}
 	if len(loaded.Recipes) != 1 {
 		t.Fatalf("expected 1 loaded recipe, got %d", len(loaded.Recipes))
+	}
+	p0 := loaded.Recipes[0].Tabs[0].Panes[0]
+	if p0.Model != "opus" || len(p0.Args) != 1 || p0.Args[0] != "--verbose" || p0.Task != "Review {{task}}" {
+		t.Fatalf("recipe pane model/args/task round-trip mismatch: %+v", p0)
+	}
+
+	// Verify [agent_models] normalization & ConfiguredModelsForAgent lookup.
+	cfg.AgentModels = map[string][]string{
+		"antigravity": {" gemini-3.1-pro ", "claude-opus-4-6", "gemini-3.1-pro"},
+	}
+	if err := Save(cfgPath, cfg); err != nil {
+		t.Fatalf("Save with agent_models: %v", err)
+	}
+	loaded2, _, diags2 := Load(cfgPath)
+	if len(diags2) != 0 {
+		t.Fatalf("unexpected load2 diagnostics: %v", diags2)
+	}
+	models := loaded2.ConfiguredModelsForAgent("antigravity", "agy")
+	if len(models) != 2 || models[0] != "gemini-3.1-pro" || models[1] != "claude-opus-4-6" {
+		t.Fatalf("ConfiguredModelsForAgent mismatch: %v", models)
 	}
 	if !reflect.DeepEqual(loaded.Recipes[0], rec.Normalize()) {
 		t.Fatalf("recipe TOML round-trip mismatch:\ngot:  %+v\nwant: %+v", loaded.Recipes[0], rec.Normalize())

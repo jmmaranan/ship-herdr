@@ -350,3 +350,64 @@ func TestWrapAgentArgvAvoidsSamePIDDoubleInteractiveExec(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyAgentOptionsAndExtractModel(t *testing.T) {
+	// 1. Applies --model, extra args, and agent-specific interactive prompt flag without mutating input.
+	base := []string{"agy"}
+	got := ApplyAgentOptions(base, "gemini-3.1-pro", []string{"--yolo"}, "Implement OAuth")
+	want := []string{"agy", "--model", "gemini-3.1-pro", "--yolo", "--prompt-interactive", "Implement OAuth"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ApplyAgentOptions(agy) = %#v, want %#v", got, want)
+	}
+	if len(base) != 1 {
+		t.Fatalf("ApplyAgentOptions mutated base slice: %#v", base)
+	}
+
+	// 2. Does not duplicate --model if caller already passed --model or -m.
+	withExisting := ApplyAgentOptions([]string{"claude", "--model", "sonnet"}, "opus", nil, "Review diff")
+	wantExisting := []string{"claude", "--model", "sonnet", "Review diff"}
+	if !reflect.DeepEqual(withExisting, wantExisting) {
+		t.Fatalf("ApplyAgentOptions dedup = %#v, want %#v", withExisting, wantExisting)
+	}
+	withShort := ApplyAgentOptions([]string{"codex", "-m=o3"}, "gpt-5.4", nil, "")
+	if !reflect.DeepEqual(withShort, []string{"codex", "-m=o3"}) {
+		t.Fatalf("ApplyAgentOptions short -m dedup = %#v", withShort)
+	}
+
+	// 3. ExtractModelFromArgv extracts from bare argv and shell-wrapped argv.
+	wrapped := WrapAgentArgvWithOptions([]string{"claude"}, "opus", nil, "audit", "devbox")
+	if m := ExtractModelFromArgv(wrapped); m != "opus" {
+		t.Fatalf("ExtractModelFromArgv(wrapped) = %q, want %q", m, "opus")
+	}
+	if m := ExtractModelFromArgv([]string{"codex", "-m=gpt-5.4"}); m != "gpt-5.4" {
+		t.Fatalf("ExtractModelFromArgv(-m=) = %q, want %q", m, "gpt-5.4")
+	}
+	if m := ExtractModelFromArgv([]string{"claude", "--", "--model", "ignored"}); m != "" {
+		t.Fatalf("ExtractModelFromArgv after -- should be empty, got %q", m)
+	}
+
+	// 4. Non-model `-m` flags (amp -m rush = --mode, aider -m = --message) must NOT be misparsed or block --model.
+	if m := ExtractModelFromArgv([]string{"amp", "-m", "rush"}); m != "" {
+		t.Fatalf("amp -m rush is --mode, not --model; got %q", m)
+	}
+	if m := ExtractModelFromArgv(WrapAgentArgv([]string{"amp", "-m", "rush"}, "", "devbox")); m != "" {
+		t.Fatalf("wrapped amp -m rush must not extract model; got %q", m)
+	}
+	if m := ExtractModelFromArgv([]string{"aider", "-m", "fix the bug"}); m != "" {
+		t.Fatalf("aider -m is --message, not --model; got %q", m)
+	}
+	ampGot := ApplyAgentOptions([]string{"amp", "-m", "rush"}, "opus", nil, "")
+	if !reflect.DeepEqual(ampGot, []string{"amp", "-m", "rush", "--model", "opus"}) {
+		t.Fatalf("ApplyAgentOptions(amp -m rush, opus) = %#v, want --model appended", ampGot)
+	}
+
+	// 5. Unknown/non-model programs (htop, crush, kiro-cli) must NEVER receive --model.
+	for _, argv := range [][]string{{"htop"}, {"bash"}, {"crush"}, {"kiro-cli"}} {
+		if SupportsModelFlag(argv) {
+			t.Errorf("SupportsModelFlag(%#v) = true, want false", argv)
+		}
+		if got := ApplyAgentOptions(argv, "opus", nil, ""); !reflect.DeepEqual(got, argv) {
+			t.Errorf("ApplyAgentOptions(%#v, opus) = %#v, want unchanged", argv, got)
+		}
+	}
+}

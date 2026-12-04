@@ -594,22 +594,36 @@ func TestPillar5LiveGitContextRecipesPaletteAndCLIEndToEnd(t *testing.T) {
 
 func TestBuildControlArgvTaskPromptFlags(t *testing.T) {
 	// Unwrapped agy + task inserts --prompt-interactive.
-	got := buildControlArgv(map[string]any{
+	got, err := buildControlArgv(map[string]any{
 		"argv": []any{"agy"},
 		"task": "Any other herdr-core tui clients",
 	}, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if len(got) != 3 || got[0] != "agy" || got[1] != "--prompt-interactive" || got[2] != "Any other herdr-core tui clients" {
 		t.Fatalf("unexpected unwrapped agy argv: %#v", got)
 	}
 
 	// Wrapped agy + task wraps with --prompt-interactive inside the shell wrapper.
-	wrapped := buildControlArgv(map[string]any{
+	wrapped, err := buildControlArgv(map[string]any{
 		"argv":       []any{"agy"},
 		"task":       "Any other herdr-core tui clients",
 		"wrap_agent": true,
 	}, "")
+	if err != nil {
+		t.Fatalf("unexpected wrapped error: %v", err)
+	}
 	n := len(wrapped)
 	if n < 7 || wrapped[n-3] != "agy" || wrapped[n-2] != "--prompt-interactive" || wrapped[n-1] != "Any other herdr-core tui clients" {
 		t.Fatalf("unexpected wrapped agy argv: %#v", wrapped)
+	}
+
+	// Rejects --model for non-agent or unverified binaries (e.g. htop, crush).
+	if _, err := buildControlArgv(map[string]any{"argv": []any{"htop"}, "model": "opus"}, ""); err == nil {
+		t.Fatalf("expected error when passing --model to htop")
+	}
+	if _, err := buildControlArgv(map[string]any{"argv": []any{"crush"}, "model": "opus"}, ""); err == nil {
+		t.Fatalf("expected error when passing --model to crush")
 	}
 }

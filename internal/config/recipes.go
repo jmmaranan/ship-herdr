@@ -11,13 +11,16 @@ import (
 // Pane 0 creates the tab; subsequent panes split Target (0-based index of an
 // earlier pane in the same tab, defaulting to 0) along Split ("vertical"|"horizontal").
 type RecipePaneConfig struct {
-	Name    string  `toml:"name,omitempty" json:"name,omitempty"`
-	Command string  `toml:"command,omitempty" json:"command,omitempty"`
-	Agent   string  `toml:"agent,omitempty" json:"agent,omitempty"`
-	Cwd     string  `toml:"cwd,omitempty" json:"cwd,omitempty"`
-	Split   string  `toml:"split,omitempty" json:"split,omitempty"`
-	Ratio   float64 `toml:"ratio,omitempty" json:"ratio,omitempty"`
-	Target  int     `toml:"target,omitempty" json:"target,omitempty"`
+	Name    string   `toml:"name,omitempty" json:"name,omitempty"`
+	Command string   `toml:"command,omitempty" json:"command,omitempty"`
+	Agent   string   `toml:"agent,omitempty" json:"agent,omitempty"`
+	Model   string   `toml:"model,omitempty" json:"model,omitempty"`
+	Args    []string `toml:"args,omitempty" json:"args,omitempty"`
+	Task    string   `toml:"task,omitempty" json:"task,omitempty"`
+	Cwd     string   `toml:"cwd,omitempty" json:"cwd,omitempty"`
+	Split   string   `toml:"split,omitempty" json:"split,omitempty"`
+	Ratio   float64  `toml:"ratio,omitempty" json:"ratio,omitempty"`
+	Target  int      `toml:"target,omitempty" json:"target,omitempty"`
 }
 
 // RecipeTabConfig describes one tab and its ordered pane layout inside a RecipeConfig.
@@ -59,7 +62,16 @@ func (r RecipeConfig) Normalize() RecipeConfig {
 					Name:    strings.TrimSpace(pane.Name),
 					Command: strings.TrimSpace(pane.Command),
 					Agent:   strings.TrimSpace(pane.Agent),
+					Model:   strings.TrimSpace(pane.Model),
+					Task:    strings.TrimSpace(pane.Task),
 					Cwd:     strings.TrimSpace(pane.Cwd),
+				}
+				if len(pane.Args) > 0 {
+					for _, a := range pane.Args {
+						if t := strings.TrimSpace(a); t != "" {
+							np.Args = append(np.Args, t)
+						}
+					}
 				}
 				if pi > 0 {
 					np.Split = normalizeRecipeSplit(pane.Split)

@@ -159,6 +159,7 @@ go build -ldflags "-s -w -X main.version=0.3.1 -X main.commit=$(git rev-parse --
 | `prefix V` | Paste clipboard image as file path (local & SSH) |
 | `prefix m` / `t` / `:` | Machines / Templates / Run custom command |
 | `prefix *` / `prefix u` / `prefix ctrl+k` / `prefix ctrl+n` | Pin agent / Toggle read-unread / Toggle `--keep` / Rename agent |
+| `^l` / `^a` / `^x` / `^w` *(in Launcher)* | Pick agent model / Queue pane in Multi-Agent Squad tab / Pop pane / Save Squad as `[[recipe]]` |
 | `z` / `e` *(in HERD / Board)* | Cycle agent snooze (`+15m` / `+1h` / until change) / Toggle settle into shelf |
 
 </details>
@@ -173,9 +174,9 @@ ship ls
 ship status
 ship focus t7
 
-# Launch tabs, splits & workspaces
-ship tab --no-focus claude "Audit auth middleware"
-ship split -v codex
+# Launch tabs, splits & workspaces (with optional --model and --task)
+ship tab --no-focus --model opus claude "Audit auth middleware"
+ship split -v --model gpt-5.4 codex
 ship ws new ~/code/api --name api
 
 # Git worktrees (alias: ship worktree)
@@ -184,9 +185,9 @@ ship wt new feat/auth --layout sibling claude "Implement OAuth"
 ship wt rm feat/auth --delete-branch
 ship wt prune
 
-# Workspace layout recipes
+# Workspace layout & multi-agent Squad recipes (supports per-pane model/args/task + {{task}})
 ship recipe save fullstack
-ship recipe run fullstack --cwd ~/code/my-app
+ship recipe run fullstack --here --task "Implement OAuth refresh" --cwd ~/code/my-app
 ```
 
 <details>
@@ -254,6 +255,8 @@ name = "Code"
 [[recipe.tabs.panes]]
 name = "Agent"
 agent = "claude"
+model = "opus"
+task = "{{task}}"
 
 [[recipe.tabs.panes]]
 name = "Tests"
@@ -268,6 +271,12 @@ command = "tail -f dev.log"
 split = "horizontal"
 ratio = 0.50
 target = 1
+
+# Optional per-agent model picker presets (used by ^l Model in Launcher)
+[agent_models]
+claude = ["opus", "sonnet", "haiku"]
+codex = ["gpt-5.4", "o3"]
+antigravity = ["gemini-3.1-pro", "claude-opus-4-6"]
 ```
 
 ### Per-Repository Worktree Config (`.ship.toml`)
