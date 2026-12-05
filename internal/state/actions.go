@@ -2801,7 +2801,7 @@ func (s *AppState) BuildBoardColumns(now time.Time, showShelved, showAll bool) (
 				prog := programs.Resolve(t)
 				st, kind, msg, progPct, unseen := EffectiveTerminalStatus(t, pane)
 				st, msg, unseen = overlayUnreadNotification(unreadNotifByAddr, pane.TerminalAddr, st, msg, unseen)
-				isAgent := prog.IsAgent || (!prog.IsShell && t != nil && t.Status != nil)
+				isAgent := prog.IsAgent || (!prog.IsShell && t != nil && t.Status != nil) || pane.PendingResume != nil
 				if isAgent || st == "blocked" || st == "error" || st == "working" || st == "done" {
 					agentCount++
 				}
@@ -2867,6 +2867,7 @@ func (s *AppState) BuildBoardColumns(now time.Time, showShelved, showAll bool) (
 					SnoozeMode:    snoozeMode,
 					Settled:       settled,
 					Mounted:       true,
+					PendingResume: pane.PendingResume,
 				})
 			}
 		}

@@ -173,6 +173,7 @@ type AgentEntry struct {
 	Depth         int
 	TreePrefix    string
 	Mounted       bool
+	PendingResume *PendingAgentResume
 }
 
 // SidebarSpaceRowKind differentiates machine headers, top-level workspace rows, and expanded
@@ -403,49 +404,50 @@ const (
 
 // ModalState stores UI state for the currently open modal overlay.
 type ModalState struct {
-	Kind             ModalKind
-	Title            string
-	Prompt           string
-	Query            string
-	Cursor           int
-	Scroll           int
-	Selected         int
-	InputAction      InputAction
-	ConfirmAction    ConfirmAction
-	ConfirmMessage   string
-	TargetWS         int
-	TargetTab        int
-	TargetPane       layout.PaneID
-	PickerItems      []string
-	PromptID         uint64
-	TargetAddr       string
-	Items            []NavigatorItem
-	LauncherItems    []LauncherItem
-	PaletteItems     []PaletteItem
-	LauncherMode     LauncherMode
-	TaskPrompt       string
-	TaskPromptTarget string            // agent key / name (or "squad") that TaskPrompt was typed for
-	ModelInput       string            // Launcher model text buffer while LauncherMode == LauncherModel
-	ModelTargetKey   string            // canonical agent key being edited in LauncherModel
-	LauncherModels   map[string]string // per-agent-key chosen model IDs during Launcher session
-	SquadPanes       []SquadPaneSpec   // queued panes for multi-agent Squad tab (^a to add)
-	LaunchTarget     string            // "", "tab", "split-v", "split-h" (Launcher target chip)
-	CaptureKey       bool              // Help/Keybind editor: waiting for keypress
-	CaptureDirect    bool              // Help/Keybind editor: record direct combo instead of prefix+KEY
-	CaptureField     string            // TOML field being rebound
-	CaptureLabel     string            // human label being rebound
-	PendingSpec      string            // candidate spec awaiting conflict override confirmation
-	ConflictSummary  string            // colliding action label(s)
-	KeysDirty        bool              // unsaved keybinding changes exist
-	Extra            string            // secondary field (e.g. machine name or selected launcher key)
-	RowActionKind    string            // "agent" or "workspace" (for ModalRowActions)
-	RowActionPinned  bool              // current pin state for ModalRowActions
-	RowActionSettled bool              // current settle state for ModalRowActions
-	RowActionSnoozed bool              // current snooze state for ModalRowActions
-	RowActionStatus  string            // current agent status for ModalRowActions
-	HasAnchor        bool              // desktop popover positioning near clicked control (e.g. ▾)
-	AnchorX          int
-	AnchorY          int
+	Kind                   ModalKind
+	Title                  string
+	Prompt                 string
+	Query                  string
+	Cursor                 int
+	Scroll                 int
+	Selected               int
+	InputAction            InputAction
+	ConfirmAction          ConfirmAction
+	ConfirmMessage         string
+	TargetWS               int
+	TargetTab              int
+	TargetPane             layout.PaneID
+	PickerItems            []string
+	PromptID               uint64
+	TargetAddr             string
+	Items                  []NavigatorItem
+	LauncherItems          []LauncherItem
+	PaletteItems           []PaletteItem
+	LauncherMode           LauncherMode
+	TaskPrompt             string
+	TaskPromptTarget       string              // agent key / name (or "squad") that TaskPrompt was typed for
+	ModelInput             string              // Launcher model text buffer while LauncherMode == LauncherModel
+	ModelTargetKey         string              // canonical agent key being edited in LauncherModel
+	LauncherModels         map[string]string   // per-agent-key chosen model IDs during Launcher session
+	SquadPanes             []SquadPaneSpec     // queued panes for multi-agent Squad tab (^a to add)
+	LaunchTarget           string              // "", "tab", "split-v", "split-h" (Launcher target chip)
+	CaptureKey             bool                // Help/Keybind editor: waiting for keypress
+	CaptureDirect          bool                // Help/Keybind editor: record direct combo instead of prefix+KEY
+	CaptureField           string              // TOML field being rebound
+	CaptureLabel           string              // human label being rebound
+	PendingSpec            string              // candidate spec awaiting conflict override confirmation
+	ConflictSummary        string              // colliding action label(s)
+	KeysDirty              bool                // unsaved keybinding changes exist
+	Extra                  string              // secondary field (e.g. machine name or selected launcher key)
+	RowActionKind          string              // "agent" or "workspace" (for ModalRowActions)
+	RowActionPinned        bool                // current pin state for ModalRowActions
+	RowActionSettled       bool                // current settle state for ModalRowActions
+	RowActionSnoozed       bool                // current snooze state for ModalRowActions
+	RowActionStatus        string              // current agent status for ModalRowActions
+	RowActionPendingResume *PendingAgentResume // interrupted-agent resume candidate for ModalRowActions
+	HasAnchor              bool                // desktop popover positioning near clicked control (e.g. ▾)
+	AnchorX                int
+	AnchorY                int
 
 	// New Workspace folder tree & autocomplete state (ModalNewWorkspace)
 	DirBrowsePath string

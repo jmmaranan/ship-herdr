@@ -381,7 +381,10 @@ func renderBoardModal(
 			rightTag := formatShelfTag(e, now)
 			rightFg := pal.Overlay0
 			if rightTag == "" {
-				if e.Progress != nil && e.Status == "working" {
+				if e.PendingResume != nil {
+					rightTag = "interrupted"
+					rightFg = pal.Yellow
+				} else if e.Progress != nil && e.Status == "working" {
 					rightTag = fmt.Sprintf("%d%%", *e.Progress)
 					rightFg = pal.Accent
 				} else if e.StatusMs > 0 {
@@ -399,6 +402,9 @@ func renderBoardModal(
 			nameText := state.MaskTargetIP(e.PaneName)
 			if e.Pinned {
 				nameText += " ★"
+			}
+			if e.PendingResume != nil {
+				nameText += " ↻"
 			}
 			nameFg := pal.Text
 			if isShelved {
@@ -428,6 +434,11 @@ func renderBoardModal(
 			// Line 2: status message or telling title
 			if actualH >= 3 {
 				detail := strings.TrimSpace(e.Message)
+				isResumeDetail := false
+				if detail == "" && e.PendingResume != nil {
+					detail = formatPendingResumeSummary(e.PendingResume)
+					isResumeDetail = true
+				}
 				if detail == "" {
 					if t, ok := programs.IsTellingTitle(e.Title, e.TerminalAddr, e.Program); ok {
 						detail = t
@@ -439,6 +450,8 @@ func renderBoardModal(
 				detailFg := pal.Subtext0
 				if isShelved {
 					detailFg = pal.Overlay0
+				} else if isResumeDetail {
+					detailFg = pal.Yellow
 				} else {
 					switch e.Status {
 					case "blocked":
@@ -666,6 +679,17 @@ func renderBoardModal(
 			if isMobile {
 				compactMob := inner.W < 40
 				btns = append(btns, modalActionBtn{"board:focus", HotkeyChip{Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary, Compact: compactMob}})
+				if selectedEntry.PendingResume != nil {
+					resLbl := "Resume"
+					if inner.W < 34 {
+						resLbl = "Res"
+					}
+					resTone := ChipPrimaryTonal
+					if selectedEntry.PendingResume.NeedsPick {
+						resTone = ChipIdle
+					}
+					btns = append(btns, modalActionBtn{"board:resume", HotkeyChip{Label: resLbl, HotkeyIdx: -1, Tone: resTone, Compact: compactMob}})
+				}
 				if selectedEntry.Status == "blocked" {
 					btns = append(btns,
 						modalActionBtn{"board:yes", HotkeyChip{Label: "Yes", HotkeyIdx: -1, Tone: ChipPrimaryTonal, Compact: compactMob}},
@@ -698,6 +722,17 @@ func renderBoardModal(
 				}
 			} else {
 				btns = append(btns, modalActionBtn{"board:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
+				if selectedEntry.PendingResume != nil {
+					resLbl := "Resume"
+					resTone := ChipSuccess
+					if selectedEntry.PendingResume.NeedsPick {
+						resTone = ChipIdle
+						if inner.W >= 80 {
+							resLbl = "Resume (manual)"
+						}
+					}
+					btns = append(btns, modalActionBtn{"board:resume", HotkeyChip{KeyHint: "R", Label: resLbl, HotkeyIdx: -1, Tone: resTone}})
+				}
 				if selectedEntry.Status == "blocked" {
 					btns = append(btns,
 						modalActionBtn{"board:yes", HotkeyChip{KeyHint: "y", Label: "Yes", HotkeyIdx: -1, Tone: ChipSuccess}},
@@ -750,6 +785,30 @@ func drawSquareFrame(screen tcell.Screen, r layout.Rect, bg, borderFg tcell.Colo
 		screen.SetContent(x0, y, '│', nil, st)
 		screen.SetContent(x1, y, '│', nil, st)
 	}
+}
+
+func formatPendingResumeSummary(pr *state.PendingAgentResume) string {
+	if pr == nil {
+		return ""
+	}
+	name := pr.AgentName
+	if name == "" {
+		name = pr.AgentKey
+	}
+	if pr.NeedsPick {
+		return "↻ Resume " + name + " (manual)"
+	}
+	if pr.SessionID != "" {
+		sid := pr.SessionID
+		if len(sid) > 12 {
+			sid = sid[:12] + "…"
+		}
+		return "↻ Resume " + name + " (" + sid + ")"
+	}
+	if len(pr.Argv) > 1 {
+		return "↻ Resume " + name + " (" + pr.Argv[len(pr.Argv)-1] + ")"
+	}
+	return "↻ Resume " + name
 }
 
 func workingSpinnerGlyph(now time.Time) rune {

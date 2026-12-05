@@ -1775,9 +1775,9 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			m.WorktreeFocusField = 1
 		case "tab:switch", "tab:new", "tab:rename", "tab:close":
 			a.handleTabListModalAction(ctx, m, b.ID)
-		case "pane:focus", "pane:split_v", "pane:split_h", "pane:zoom", "pane:rename", "pane:break", "pane:close":
+		case "pane:focus", "pane:resume", "pane:split_v", "pane:split_h", "pane:zoom", "pane:rename", "pane:break", "pane:close":
 			a.handlePaneListModalAction(ctx, m, b.ID)
-		case "board:search", "board:shelved", "board:all", "board:focus", "board:yes", "board:no", "board:reply", "board:interrupt", "board:pin", "board:settle", "board:snooze":
+		case "board:search", "board:shelved", "board:all", "board:focus", "board:resume", "board:yes", "board:no", "board:reply", "board:interrupt", "board:pin", "board:settle", "board:snooze":
 			a.handleBoardModalAction(ctx, m, b.ID)
 		default:
 			if strings.HasPrefix(b.ID, "board:col:") {

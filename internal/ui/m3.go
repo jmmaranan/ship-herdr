@@ -105,11 +105,20 @@ func BuildRowActionItems(m *state.ModalState) []RowActionItem {
 	}
 	items := []RowActionItem{
 		{ID: "row:agent_open", Label: "Open Terminal", Sublabel: "Respond natively inside agent PTY", Shortcut: "Enter"},
-		{ID: "row:agent_reply", Label: "Send Reply Line", Sublabel: "Send text + Enter via hc", Shortcut: "r"},
-		{ID: "row:agent_pin", Label: pinLabel, Sublabel: "Syncs shared herdr.pinned label", Shortcut: "*"},
-		{ID: "row:agent_rename", Label: "Rename Agent", Sublabel: "Set custom agent display name", Shortcut: "R"},
-		{ID: "row:agent_unread", Label: "Toggle Read / Unread", Sublabel: "Syncs shared herdr.seen state", Shortcut: "u"},
 	}
+	if pr := m.RowActionPendingResume; pr != nil {
+		sub := formatPendingResumeSummary(pr)
+		if pr.NeedsPick {
+			sub = "Multiple panes share folder — resume manually"
+		}
+		items = append(items, RowActionItem{ID: "row:agent_resume", Label: "Resume Interrupted Agent", Sublabel: sub, Shortcut: "m"})
+	}
+	items = append(items,
+		RowActionItem{ID: "row:agent_reply", Label: "Send Reply Line", Sublabel: "Send text + Enter via hc", Shortcut: "r"},
+		RowActionItem{ID: "row:agent_pin", Label: pinLabel, Sublabel: "Syncs shared herdr.pinned label", Shortcut: "*"},
+		RowActionItem{ID: "row:agent_rename", Label: "Rename Agent", Sublabel: "Set custom agent display name", Shortcut: "R"},
+		RowActionItem{ID: "row:agent_unread", Label: "Toggle Read / Unread", Sublabel: "Syncs shared herdr.seen state", Shortcut: "u"},
+	)
 	if m.RowActionStatus != "working" && m.RowActionStatus != "blocked" && m.RowActionStatus != "error" {
 		settleLabel := "Settle into Shelf"
 		if m.RowActionSettled {

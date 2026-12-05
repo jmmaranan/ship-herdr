@@ -1133,6 +1133,9 @@ func renderPaneListModal(
 					name = addr
 				}
 				name = state.MaskTargetIP(name)
+				if pane != nil && pane.PendingResume != nil {
+					name += "  " + formatPendingResumeSummary(pane.PendingResume)
+				}
 				stLbl := tcell.StyleDefault.Background(rowBg).Foreground(pal.Text)
 				if isSel || isFocused {
 					stLbl = stLbl.Bold(true)
@@ -1145,6 +1148,15 @@ func renderPaneListModal(
 	if actionBarH > 0 {
 		var btns []modalActionBtn
 		hasPanes := tab != nil && len(paneIDs) > 0
+		var selPane *state.Pane
+		if hasPanes && m.Selected >= 0 && m.Selected < len(paneIDs) {
+			selPane = tab.Panes[paneIDs[m.Selected]]
+		}
+		hasPendingResume := selPane != nil && selPane.PendingResume != nil
+		resumeTone := ChipSuccess
+		if hasPendingResume && selPane.PendingResume.NeedsPick {
+			resumeTone = ChipIdle
+		}
 		multiOrZoomed := tab != nil && (len(paneIDs) > 1 || tab.Zoomed)
 		zoomLbl := "Zoom"
 		if tab != nil && tab.Zoomed {
@@ -1154,6 +1166,9 @@ func renderPaneListModal(
 		case inner.W >= 88:
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
+			}
+			if hasPendingResume {
+				btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Resume", HotkeyIdx: -1, Tone: resumeTone}})
 			}
 			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "V-Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			btns = append(btns, modalActionBtn{"pane:split_h", HotkeyChip{KeyHint: "-", Label: "H-Split", HotkeyIdx: -1, Tone: ChipIdle}})
@@ -1171,6 +1186,9 @@ func renderPaneListModal(
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
+			if hasPendingResume {
+				btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Resume", HotkeyIdx: -1, Tone: resumeTone}})
+			}
 			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "V-Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			btns = append(btns, modalActionBtn{"pane:split_h", HotkeyChip{KeyHint: "-", Label: "H-Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			if multiOrZoomed {
@@ -1184,6 +1202,9 @@ func renderPaneListModal(
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
+			if hasPendingResume {
+				btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Resume", HotkeyIdx: -1, Tone: resumeTone}})
+			}
 			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Ren", HotkeyIdx: -1, Tone: ChipIdle}})
@@ -1192,6 +1213,9 @@ func renderPaneListModal(
 		default:
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
+			}
+			if hasPendingResume {
+				btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Res", HotkeyIdx: -1, Tone: resumeTone}})
 			}
 			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Spl", HotkeyIdx: -1, Tone: ChipIdle}})
 			if hasPanes {

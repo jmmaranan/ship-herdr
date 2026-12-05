@@ -322,3 +322,138 @@ func TestBootstrapNilForegroundAndUnchangedShellPIDGuard(t *testing.T) {
 		t.Fatalf("M4: expected PendingResume for t1 after first bash foreground, got %+v", p1.PendingResume)
 	}
 }
+
+func TestRestartedTransientNonShellForegroundPreservesAwaiting(t *testing.T) {
+	// L6 regression test: restarted(nil fg) -> foreground(fastfetch) -> foreground(bash)
+	// must keep AwaitingRestartForeground intact across transient non-shell/non-agent startup jobs.
+	a := newTestAppForResume(t)
+	a.cfg.ResumeAgents = "prompt"
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	_, pane, _ := a.state.FindPaneByTerminal("t1")
+	pane.LastAgent = &state.PersistedAgentSession{
+		AgentKey:   "claude",
+		SessionID:  "sess-l6",
+		Cwd:        "/srv/repo",
+		WasRunning: true,
+	}
+
+	restartedPayload, _ := json.Marshal(map[string]any{
+		"address": "t1",
+		"state":   "live",
+		"cwd":     "/srv/repo",
+	})
+	a.applySingleEvent(context.Background(), hc.EventNotification{
+		Method:   "event",
+		Type:     "restarted",
+		Terminal: "t1",
+		Data:     restartedPayload,
+	})
+	if !pane.AwaitingRestartForeground {
+		t.Fatalf("expected AwaitingRestartForeground=true after restarted(nil fg)")
+	}
+
+	// Transient startup command (neither shell nor agent).
+	ffFG, _ := json.Marshal(&hc.Foreground{Name: "fastfetch", Argv: []string{"fastfetch"}, Cwd: "/srv/repo"})
+	a.applySingleEvent(context.Background(), hc.EventNotification{
+		Method:   "event",
+		Type:     "foreground",
+		Terminal: "t1",
+		Data:     ffFG,
+	})
+	if !pane.AwaitingRestartForeground || pane.PendingResume != nil {
+		t.Fatalf("L6: fastfetch should preserve AwaitingRestartForeground=true and not consume it, got awaiting=%v pending=%+v",
+			pane.AwaitingRestartForeground, pane.PendingResume)
+	}
+
+	// Shell prompt arrives after fastfetch exits -> PendingResume is populated!
+	bashFG, _ := json.Marshal(&hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/repo"})
+	a.applySingleEvent(context.Background(), hc.EventNotification{
+		Method:   "event",
+		Type:     "foreground",
+		Terminal: "t1",
+		Data:     bashFG,
+	})
+	if pane.AwaitingRestartForeground || pane.PendingResume == nil || !slices.Equal(pane.PendingResume.Argv, []string{"claude", "--resume", "sess-l6"}) {
+		t.Fatalf("L6: expected PendingResume after fastfetch->bash, got awaiting=%v pending=%+v",
+			pane.AwaitingRestartForeground, pane.PendingResume)
+	}
+}
+
+func TestBoardAndPaneMenuResumeActionsAndNeedsPickGuard(t *testing.T) {
+	a := newTestAppForResume(t)
+	a.cfg.ResumeAgents = "prompt"
+	a.state.AddWorkspace("ship", "/srv/ship", "", "t1")
+	p2 := a.state.SplitFocusedPane(layout.SplitVertical, "t2")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+
+	for _, addr := range []string{"t1", "t2"} {
+		a.state.Terminals[addr] = &hc.Terminal{
+			Address:    addr,
+			State:      "live",
+			Cwd:        "/srv/ship",
+			Foreground: &hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/ship"},
+		}
+	}
+	p1.PendingResume = &state.PendingAgentResume{
+		AgentKey:  "claude",
+		AgentName: "Claude Code",
+		SessionID: "sess-1",
+		Argv:      []string{"claude", "--resume", "sess-1"},
+		Cwd:       "/srv/ship",
+		ExactID:   true,
+	}
+	p2.PendingResume = &state.PendingAgentResume{
+		AgentKey:  "antigravity",
+		AgentName: "Antigravity",
+		Cwd:       "/srv/ship",
+		NeedsPick: true,
+	}
+
+	// 1. board:resume on NeedsPick pane t2 must NEVER dispatch and must toast "resume manually".
+	mBoard := &state.ModalState{Kind: state.ModalBoard, BoardCol: 3, BoardSelAddr: [4]string{"", "", "", "t2"}}
+	a.state.Modal = mBoard
+	a.handleBoardModalAction(context.Background(), mBoard, "board:resume")
+	if p2.PendingResume == nil || !p2.PendingResume.NeedsPick {
+		t.Fatalf("NeedsPick pane t2 PendingResume should remain untouched, got %+v", p2.PendingResume)
+	}
+	if a.state.Toast == nil || a.state.Toast.Message == "" {
+		t.Fatalf("expected manual-resume toast for NeedsPick pane t2")
+	}
+
+	// 2. board:resume on resumable pane t1 reaches resumePaneAgent (with nil hc client -> returns "herdr-core not connected", leaving t2 untouched).
+	mBoard.BoardSelAddr[3] = "t1"
+	a.state.Toast = nil
+	a.handleBoardModalAction(context.Background(), mBoard, "board:resume")
+	if a.state.Toast == nil || a.state.Toast.Message != "herdr-core not connected" {
+		t.Fatalf("expected board:resume on t1 to reach resumePaneAgent dispatch path, got toast=%+v", a.state.Toast)
+	}
+
+	// 3. pane:resume on NeedsPick pane t2 (idx 1) must NOT dispatch and must toast "resume manually".
+	mPane := &state.ModalState{Kind: state.ModalPaneList, Title: "Panes", Selected: 1}
+	a.state.Modal = mPane
+	a.state.Toast = nil
+	a.handlePaneListModalAction(context.Background(), mPane, "pane:resume")
+	if p2.PendingResume == nil || !p2.PendingResume.NeedsPick {
+		t.Fatalf("pane:resume on NeedsPick t2 must not clear PendingResume, got %+v", p2.PendingResume)
+	}
+	if a.state.Toast == nil || a.state.Toast.Message == "" {
+		t.Fatalf("expected manual-resume toast from pane:resume on NeedsPick t2")
+	}
+
+	// 4. pane:resume on resumable pane t1 (idx 0) reaches resumePaneAgent for t1.
+	mPane.Selected = 0
+	a.state.Toast = nil
+	a.handlePaneListModalAction(context.Background(), mPane, "pane:resume")
+	if a.state.Toast == nil || a.state.Toast.Message != "herdr-core not connected" {
+		t.Fatalf("expected pane:resume on t1 to reach resumePaneAgent dispatch path, got toast=%+v", a.state.Toast)
+	}
+
+	// 5. row:agent_resume on NeedsPick t2 sets manual-resume toast and does NOT dispatch.
+	mRow := &state.ModalState{Kind: state.ModalRowActions, RowActionKind: "agent", TargetAddr: "t2", RowActionPendingResume: p2.PendingResume}
+	a.state.Modal = mRow
+	a.state.Toast = nil
+	a.executeRowAction(context.Background(), mRow, 1) // index 1 is row:agent_resume
+	if p2.PendingResume == nil || !p2.PendingResume.NeedsPick || a.state.Toast == nil || a.state.Toast.Message == "" {
+		t.Fatalf("row:agent_resume on NeedsPick t2 failed guard: pending=%+v toast=%+v", p2.PendingResume, a.state.Toast)
+	}
+}

@@ -210,20 +210,25 @@ func (a *App) openAgentRowActionsModal(entry state.AgentEntry) {
 			sub = entry.Workspace
 		}
 	}
+	var pendingResume *state.PendingAgentResume
+	if _, pane, ok := a.state.FindPaneByTerminal(entry.TerminalAddr); ok && pane != nil {
+		pendingResume = pane.PendingResume
+	}
 	a.state.Modal = &state.ModalState{
-		Kind:             state.ModalRowActions,
-		Title:            title,
-		Prompt:           sub,
-		TargetAddr:       entry.TerminalAddr,
-		TargetWS:         entry.WorkspaceIdx,
-		TargetTab:        entry.TabIdx,
-		TargetPane:       entry.PaneID,
-		Extra:            entry.Message,
-		RowActionKind:    "agent",
-		RowActionPinned:  entry.Pinned,
-		RowActionSettled: entry.Settled,
-		RowActionSnoozed: entry.Snoozed,
-		RowActionStatus:  entry.Status,
+		Kind:                   state.ModalRowActions,
+		Title:                  title,
+		Prompt:                 sub,
+		TargetAddr:             entry.TerminalAddr,
+		TargetWS:               entry.WorkspaceIdx,
+		TargetTab:              entry.TabIdx,
+		TargetPane:             entry.PaneID,
+		Extra:                  entry.Message,
+		RowActionKind:          "agent",
+		RowActionPinned:        entry.Pinned,
+		RowActionSettled:       entry.Settled,
+		RowActionSnoozed:       entry.Snoozed,
+		RowActionStatus:        entry.Status,
+		RowActionPendingResume: pendingResume,
 	}
 }
 
@@ -468,6 +473,8 @@ func (a *App) handlePaneListModalKey(ctx context.Context, m *state.ModalState, e
 			a.handlePaneListModalAction(ctx, m, "pane:zoom")
 		case 'r':
 			a.handlePaneListModalAction(ctx, m, "pane:rename")
+		case 'R':
+			a.handlePaneListModalAction(ctx, m, "pane:resume")
 		case '!':
 			a.handlePaneListModalAction(ctx, m, "pane:break")
 		case 'd', 'x':
@@ -518,6 +525,15 @@ func (a *App) handlePaneListModalAction(ctx context.Context, m *state.ModalState
 		a.state.Modal = nil
 		if focusSelected() {
 			a.recomputeAndSync(ctx)
+		}
+	case "pane:resume":
+		if pane := selectedPane(); pane != nil && pane.PendingResume != nil {
+			isErr := !pane.PendingResume.NeedsPick
+			if _, err := a.resumePaneAgent(ctx, pane.TerminalAddr); err != nil {
+				a.state.SetToast(err.Error(), isErr, 4*time.Second)
+			} else {
+				a.state.Modal = nil
+			}
 		}
 	case "pane:split_v":
 		focusSelected()
@@ -659,6 +675,13 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false
 		a.recomputeAndSync(ctx)
+	case "row:agent_resume":
+		if m.TargetAddr != "" {
+			isErr := m.RowActionPendingResume == nil || !m.RowActionPendingResume.NeedsPick
+			if _, err := a.resumePaneAgent(ctx, m.TargetAddr); err != nil {
+				a.state.SetToast(err.Error(), isErr, 4*time.Second)
+			}
+		}
 	case "row:agent_reply":
 		a.openQuickReplyModal(m.TargetAddr, m.Title, m.Extra)
 	case "row:agent_pin":

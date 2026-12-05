@@ -4481,3 +4481,109 @@ func TestMobileTopBarBreathingRoomAndSurfaceContrast(t *testing.T) {
 		}
 	}
 }
+
+func TestBoardAndPaneMenuResumeActions(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	st := state.NewAppState()
+	st.AddWorkspace("ship", "/srv/ship", "", "t1")
+	p2 := st.SplitFocusedPane(layout.SplitVertical, "t2")
+	_, p1, _ := st.FindPaneByTerminal("t1")
+
+	st.Terminals["t1"] = &hc.Terminal{
+		Address:    "t1",
+		State:      "live",
+		Cwd:        "/srv/ship",
+		Foreground: &hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/ship"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address:    "t2",
+		State:      "live",
+		Cwd:        "/srv/ship",
+		Foreground: &hc.Foreground{Name: "claude", Argv: []string{"claude"}, Cwd: "/srv/ship"},
+	}
+	p1.PendingResume = &state.PendingAgentResume{
+		AgentKey:  "claude",
+		AgentName: "Claude Code",
+		SessionID: "sess-ab1234567890",
+		Argv:      []string{"claude", "--resume", "sess-ab1234567890"},
+		Cwd:       "/srv/ship",
+		ExactID:   true,
+	}
+	p2.PendingResume = nil
+
+	hasBtn := func(btns []ModalButtonHit, id string) bool {
+		for _, b := range btns {
+			if b.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Agent Board at desktop (120x34) and mobile (40x24):
+	//    selecting t1 (interrupted) shows ↻ marker and board:resume; selecting t2 (normal) hides board:resume.
+	for _, sz := range [][2]int{{120, 34}, {40, 24}} {
+		sim.SetSize(sz[0], sz[1])
+		st.Modal = &state.ModalState{Kind: state.ModalBoard, BoardCol: 3, BoardSelAddr: [4]string{"", "", "", "t1"}}
+		g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		txt := screenText(sim)
+		if !hasBtn(g.Modal.Buttons, "board:resume") {
+			t.Errorf("Board %dx%d on interrupted pane t1: missing board:resume in %+v\n%s", sz[0], sz[1], g.Modal.Buttons, txt)
+		}
+		if !strings.Contains(txt, "↻") {
+			t.Errorf("Board %dx%d on interrupted pane t1: missing '↻' marker\n%s", sz[0], sz[1], txt)
+		}
+
+		st.Modal = &state.ModalState{Kind: state.ModalBoard, BoardCol: 3, BoardSelAddr: [4]string{"", "", "", "t2"}}
+		gNorm := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		if hasBtn(gNorm.Modal.Buttons, "board:resume") {
+			t.Errorf("Board %dx%d on normal pane t2: unexpected board:resume in %+v", sz[0], sz[1], gNorm.Modal.Buttons)
+		}
+	}
+
+	// 2. Pane Menu (ModalPaneList): pane:resume present when selecting t1 (idx 0), absent when selecting t2 (idx 1).
+	for _, sz := range [][2]int{{120, 34}, {40, 24}} {
+		sim.SetSize(sz[0], sz[1])
+		st.Modal = &state.ModalState{Kind: state.ModalPaneList, Title: "Panes", Selected: 0}
+		g1 := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		if !hasBtn(g1.Modal.Buttons, "pane:resume") {
+			t.Errorf("PaneList %dx%d on interrupted pane t1: missing pane:resume in %+v", sz[0], sz[1], g1.Modal.Buttons)
+		}
+		if !strings.Contains(screenText(sim), "↻") {
+			t.Errorf("PaneList %dx%d on interrupted pane t1: missing '↻' badge", sz[0], sz[1])
+		}
+
+		st.Modal = &state.ModalState{Kind: state.ModalPaneList, Title: "Panes", Selected: 1}
+		g2 := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		if hasBtn(g2.Modal.Buttons, "pane:resume") {
+			t.Errorf("PaneList %dx%d on normal pane t2: unexpected pane:resume in %+v", sz[0], sz[1], g2.Modal.Buttons)
+		}
+	}
+
+	// 3. Sidebar Agent Row Actions: row:agent_resume present iff RowActionPendingResume != nil.
+	withResume := BuildRowActionItems(&state.ModalState{RowActionKind: "agent", RowActionPendingResume: p1.PendingResume})
+	withoutResume := BuildRowActionItems(&state.ModalState{RowActionKind: "agent"})
+	foundWith, foundWithout := false, false
+	for _, it := range withResume {
+		if it.ID == "row:agent_resume" {
+			foundWith = true
+		}
+	}
+	for _, it := range withoutResume {
+		if it.ID == "row:agent_resume" {
+			foundWithout = true
+		}
+	}
+	if !foundWith || foundWithout {
+		t.Errorf("BuildRowActionItems row:agent_resume: with=%v without=%v, want true/false", foundWith, foundWithout)
+	}
+}

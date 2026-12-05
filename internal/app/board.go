@@ -263,6 +263,8 @@ func (a *App) handleBoardModalKey(ctx context.Context, m *state.ModalState, ev *
 			a.handleBoardModalAction(ctx, m, "board:no")
 		case 'r':
 			a.handleBoardModalAction(ctx, m, "board:reply")
+		case 'R':
+			a.handleBoardModalAction(ctx, m, "board:resume")
 		case 'c', 'x':
 			a.handleBoardModalAction(ctx, m, "board:interrupt")
 		case '*':
@@ -324,6 +326,16 @@ func (a *App) handleBoardModalAction(ctx context.Context, m *state.ModalState, a
 	switch actionID {
 	case "board:focus":
 		a.focusBoardEntry(ctx, e)
+	case "board:resume":
+		if e.PendingResume == nil {
+			return
+		}
+		if _, err := a.resumePaneAgent(ctx, e.TerminalAddr); err != nil {
+			a.state.SetToast(err.Error(), !e.PendingResume.NeedsPick, 4*time.Second)
+		} else {
+			cols, _ := a.boardColumnsForModal(m)
+			a.syncBoardColumnAnchor(m, cols, m.BoardCol)
+		}
 	case "board:yes":
 		a.quickApproveOrDeny(ctx, e.TerminalAddr, e.PaneName, e.Status, true)
 	case "board:no":
