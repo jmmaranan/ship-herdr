@@ -415,6 +415,36 @@ func TestPaneVTPendingResizeAndPostResizeSettleHold(t *testing.T) {
 	}
 }
 
+func TestWrapTrackerBottomRowEdgeCasesV011(t *testing.T) {
+	// 1. Backspace at bottom-right corner of a 4-col terminal moves (3, h-1) -> (2, h-1)
+	// without scrolling; must NOT be mistaken for a bottom-row soft-wrap.
+	p := NewPaneVT(4, 3, 50)
+	defer p.Close()
+	p.Write([]byte("aa\r\nbb\r\nccdd\b"))
+	if p.wt.scrWrapped[1] {
+		t.Fatalf("backspace at (w-1, h-1) falsely marked scrWrapped[1]=true")
+	}
+
+	// 2. LF at (w-1, h-1) followed by CSI 2 G (CHA 2) scrolls once then moves to col 1;
+	// syncScrollback must run in the CSI G handler before onCursorMove so it is NOT
+	// mistaken for a bottom-row soft-wrap.
+	p2 := NewPaneVT(10, 3, 50)
+	defer p2.Close()
+	p2.Write([]byte("row0\r\nrow1\r\n0123456789\n\x1b[2G"))
+	if p2.ScrollbackLen() != len(p2.wt.sbWrapped) {
+		t.Fatalf("LF+CHA drifted sbWrapped: sbLen=%d len(sbWrapped)=%d", p2.ScrollbackLen(), len(p2.wt.sbWrapped))
+	}
+	if p2.wt.scrWrapped[1] {
+		t.Fatalf("LF+CHA at (w-1, h-1) falsely marked scrWrapped[1]=true")
+	}
+
+	// 3. Consecutive LFs (> height) and ESC D (IND) keep sbWrapped in lockstep with ScrollbackLen.
+	p2.Write([]byte("\n\n\n\n\x1bD\x1bD"))
+	if p2.ScrollbackLen() != len(p2.wt.sbWrapped) {
+		t.Fatalf("multi-LF/IND drifted sbWrapped: sbLen=%d len(sbWrapped)=%d", p2.ScrollbackLen(), len(p2.wt.sbWrapped))
+	}
+}
+
 func BenchmarkReflowResize5000Lines(b *testing.B) {
 	p := NewPaneVT(100, 50, 5000)
 	p.DrainReplies(func([]byte) {})

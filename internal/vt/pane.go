@@ -39,11 +39,11 @@ type PaneVT struct {
 	collapseHoldAtomic atomic.Bool
 	keyboardAtomic     atomic.Uint32 // packed: low 8 bits = active kittyFlags, bits 8..15 = modifyOtherKeys
 	renderGen          atomic.Uint64
-	closed       bool
-	draining     bool
-	drainDone    chan struct{}
-	replyMu      sync.RWMutex
-	onReply      func([]byte)
+	closed             bool
+	draining           bool
+	drainDone          chan struct{}
+	replyMu            sync.RWMutex
+	onReply            func([]byte)
 
 	// DEC Mode 2026 synchronized output state (`CSI ? 2026 h` ... `CSI ? 2026 l`).
 	// Streams incoming bytes directly into p.emu while pinning the visible viewport on the
@@ -109,7 +109,9 @@ func NewPaneVT(cols, rows, scrollback int) *PaneVT {
 		scrollback = DefaultScrollbackLines
 	}
 	emu := xvt.NewSafeEmulator(cols, rows)
-	emu.SetScrollbackSize(scrollback)
+	// Keep emu's transient staging scrollback larger than any single 16 KiB write chunk so
+	// ScrollbackLen() never wraps mid-chunk before applyToEmuLocked drains it into p.sb.
+	emu.SetScrollbackSize(max(scrollback, 32*1024))
 	sb := newCompactScrollback(scrollback)
 	p := &PaneVT{
 		emu: emu,
@@ -558,6 +560,9 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 		chunk := data[:nChunk]
 		data = data[nChunk:]
 		_, _ = emu.Write(chunk)
+		if p.wt != nil {
+			p.wt.syncScrollback()
+		}
 		if p.wt != nil && p.wt.consumeSBCleared() {
 			p.scrollOffset = 0
 			p.scrolled.Store(false)
@@ -566,6 +571,9 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 		if n := emu.ScrollbackLen(); n > 0 {
 			p.sb.PushUVLines(emu.Scrollback().Lines())
 			clearEmuScrollback(emu)
+			if p.wt != nil {
+				p.wt.resetSeenSBLen()
+			}
 			pushed += n
 		}
 	}
