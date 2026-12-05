@@ -75,8 +75,8 @@ func (a *App) startControlServer(appCtx context.Context) {
 
 func (a *App) tryTakeoverControlSocket(appCtx context.Context, path string, handler control.Handler) (control.PingResult, bool) {
 	var holder control.PingResult
-	deadline := time.Now().Add(2 * time.Second)
-	for attempt := 0; attempt < 4 && time.Now().Before(deadline); attempt++ {
+	deadline := time.Now().Add(3 * time.Second)
+	for attempt := 0; attempt < 5 && time.Now().Before(deadline); attempt++ {
 		rctx, cancel := context.WithTimeout(appCtx, 1500*time.Millisecond)
 		rep, err := control.Send(rctx, path, control.Request{Op: "release"})
 		cancel()
@@ -92,7 +92,7 @@ func (a *App) tryTakeoverControlSocket(appCtx context.Context, path string, hand
 
 		// Poll briefly for the holder to finish closing its listener and releasing flock.
 		// If another standby instance races in and claims the socket first, loop and ask it to release too.
-		waitUntil := time.Now().Add(250 * time.Millisecond)
+		waitUntil := time.Now().Add(400 * time.Millisecond)
 		if waitUntil.After(deadline) {
 			waitUntil = deadline
 		}

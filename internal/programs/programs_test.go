@@ -574,6 +574,11 @@ func TestResolveArgvGenericPathSegmentsDoNotFalseMatchAgents(t *testing.T) {
 		{[]string{"node", "cli.js", "codex"}, "node"},
 		{[]string{"python3", "run.py", "claude", "--help"}, "python"},
 		{[]string{"node", "/home/dev/proj/node_modules/some-lib/agent/x.js"}, "node"},
+		{[]string{"python3", "-m", "pytest", "tests/agent"}, "python"},
+		{[]string{"python3", "-m", "pytest", "-k", "codex"}, "python"},
+		{[]string{"python3", "-c", "print(1)", "claude"}, "python"},
+		{[]string{"node", "-e", "1", "codex"}, "node"},
+		{[]string{"bun", "--eval", "console.log(1)", "claude"}, "bun"},
 	}
 	for _, tc := range nonAgents {
 		got := Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: tc.argv[0], Argv: tc.argv}})

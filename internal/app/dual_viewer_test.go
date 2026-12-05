@@ -156,11 +156,12 @@ func TestDualViewerHerdrAppAndShipNeovimSync(t *testing.T) {
 	defer shipClient.Close()
 
 	a := New(sim, shipClient, Options{
-		Session:    session,
-		HCBinary:   hcPath,
-		ExtraEnv:   env,
-		ConfigPath: filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
-		InitialCwd: tmpDir,
+		Session:       session,
+		ControlSocket: filepath.Join(tmpDir, "run", "ctrl.sock"),
+		HCBinary:      hcPath,
+		ExtraEnv:      env,
+		ConfigPath:    filepath.Join(tmpDir, "config", "ship-herdr", "config.toml"),
+		InitialCwd:    tmpDir,
 	})
 	runCtx, runCancel := context.WithCancel(ctx)
 	runDone := make(chan error, 1)

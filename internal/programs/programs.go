@@ -591,10 +591,12 @@ func resolveArgv(argv []string, reported bool) (Info, bool) {
 	}
 
 	// Unwrap interpreters (`node .../claude.js`, `npx codex`, `uvx --from aider-chat aider`, `python3 -X utf8 -m aider`).
-	// Skip value-taking flags and runner subcommands; stop once we hit an unmatched script path/file
-	// so positional arguments passed to user scripts (`python3 manage.py agent`, `node cli.js codex`) never false-match.
+	// Skip value-taking flags and runner subcommands; stop on inline-code flags (`-c`, `-e`/`--eval`/`-p`),
+	// after a `-m <module>` target, or once we hit an unmatched script path/file so positional arguments
+	// passed to user scripts (`python3 manage.py agent`, `python3 -m pytest tests/agent`, `node -e 1 codex`) never false-match.
 	if interpreters[firstLow] {
 		skipNext := false
+		breakAfterNext := false
 		for _, arg := range argv[1:] {
 			if skipNext {
 				skipNext = false
@@ -604,6 +606,13 @@ func resolveArgv(argv []string, reported bool) (Info, bool) {
 				continue
 			}
 			if strings.HasPrefix(arg, "-") {
+				if isInlineCodeFlag(firstLow, arg) {
+					break
+				}
+				if (firstLow == "python" || firstLow == "python3") && arg == "-m" {
+					breakAfterNext = true
+					continue
+				}
 				if takesFlagValue(firstLow, arg) {
 					skipNext = true
 				}
@@ -611,7 +620,7 @@ func resolveArgv(argv []string, reported bool) (Info, bool) {
 			}
 			b := baseExec(arg)
 			stem := stripScriptExt(b)
-			if runnerSubcommands[strings.ToLower(b)] && !strings.ContainsAny(arg, `/\`) {
+			if !breakAfterNext && runnerSubcommands[strings.ToLower(b)] && !strings.ContainsAny(arg, `/\`) {
 				continue
 			}
 			if info, ok := lookup(stem); ok && !interpreters[strings.ToLower(info.Key)] {
@@ -621,7 +630,7 @@ func resolveArgv(argv []string, reported bool) (Info, bool) {
 			if info, ok := matchPackageInstallSegment(arg); ok {
 				return info, true
 			}
-			if strings.ContainsAny(arg, `/\`) || stem != b {
+			if breakAfterNext || strings.ContainsAny(arg, `/\`) || stem != b {
 				break
 			}
 		}
@@ -679,6 +688,19 @@ func takesFlagValue(cmd, flag string) bool {
 		return false
 	}
 	return flagValueArgs[cmd][flag]
+}
+
+func isInlineCodeFlag(cmd, flag string) bool {
+	if i := strings.IndexByte(flag, '='); i >= 0 {
+		flag = flag[:i]
+	}
+	switch cmd {
+	case "python", "python3":
+		return flag == "-c"
+	case "node", "bun", "deno":
+		return flag == "-e" || flag == "--eval" || flag == "-p" || flag == "--print"
+	}
+	return false
 }
 
 // matchPackageInstallSegment matches ONLY the top-level package directory immediately
