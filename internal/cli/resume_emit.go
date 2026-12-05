@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +49,10 @@ func runResume(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 		return 2
 	}
 	if len(args) == 1 {
+		if strings.HasPrefix(args[0], "-") {
+			fmt.Fprintf(stderr, "ship resume: unknown flag %q\n", args[0])
+			return 2
+		}
 		cmdArgs["terminal"] = args[0]
 	}
 	rep, err := sendControl(ctx, opts, control.Request{
@@ -106,6 +112,7 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 		fromClaudeHook bool
 		clearMode      bool
 		ttyPath        = "/dev/tty"
+		ttyExplicit    = false
 		argv           []string
 	)
 
@@ -161,6 +168,7 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 			}
 			i++
 			ttyPath = args[i]
+			ttyExplicit = true
 		default:
 			fmt.Fprintf(stderr, "ship resume-emit: unknown flag %q (put command args after --)\n", a)
 			return 2
@@ -227,7 +235,7 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 		if fromClaudeHook {
 			fallback = nil
 		}
-		if wrote, err := writeOSC7577(ttyPath, fallback, seq); err != nil {
+		if wrote, err := writeOSC7577(ctx, ttyPath, ttyExplicit, pid, fallback, seq); err != nil {
 			fmt.Fprintf(stderr, "ship resume-emit: write osc7577: %v\n", err)
 			return 1
 		} else {
@@ -281,16 +289,48 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 	return 0
 }
 
-func writeOSC7577(ttyPath string, fallback io.Writer, seq string) (bool, error) {
+func openAndWriteTTY(path, seq string) (bool, error) {
+	if path == "" || path == "-" {
+		return false, nil
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return false, err
+	}
+	_, werr := io.WriteString(f, seq)
+	cerr := f.Close()
+	if werr != nil {
+		return false, werr
+	}
+	return true, cerr
+}
+
+func writeOSC7577(ctx context.Context, ttyPath string, ttyExplicit bool, ownerPID int, fallback io.Writer, seq string) (bool, error) {
+	return writeOSC7577WithResolver(ctx, ttyPath, ttyExplicit, ownerPID, fallback, seq, resolveProcessTTY)
+}
+
+func writeOSC7577WithResolver(
+	ctx context.Context,
+	ttyPath string,
+	ttyExplicit bool,
+	ownerPID int,
+	fallback io.Writer,
+	seq string,
+	ttyResolver func(context.Context, int) string,
+) (bool, error) {
 	if ttyPath != "" && ttyPath != "-" {
-		f, err := os.OpenFile(ttyPath, os.O_WRONLY, 0)
-		if err == nil {
-			_, werr := io.WriteString(f, seq)
-			cerr := f.Close()
-			if werr != nil {
-				return false, werr
+		if wrote, err := openAndWriteTTY(ttyPath, seq); err == nil && wrote {
+			return true, nil
+		}
+		// Detached hook runners (e.g. Claude Code spawning hooks with setsid/detached: true)
+		// lose their controlling /dev/tty (ENXIO). Fall back to the live owner process's PTY
+		// device (e.g. /proc/<ownerPID>/fd/1 -> /dev/pts/N, or `ps -o tty=` on macOS/BSD).
+		if !ttyExplicit && ownerPID > 0 && ttyResolver != nil {
+			if ownerTTY := ttyResolver(ctx, ownerPID); ownerTTY != "" && ownerTTY != ttyPath {
+				if wrote, err := openAndWriteTTY(ownerTTY, seq); err == nil && wrote {
+					return true, nil
+				}
 			}
-			return true, cerr
 		}
 	}
 	if fallback != nil {
@@ -300,9 +340,69 @@ func writeOSC7577(ttyPath string, fallback io.Writer, seq string) (bool, error) 
 	return false, nil
 }
 
+func isSafeTTYDevicePath(path string) bool {
+	if path == "" || path == "/dev/tty" {
+		return false
+	}
+	clean := filepath.Clean(path)
+	if clean != path || strings.Contains(clean, "..") {
+		return false
+	}
+	if filepath.Base(clean) == "ptmx" {
+		return false
+	}
+	return strings.HasPrefix(clean, "/dev/pts/") || strings.HasPrefix(clean, "/dev/tty")
+}
+
+func isCharDevice(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+func parsePSTTYName(raw string) string {
+	tty := strings.TrimSpace(raw)
+	if tty == "" || tty == "?" || tty == "??" || strings.HasPrefix(tty, "/") || strings.Contains(tty, "..") {
+		return ""
+	}
+	candidate := filepath.Join("/dev", tty)
+	if !isSafeTTYDevicePath(candidate) {
+		return ""
+	}
+	return candidate
+}
+
+func resolveProcessTTY(ctx context.Context, pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	// Linux fast path: inspect /proc/<pid>/fd/{1,2,0} with zero subprocess overhead.
+	for _, fd := range []string{"1", "2", "0"} {
+		target, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%s", pid, fd))
+		if err != nil {
+			continue
+		}
+		if isSafeTTYDevicePath(target) && isCharDevice(target) {
+			return target
+		}
+	}
+	// Portable fallback for macOS/BSD where /proc is unavailable.
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		pctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(pctx, "ps", "-o", "tty=", "-p", strconv.Itoa(pid)).Output()
+		if err == nil {
+			if candidate := parsePSTTYName(string(out)); candidate != "" && isCharDevice(candidate) {
+				return candidate
+			}
+		}
+	}
+	return ""
+}
+
 // resolveHookOwnerPID walks up from startPID past short-lived `-c` shell wrappers
 // (e.g. `sh -c "ship resume-emit ..."`) so herdr-core tracks the live parent agent PID
 // rather than an ephemeral hook subshell that exits immediately.
+// Off Linux, inspectShellWrapperProc uses `ps` (bounded to at most 8 hops, ~10ms each).
 func resolveHookOwnerPID(startPID int) int {
 	cur := startPID
 	for hop := 0; hop < 8 && cur > 1; hop++ {
@@ -315,44 +415,61 @@ func resolveHookOwnerPID(startPID int) int {
 	return cur
 }
 
-// inspectShellWrapperProc checks whether pid is a `-c` shell wrapper on Linux via /proc.
-// On non-Linux systems (no /proc), it returns (0, false) so resolveHookOwnerPID falls back to PPID.
-func inspectShellWrapperProc(pid int) (ppid int, isShellWrapper bool) {
-	statRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0, false
-	}
-	statStr := string(statRaw)
-	closeParen := strings.LastIndex(statStr, ")")
-	if closeParen < 0 || closeParen+2 >= len(statStr) {
-		return 0, false
-	}
-	fields := strings.Fields(statStr[closeParen+2:])
-	if len(fields) < 2 {
-		return 0, false
-	}
-	parsedPPID, err := strconv.Atoi(fields[1])
-	if err != nil || parsedPPID <= 1 {
-		return 0, false
-	}
-	cmdRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil || len(cmdRaw) == 0 {
-		return parsedPPID, false
-	}
-	parts := strings.Split(strings.TrimRight(string(cmdRaw), "\x00"), "\x00")
+func isShellDashCArgv(parts []string) bool {
 	if len(parts) < 2 {
-		return parsedPPID, false
+		return false
 	}
 	base := strings.TrimPrefix(strings.ToLower(filepath.Base(parts[0])), "-")
 	switch base {
 	case "sh", "bash", "dash", "zsh", "fish", "ksh", "ash":
 	default:
-		return parsedPPID, false
+		return false
 	}
 	for _, arg := range parts[1:] {
 		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg[1:], 'c') {
-			return parsedPPID, true
+			return true
 		}
 	}
-	return parsedPPID, false
+	return false
+}
+
+// inspectShellWrapperProc checks whether pid is a `-c` shell wrapper (via /proc on Linux,
+// or `ps -o ppid=,args=` on macOS/BSD).
+func inspectShellWrapperProc(pid int) (ppid int, isShellWrapper bool) {
+	if statRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+		statStr := string(statRaw)
+		closeParen := strings.LastIndex(statStr, ")")
+		if closeParen < 0 || closeParen+2 >= len(statStr) {
+			return 0, false
+		}
+		fields := strings.Fields(statStr[closeParen+2:])
+		if len(fields) < 2 {
+			return 0, false
+		}
+		parsedPPID, err := strconv.Atoi(fields[1])
+		if err != nil || parsedPPID <= 1 {
+			return 0, false
+		}
+		cmdRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		if err != nil || len(cmdRaw) == 0 {
+			return parsedPPID, false
+		}
+		parts := strings.Split(strings.TrimRight(string(cmdRaw), "\x00"), "\x00")
+		return parsedPPID, isShellDashCArgv(parts)
+	}
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		pctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(pctx, "ps", "-o", "ppid=,args=", "-p", strconv.Itoa(pid)).Output()
+		if err == nil {
+			fields := strings.Fields(string(out))
+			if len(fields) >= 2 {
+				parsedPPID, perr := strconv.Atoi(fields[0])
+				if perr == nil && parsedPPID > 1 {
+					return parsedPPID, isShellDashCArgv(fields[1:])
+				}
+			}
+		}
+	}
+	return 0, false
 }

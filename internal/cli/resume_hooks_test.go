@@ -146,3 +146,85 @@ func TestResumeEmitFromClaudeHookWritesOSC7577(t *testing.T) {
 		t.Fatalf("claude hook mode leaked OSC 7577 to stdout: %q", out.String())
 	}
 }
+
+func TestWriteOSC7577OwnerTTYFallbackAndSafety(t *testing.T) {
+	// 1. Safe TTY device path validation.
+	for _, good := range []string{"/dev/pts/0", "/dev/pts/34", "/dev/ttys003", "/dev/tty0"} {
+		if !isSafeTTYDevicePath(good) {
+			t.Errorf("isSafeTTYDevicePath(%q) = false, want true", good)
+		}
+	}
+	for _, bad := range []string{"", "/dev/tty", "/dev/null", "/dev/ptmx", "/dev/pts/ptmx", "/tmp/tty", "/dev/pts/../null", "/dev/pts/34/../1"} {
+		if isSafeTTYDevicePath(bad) {
+			t.Errorf("isSafeTTYDevicePath(%q) = true, want false", bad)
+		}
+	}
+
+	// 2. ps tty name parsing.
+	if got := parsePSTTYName("  pts/34 \n"); got != "/dev/pts/34" {
+		t.Errorf("parsePSTTYName(pts/34) = %q, want /dev/pts/34", got)
+	}
+	if got := parsePSTTYName("ttys007"); got != "/dev/ttys007" {
+		t.Errorf("parsePSTTYName(ttys007) = %q, want /dev/ttys007", got)
+	}
+	for _, bad := range []string{"", "?", "??", "/etc/passwd", "../pts/1", "tty"} {
+		if got := parsePSTTYName(bad); got != "" {
+			t.Errorf("parsePSTTYName(%q) = %q, want empty", bad, got)
+		}
+	}
+
+	// 3. Detached hook fallback: when default /dev/tty fails (ENXIO), resolves owner PTY and writes there.
+	dir := t.TempDir()
+	missingTTY := filepath.Join(dir, "missing-dev-tty")
+	ownerPTY := filepath.Join(dir, "owner-pty")
+	if err := os.WriteFile(ownerPTY, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	called := 0
+	wrote, err := writeOSC7577WithResolver(
+		context.Background(),
+		missingTTY,
+		false, // not explicit --tty
+		9999,
+		nil,
+		"\x1b]7577;test\x07",
+		func(_ context.Context, pid int) string {
+			called++
+			if pid != 9999 {
+				t.Errorf("resolver pid = %d, want 9999", pid)
+			}
+			return ownerPTY
+		},
+	)
+	if err != nil || !wrote || called != 1 {
+		t.Fatalf("detached owner-PTY fallback failed: wrote=%v err=%v called=%d", wrote, err, called)
+	}
+	got, _ := os.ReadFile(ownerPTY)
+	if string(got) != "\x1b]7577;test\x07" {
+		t.Fatalf("ownerPTY content = %q, want OSC 7577 frame", string(got))
+	}
+
+	// 4. Explicit --tty must NOT fall back to owner PTY when missing.
+	called = 0
+	wrote, err = writeOSC7577WithResolver(
+		context.Background(),
+		missingTTY,
+		true, // explicit --tty
+		9999,
+		nil,
+		"\x1b]7577;test\x07",
+		func(_ context.Context, _ int) string {
+			called++
+			return ownerPTY
+		},
+	)
+	if err != nil || wrote || called != 0 {
+		t.Fatalf("explicit missing --tty should not invoke owner resolver: wrote=%v err=%v called=%d", wrote, err, called)
+	}
+
+	// 5. `ship resume` rejects unknown flags instead of treating them as terminal addresses.
+	var out, errBuf bytes.Buffer
+	if code := runResume(context.Background(), []string{"--dry-run"}, GlobalOptions{ForceText: true}, &out, &errBuf); code != 2 {
+		t.Fatalf("runResume(--dry-run) code = %d, want 2 (err=%q)", code, errBuf.String())
+	}
+}
