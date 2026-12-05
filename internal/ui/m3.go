@@ -204,24 +204,66 @@ func renderMobileNavBar(screen tcell.Screen, st *state.AppState, geom *ViewGeome
 	dests := []navDest{
 		{id: "nav:ship", label: shipLabel, shortLabel: "Ship", badge: shipBadge, badgeColor: pal.Yellow},
 		{id: "nav:spaces", label: "Spaces", shortLabel: "Spc"},
-		{id: "nav:herd", label: "Herd", shortLabel: "Herd", badge: herdBadge, badgeColor: herdBadgeCol},
+		{id: "nav:herd", label: "Herd", shortLabel: "Hrd", badge: herdBadge, badgeColor: herdBadgeCol},
 		{id: "nav:files", label: "Files", shortLabel: "Files"},
 		{id: "nav:changes", label: "Changes", shortLabel: "Chg", badge: chgBadge, badgeColor: pal.Yellow},
 	}
 
 	baseStyle := tcell.StyleDefault.Background(barBg).Foreground(pal.Subtext0)
-	var blankLB, labelLB lineBuf
-	blankLB.reset(area.W, " ", baseStyle)
+	canvasBg := m3SurfaceBg(pal, tcell.ColorDefault, pal.SurfaceLowest)
+	topPadStyle := tcell.StyleDefault.Background(canvasBg).Foreground(barBg)
+	botPadStyle := tcell.StyleDefault.Background(canvasBg).Foreground(barBg)
+	var topPadLB, botPadLB, labelLB lineBuf
+	topPadLB.reset(area.W, "▄", topPadStyle)
+	botPadLB.reset(area.W, "▀", botPadStyle)
 	labelLB.reset(area.W, " ", baseStyle)
 
-	segW := area.W / len(dests)
-	if segW < 4 {
-		segW = 4
+	// Keep an exact 1-cell outer margin on both sides and distribute any remainder cells
+	// symmetrically across the segments (center-out) so badges like Herd•1 and Ship↑ stay visible.
+	n := len(dests)
+	outerMargin := 0
+	if area.W >= n*4+2 {
+		outerMargin = 1
 	}
+	usableW := area.W - 2*outerMargin
+	baseSegW := usableW / n
+	if baseSegW < 1 {
+		baseSegW = 1
+	}
+	rem := usableW - baseSegW*n
+	segWidths := make([]int, n)
+	for i := range segWidths {
+		segWidths[i] = baseSegW
+	}
+	// Distribute remainder center-out: Herd(2), Spaces(1), Files(3), Ship(0), Changes(4).
+	remOrder := []int{2, 1, 3, 0, 4}
+	for _, idx := range remOrder {
+		if rem <= 0 {
+			break
+		}
+		if idx < n {
+			segWidths[idx]++
+			rem--
+		}
+	}
+	totalSegW := 0
+	for _, w := range segWidths {
+		totalSegW += w
+	}
+	leftPad := (area.W - totalSegW) / 2
+	if leftPad < 0 {
+		leftPad = 0
+	}
+
+	curSX := leftPad
 	for i, d := range dests {
-		sx := i * segW
-		sw := segW
-		if i == len(dests)-1 {
+		sx := curSX
+		sw := segWidths[i]
+		curSX += sw
+		if sx >= area.W {
+			continue
+		}
+		if sx+sw > area.W {
 			sw = area.W - sx
 		}
 		if sw <= 0 {
@@ -229,24 +271,40 @@ func renderMobileNavBar(screen tcell.Screen, st *state.AppState, geom *ViewGeome
 		}
 		isActive := d.id == activeDest
 
-		// Record full touch hitbox covering the entire destination column.
+		// Record full-height touch hitbox (extending outer edges into left/right margins).
+		hitX := area.X + sx
+		hitW := sw
+		if i == 0 {
+			hitW += sx
+			hitX = area.X
+		}
+		if i == n-1 {
+			hitW = (area.X + area.W) - hitX
+		}
 		geom.MobileNavButtons = append(geom.MobileNavButtons, ModalButtonHit{
 			ID:   d.id,
-			Rect: layout.Rect{X: area.X + sx, Y: area.Y, W: sw, H: area.H},
+			Rect: layout.Rect{X: hitX, Y: area.Y, W: hitW, H: area.H},
 		})
 
+		// Badges (e.g. Herd •1 attention, Ship ↑ update) outrank full label length.
 		baseLbl := d.label
-		if d.shortLabel != "" && runewidth.StringWidth(baseLbl+d.badge)+2 > sw {
+		badgeW := runewidth.StringWidth(d.badge)
+		if d.shortLabel != "" && runewidth.StringWidth(baseLbl)+badgeW+2 > sw {
 			baseLbl = d.shortLabel
 		}
-		showBadge := d.badge != "" && runewidth.StringWidth(baseLbl+d.badge)+2 <= sw
+		showBadge := false
 		baseText := baseLbl
-		lbl := baseLbl
-		if showBadge {
-			lbl = baseLbl + d.badge
+		if d.badge != "" && sw-2-badgeW >= 2 {
+			showBadge = true
+			if runewidth.StringWidth(baseText)+badgeW+2 > sw {
+				baseText = truncateRunewidth(baseText, sw-2-badgeW)
+			}
 		} else if runewidth.StringWidth(baseText)+2 > sw {
-			baseText = truncateRunewidth(baseLbl, maxInt(1, sw-2))
-			lbl = baseText
+			baseText = truncateRunewidth(baseText, maxInt(1, sw-2))
+		}
+		lbl := baseText
+		if showBadge {
+			lbl = baseText + d.badge
 		}
 		pillW := runewidth.StringWidth(lbl) + 2
 		px := sx + maxInt(0, (sw-pillW)/2)
@@ -271,10 +329,13 @@ func renderMobileNavBar(screen tcell.Screen, st *state.AppState, geom *ViewGeome
 
 	labelRow := area.H / 2
 	for r := 0; r < area.H; r++ {
-		if r == labelRow {
+		switch {
+		case r < labelRow:
+			topPadLB.flush(screen, area.X, area.Y+r)
+		case r == labelRow:
 			labelLB.flush(screen, area.X, area.Y+r)
-		} else {
-			blankLB.flush(screen, area.X, area.Y+r)
+		default:
+			botPadLB.flush(screen, area.X, area.Y+r)
 		}
 	}
 }

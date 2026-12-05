@@ -2138,8 +2138,8 @@ func TestM3DesignSystemDesktopRailMobileNavTilesAndSheets(t *testing.T) {
 		t.Fatalf("mobile Terminal must NOT show a docked Approve/Deny toolbar, got %+v", gMob.MobileActionBarRect)
 	}
 	mobLines := strings.Split(mobTxt, "\n")
-	if strings.TrimSpace(mobLines[gMob.MobileNavRect.Y]) != "" || strings.TrimSpace(mobLines[gMob.MobileNavRect.Y+2]) != "" {
-		t.Errorf("expected blank top/bottom padding rows around vertically centered mobile nav bar:\n%q\n%q\n%q",
+	if strings.Trim(mobLines[gMob.MobileNavRect.Y], "▄") != "" || strings.Trim(mobLines[gMob.MobileNavRect.Y+2], "▀") != "" {
+		t.Errorf("expected half-character ▄/▀ top/bottom padding rows around vertically centered mobile nav bar:\n%q\n%q\n%q",
 			mobLines[gMob.MobileNavRect.Y], mobLines[gMob.MobileNavRect.Y+1], mobLines[gMob.MobileNavRect.Y+2])
 	}
 	navCenterLine := mobLines[gMob.MobileNavRect.Y+1]
@@ -4277,6 +4277,124 @@ func TestDialogFooterConsistencyNoHeaderCloseAndBottomLauncherControls(t *testin
 		Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 		if txt := screenText(sim); !strings.Contains(txt, "my-branch") {
 			t.Errorf("Rename Tab 50x%d: input text overwritten by footer:\n%s", h, txt)
+		}
+	}
+}
+
+func TestMobileBoardSearchTouchEntryAndNavBarCentering(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+	st := state.NewAppState()
+	st.Terminals["t1"] = &hc.Terminal{
+		Address: "t1",
+		State:   "live",
+		Status:  &hc.Status{State: "blocked", App: "claude", Message: "Approve?"},
+		Labels:  map[string]string{"ship.name": "Claude"},
+	}
+	st.Terminals["t2"] = &hc.Terminal{
+		Address: "t2",
+		State:   "live",
+		Status:  &hc.Status{State: "done", App: "codex", Message: "Finished"},
+		Labels:  map[string]string{"ship.name": "Codex", "ship.settled": "1"},
+	}
+	st.AddWorkspace("repo", "/tmp/repo", "", "t1")
+	st.AddTab(0, "codex", "t2")
+
+	// 1. gh#14: Mobile Agent Board always keeps a touchable board:search hit target at 32/36/40/46 cols.
+	for _, w := range []int{32, 36, 40, 46} {
+		sim.SetSize(w, 24)
+		st.Modal = &state.ModalState{Kind: state.ModalBoard, Title: "Agent Board", BoardCol: 0}
+		g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		found := map[string]bool{}
+		for _, b := range g.Modal.Buttons {
+			found[b.ID] = true
+		}
+		for _, id := range []string{"board:search", "board:shelved", "board:all", "close"} {
+			if !found[id] {
+				t.Errorf("mobile Board w=%d missing %q button in %+v\nscreen:\n%s", w, id, g.Modal.Buttons, screenText(sim))
+			}
+		}
+	}
+
+	// 2. gh#15: Mobile bottom nav bar is centered with >=1-cell outer margin, half-char ▄/▀ padding,
+	//    and full-height touch hitboxes across 32/36/40/44/46 cols (with and without ↑ update badge).
+	st.Modal = nil
+	barBg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
+	pillBg := m3SurfaceBg(pal, pal.Focus, pal.SecondaryContainer)
+	for _, withUpdate := range []bool{false, true} {
+		if withUpdate {
+			st.Update = &state.UpdateNotice{CurrentVersion: "0.3.7", LatestVersion: "0.3.8", HasUpdate: true}
+		} else {
+			st.Update = nil
+		}
+		for _, w := range []int{32, 36, 40, 44, 46} {
+			sim.SetSize(w, 24)
+			g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+			nav := g.MobileNavRect
+			if nav.Empty() || nav.H != 3 {
+				t.Fatalf("w=%d upd=%v: expected MobileNavRect H=3, got %+v", w, withUpdate, nav)
+			}
+			// Top row uses ▄ and bottom row uses ▀ in island bg for half-character padding.
+			for x := nav.X; x < nav.X+nav.W; x++ {
+				topR, _, _, _ := sim.GetContent(x, nav.Y)
+				botR, _, _, _ := sim.GetContent(x, nav.Y+2)
+				if topR != '▄' {
+					t.Errorf("w=%d upd=%v x=%d: expected top half-block '▄', got %q", w, withUpdate, x, topR)
+					break
+				}
+				if botR != '▀' {
+					t.Errorf("w=%d upd=%v x=%d: expected bottom half-block '▀', got %q", w, withUpdate, x, botR)
+					break
+				}
+			}
+			// Active Ship pill must never touch column 0 or column w-1 (outer margin >= 1 cell).
+			labelY := nav.Y + 1
+			_, _, leftSt, _ := sim.GetContent(0, labelY)
+			_, leftBg, _ := leftSt.Decompose()
+			_, _, rightSt, _ := sim.GetContent(w-1, labelY)
+			_, rightBg, _ := rightSt.Decompose()
+			if leftBg == pillBg || leftBg != barBg {
+				t.Errorf("w=%d upd=%v: left edge col 0 should be outer barBg margin (not pillBg), got bg=%v", w, withUpdate, leftBg)
+			}
+			if rightBg == pillBg || rightBg != barBg {
+				t.Errorf("w=%d upd=%v: right edge col %d should be outer barBg margin (not pillBg), got bg=%v", w, withUpdate, w-1, rightBg)
+			}
+			// Verify all 5 nav hit targets cover full island height H=3 and span [0, w).
+			if len(g.MobileNavButtons) != 5 {
+				t.Fatalf("w=%d upd=%v: expected 5 MobileNavButtons, got %d", w, withUpdate, len(g.MobileNavButtons))
+			}
+			for _, b := range g.MobileNavButtons {
+				if b.Rect.Y != nav.Y || b.Rect.H != nav.H {
+					t.Errorf("w=%d upd=%v btn %s: expected full-height hitbox Y=%d H=%d, got %+v", w, withUpdate, b.ID, nav.Y, nav.H, b.Rect)
+				}
+			}
+			firstHit := g.MobileNavButtons[0].Rect
+			lastHit := g.MobileNavButtons[4].Rect
+			if firstHit.X != 0 || lastHit.X+lastHit.W != w {
+				t.Errorf("w=%d upd=%v: expected hitboxes to span full width [0,%d), got first=%+v last=%+v", w, withUpdate, w, firstHit, lastHit)
+			}
+			// Check horizontal centering: outer hitboxes span [0, w) with balanced segment widths (|firstW-lastW|<=1).
+			diff := firstHit.W - lastHit.W
+			if diff < -1 || diff > 1 {
+				t.Errorf("w=%d upd=%v: expected balanced outer segments (|firstW-lastW|<=1), got first=%d last=%d", w, withUpdate, firstHit.W, lastHit.W)
+			}
+			// Verify critical badges survive at 36/40/44/46 cols (Herd •1 attention + Ship ↑ update).
+			if w >= 36 {
+				navLine := strings.Split(screenText(sim), "\n")[labelY]
+				if !strings.Contains(navLine, "•1") {
+					t.Errorf("w=%d upd=%v: expected Herd attention badge '•1' preserved on mobile nav bar: %q", w, withUpdate, navLine)
+				}
+				if withUpdate && !strings.Contains(navLine, "↑") {
+					t.Errorf("w=%d upd=%v: expected Ship update badge '↑' preserved on mobile nav bar: %q", w, withUpdate, navLine)
+				}
+			}
 		}
 	}
 }

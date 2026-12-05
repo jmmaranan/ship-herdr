@@ -153,13 +153,18 @@ func renderBoardModal(
 
 	drawFilterRow := func(y int, leftLabel string, leftColor tcell.Color, leftBold bool) {
 		rightX := inner.X + inner.W - 1
+		compactChips := isMobile && inner.W < 40
+		chipGap := 2
+		if compactChips {
+			chipGap = 1
+		}
 		allLbl := "All"
 		allTone := ChipIdle
 		if m.BoardShowAll {
 			allLbl = "All✓"
 			allTone = ChipSecondary
 		}
-		allChip := modalChip(mg, HotkeyChip{KeyHint: "a", Label: allLbl, HotkeyIdx: -1, Tone: allTone})
+		allChip := modalChip(mg, HotkeyChip{KeyHint: "a", Label: allLbl, HotkeyIdx: -1, Tone: allTone, Compact: compactChips})
 		if aw := allChip.Width(); rightX-aw >= inner.X+1 {
 			ax := rightX - aw
 			drawModalHotkeyChip(screen, ax, y, rightX+1, allChip, pal, "board:all", &mg)
@@ -171,11 +176,11 @@ func renderBoardModal(
 		if m.BoardShowShelved {
 			shelfTone = ChipSecondary
 		}
-		shelfChip := modalChip(mg, HotkeyChip{KeyHint: "S", Label: shelfLbl, HotkeyIdx: -1, Tone: shelfTone})
+		shelfChip := modalChip(mg, HotkeyChip{KeyHint: "S", Label: shelfLbl, HotkeyIdx: -1, Tone: shelfTone, Compact: compactChips})
 		if sw := shelfChip.Width(); rightX-sw >= inner.X+1 {
 			sx := rightX - sw
 			drawModalHotkeyChip(screen, sx, y, rightX+1, shelfChip, pal, "board:shelved", &mg)
-			rightX = sx - 2
+			rightX = sx - chipGap
 		}
 
 		searchOpen := m.BoardSearchActive || strings.TrimSpace(m.Query) != ""
@@ -248,13 +253,18 @@ func renderBoardModal(
 		}
 		searchChip := modalChip(mg, HotkeyChip{KeyHint: "/", Label: searchLbl, HotkeyIdx: -1, Tone: ChipIdle})
 		if isMobile || inner.W < 64 {
-			searchChip = HotkeyChip{Label: "/", HotkeyIdx: -1, Tone: ChipIdle, Compact: inner.W < 40}
+			searchChip = HotkeyChip{Label: "/", HotkeyIdx: -1, Tone: ChipIdle, Compact: compactChips}
 		}
-		minLeftW := maxInt(10, runewidth.StringWidth(leftLabel)+2)
-		if fw := searchChip.Width(); rightX-fw >= inner.X+1+minLeftW {
+		// Always reserve the compact '/' touch trigger on mobile (truncating the column header if needed
+		// on ultra-narrow 32-col phones); on desktop keep room for the left summary.
+		minLeftX := inner.X + 1
+		if !isMobile {
+			minLeftX += maxInt(10, runewidth.StringWidth(leftLabel)+2)
+		}
+		if fw := searchChip.Width(); rightX-fw >= minLeftX {
 			fx := rightX - fw
 			drawModalHotkeyChip(screen, fx, y, rightX+1, searchChip, pal, "board:search", &mg)
-			rightX = fx - 2
+			rightX = fx - chipGap
 		}
 
 		if avail := rightX - (inner.X + 1); avail > 3 && leftLabel != "" {
