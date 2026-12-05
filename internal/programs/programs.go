@@ -40,6 +40,8 @@ type Info struct {
 	ModelFlag     string      // flag preceding an explicit model ID (e.g. "--model")
 	ModelAliases  []string    // alternate model flags recognized for dedup/extraction (e.g. "-m")
 	Models        []string    // curated starter model presets for interactive picking
+	ResumeArgs    []string    // template argv with "{id}" placeholder for native session resume (e.g. ["--resume", "{id}"])
+	ContinueArgs  []string    // sole-pane fallback argv when no exact session ID is known (e.g. ["--continue"])
 	IsAgent       bool
 	IsShell       bool
 }
@@ -113,16 +115,16 @@ var catalog = []entry{
 	// --- AI Coding Agents ---
 	// ModelFlag / ModelAliases are populated ONLY for CLIs whose flags are verified
 	// (e.g. amp uses `-m` for --mode, aider uses `-m` for --message, crush/kiro top-level reject --model).
-	{info: Info{Key: "claude", Name: "Claude Code", UnicodeIcon: '✻', NerdIcon: '\U000f06a9', Color: rgb(217, 119, 87), Run: []string{"claude"}, ModelFlag: "--model", Models: []string{"opus", "sonnet", "haiku"}, IsAgent: true}, match: []string{"claude-code"}},
-	{info: Info{Key: "codex", Name: "Codex", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(16, 163, 127), Run: []string{"codex", "--no-daemon"}, ModelFlag: "--model", ModelAliases: []string{"-m"}, IsAgent: true}},
-	{info: Info{Key: "gemini", Name: "Gemini", UnicodeIcon: '✦', NerdIcon: '\U000f04ce', Color: rgb(142, 117, 178), Run: []string{"gemini"}, ModelFlag: "--model", ModelAliases: []string{"-m"}, IsAgent: true}, match: []string{"gemini-cli"}},
-	{info: Info{Key: "antigravity", Name: "Antigravity", UnicodeIcon: '✧', NerdIcon: '\U000f04ce', Color: rgb(66, 133, 244), Run: []string{"agy"}, PromptFlag: "--prompt-interactive", PromptAliases: []string{"-i", "-p", "--print", "--prompt"}, ModelFlag: "--model", IsAgent: true}, match: []string{"agy"}},
-	{info: Info{Key: "opencode", Name: "OpenCode", UnicodeIcon: '◈', NerdIcon: '\U000f06a9', Color: rgb(96, 165, 250), Run: []string{"opencode"}, PromptFlag: "--prompt", IsAgent: true}},
-	{info: Info{Key: "pi", Name: "Pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(245, 158, 11), Run: []string{"pi"}, ModelFlag: "--model", IsAgent: true}},
+	{info: Info{Key: "claude", Name: "Claude Code", UnicodeIcon: '✻', NerdIcon: '\U000f06a9', Color: rgb(217, 119, 87), Run: []string{"claude"}, ModelFlag: "--model", Models: []string{"opus", "sonnet", "haiku"}, ResumeArgs: []string{"--resume", "{id}"}, ContinueArgs: []string{"--continue"}, IsAgent: true}, match: []string{"claude-code"}},
+	{info: Info{Key: "codex", Name: "Codex", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(16, 163, 127), Run: []string{"codex", "--no-daemon"}, ModelFlag: "--model", ModelAliases: []string{"-m"}, ResumeArgs: []string{"resume", "{id}"}, ContinueArgs: []string{"resume", "--last"}, IsAgent: true}},
+	{info: Info{Key: "gemini", Name: "Gemini", UnicodeIcon: '✦', NerdIcon: '\U000f04ce', Color: rgb(142, 117, 178), Run: []string{"gemini"}, ModelFlag: "--model", ModelAliases: []string{"-m"}, ResumeArgs: []string{"--resume", "{id}"}, IsAgent: true}, match: []string{"gemini-cli"}},
+	{info: Info{Key: "antigravity", Name: "Antigravity", UnicodeIcon: '✧', NerdIcon: '\U000f04ce', Color: rgb(66, 133, 244), Run: []string{"agy"}, PromptFlag: "--prompt-interactive", PromptAliases: []string{"-i", "-p", "--print", "--prompt"}, ModelFlag: "--model", ResumeArgs: []string{"--conversation", "{id}"}, ContinueArgs: []string{"--continue"}, IsAgent: true}, match: []string{"agy"}},
+	{info: Info{Key: "opencode", Name: "OpenCode", UnicodeIcon: '◈', NerdIcon: '\U000f06a9', Color: rgb(96, 165, 250), Run: []string{"opencode"}, PromptFlag: "--prompt", ResumeArgs: []string{"--session", "{id}"}, IsAgent: true}},
+	{info: Info{Key: "pi", Name: "Pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(245, 158, 11), Run: []string{"pi"}, ModelFlag: "--model", ResumeArgs: []string{"--session", "{id}"}, IsAgent: true}},
 	{info: Info{Key: "pig", Name: "PiG", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(244, 114, 182), Run: []string{"pig"}, IsAgent: true}},
-	{info: Info{Key: "omp", Name: "oh-my-pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(251, 191, 36), Run: []string{"omp"}, IsAgent: true}, match: []string{"oh-my-pi"}},
+	{info: Info{Key: "omp", Name: "oh-my-pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(251, 191, 36), Run: []string{"omp"}, ResumeArgs: []string{"--resume={id}"}, IsAgent: true}, match: []string{"oh-my-pi"}},
 	{info: Info{Key: "cursor", Name: "Cursor", UnicodeIcon: '▸', NerdIcon: '\U000f06a9', Color: rgb(229, 231, 235), Run: []string{"agent"}, IsAgent: true}, match: []string{"agent", "cursor-agent"}},
-	{info: Info{Key: "copilot", Name: "Copilot", UnicodeIcon: '⌘', NerdIcon: '\uf4b8', Color: rgb(167, 139, 250), Run: []string{"copilot"}, PromptFlag: "--interactive", PromptAliases: []string{"-i", "-p", "--prompt"}, ModelFlag: "--model", IsAgent: true}, match: []string{"github-copilot"}},
+	{info: Info{Key: "copilot", Name: "Copilot", UnicodeIcon: '⌘', NerdIcon: '\uf4b8', Color: rgb(167, 139, 250), Run: []string{"copilot"}, PromptFlag: "--interactive", PromptAliases: []string{"-i", "-p", "--prompt"}, ModelFlag: "--model", ResumeArgs: []string{"--resume={id}"}, IsAgent: true}, match: []string{"github-copilot"}},
 	{info: Info{Key: "amp", Name: "Amp", UnicodeIcon: '↯', NerdIcon: '\uf0e7', Color: rgb(251, 191, 36), Run: []string{"amp"}, ModelFlag: "--model", IsAgent: true}},
 	{info: Info{Key: "grok", Name: "Grok", UnicodeIcon: '✕', NerdIcon: '\U000f06a9', Color: rgb(226, 232, 240), Run: []string{"grok"}, ModelFlag: "--model", ModelAliases: []string{"-m"}, IsAgent: true}, match: []string{"grok-build"}},
 	{info: Info{Key: "goose", Name: "goose", UnicodeIcon: '❖', NerdIcon: '\U000f06a9', Color: rgb(45, 212, 191), Run: []string{"goose"}, IsAgent: true}},
@@ -180,6 +182,8 @@ type Override struct {
 	ModelFlag     string
 	ModelAliases  []string
 	Models        []string
+	ResumeArgs    []string
+	ContinueArgs  []string
 	Disabled      bool
 }
 
@@ -215,6 +219,12 @@ func cloneInfo(in Info) Info {
 	}
 	if len(in.Models) > 0 {
 		cp.Models = append([]string(nil), in.Models...)
+	}
+	if len(in.ResumeArgs) > 0 {
+		cp.ResumeArgs = append([]string(nil), in.ResumeArgs...)
+	}
+	if len(in.ContinueArgs) > 0 {
+		cp.ContinueArgs = append([]string(nil), in.ContinueArgs...)
 	}
 	return cp
 }
@@ -363,6 +373,16 @@ func ApplyOverrides(overrides map[string]Override) {
 			}
 			if len(ov.Models) > 0 {
 				ent.info.Models = append([]string(nil), ov.Models...)
+			}
+			if len(ov.ResumeArgs) == 1 && ov.ResumeArgs[0] == "-" {
+				ent.info.ResumeArgs = nil
+			} else if len(ov.ResumeArgs) > 0 {
+				ent.info.ResumeArgs = append([]string(nil), ov.ResumeArgs...)
+			}
+			if len(ov.ContinueArgs) == 1 && ov.ContinueArgs[0] == "-" {
+				ent.info.ContinueArgs = nil
+			} else if len(ov.ContinueArgs) > 0 {
+				ent.info.ContinueArgs = append([]string(nil), ov.ContinueArgs...)
 			}
 			for _, al := range ov.Aliases {
 				na := strings.ToLower(strings.TrimSpace(al))

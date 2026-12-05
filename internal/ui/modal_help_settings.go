@@ -284,6 +284,8 @@ func BuildSettingsRows(cfg config.Config) []SettingsRow {
 		{"mouse", "Mouse support", boolStr(cfg.Mouse)},
 		{"confirm_close", "Confirm before close", boolStr(cfg.ConfirmClose)},
 		{"keep_terminals", "Keep terminals on loss (--keep)", boolStr(cfg.KeepTerminals)},
+		{"resume_agents", "Resume interrupted agents", cfg.ResumeAgents},
+		{"resume_delay_ms", "Resume stagger delay", fmt.Sprintf("%d ms", cfg.ResumeDelayMs)},
 		{"check_updates", "Update checks", boolStr(cfg.CheckUpdates)},
 		{"scrollback_lines", "Scrollback buffer", fmt.Sprintf("%d lines", cfg.ScrollbackLines)},
 		{"keybindings", "Keybindings", "edit ›"},

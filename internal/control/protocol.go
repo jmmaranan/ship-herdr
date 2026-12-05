@@ -410,6 +410,13 @@ func BuiltinCommands() []CommandSpec {
 			},
 		},
 		{
+			Name:        "agent.resume",
+			Description: "Resume interrupted coding agent(s) after a restart (Layer 2 fallback when not already resumed via OSC 7577)",
+			Args: []CommandArg{
+				{Name: "terminal", Type: "string", Description: "Optional terminal address to resume (omit to resume all safely resumable interrupted panes)"},
+			},
+		},
+		{
 			Name:        "ui.sidebar",
 			Description: "Show, hide, toggle, or configure sidebar (or mobile Inbox) grouping, sorting, and filtering",
 			Args: []CommandArg{

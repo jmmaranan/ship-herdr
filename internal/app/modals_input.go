@@ -674,6 +674,29 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		a.cfg.ConfirmClose = !a.cfg.ConfirmClose
 	case "keep_terminals":
 		a.cfg.KeepTerminals = !a.cfg.KeepTerminals
+	case "resume_agents":
+		modes := []string{"prompt", "auto", "off"}
+		idx := 0
+		for i, v := range modes {
+			if strings.EqualFold(v, a.cfg.ResumeAgents) {
+				idx = i
+				break
+			}
+		}
+		if delta < 0 {
+			idx = (idx + len(modes) - 1) % len(modes)
+		} else {
+			idx = (idx + 1) % len(modes)
+		}
+		a.cfg.ResumeAgents = modes[idx]
+	case "resume_delay_ms":
+		a.cfg.ResumeDelayMs += delta * 50
+		if a.cfg.ResumeDelayMs < 0 {
+			a.cfg.ResumeDelayMs = 0
+		}
+		if a.cfg.ResumeDelayMs > 5000 {
+			a.cfg.ResumeDelayMs = 5000
+		}
 	case "check_updates":
 		a.cfg.CheckUpdates = !a.cfg.CheckUpdates
 		if a.cfg.CheckUpdates && a.state.Update == nil {

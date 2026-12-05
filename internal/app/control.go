@@ -1050,6 +1050,28 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		}
 		return control.Response{OK: true, Data: map[string]any{"terminal": addr, "name": name}}
 
+	case "agent.resume":
+		target := strings.TrimSpace(argString(args, "terminal"))
+		if target == "" {
+			target = strings.TrimSpace(argString(args, "id"))
+		}
+		if target != "" {
+			dispatched, err := a.resumePaneAgent(ctx, target)
+			if err != nil {
+				return control.Response{OK: false, Error: err.Error()}
+			}
+			resumed := []string{}
+			if dispatched {
+				resumed = []string{target}
+			}
+			return control.Response{OK: true, Data: map[string]any{"resumed": resumed, "skipped": 0}}
+		}
+		resumed, skipped := a.resumeAllPendingAgents(ctx)
+		if resumed == nil {
+			resumed = []string{}
+		}
+		return control.Response{OK: true, Data: map[string]any{"resumed": resumed, "skipped": skipped}}
+
 	case "ui.sidebar":
 		mode := strings.ToLower(strings.TrimSpace(argString(args, "mode")))
 		_, hasGroup := args["group"]

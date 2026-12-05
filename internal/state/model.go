@@ -41,14 +41,55 @@ func (m InputMode) String() string {
 	}
 }
 
+// PersistedAgentSession records the last-seen coding agent and native session reference
+// for a pane so ship-herdr can offer or automate Layer 2 recovery after a reboot/restart
+// when herdr-core did not already resume the process via OSC 7577.
+type PersistedAgentSession struct {
+	AgentKey   string   `json:"agent_key,omitempty"`
+	SessionID  string   `json:"session_id,omitempty"`
+	ResumeArgv []string `json:"resume_argv,omitempty"`
+	Cwd        string   `json:"cwd,omitempty"`
+	ShellPID   uint32   `json:"shell_pid,omitempty"`
+	WasRunning bool     `json:"was_running,omitempty"`
+	UpdatedMs  uint64   `json:"updated_ms,omitempty"`
+}
+
+// Clone returns a deep copy of s.
+func (s *PersistedAgentSession) Clone() *PersistedAgentSession {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if len(s.ResumeArgv) > 0 {
+		cp.ResumeArgv = append([]string(nil), s.ResumeArgv...)
+	}
+	return &cp
+}
+
+// PendingAgentResume holds a computed Layer 2 recovery action for an interrupted pane
+// (runtime-only, not persisted to doc state).
+type PendingAgentResume struct {
+	AgentKey  string
+	AgentName string
+	SessionID string
+	Argv      []string
+	Cwd       string
+	ExactID   bool // true when resuming a specific session ID or explicit argv
+	NeedsPick bool // true when multiple interrupted panes share cwd with no session ID
+}
+
 // Pane binds a BSP layout leaf to a herdr-core terminal address.
 type Pane struct {
-	ID                  layout.PaneID
-	TerminalAddr        string
-	CustomName          string
-	SeenSeq             uint64
-	LastStatusChangeSeq uint64
-	LastKnownCwd        string
+	ID                        layout.PaneID
+	TerminalAddr              string
+	CustomName                string
+	SeenSeq                   uint64
+	LastStatusChangeSeq       uint64
+	LastKnownCwd              string
+	LastAgent                 *PersistedAgentSession
+	PendingResume             *PendingAgentResume
+	AgentSeenLive             bool // runtime-only: true once an agent was observed running in this pane since startup/restart
+	AwaitingRestartForeground bool // runtime-only: true after a restarted event until the first foreground event arrives
 }
 
 // Tab contains a BSP layout and its pane records.

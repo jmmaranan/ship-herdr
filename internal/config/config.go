@@ -47,6 +47,8 @@ type Config struct {
 	ConfirmClose         bool                           `toml:"confirm_close"`
 	Mouse                bool                           `toml:"mouse"`
 	KeepTerminals        bool                           `toml:"keep_terminals"`
+	ResumeAgents         string                         `toml:"resume_agents"`   // "prompt" (default), "auto", "off"
+	ResumeDelayMs        int                            `toml:"resume_delay_ms"` // stagger delay between auto-resumed agents (ms)
 	CheckUpdates         bool                           `toml:"check_updates"`
 	ToastDurationMs      int                            `toml:"toast_duration_ms"`
 	Editor               string                         `toml:"editor"`
@@ -71,6 +73,8 @@ type AgentOverrideConfig struct {
 	ModelFlag     string   `toml:"model_flag,omitempty"`     // e.g. "--model" ("-" disables)
 	ModelAliases  []string `toml:"model_aliases,omitempty"`  // alternate model flags (e.g. ["-m"])
 	Models        []string `toml:"models,omitempty"`         // model picker presets
+	ResumeArgs    []string `toml:"resume_args,omitempty"`    // resume template with "{id}" placeholder (["-"] disables)
+	ContinueArgs  []string `toml:"continue_args,omitempty"`  // sole-pane fallback args when no session ID is known (["-"] disables)
 	Disabled      bool     `toml:"disabled,omitempty"`       // hide from Quick Agent Launcher
 }
 
@@ -108,6 +112,8 @@ func (c Config) ProgramOverrides() map[string]programs.Override {
 			ModelFlag:     strings.TrimSpace(ag.ModelFlag),
 			ModelAliases:  append([]string(nil), ag.ModelAliases...),
 			Models:        append([]string(nil), ag.Models...),
+			ResumeArgs:    append([]string(nil), ag.ResumeArgs...),
+			ContinueArgs:  append([]string(nil), ag.ContinueArgs...),
 			Disabled:      ag.Disabled,
 		}
 		if r := []rune(strings.TrimSpace(ag.Icon)); len(r) == 1 {
@@ -274,6 +280,8 @@ func Default() Config {
 		ConfirmClose:         true,
 		Mouse:                true,
 		KeepTerminals:        true,
+		ResumeAgents:         "prompt",
+		ResumeDelayMs:        150,
 		CheckUpdates:         true,
 		ToastDurationMs:      3000,
 		Editor:               "",
@@ -497,6 +505,18 @@ func Load(path string) (Config, *Keymap, []string) {
 	}
 	if cfg.ToastDurationMs <= 0 {
 		cfg.ToastDurationMs = 3000
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.ResumeAgents)) {
+	case "prompt", "auto", "off":
+		cfg.ResumeAgents = strings.ToLower(strings.TrimSpace(cfg.ResumeAgents))
+	default:
+		cfg.ResumeAgents = "prompt"
+	}
+	if cfg.ResumeDelayMs < 0 {
+		cfg.ResumeDelayMs = 0
+	}
+	if cfg.ResumeDelayMs > 5000 {
+		cfg.ResumeDelayMs = 5000
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.Notifications)) {
 	case "auto", "osc", "desktop", "off":

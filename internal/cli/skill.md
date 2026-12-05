@@ -113,4 +113,11 @@ ship do ui.notifications --action list --filter unread
 ship do ui.toast --message "PR ready for review"
 ```
 
+## Agent Session Resume Across Restarts (OSC 7577 + Fallback)
+
+`ship` supports hybrid agent recovery across reboots and `herdr-core` restarts:
+- **Layer 1 (Native OSC 7577):** `ship resume-emit [--pid <pid>] [--cwd <dir>] [--agent <key>] [--session <id>] [--from-claude-hook] [--clear] [-- <argv...>]` signs and writes `herdr-core`'s OSC 7577 sequence when `$OSC7577_TOKEN` is set (so `hc` resumes the agent natively via `hc __resume`) and also tags `ship.resume_*` labels on the terminal.
+- **Hook installer:** `ship hook install claude` (or `uninstall` / `status`, `--dry-run`) installs a `SessionStart` hook in `~/.claude/settings.json` calling `ship resume-emit --from-claude-hook`.
+- **Layer 2 (Fallback):** `ship resume [terminal]` (or Command Palette → *Resume interrupted agents* / `ship do agent.resume`) resumes interrupted panes that came back at a bare shell, using config-driven `resume_args` / `continue_args` templates under `[agents.<key>]` (default `resume_agents = "prompt"`; set `"auto"` or `"off"` in `config.toml`).
+
 Run `ship commands` (or `ship do <command> --help`) to inspect every command and its exact arguments, `ship doctor [--report|--json]` to verify `hc` daemon, control socket, config, and agent health, `ship prompt` / `ship pick` for interactive user prompts, and `ship skill install` to install or update this skill file.

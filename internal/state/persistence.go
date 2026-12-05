@@ -56,10 +56,11 @@ type PersistedTab struct {
 }
 
 type PersistedPane struct {
-	ID           layout.PaneID `json:"id"`
-	TerminalAddr string        `json:"terminal_addr"`
-	CustomName   string        `json:"custom_name,omitempty"`
-	LastKnownCwd string        `json:"last_known_cwd,omitempty"`
+	ID           layout.PaneID          `json:"id"`
+	TerminalAddr string                 `json:"terminal_addr"`
+	CustomName   string                 `json:"custom_name,omitempty"`
+	LastKnownCwd string                 `json:"last_known_cwd,omitempty"`
+	LastAgent    *PersistedAgentSession `json:"last_agent,omitempty"`
 }
 
 // ExportDoc builds a PersistedDoc snapshot from current state.
@@ -118,6 +119,7 @@ func (s *AppState) ExportDoc() PersistedDoc {
 						TerminalAddr: pane.TerminalAddr,
 						CustomName:   pane.CustomName,
 						LastKnownCwd: pane.LastKnownCwd,
+						LastAgent:    pane.LastAgent.Clone(),
 					})
 				}
 			}
@@ -244,6 +246,7 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 							TerminalAddr: pp.TerminalAddr,
 							CustomName:   pp.CustomName,
 							LastKnownCwd: pp.LastKnownCwd,
+							LastAgent:    pp.LastAgent.Clone(),
 						}
 					}
 					tl := pt.Layout

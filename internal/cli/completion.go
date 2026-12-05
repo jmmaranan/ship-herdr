@@ -113,7 +113,7 @@ _ship_completions() {
   fi
 
   local global_flags="--session --socket --control-socket --hc --config --theme --layout --json --text --nested --takeover --skill --version --help"
-  local subcommands="ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread prompt pick skill do commands completion doctor update help"
+  local subcommands="ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor update help"
   local agents="claude codex gemini opencode pi agy cursor copilot amp aider"
   local themes="%s"
 
@@ -523,6 +523,9 @@ _ship() {
     'prompt:Prompt the user for text input via TUI modal'
     'pick:Present a filterable picker modal and return the selected item'
     'skill:Install, print, or locate the ship runtime agent skill'
+    'hook:Install, uninstall, or inspect agent session-resume hooks'
+    'resume:Resume interrupted coding agent(s) after a restart'
+    'resume-emit:Emit OSC 7577 resume report and session labels'
     'update:Check for or install ship-herdr updates'
     'help:Show CLI usage and help'
   )
@@ -895,7 +898,7 @@ function __ship_targets
   '
 end
 
-set -l __ship_subcmds ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread prompt pick skill do commands completion doctor update help
+set -l __ship_subcmds ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor update help
 set -l __ship_agents claude codex gemini opencode pi agy cursor copilot amp aider
 
 complete -c ship -f
@@ -948,6 +951,9 @@ complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a doctor 
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a prompt -d 'Prompt the user for text input via TUI modal'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a pick -d 'Present a filterable picker modal'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a skill -d 'Install or print the ship runtime agent skill'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a hook -d 'Manage agent session-resume hooks'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a resume -d 'Resume interrupted coding agent(s) after a restart'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a resume-emit -d 'Emit OSC 7577 resume report and session labels'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a update -d 'Check for or install ship updates'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a help -d 'Show help'
 

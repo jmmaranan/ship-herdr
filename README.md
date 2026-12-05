@@ -127,7 +127,8 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 - [**Configuration**](https://github.com/jmmaranan/ship-herdr/wiki/Configuration) — `config.toml` options, themes, keybindings, `[agent_models]`, and custom `[agents.<key>]` overrides
 - [**Squads & Recipes**](https://github.com/jmmaranan/ship-herdr/wiki/Squads-and-Recipes) — Multi-agent Squad tabs, per-pane model picker, `[[recipe]]` templates & `{{task}}`
 - [**Agent Board & HERD**](https://github.com/jmmaranan/ship-herdr/wiki/Agent-Board-and-Herd) — HERD inbox triage, Kanban Board, working timers, pins, snooze & notifications
-- [**CLI & Doctor**](https://github.com/jmmaranan/ship-herdr/wiki/CLI-and-Doctor) — Live socket CLI (`ship ls`, `tab`, `split`, `do`), headless fallbacks, `ship doctor --report` & completions
+- [**CLI & Doctor**](https://github.com/jmmaranan/ship-herdr/wiki/CLI-and-Doctor) — Live socket CLI (`ship ls`, `tab`, `split`, `do`, `resume`, `resume-emit`, `hook install`), headless fallbacks, `ship doctor --report` & completions
+- **Hybrid Agent Resume (`OSC 7577` + Fallback):** Run `ship hook install claude` to emit `herdr-core`'s native `OSC 7577` resume reports (plus `ship.resume_*` labels). Configure `resume_agents` (`"prompt"` default, `"auto"`, `"off"`), `resume_delay_ms`, and per-agent `[agents.<key>]` `resume_args` / `continue_args` in `config.toml`, or trigger recovery with `ship resume` / `ship do agent.resume` / Command Palette → *Resume interrupted agents*.
 - [**Remote SSH & Worktrees**](https://github.com/jmmaranan/ship-herdr/wiki/Remote-SSH-and-Worktrees) — Remote `hc` hosts, `ship wt` layouts, `.ship.toml` trust hooks & clipboard image paste
 
 ---

@@ -826,6 +826,12 @@ func (a *App) bootstrap(ctx context.Context) error {
 
 	// Reconcile persisted workspaces, herdr-app docs, and live core terminals.
 	a.state.RestoreAndReconcileWithHerdrApp(docRes.Value, herdrAppDocs, sub.Initial.Terminals)
+	for _, t := range sub.Initial.Terminals {
+		if t.IsLive() && !isTerminalAtBareShell(&t) && t.Foreground != nil {
+			a.updatePaneAgentSession(t.Address)
+		}
+	}
+	a.evaluatePendingResumes(ctx, nil)
 	focusedAddr := ""
 	if a.windowFocused {
 		if _, _, fp := a.state.FocusedPane(); fp != nil {

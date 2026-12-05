@@ -250,6 +250,7 @@ func (a *App) onReconnected(
 	go a.watchCoreEvents(ctx, newSub)
 	a.recomputeAndSync(ctx)
 	a.syncWhereLabels()
+	a.evaluatePendingResumes(ctx, nil)
 	a.state.SetToast("Reconnected to herdr-core", false, 3*time.Second)
 	a.markDirty()
 }
@@ -292,14 +293,19 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		a.state.Terminals[addr] = &t
 		a.state.TouchTerminalActivity(addr, uint64(time.Now().UnixMilli()))
 		if n.Type == "restarted" {
-			if _, pane, ok := a.state.FindPaneByTerminal(addr); ok {
+			if _, pane, ok := a.state.FindPaneByTerminal(addr); ok && pane != nil {
+				pane.AgentSeenLive = false
 				a.state.SetToast(fmt.Sprintf("%s recovered", addr), false, 2*time.Second)
 				a.recomputeAndSync(ctx)
-				_ = pane
 			}
+			a.tryAdoptTerminal(ctx, &t)
+			a.syncWhereLabels()
+			a.scheduleRestartResumeEval(ctx, addr)
+			return
 		}
 		a.tryAdoptTerminal(ctx, &t)
 		a.syncWhereLabels()
+		a.updatePaneAgentSession(addr)
 
 	case "lost":
 		var d struct {
@@ -316,6 +322,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			t.Signal = d.Signal
 			t.PID = nil
 			t.Foreground = nil
+		}
+		if _, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok && pane != nil {
+			pane.AgentSeenLive = false
 		}
 
 	case "keep":
@@ -548,6 +557,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		a.state.SyncTerminalNotificationState(n.Terminal)
 		a.syncSeenLabels()
 		a.scheduleSnoozeWake()
+		a.updatePaneAgentSession(n.Terminal)
 
 	case "size":
 		var d struct {
@@ -573,13 +583,23 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		if t := a.state.Terminals[n.Terminal]; t != nil {
 			t.Foreground = fg
 			a.state.TouchTerminalActivity(n.Terminal, uint64(time.Now().UnixMilli()))
-			if fg != nil && fg.Cwd != "" {
-				if _, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok {
+			var awaitingRestart bool
+			var targetPane *state.Pane
+			if _, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok && pane != nil {
+				targetPane = pane
+				if fg != nil && fg.Cwd != "" {
 					pane.LastKnownCwd = fg.Cwd
 					if _, _, fp := a.state.FocusedPane(); fp != nil && fp.ID == pane.ID {
 						a.syncDrawerWorkspace(ctx)
 					}
 				}
+				awaitingRestart = pane.AwaitingRestartForeground
+			}
+			if awaitingRestart && isTerminalAtBareShell(t) {
+				targetPane.AwaitingRestartForeground = false
+				a.evaluatePendingResumes(ctx, []string{n.Terminal})
+			} else {
+				a.updatePaneAgentSession(n.Terminal)
 			}
 		}
 
