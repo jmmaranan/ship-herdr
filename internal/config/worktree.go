@@ -262,41 +262,10 @@ func TrustWorktreeHook(storePath, repoKey, setupCmd string) error {
 	}
 	f.Repos[repoKey] = HookCommandHash(setupCmd)
 
-	dir := filepath.Dir(storePath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create trust store dir: %w", err)
-	}
 	encoded, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err
 	}
 	encoded = append(encoded, '\n')
-
-	tmp, err := os.CreateTemp(dir, ".trusted-hooks-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(encoded); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, storePath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return writeFileAtomic(storePath, ".trusted-hooks-*.tmp", encoded, true)
 }

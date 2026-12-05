@@ -403,3 +403,159 @@ color = "red"
 		t.Fatalf("expected diagnostics for bad icon and color, got %v", badDiags)
 	}
 }
+
+func TestSavePreservesSymlinkAndMode(t *testing.T) {
+	root := t.TempDir()
+
+	// 1. Regular symlink to an existing dotfile (0644) updates target in place and keeps symlink + mode.
+	targetDir := filepath.Join(root, "mise", "home", ".config", "ship-herdr")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(targetDir, "config.toml")
+	if err := os.WriteFile(target, []byte("theme = \"catppuccin-mocha\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(root, "home", ".config", "ship-herdr")
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(linkDir, "config.toml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := Default()
+	cfg.Theme = "tokyo-night"
+	if err := Save(link, cfg); err != nil {
+		t.Fatalf("Save through symlink: %v", err)
+	}
+	lfi, err := os.Lstat(link)
+	if err != nil {
+		t.Fatalf("Lstat link: %v", err)
+	}
+	if lfi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected %s to remain a symlink after Save", link)
+	}
+	loaded, _, diags := Load(target)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diags loading target: %v", diags)
+	}
+	if loaded.Theme != "tokyo-night" {
+		t.Fatalf("target theme = %q, want %q", loaded.Theme, "tokyo-night")
+	}
+	tfi, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("Stat target: %v", err)
+	}
+	if got := tfi.Mode().Perm(); got != 0o644 {
+		t.Fatalf("target mode = %04o, want 0644", got)
+	}
+
+	// 2. Relative dangling symlink creates missing target parent dir + file (0600) and keeps symlink.
+	danglingDir := filepath.Join(root, "dangling")
+	if err := os.MkdirAll(danglingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(danglingDir, "config.toml")
+	if err := os.Symlink(filepath.Join("..", "created", "config.toml"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Theme = "gruvbox-dark"
+	if err := Save(dangling, cfg); err != nil {
+		t.Fatalf("Save through dangling symlink: %v", err)
+	}
+	dfi, err := os.Lstat(dangling)
+	if err != nil {
+		t.Fatalf("Lstat dangling: %v", err)
+	}
+	if dfi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected %s to remain a symlink", dangling)
+	}
+	createdTarget := filepath.Join(root, "created", "config.toml")
+	loaded2, _, diags2 := Load(createdTarget)
+	if len(diags2) != 0 || loaded2.Theme != "gruvbox-dark" {
+		t.Fatalf("dangling target load: theme=%q diags=%v", loaded2.Theme, diags2)
+	}
+	cfi, err := os.Stat(createdTarget)
+	if err != nil {
+		t.Fatalf("Stat createdTarget: %v", err)
+	}
+	if got := cfi.Mode().Perm(); got != 0o600 {
+		t.Fatalf("newly created dangling target mode = %04o, want 0600", got)
+	}
+
+	// 3. Relative symlink inside a symlinked parent dir (stow directory folding layout):
+	// cfgdir -> real/sub, and cfgdir/config.toml -> ../dots/config.toml resolves to real/dots/config.toml.
+	realSub := filepath.Join(root, "real", "sub")
+	realDots := filepath.Join(root, "real", "dots")
+	if err := os.MkdirAll(realSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(realDots, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	foldedTarget := filepath.Join(realDots, "config.toml")
+	if err := os.WriteFile(foldedTarget, []byte("theme = \"catppuccin-mocha\"\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	// Explicitly set 0666 (bypassing umask) to verify group/other write bits are stripped.
+	if err := os.Chmod(foldedTarget, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "dots", "config.toml"), filepath.Join(realSub, "config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	cfgDirLink := filepath.Join(root, "cfgdir")
+	if err := os.Symlink(realSub, cfgDirLink); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Theme = "nord"
+	if err := Save(filepath.Join(cfgDirLink, "config.toml"), cfg); err != nil {
+		t.Fatalf("Save through symlinked parent dir: %v", err)
+	}
+	loaded3, _, diags3 := Load(foldedTarget)
+	if len(diags3) != 0 || loaded3.Theme != "nord" {
+		t.Fatalf("folded target load: theme=%q diags=%v", loaded3.Theme, diags3)
+	}
+	if _, err := os.Stat(filepath.Join(root, "dots", "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("stray lexical path %s was created instead of resolving symlinked parent", filepath.Join(root, "dots", "config.toml"))
+	}
+	ffi, err := os.Stat(foldedTarget)
+	if err != nil {
+		t.Fatalf("Stat foldedTarget: %v", err)
+	}
+	if got := ffi.Mode().Perm(); got != 0o644 {
+		t.Fatalf("sanitized 0666 target mode = %04o, want 0644 (no group/other write)", got)
+	}
+
+	// 4. Dangling relative symlink inside a symlinked parent dir also resolves parent before "..".
+	if err := os.Symlink(filepath.Join("..", "dangling-dots", "config.toml"), filepath.Join(realSub, "dangling.toml")); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Theme = "rose-pine"
+	if err := Save(filepath.Join(cfgDirLink, "dangling.toml"), cfg); err != nil {
+		t.Fatalf("Save through dangling symlink in symlinked parent: %v", err)
+	}
+	danglingFoldedTarget := filepath.Join(root, "real", "dangling-dots", "config.toml")
+	loaded4, _, diags4 := Load(danglingFoldedTarget)
+	if len(diags4) != 0 || loaded4.Theme != "rose-pine" {
+		t.Fatalf("dangling folded target load: theme=%q diags=%v", loaded4.Theme, diags4)
+	}
+
+	// 5. Symlink loop returns an error cleanly.
+	loopA := filepath.Join(root, "loopA")
+	loopB := filepath.Join(root, "loopB")
+	if err := os.Symlink(loopB, loopA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loopA, loopB); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(loopA, cfg); err == nil {
+		t.Fatalf("expected error on symlink loop")
+	}
+}

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -86,5 +87,49 @@ func TestTrustedWorktreeHookStore(t *testing.T) {
 	// Modifying setup_cmd invalidates trust automatically.
 	if IsWorktreeHookTrusted(store, key, "npm ci && curl evil") {
 		t.Fatalf("expected modified setup_cmd to be untrusted")
+	}
+}
+
+func TestTrustWorktreeHookPreservesSymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "real", "trusted-hooks.json")
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Verify TrustWorktreeHook always tightens overly permissive modes back to 0600.
+	if err := os.Chmod(target, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link", "trusted-hooks.json")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	repoKey := HookRepoKey("", filepath.Join(root, "repo"))
+	if err := TrustWorktreeHook(link, repoKey, "go test ./..."); err != nil {
+		t.Fatalf("TrustWorktreeHook through symlink: %v", err)
+	}
+	lfi, err := os.Lstat(link)
+	if err != nil {
+		t.Fatalf("Lstat link: %v", err)
+	}
+	if lfi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected %s to remain a symlink", link)
+	}
+	tfi, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("Stat target: %v", err)
+	}
+	if got := tfi.Mode().Perm(); got != 0o600 {
+		t.Fatalf("trusted-hooks target mode = %04o, want 0600", got)
+	}
+	if !IsWorktreeHookTrusted(target, repoKey, "go test ./...") {
+		t.Fatalf("expected target file to record trusted hook")
 	}
 }

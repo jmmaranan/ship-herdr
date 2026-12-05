@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -593,22 +594,87 @@ func Load(path string) (Config, *Keymap, []string) {
 	return cfg, km, diags
 }
 
-// Save writes cfg atomically to path using a unique temp file + Sync + Rename.
-func Save(path string, cfg Config) error {
-	if path == "" {
-		path = DefaultConfigPath()
+const maxWriteSymlinkHops = 40
+
+// resolveWriteTarget follows any symlink chain at path (including dangling symlinks and
+// relative links inside symlinked parent directories) so atomic temp+rename writes update
+// the link target in place without clobbering dotfile symlinks (e.g. mise/stow-managed
+// ~/.config/ship-herdr/config.toml). Returns the resolved target path and sanitized mode:
+// newly created targets default to 0600; existing targets preserve read bits while stripping
+// group/other write & execute bits and ensuring owner read/write ((perm & 0644) | 0600).
+// When forcePrivate is true, mode is always 0600.
+func resolveWriteTarget(path string, forcePrivate bool) (string, os.FileMode, error) {
+	sanitizeMode := func(fi os.FileInfo) (os.FileMode, error) {
+		if fi.IsDir() {
+			return 0, fmt.Errorf("write target %s is a directory", fi.Name())
+		}
+		if forcePrivate {
+			return 0o600, nil
+		}
+		return (fi.Mode().Perm() & 0o644) | 0o600, nil
 	}
-	dir := filepath.Dir(path)
+
+	// Fast path: existing file or valid symlink chain (handles symlinked parent dirs exact-match).
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		fi, statErr := os.Stat(resolved)
+		if statErr != nil {
+			return "", 0, statErr
+		}
+		mode, modeErr := sanitizeMode(fi)
+		if modeErr != nil {
+			return "", 0, fmt.Errorf("write target %s is a directory", resolved)
+		}
+		return resolved, mode, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", 0, err
+	}
+
+	// Fallback for non-existent path or dangling symlink chain: resolve each symlink parent
+	// directory with EvalSymlinks before joining relative targets so ".." matches kernel semantics.
+	cur := path
+	for range maxWriteSymlinkHops {
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return cur, 0o600, nil
+			}
+			return "", 0, err
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			mode, modeErr := sanitizeMode(fi)
+			if modeErr != nil {
+				return "", 0, fmt.Errorf("write target %s is a directory", cur)
+			}
+			return cur, mode, nil
+		}
+		link, err := os.Readlink(cur)
+		if err != nil {
+			return "", 0, err
+		}
+		if !filepath.IsAbs(link) {
+			parent := filepath.Dir(cur)
+			if realParent, evalErr := filepath.EvalSymlinks(parent); evalErr == nil {
+				parent = realParent
+			}
+			link = filepath.Join(parent, link)
+		}
+		cur = filepath.Clean(link)
+	}
+	return "", 0, fmt.Errorf("too many symlink levels resolving %s", path)
+}
+
+// writeFileAtomic writes data atomically to path using a unique temp file in the resolved
+// target's directory + Chmod + Sync + Close + Rename, preserving symlinks and safe file modes.
+func writeFileAtomic(path, tmpPattern string, data []byte, forcePrivate bool) error {
+	target, mode, err := resolveWriteTarget(path, forcePrivate)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	var sb strings.Builder
-	enc := toml.NewEncoder(&sb)
-	enc.Indent = ""
-	if err := enc.Encode(cfg); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
+	tmp, err := os.CreateTemp(dir, tmpPattern)
 	if err != nil {
 		return err
 	}
@@ -617,11 +683,11 @@ func Save(path string, cfg Config) error {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 	}
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := tmp.Chmod(mode); err != nil {
 		cleanup()
 		return err
 	}
-	if _, err := tmp.WriteString(sb.String()); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		cleanup()
 		return err
 	}
@@ -633,9 +699,24 @@ func Save(path string, cfg Config) error {
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := os.Rename(tmpPath, target); err != nil {
 		_ = os.Remove(tmpPath)
 		return err
 	}
 	return nil
+}
+
+// Save writes cfg atomically to path using a unique temp file + Sync + Rename,
+// following symlinks so dotfile-managed configs stay linked.
+func Save(path string, cfg Config) error {
+	if path == "" {
+		path = DefaultConfigPath()
+	}
+	var sb strings.Builder
+	enc := toml.NewEncoder(&sb)
+	enc.Indent = ""
+	if err := enc.Encode(cfg); err != nil {
+		return err
+	}
+	return writeFileAtomic(path, ".config-*.tmp", []byte(sb.String()), false)
 }
