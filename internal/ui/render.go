@@ -438,15 +438,9 @@ func ComputeGeometryWithConfigAt(w, h int, st *state.AppState, cfg config.Config
 	termH := mainH
 	if st.TabBarVisible && mainH >= 3 {
 		tabBarH := 1
-		if g.IsMobile {
-			switch {
-			case h >= 30 && mainH >= 6:
-				// Symmetric half-cell padding (▄ above, ▀ below), mirroring MobileNavRect.
-				tabBarH = 3
-			case h >= 20 && mainH >= 4:
-				// Single ▀ half-cell gap row separating the top app bar from the pane header.
-				tabBarH = 2
-			}
+		if g.IsMobile && h >= 20 && mainH >= 4 {
+			// Reserve a 1-row ─ hairline border separating the mobile top app bar from the pane header.
+			tabBarH = 2
 		}
 		g.TabBarRect = layout.Rect{X: mainX, Y: mainY, W: mainW, H: tabBarH}
 		termY = mainY + tabBarH
@@ -2067,24 +2061,15 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 	var lb lineBuf
 	lb.reset(area.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	flushTabBar := func() {
-		if area.H <= 1 {
-			lb.flush(screen, area.X, area.Y)
-			return
-		}
-		canvasBg := m3SurfaceBg(pal, tcell.ColorDefault, pal.SurfaceLowest)
-		padStyle := tcell.StyleDefault.Background(canvasBg).Foreground(bg)
-		contentRow := area.Y
-		if area.H >= 3 {
-			var topPadLB lineBuf
-			topPadLB.reset(area.W, "▄", padStyle)
-			topPadLB.flush(screen, area.X, area.Y)
-			contentRow = area.Y + 1
-		}
-		lb.flush(screen, area.X, contentRow)
-		var botPadLB lineBuf
-		botPadLB.reset(area.W, "▀", padStyle)
-		for y := contentRow + 1; y < area.Y+area.H; y++ {
-			botPadLB.flush(screen, area.X, y)
+		lb.flush(screen, area.X, area.Y)
+		if area.H >= 2 {
+			canvasBg := m3SurfaceBg(pal, tcell.ColorDefault, pal.SurfaceLowest)
+			borderFg := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
+			var sepLB lineBuf
+			sepLB.reset(area.W, "─", tcell.StyleDefault.Background(canvasBg).Foreground(borderFg))
+			for y := area.Y + 1; y < area.Y+area.H; y++ {
+				sepLB.flush(screen, area.X, y)
+			}
 		}
 	}
 
