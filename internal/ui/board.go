@@ -68,12 +68,13 @@ func renderBoardModal(
 	isMobile bool,
 	pal config.Palette,
 	now time.Time,
-) ModalGeometry {
+) (int, int, bool, ModalGeometry) {
 	box := full
 	if full.W >= 90 && full.H >= 16 {
 		box = layout.Rect{X: full.X + 1, Y: full.Y + 1, W: full.W - 2, H: full.H - 2}
 	}
-	cols, shelvedCount := st.BuildBoardColumns(now, m.BoardShowShelved, m.BoardShowAll)
+	rawCols, shelvedCount := st.BuildBoardColumns(now, m.BoardShowShelved, m.BoardShowAll)
+	cols, matchedCount, totalCount := state.FilterBoardColumns(rawCols, m.Query)
 
 	activeCol := m.BoardCol
 	if activeCol < 0 {
@@ -128,7 +129,7 @@ func renderBoardModal(
 		if !inner.Empty() {
 			drawModalActionBar(screen, inner, -1, inner.Y+inner.H-1, pal, &mg, []modalActionBtn{modalCloseBtn()})
 		}
-		return mg
+		return 0, 0, false, mg
 	}
 
 	bg := modalBodyBg(pal)
@@ -146,6 +147,9 @@ func renderBoardModal(
 	if inner.H < 8 {
 		actionRuleY = -1
 	}
+
+	var curX, curY int
+	curVisible := false
 
 	drawFilterRow := func(y int, leftLabel string, leftColor tcell.Color, leftBold bool) {
 		rightX := inner.X + inner.W - 1
@@ -172,6 +176,85 @@ func renderBoardModal(
 			sx := rightX - sw
 			drawModalHotkeyChip(screen, sx, y, rightX+1, shelfChip, pal, "board:shelved", &mg)
 			rightX = sx - 2
+		}
+
+		searchOpen := m.BoardSearchActive || strings.TrimSpace(m.Query) != ""
+		if searchOpen {
+			fieldW := rightX - (inner.X + 1)
+			if fieldW >= 6 {
+				fieldX := inner.X + 1
+				fieldBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceHighest)
+				fillRect(screen, layout.Rect{X: fieldX, Y: y, W: fieldW, H: 1}, ' ', tcell.StyleDefault.Background(fieldBg).Foreground(pal.Text))
+				if wideBoard && inner.H >= 12 && y+1 < inner.Y+inner.H {
+					fillRect(screen, layout.Rect{X: fieldX, Y: y + 1, W: fieldW, H: 1}, '▔', tcell.StyleDefault.Background(bg).Foreground(fieldBg))
+				}
+				mg.Buttons = append(mg.Buttons, ModalButtonHit{
+					ID:   "board:search",
+					Rect: layout.Rect{X: fieldX, Y: y, W: fieldW, H: 1},
+				})
+				drawText(screen, fieldX, y, 3, " / ", tcell.StyleDefault.Background(fieldBg).Foreground(pal.Focus).Bold(true))
+
+				badgeTxt := ""
+				badgeFg := pal.Overlay1
+				if strings.TrimSpace(m.Query) != "" && fieldW >= 18 {
+					if matchedCount == 0 {
+						badgeTxt = " 0 matches "
+						badgeFg = pal.Red
+					} else {
+						badgeTxt = fmt.Sprintf(" %d/%d ", matchedCount, totalCount)
+						badgeFg = pal.Accent
+					}
+				}
+				badgeW := runewidth.StringWidth(badgeTxt)
+				if badgeW > 0 && fieldW-3-badgeW >= 4 {
+					drawText(screen, fieldX+fieldW-badgeW, y, badgeW, badgeTxt, tcell.StyleDefault.Background(fieldBg).Foreground(badgeFg).Bold(true))
+				} else {
+					badgeW = 0
+				}
+
+				textX := fieldX + 3
+				textAvail := fieldW - 3 - badgeW - 1
+				if textAvail < 1 {
+					textAvail = maxInt(0, fieldW-3)
+				}
+				if m.Query == "" {
+					if textAvail > 0 {
+						drawText(screen, textX, y, textAvail, "filter agents…", tcell.StyleDefault.Background(fieldBg).Foreground(pal.Overlay0))
+					}
+					if m.BoardSearchActive {
+						curX, curY, curVisible = textX, y, true
+					}
+				} else if textAvail > 0 {
+					shown := tailToWidth(m.Query, textAvail)
+					drawText(screen, textX, y, textAvail, shown, tcell.StyleDefault.Background(fieldBg).Foreground(pal.Text))
+					if m.BoardSearchActive {
+						cx := textX + runewidth.StringWidth(shown)
+						if cx >= textX+textAvail {
+							cx = textX + textAvail - 1
+						}
+						if cx < textX {
+							cx = textX
+						}
+						curX, curY, curVisible = cx, y, true
+					}
+				}
+			}
+			return
+		}
+
+		searchLbl := "Filter"
+		if isMobile || inner.W < 64 {
+			searchLbl = "/"
+		}
+		searchChip := modalChip(mg, HotkeyChip{KeyHint: "/", Label: searchLbl, HotkeyIdx: -1, Tone: ChipIdle})
+		if isMobile || inner.W < 64 {
+			searchChip = HotkeyChip{Label: "/", HotkeyIdx: -1, Tone: ChipIdle, Compact: inner.W < 40}
+		}
+		minLeftW := maxInt(10, runewidth.StringWidth(leftLabel)+2)
+		if fw := searchChip.Width(); rightX-fw >= inner.X+1+minLeftW {
+			fx := rightX - fw
+			drawModalHotkeyChip(screen, fx, y, rightX+1, searchChip, pal, "board:search", &mg)
+			rightX = fx - 2
 		}
 
 		if avail := rightX - (inner.X + 1); avail > 3 && leftLabel != "" {
@@ -210,7 +293,11 @@ func renderBoardModal(
 
 		col := cols[colIdx]
 		if len(col.Entries) == 0 {
-			drawText(screen, listX+1, listY, listW-2, "No agents", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+			emptyLbl := "No agents"
+			if strings.TrimSpace(m.Query) != "" {
+				emptyLbl = "No matching agents"
+			}
+			drawText(screen, listX+1, listY, listW-2, emptyLbl, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
 			return
 		}
 
@@ -375,12 +462,19 @@ func renderBoardModal(
 		drawFilterRow(inner.Y, summary, pal.Overlay1, false)
 
 		bodyY := inner.Y + 1
-		bodyH := inner.H - 1
+		if inner.H >= 12 {
+			bodyY = inner.Y + 2
+		}
+		bodyH := (inner.Y + inner.H) - bodyY
 		if showActionBar {
-			bodyH = actionRuleY - bodyY
+			if actionRuleY >= inner.Y {
+				bodyH = actionRuleY - bodyY
+			} else {
+				bodyH = actionBarY - bodyY
+			}
 		}
 		if bodyH < 3 {
-			return mg
+			return curX, curY, curVisible, mg
 		}
 
 		gap := 1
@@ -624,7 +718,7 @@ func renderBoardModal(
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 
-	return mg
+	return curX, curY, curVisible, mg
 }
 
 func drawSquareFrame(screen tcell.Screen, r layout.Rect, bg, borderFg tcell.Color) {

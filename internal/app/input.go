@@ -81,23 +81,31 @@ func (a *App) handlePastedText(text string) bool {
 	if text == "" {
 		return false
 	}
-	if a.state.Modal != nil {
+	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
 		clean := strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", "")
 		switch a.state.Modal.Kind {
 		case state.ModalInput, state.ModalNavigator, state.ModalHelp, state.ModalPaneTransfer:
 			a.state.Modal.Query += clean
 			a.state.Modal.Selected = 0
-			return true
+		case state.ModalPicker, state.ModalSettings:
+			a.state.Modal.Query += clean
+			a.state.Modal.Selected = 0
+			a.state.Modal.Scroll = 0
+		case state.ModalBoard:
+			if a.state.Modal.BoardSearchActive {
+				a.state.Modal.Query += clean
+				a.syncBoardAfterQueryChange(a.state.Modal)
+			}
 		case state.ModalPalette:
 			a.state.Modal.Query += clean
 			a.state.Modal.PaletteItems = a.buildPaletteItems(a.state.Modal.Query)
 			a.state.Modal.Selected = 0
 			a.state.Modal.Scroll = 0
-			return true
 		case state.ModalLauncher:
 			a.handleLauncherPaste(a.state.Modal, clean)
-			return true
 		}
+		// Never forward pasted text into a hidden terminal pane while any modal is open.
+		return true
 	}
 	if a.state.Mode == state.ModeDrawer && a.state.Drawer.Focus == int(ui.DrawerFocusFilter) {
 		clean := strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", "")

@@ -81,8 +81,7 @@ func RenderModal(
 		mg = renderCoreHealthModal(screen, full, m, pal)
 		return 0, 0, false, mg
 	case state.ModalBoard:
-		mg = renderBoardModal(screen, full, st, m, cfg, isMobile, pal, now)
-		return 0, 0, false, mg
+		return renderBoardModal(screen, full, st, m, cfg, isMobile, pal, now)
 	case state.ModalPicker:
 		return renderPickerModal(screen, full, m, pal)
 	}

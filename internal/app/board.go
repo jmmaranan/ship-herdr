@@ -80,6 +80,33 @@ func (a *App) syncBoardColumnAnchor(m *state.ModalState, cols [4]state.BoardColu
 	m.BoardSelAddr[col] = entries[sel].TerminalAddr
 }
 
+func (a *App) boardColumnsForModal(m *state.ModalState) ([4]state.BoardColumn, int) {
+	if m == nil {
+		return [4]state.BoardColumn{}, 0
+	}
+	raw, shelved := a.state.BuildBoardColumns(time.Now(), m.BoardShowShelved, m.BoardShowAll)
+	filtered, _, _ := state.FilterBoardColumns(raw, m.Query)
+	return filtered, shelved
+}
+
+func (a *App) syncBoardAfterQueryChange(m *state.ModalState) {
+	cols, _ := a.boardColumnsForModal(m)
+	if m.BoardCol < 0 || m.BoardCol > 3 {
+		m.BoardCol = 0
+	}
+	if len(cols[m.BoardCol].Entries) == 0 {
+		for ci := 0; ci < 4; ci++ {
+			if len(cols[ci].Entries) > 0 {
+				m.BoardCol = ci
+				break
+			}
+		}
+	}
+	for ci := 0; ci < 4; ci++ {
+		a.syncBoardColumnAnchor(m, cols, ci)
+	}
+}
+
 // selectedBoardEntry resolves the currently selected board card by terminal identity (BoardSelAddr)
 // so live re-sorting cannot shift a triage action onto a different agent. If the anchored agent left
 // this column since the user last selected it, movedOut is true and BoardSelAddr is re-anchored to
@@ -88,7 +115,7 @@ func (a *App) selectedBoardEntry(m *state.ModalState) (entry state.AgentEntry, c
 	if m == nil {
 		return state.AgentEntry{}, [4]state.BoardColumn{}, false, false
 	}
-	cols, _ = a.state.BuildBoardColumns(time.Now(), m.BoardShowShelved, m.BoardShowAll)
+	cols, _ = a.boardColumnsForModal(m)
 	col := m.BoardCol
 	if col < 0 || col > 3 {
 		col = 0
@@ -160,13 +187,47 @@ func (a *App) handleBoardModalKey(ctx context.Context, m *state.ModalState, ev *
 		m.BoardSelAddr[m.BoardCol] = entries[sel].TerminalAddr
 	}
 	selectCol := func(target int) {
-		cols, _ := a.state.BuildBoardColumns(time.Now(), m.BoardShowShelved, m.BoardShowAll)
+		cols, _ := a.boardColumnsForModal(m)
 		m.BoardCol = ((target % 4) + 4) % 4
 		a.syncBoardColumnAnchor(m, cols, m.BoardCol)
 	}
 
+	if m.BoardSearchActive {
+		switch ev.Key() {
+		case tcell.KeyEscape:
+			m.BoardSearchActive = false
+			if m.Query != "" {
+				m.Query = ""
+				a.syncBoardAfterQueryChange(m)
+			}
+		case tcell.KeyEnter, tcell.KeyDown:
+			m.BoardSearchActive = false
+			a.syncBoardAfterQueryChange(m)
+		case tcell.KeyBackspace, tcell.KeyBackspace2:
+			runes := []rune(m.Query)
+			if len(runes) > 0 {
+				m.Query = string(runes[:len(runes)-1])
+				a.syncBoardAfterQueryChange(m)
+			}
+		case tcell.KeyCtrlU:
+			if m.Query != "" {
+				m.Query = ""
+				a.syncBoardAfterQueryChange(m)
+			}
+		case tcell.KeyRune:
+			m.Query += string(ev.Rune())
+			a.syncBoardAfterQueryChange(m)
+		}
+		return
+	}
+
 	switch ev.Key() {
 	case tcell.KeyEscape:
+		if strings.TrimSpace(m.Query) != "" {
+			m.Query = ""
+			a.syncBoardAfterQueryChange(m)
+			return
+		}
 		a.state.Modal = nil
 		a.scheduleSnoozeWake()
 	case tcell.KeyLeft:
@@ -210,6 +271,8 @@ func (a *App) handleBoardModalKey(ctx context.Context, m *state.ModalState, ev *
 			a.handleBoardModalAction(ctx, m, "board:settle")
 		case 'z':
 			a.handleBoardModalAction(ctx, m, "board:snooze")
+		case '/':
+			m.BoardSearchActive = true
 		case 'S':
 			a.handleBoardModalAction(ctx, m, "board:shelved")
 		case 'a':
@@ -224,22 +287,28 @@ func (a *App) handleBoardModalAction(ctx context.Context, m *state.ModalState, a
 	}
 	if strings.HasPrefix(actionID, "board:col:") {
 		if idx, err := strconv.Atoi(strings.TrimPrefix(actionID, "board:col:")); err == nil && idx >= 0 && idx < 4 {
-			cols, _ := a.state.BuildBoardColumns(time.Now(), m.BoardShowShelved, m.BoardShowAll)
+			m.BoardSearchActive = false
+			cols, _ := a.boardColumnsForModal(m)
 			m.BoardCol = idx
 			a.syncBoardColumnAnchor(m, cols, idx)
 		}
 		return
 	}
 	switch actionID {
+	case "board:search":
+		m.BoardSearchActive = true
+		return
 	case "board:shelved":
+		m.BoardSearchActive = false
 		m.BoardShowShelved = !m.BoardShowShelved
-		cols, _ := a.state.BuildBoardColumns(time.Now(), m.BoardShowShelved, m.BoardShowAll)
+		cols, _ := a.boardColumnsForModal(m)
 		a.syncBoardColumnAnchor(m, cols, m.BoardCol)
 		a.scheduleSnoozeWake()
 		return
 	case "board:all":
+		m.BoardSearchActive = false
 		m.BoardShowAll = !m.BoardShowAll
-		cols, _ := a.state.BuildBoardColumns(time.Now(), m.BoardShowShelved, m.BoardShowAll)
+		cols, _ := a.boardColumnsForModal(m)
 		a.syncBoardColumnAnchor(m, cols, m.BoardCol)
 		return
 	}
@@ -267,11 +336,11 @@ func (a *App) handleBoardModalAction(ctx context.Context, m *state.ModalState, a
 		a.togglePinTerminal(e.TerminalAddr)
 	case "board:settle":
 		a.toggleSettleTerminal(e.TerminalAddr, e.PaneName, e.Status)
-		cols, _ := a.state.BuildBoardColumns(time.Now(), m.BoardShowShelved, m.BoardShowAll)
+		cols, _ := a.boardColumnsForModal(m)
 		a.syncBoardColumnAnchor(m, cols, m.BoardCol)
 	case "board:snooze":
 		a.cycleSnoozeTerminal(e.TerminalAddr, e.PaneName, e.Status)
-		cols, _ := a.state.BuildBoardColumns(time.Now(), m.BoardShowShelved, m.BoardShowAll)
+		cols, _ := a.boardColumnsForModal(m)
 		a.syncBoardColumnAnchor(m, cols, m.BoardCol)
 	}
 }
@@ -280,7 +349,8 @@ func (a *App) handleBoardCardClick(ctx context.Context, m *state.ModalState, hit
 	if m == nil {
 		return
 	}
-	cols, _ := a.state.BuildBoardColumns(time.Now(), m.BoardShowShelved, m.BoardShowAll)
+	m.BoardSearchActive = false
+	cols, _ := a.boardColumnsForModal(m)
 	if hitAddr != "" {
 		foundCol, foundIdx := -1, -1
 		if hintCol, _ := ui.DecodeBoardHitIndex(hitIndex); hintCol >= 0 && hintCol < 4 {

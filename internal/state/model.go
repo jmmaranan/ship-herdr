@@ -442,12 +442,13 @@ type ModalState struct {
 	CoreStatusLoading bool
 
 	// Agent Board View modal (ModalBoard)
-	BoardCol         int
-	BoardSel         [4]int
-	BoardSelAddr     [4]string
-	BoardScroll      [4]int
-	BoardShowShelved bool
-	BoardShowAll     bool
+	BoardCol          int
+	BoardSearchActive bool
+	BoardSel          [4]int
+	BoardSelAddr      [4]string
+	BoardScroll       [4]int
+	BoardShowShelved  bool
+	BoardShowAll      bool
 }
 
 // DrawerState holds the state of the toggleable Files & Changes panel.

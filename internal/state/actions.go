@@ -2929,6 +2929,50 @@ func (s *AppState) BuildBoardColumns(now time.Time, showShelved, showAll bool) (
 	return cols, shelvedCount
 }
 
+// FilterBoardColumns filters all 4 Agent Board columns by whitespace-separated case-insensitive
+// tokens across pane name, program key/name, terminal address, workspace, tab name, status, and
+// status message. Returns the filtered columns, matched count, and unfiltered total count.
+func FilterBoardColumns(cols [4]BoardColumn, query string) (filtered [4]BoardColumn, matched int, total int) {
+	for ci := 0; ci < 4; ci++ {
+		total += len(cols[ci].Entries)
+	}
+	q := strings.TrimSpace(strings.ToLower(query))
+	if q == "" {
+		return cols, total, total
+	}
+	tokens := strings.Fields(q)
+	for ci := 0; ci < 4; ci++ {
+		filtered[ci] = BoardColumn{
+			Key:   cols[ci].Key,
+			Title: cols[ci].Title,
+		}
+		for _, e := range cols[ci].Entries {
+			hay := strings.ToLower(strings.Join([]string{
+				e.PaneName,
+				e.Program.Key,
+				e.Program.Name,
+				e.TerminalAddr,
+				e.Workspace,
+				e.TabName,
+				e.Status,
+				e.Message,
+			}, " "))
+			ok := true
+			for _, tok := range tokens {
+				if !strings.Contains(hay, tok) {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				filtered[ci].Entries = append(filtered[ci].Entries, e)
+				matched++
+			}
+		}
+	}
+	return filtered, matched, total
+}
+
 func subAgentUrgencyWeight(c AgentEntry) int {
 	// A helper's done is its own row's news: it doesn't pull a working parent out of working.
 	if c.Status == "done" {
