@@ -985,7 +985,14 @@ func renderPaneHeader(
 	paneFocused := pr.IsFocused && st.Mode != state.ModeNavigate && st.Mode != state.ModeDrawer
 	bg := m3SurfaceBg(pal, pal.SurfaceDim, pal.SurfaceLow)
 	fg := pal.Subtext0
-	if paneFocused {
+	if geom.IsMobile {
+		// On mobile, keep the pane header on SurfaceLow (ColorDefault on terminal theme) so it
+		// always reads clearly distinct from the elevated Surface top app bar.
+		bg = m3SurfaceBg(pal, tcell.ColorDefault, pal.SurfaceLow)
+		if paneFocused || broadcasting || pr.IsFocused {
+			fg = pal.Text
+		}
+	} else if paneFocused {
 		bg = m3SurfaceBg(pal, pal.ActiveRowBg, pal.SurfaceHigh)
 		fg = pal.Text
 	} else if broadcasting {

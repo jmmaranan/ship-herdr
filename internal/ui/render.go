@@ -437,9 +437,20 @@ func ComputeGeometryWithConfigAt(w, h int, st *state.AppState, cfg config.Config
 	termY := mainY
 	termH := mainH
 	if st.TabBarVisible && mainH >= 3 {
-		g.TabBarRect = layout.Rect{X: mainX, Y: mainY, W: mainW, H: 1}
-		termY = mainY + 1
-		termH = mainH - 1
+		tabBarH := 1
+		if g.IsMobile {
+			switch {
+			case h >= 30 && mainH >= 6:
+				// Symmetric half-cell padding (▄ above, ▀ below), mirroring MobileNavRect.
+				tabBarH = 3
+			case h >= 20 && mainH >= 4:
+				// Single ▀ half-cell gap row separating the top app bar from the pane header.
+				tabBarH = 2
+			}
+		}
+		g.TabBarRect = layout.Rect{X: mainX, Y: mainY, W: mainW, H: tabBarH}
+		termY = mainY + tabBarH
+		termH = mainH - tabBarH
 	}
 	g.TerminalArea = layout.Rect{X: mainX, Y: termY, W: mainW, H: termH}
 	if !g.TabBarRect.Empty() {
@@ -1644,9 +1655,9 @@ func (g *ViewGeometry) computeTabBarHitsAt(st *state.AppState, cfg config.Config
 	if g.TabBarRect.Empty() {
 		return
 	}
-	hitH := 1
-	if g.IsMobile && g.TerminalArea.Y > g.TabBarRect.Y+1 {
-		hitH = 2
+	hitH := g.TabBarRect.H
+	if hitH < 1 {
+		hitH = 1
 	}
 	arrowW := 2
 	if g.IsMobile {
@@ -1946,7 +1957,7 @@ func Render(
 		for y := geom.MainRect.Y; y < geom.TabBarRect.Y; y++ {
 			lb.flush(screen, geom.MainRect.X, y)
 		}
-		for y := geom.TabBarRect.Y + 1; y < geom.TerminalArea.Y; y++ {
+		for y := geom.TabBarRect.Y + geom.TabBarRect.H; y < geom.TerminalArea.Y; y++ {
 			lb.flush(screen, geom.MainRect.X, y)
 		}
 	}
@@ -2055,6 +2066,27 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 	}
 	var lb lineBuf
 	lb.reset(area.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+	flushTabBar := func() {
+		if area.H <= 1 {
+			lb.flush(screen, area.X, area.Y)
+			return
+		}
+		canvasBg := m3SurfaceBg(pal, tcell.ColorDefault, pal.SurfaceLowest)
+		padStyle := tcell.StyleDefault.Background(canvasBg).Foreground(bg)
+		contentRow := area.Y
+		if area.H >= 3 {
+			var topPadLB lineBuf
+			topPadLB.reset(area.W, "▄", padStyle)
+			topPadLB.flush(screen, area.X, area.Y)
+			contentRow = area.Y + 1
+		}
+		lb.flush(screen, area.X, contentRow)
+		var botPadLB lineBuf
+		botPadLB.reset(area.W, "▀", padStyle)
+		for y := contentRow + 1; y < area.Y+area.H; y++ {
+			botPadLB.flush(screen, area.X, y)
+		}
+	}
 
 	compactBtns := geom.IsMobile || area.W < 64
 	swappedBtns := !geom.IsMobile && geom.PanelSwapped
@@ -2151,7 +2183,7 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 
 	ws := st.CurrentWorkspace()
 	if ws == nil {
-		lb.flush(screen, area.X, area.Y)
+		flushTabBar()
 		return
 	}
 	if !geom.TabMachineRect.Empty() && geom.TabMachineLabel != "" {
@@ -2455,7 +2487,7 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 			}
 		}
 	}
-	lb.flush(screen, area.X, area.Y)
+	flushTabBar()
 }
 
 func buildDrawerViewModel(st *state.AppState, cfg config.Config, mobile bool, dock PanelDockEdge) DrawerViewModel {
