@@ -91,6 +91,7 @@ When changing user-facing features, keep related files in sync in the same PR:
   - `packaging/arch/PKGBUILD`
   - `packaging/homebrew/ship-herdr.rb`
   - Release tags `v*` are immutable once pushed (`protect-release-tags` ruleset); bump to a new patch version rather than re-tagging.
+- **GitHub Wiki (`../ship-herdr.wiki`):** Keep `git@github.com:jmmaranan/ship-herdr.wiki.git` checked out as a sibling directory (`../ship-herdr.wiki`) and update & push the relevant Wiki pages whenever new features, CLI flags, config options, or behavior changes impact user-facing docs.
 
 ---
 
