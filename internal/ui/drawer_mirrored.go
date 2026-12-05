@@ -98,12 +98,7 @@ func renderMirroredDrawer(
 		}
 	}
 	if boxed {
-		inner = layout.Rect{
-			X: rect.X + 1 + padX,
-			Y: rect.Y + 1,
-			W: rect.W - 2 - 2*padX,
-			H: rect.H - 2,
-		}
+		inner = rect.Inset(layout.EdgesVH(1, 1+padX))
 	} else {
 		switch dock {
 		case DockRight:
@@ -346,8 +341,8 @@ func renderMirroredDrawer(
 		rightBox := layout.Rect{X: rect.X + leftBoxW, Y: boxY, W: rect.W - leftBoxW, H: boxH}
 		_, lPadX := panelBoxInsets(leftBox)
 		_, rPadX := panelBoxInsets(rightBox)
-		leftInner := layout.Rect{X: leftBox.X + 1 + lPadX, Y: leftBox.Y + 1, W: leftBox.W - 2 - 2*lPadX, H: leftBox.H - 2}
-		rightInner := layout.Rect{X: rightBox.X + 1 + rPadX, Y: rightBox.Y + 1, W: rightBox.W - 2 - 2*rPadX, H: rightBox.H - 2}
+		leftInner := leftBox.Inset(layout.EdgesVH(1, 1+lPadX))
+		rightInner := rightBox.Inset(layout.EdgesVH(1, 1+rPadX))
 
 		leftBodyH := leftInner.H
 		rightBodyH := rightInner.H

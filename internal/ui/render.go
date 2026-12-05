@@ -437,14 +437,9 @@ func ComputeGeometryWithConfigAt(w, h int, st *state.AppState, cfg config.Config
 	termY := mainY
 	termH := mainH
 	if st.TabBarVisible && mainH >= 3 {
-		tabBarH := 1
-		if g.IsMobile && h >= 20 && mainH >= 4 {
-			// Reserve a 1-row ─ hairline border separating the mobile top app bar from the pane header.
-			tabBarH = 2
-		}
-		g.TabBarRect = layout.Rect{X: mainX, Y: mainY, W: mainW, H: tabBarH}
-		termY = mainY + tabBarH
-		termH = mainH - tabBarH
+		g.TabBarRect = layout.Rect{X: mainX, Y: mainY, W: mainW, H: 1}
+		termY = mainY + 1
+		termH = mainH - 1
 	}
 	g.TerminalArea = layout.Rect{X: mainX, Y: termY, W: mainW, H: termH}
 	if !g.TabBarRect.Empty() {
@@ -501,12 +496,7 @@ func ComputeGeometryWithConfigAt(w, h int, st *state.AppState, cfg config.Config
 				boxed, padX = paneBoxInsets(r)
 			}
 			if boxed {
-				rawPanes[i].Inner = layout.Rect{
-					X: r.X + 1 + padX,
-					Y: r.Y + 1,
-					W: r.W - 2 - 2*padX,
-					H: r.H - 2,
-				}
+				rawPanes[i].Inner = r.Inset(layout.EdgesVH(1, 1+padX))
 				hitEndX := r.X + r.W - 1
 				if rawPanes[i].IsFocused && g.PaneCount > 1 && (g.IsMobile || tab.Zoomed) {
 					badge := paneCycleBadgeText(g.PaneIndex, g.PaneCount, r.W-2, g.IsMobile)
@@ -536,12 +526,7 @@ func ComputeGeometryWithConfigAt(w, h int, st *state.AppState, cfg config.Config
 				// and the clickable pane menu are visible even in single-pane tabs.
 				showHeader := r.H >= 3
 				if showHeader {
-					rawPanes[i].Inner = layout.Rect{
-						X: r.X,
-						Y: r.Y + 1,
-						W: r.W,
-						H: r.H - 1,
-					}
+					rawPanes[i].Inner = r.Inset(layout.Edges{Top: 1})
 					hitEndX := r.X + r.W
 					if rawPanes[i].IsFocused && g.PaneCount > 1 && (g.IsMobile || tab.Zoomed) {
 						badge := paneCycleBadgeText(g.PaneIndex, g.PaneCount, r.W, g.IsMobile)
@@ -2060,18 +2045,6 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 	}
 	var lb lineBuf
 	lb.reset(area.W, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
-	flushTabBar := func() {
-		lb.flush(screen, area.X, area.Y)
-		if area.H >= 2 {
-			canvasBg := m3SurfaceBg(pal, tcell.ColorDefault, pal.SurfaceLowest)
-			borderFg := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
-			var sepLB lineBuf
-			sepLB.reset(area.W, "─", tcell.StyleDefault.Background(canvasBg).Foreground(borderFg))
-			for y := area.Y + 1; y < area.Y+area.H; y++ {
-				sepLB.flush(screen, area.X, y)
-			}
-		}
-	}
 
 	compactBtns := geom.IsMobile || area.W < 64
 	swappedBtns := !geom.IsMobile && geom.PanelSwapped
@@ -2168,7 +2141,7 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 
 	ws := st.CurrentWorkspace()
 	if ws == nil {
-		flushTabBar()
+		lb.flush(screen, area.X, area.Y)
 		return
 	}
 	if !geom.TabMachineRect.Empty() && geom.TabMachineLabel != "" {
@@ -2472,7 +2445,7 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 			}
 		}
 	}
-	flushTabBar()
+	lb.flush(screen, area.X, area.Y)
 }
 
 func buildDrawerViewModel(st *state.AppState, cfg config.Config, mobile bool, dock PanelDockEdge) DrawerViewModel {

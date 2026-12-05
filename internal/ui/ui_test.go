@@ -1591,8 +1591,8 @@ func TestRowDensitySpacingInSidebarAndDrawer(t *testing.T) {
 	st.Drawer.Open = false
 	sim.SetSize(46, 34)
 	geomChat := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	if geomChat.TabBarRect.H != 2 || geomChat.TerminalArea.Y != geomChat.TabBarRect.Y+geomChat.TabBarRect.H {
-		t.Fatalf("expected 2-row mobile tab bar (controls + hairline) with TerminalArea directly below (tab=%+v term=%+v)", geomChat.TabBarRect, geomChat.TerminalArea)
+	if gap := geomChat.TerminalArea.Y - geomChat.TabBarRect.Y; gap != 1 {
+		t.Fatalf("expected TerminalArea directly below tab bar (tabY=%d termY=%d)", geomChat.TabBarRect.Y, geomChat.TerminalArea.Y)
 	}
 
 	st.MobileInboxOpen = true
@@ -4417,55 +4417,27 @@ func TestMobileTopBarBreathingRoomAndSurfaceContrast(t *testing.T) {
 	}
 	defer sim.Fini()
 
-	type heightCase struct {
-		h           int
-		wantTabBarH int
-		wantPaneY   int
-		wantBorder  bool
-	}
-	cases := []heightCase{
-		{h: 18, wantTabBarH: 1, wantPaneY: 1, wantBorder: false},
-		{h: 24, wantTabBarH: 2, wantPaneY: 2, wantBorder: true},
-		{h: 30, wantTabBarH: 2, wantPaneY: 2, wantBorder: true},
-	}
-
 	for _, themeName := range []string{"catppuccin", "terminal"} {
 		cfg.Theme = themeName
 		pal := config.PaletteForConfig(cfg)
 		barBg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
-		canvasBg := m3SurfaceBg(pal, tcell.ColorDefault, pal.SurfaceLowest)
-		borderFg := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
 		for _, w := range []int{32, 40, 44} {
-			for _, tc := range cases {
-				sim.SetSize(w, tc.h)
+			for _, h := range []int{18, 24, 30} {
+				sim.SetSize(w, h)
 				g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 				if !g.IsMobile {
-					t.Fatalf("theme=%s %dx%d: expected mobile geometry", themeName, w, tc.h)
+					t.Fatalf("theme=%s %dx%d: expected mobile geometry", themeName, w, h)
 				}
-				if g.TabBarRect.Y != 0 || g.TabBarRect.H != tc.wantTabBarH {
-					t.Fatalf("theme=%s %dx%d: TabBarRect=%+v, want Y=0 H=%d", themeName, w, tc.h, g.TabBarRect, tc.wantTabBarH)
+				if g.TabBarRect.Y != 0 || g.TabBarRect.H != 1 {
+					t.Fatalf("theme=%s %dx%d: TabBarRect=%+v, want Y=0 H=1", themeName, w, h, g.TabBarRect)
 				}
-				if len(g.Panes) != 1 || g.Panes[0].Rect.Y != tc.wantPaneY {
-					t.Fatalf("theme=%s %dx%d: Panes=%+v, want Panes[0].Rect.Y=%d", themeName, w, tc.h, g.Panes, tc.wantPaneY)
+				if len(g.Panes) != 1 || g.Panes[0].Rect.Y != 1 {
+					t.Fatalf("theme=%s %dx%d: Panes=%+v, want Panes[0].Rect.Y=1", themeName, w, h, g.Panes)
 				}
-				if g.Panes[0].Inner.Y != tc.wantPaneY+1 {
-					t.Fatalf("theme=%s %dx%d: Panes[0].Inner.Y=%d, want %d", themeName, w, tc.h, g.Panes[0].Inner.Y, tc.wantPaneY+1)
-				}
-
-				// Verify 1-row ─ hairline border between top bar and pane header when h >= 20.
-				if tc.wantBorder {
-					for x := 0; x < w; x++ {
-						r, _, stCell, _ := sim.GetContent(x, 1)
-						fg, bg, _ := stCell.Decompose()
-						if r != '─' || fg != borderFg || bg != canvasBg {
-							t.Errorf("theme=%s %dx%d x=%d row 1: got rune=%q fg=%v bg=%v, want '─' fg=%v bg=%v",
-								themeName, w, tc.h, x, r, fg, bg, borderFg, canvasBg)
-							break
-						}
-					}
+				if g.Panes[0].Inner.Y != 2 {
+					t.Fatalf("theme=%s %dx%d: Panes[0].Inner.Y=%d, want 2", themeName, w, h, g.Panes[0].Inner.Y)
 				}
 
-				// Verify touch hitboxes on the top app bar cover full TabBarRect.H.
 				hitRects := []struct {
 					name string
 					r    layout.Rect
@@ -4484,26 +4456,26 @@ func TestMobileTopBarBreathingRoomAndSurfaceContrast(t *testing.T) {
 				}
 				for _, hr := range hitRects {
 					if hr.r.Empty() {
-						t.Errorf("theme=%s %dx%d: expected non-empty %s", themeName, w, tc.h, hr.name)
+						t.Errorf("theme=%s %dx%d: expected non-empty %s", themeName, w, h, hr.name)
 						continue
 					}
-					if hr.r.Y != g.TabBarRect.Y || hr.r.H != tc.wantTabBarH {
-						t.Errorf("theme=%s %dx%d: %s=%+v, want Y=%d H=%d",
-							themeName, w, tc.h, hr.name, hr.r, g.TabBarRect.Y, tc.wantTabBarH)
+					if hr.r.Y != g.TabBarRect.Y || hr.r.H != 1 {
+						t.Errorf("theme=%s %dx%d: %s=%+v, want Y=%d H=1",
+							themeName, w, h, hr.name, hr.r, g.TabBarRect.Y)
 					}
 				}
 
 				// Option C: Top app bar surface must be distinct from the focused pane header surface.
-				_, _, paneHdrSt, _ := sim.GetContent(1, tc.wantPaneY)
+				_, _, paneHdrSt, _ := sim.GetContent(1, 1)
 				_, paneHdrBg, _ := paneHdrSt.Decompose()
 				if paneHdrBg == barBg {
 					t.Errorf("theme=%s %dx%d: top bar bg (%v) and pane header bg (%v) must be distinct",
-						themeName, w, tc.h, barBg, paneHdrBg)
+						themeName, w, h, barBg, paneHdrBg)
 				}
 				contentLine := strings.Split(screenText(sim), "\n")[0]
 				if !strings.Contains(contentLine, "«") || !strings.Contains(contentLine, "»") {
 					t.Errorf("theme=%s %dx%d: expected top bar controls on row 0, got %q",
-						themeName, w, tc.h, contentLine)
+						themeName, w, h, contentLine)
 				}
 			}
 		}

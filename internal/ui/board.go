@@ -71,7 +71,7 @@ func renderBoardModal(
 ) (int, int, bool, ModalGeometry) {
 	box := full
 	if full.W >= 90 && full.H >= 16 {
-		box = layout.Rect{X: full.X + 1, Y: full.Y + 1, W: full.W - 2, H: full.H - 2}
+		box = full.Inset(layout.EdgesAll(1))
 	}
 	rawCols, shelvedCount := st.BuildBoardColumns(now, m.BoardShowShelved, m.BoardShowAll)
 	cols, matchedCount, totalCount := state.FilterBoardColumns(rawCols, m.Query)

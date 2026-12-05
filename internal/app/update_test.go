@@ -943,9 +943,9 @@ func TestRound1ReviewMouseAndShortcutRegressions(t *testing.T) {
 	a.state.Modal = nil
 	a.state.Drawer.Open = true
 	a.geom.DrawerOpen = true
-	a.geom.Drawer.Rect = layout.Rect{X: 0, Y: 2, W: 44, H: 22}
-	a.geom.Drawer.Buttons = []ui.ModalButtonHit{{ID: "menu", Rect: layout.Rect{X: 40, Y: 2, W: 3, H: 1}}}
-	a.handleMouse(ctx, tcell.NewEventMouse(41, 2, tcell.Button1, tcell.ModNone))
+	a.geom.Drawer.Rect = layout.Rect{X: 0, Y: 1, W: 44, H: 22}
+	a.geom.Drawer.Buttons = []ui.ModalButtonHit{{ID: "menu", Rect: layout.Rect{X: 40, Y: 1, W: 3, H: 1}}}
+	a.handleMouse(ctx, tcell.NewEventMouse(41, 1, tcell.Button1, tcell.ModNone))
 	if a.state.Modal == nil || a.state.Modal.RowActionKind != "right_drawer" || !a.modalMouseDown {
 		t.Fatalf("expected Right drawer ⋮ click to open right_drawer menu with modalMouseDown=true, got modal=%+v down=%v", a.state.Modal, a.modalMouseDown)
 	}

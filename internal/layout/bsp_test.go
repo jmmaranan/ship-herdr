@@ -82,3 +82,24 @@ func TestTileLayoutSplitFocusNavigateSwapResizeClose(t *testing.T) {
 		t.Fatalf("last pane should not close")
 	}
 }
+
+func TestRectInset(t *testing.T) {
+	r := Rect{X: 10, Y: 5, W: 40, H: 20}
+
+	if got, want := r.Inset(EdgesAll(1)), (Rect{X: 11, Y: 6, W: 38, H: 18}); got != want {
+		t.Fatalf("EdgesAll(1): got %+v, want %+v", got, want)
+	}
+	if got, want := r.Inset(EdgesVH(1, 2)), (Rect{X: 12, Y: 6, W: 36, H: 18}); got != want {
+		t.Fatalf("EdgesVH(1, 2): got %+v, want %+v", got, want)
+	}
+	if got, want := r.Inset(Edges{Top: 1, Right: 2, Bottom: 3, Left: 4}), (Rect{X: 14, Y: 6, W: 34, H: 16}); got != want {
+		t.Fatalf("asymmetric Edges: got %+v, want %+v", got, want)
+	}
+
+	// Clamping negative dimensions on tiny rects.
+	tiny := Rect{X: 2, Y: 3, W: 3, H: 1}
+	clamped := tiny.Inset(EdgesAll(2))
+	if clamped.W != 0 || clamped.H != 0 || !clamped.Empty() {
+		t.Fatalf("expected clamped empty rect, got %+v", clamped)
+	}
+}

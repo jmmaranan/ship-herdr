@@ -33,6 +33,31 @@ type Rect struct {
 	X, Y, W, H int
 }
 
+// Edges describes per-side cell insets (margin, border, or padding).
+type Edges struct {
+	Top, Right, Bottom, Left int
+}
+
+// EdgesAll returns uniform insets on all four sides.
+func EdgesAll(n int) Edges {
+	return Edges{Top: n, Right: n, Bottom: n, Left: n}
+}
+
+// EdgesVH returns symmetric vertical (top/bottom) and horizontal (left/right) insets.
+func EdgesVH(v, h int) Edges {
+	return Edges{Top: v, Right: h, Bottom: v, Left: h}
+}
+
+// Inset shrinks r by e, clamping resulting W and H to at least 0.
+func (r Rect) Inset(e Edges) Rect {
+	return Rect{
+		X: r.X + e.Left,
+		Y: r.Y + e.Top,
+		W: max(0, r.W-e.Left-e.Right),
+		H: max(0, r.H-e.Top-e.Bottom),
+	}
+}
+
 func (r Rect) Empty() bool {
 	return r.W <= 0 || r.H <= 0
 }
