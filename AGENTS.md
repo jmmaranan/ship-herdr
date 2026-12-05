@@ -27,7 +27,7 @@ Guide for coding agents contributing to **ship-herdr** (`ship`) — an unofficia
 
 ## Build, Test & Verification
 
-Requires Go 1.24.2+ (check `go.mod`). `hc` is optional for unit tests; live integration tests automatically spin up an isolated scratch `HC_SESSION` under `/tmp` and tear it down cleanly without touching your active `hc` session.
+Requires Go 1.26+ (check `go.mod`). `hc` is optional for unit tests; live integration tests automatically spin up an isolated scratch `HC_SESSION` under `/tmp` and tear it down cleanly without touching your active `hc` session.
 
 ```sh
 # Fast package-level iteration

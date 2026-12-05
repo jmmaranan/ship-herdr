@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/jmmaranan/ship-herdr?style=flat-square)](https://github.com/jmmaranan/ship-herdr/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/jmmaranan/ship-herdr/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/jmmaranan/ship-herdr/actions/workflows/ci.yml)
 [![Wiki](https://img.shields.io/badge/Docs-Wiki-blue?style=flat-square)](https://github.com/jmmaranan/ship-herdr/wiki)
-[![Go](https://img.shields.io/badge/Go-1.24.2+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
 <br>
@@ -79,7 +79,7 @@ curl -fsSL https://raw.githubusercontent.com/jmmaranan/ship-herdr/main/install.s
 
 ### Go Install
 
-Requires Go 1.24.2+:
+Requires Go 1.26+:
 
 ```sh
 go install github.com/jmmaranan/ship-herdr/cmd/ship@latest
