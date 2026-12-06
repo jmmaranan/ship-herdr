@@ -2732,6 +2732,30 @@ func TestFocusedPaneBoxBordersPaddingAndMobileWrapAction(t *testing.T) {
 			t.Errorf("%dx%d: expected 4 clickable folder rows, got %d", sz[0], sz[1], len(gNW.Modal.Rows))
 		}
 	}
+
+	// 7b. New Workspace modal with synthetic create row renders "+ new" badge, "+ Create ..." row, and excludes create from folder count.
+	stNW.Modal = &state.ModalState{
+		Kind:          state.ModalNewWorkspace,
+		Title:         "New Workspace",
+		Query:         "~/workspace/fresh",
+		DirBrowsePath: "/home/dev/workspace",
+		DirFilter:     "fresh",
+		DirExists:     false,
+		DirEntries: []state.DirPickerEntry{
+			{Kind: "create", Name: "+ Create ~/workspace/fresh", Path: "/home/dev/workspace/fresh"},
+		},
+	}
+	sim.SetSize(120, 34)
+	gNWCreate := Render(sim, stNW, mapVT{}, cfg, pal, km, time.Now())
+	txtNWCreate := screenText(sim)
+	for _, want := range []string{"+ new", "+ Create ~/workspace/fresh", "mkdir -p", "0 folders"} {
+		if !strings.Contains(txtNWCreate, want) {
+			t.Errorf("New Workspace create-row modal missing %q:\n%s", want, txtNWCreate)
+		}
+	}
+	if len(gNWCreate.Modal.Rows) != 1 {
+		t.Errorf("expected 1 clickable row for create entry, got %d", len(gNWCreate.Modal.Rows))
+	}
 }
 
 func TestZeroDangleActiveBarAndFilesPreviewBreathingGaps(t *testing.T) {

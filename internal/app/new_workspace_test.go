@@ -77,15 +77,18 @@ func TestNewWorkspaceFolderTreeAndAutocomplete(t *testing.T) {
 		t.Fatalf("expected .git badge detected on alpha")
 	}
 
-	// 2. Typing "al" filters live to [alpha, alpha-docs]; Tab completes longest common prefix "alpha".
+	// 2. Typing "al" filters live to [alpha, alpha-docs, + Create .../al]; Tab completes longest common prefix "alpha".
 	ctx := context.Background()
 	a.handleNewWorkspaceModalKey(ctx, m, tcell.NewEventKey(tcell.KeyRune, 'a', 0))
 	a.handleNewWorkspaceModalKey(ctx, m, tcell.NewEventKey(tcell.KeyRune, 'l', 0))
 	if m.DirFilter != "al" {
 		t.Fatalf("expected DirFilter='al', got %q", m.DirFilter)
 	}
-	if len(m.DirEntries) != 2 || m.DirEntries[0].Name != "alpha" || m.DirEntries[1].Name != "alpha-docs" {
-		t.Fatalf("expected filtered matches [alpha, alpha-docs], got %+v", m.DirEntries)
+	if len(m.DirEntries) != 3 || m.DirEntries[0].Name != "alpha" || m.DirEntries[1].Name != "alpha-docs" || m.DirEntries[2].Kind != "create" {
+		t.Fatalf("expected filtered matches [alpha, alpha-docs, create], got %+v", m.DirEntries)
+	}
+	if m.Selected != 0 {
+		t.Fatalf("expected first match selected when matches exist, got Selected=%d", m.Selected)
 	}
 
 	// First Tab completes common prefix "alpha"; second Tab drills into alpha/.
@@ -141,24 +144,24 @@ func TestNewWorkspaceFolderTreeAndAutocomplete(t *testing.T) {
 		t.Fatalf("expected Ctrl+W to delete last segment back to %q, got %q", root, m.DirBrowsePath)
 	}
 
-	// 6. Confirming a nonexistent path (via Enter OR [Open Here] preferBrowseDir=true)
-	//    keeps modal open and sets an error toast instead of silently falling back to parent dir.
-	m.Query = filepath.Join(root, "does-not-exist-xyz")
+	// 6. Clicking [Open Here] (preferBrowseDir=true) on a nonexistent path keeps modal open
+	//    with a helpful error toast pointing to + Create, and does NOT silently mkdir.
+	missingDir := filepath.Join(root, "does-not-exist-xyz")
+	m.Query = missingDir
 	a.refreshNewWorkspaceModal(m, true)
-	a.handleNewWorkspaceModalKey(ctx, m, tcell.NewEventKey(tcell.KeyEnter, 0, 0))
-	if a.state.Modal == nil {
-		t.Fatalf("expected modal to remain open when confirming nonexistent directory via Enter")
-	}
-	if a.state.Toast == nil || !a.state.Toast.IsError {
-		t.Fatalf("expected error toast for nonexistent directory via Enter, got %+v", a.state.Toast)
+	if len(m.DirEntries) != 1 || m.DirEntries[0].Kind != "create" {
+		t.Fatalf("expected single create row for missing path, got %+v", m.DirEntries)
 	}
 	a.state.Toast = nil
 	a.confirmNewWorkspaceModal(ctx, m, true)
 	if a.state.Modal == nil {
 		t.Fatalf("expected modal to remain open when clicking Open Here on nonexistent filter path")
 	}
-	if a.state.Toast == nil || !a.state.Toast.IsError {
-		t.Fatalf("expected error toast when clicking Open Here on nonexistent filter path, got %+v", a.state.Toast)
+	if a.state.Toast == nil || !a.state.Toast.IsError || !strings.Contains(a.state.Toast.Message, "+ Create") {
+		t.Fatalf("expected error toast pointing to + Create, got %+v", a.state.Toast)
+	}
+	if isExistingDir(missingDir) {
+		t.Fatalf("Open Here must not silently create %q", missingDir)
 	}
 
 	// 7. Tab LCP completion prefers prefix matches so an unrelated substring match
@@ -173,6 +176,187 @@ func TestNewWorkspaceFolderTreeAndAutocomplete(t *testing.T) {
 	a.handleNewWorkspaceModalKey(ctx, m, tcell.NewEventKey(tcell.KeyTab, 0, 0))
 	if m.DirFilter != "ship-" || m.DirBrowsePath != root {
 		t.Fatalf("expected Tab to complete shared prefix 'ship-' in %q despite substring match my-ship, got browse=%q filter=%q query=%q", root, m.DirBrowsePath, m.DirFilter, m.Query)
+	}
+}
+
+func TestNewWorkspaceCreateMissingFolderAndEdgeCases(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "ship-herdr"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notesFile := filepath.Join(root, "notes.txt")
+	if err := os.WriteFile(notesFile, []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	danglingLink := filepath.Join(root, "dangling")
+	if err := os.Symlink(filepath.Join(root, "no-such-target"), danglingLink); err != nil {
+		t.Fatal(err)
+	}
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(100, 30)
+
+	newApp := func() *App {
+		st := state.NewAppState()
+		st.AddWorkspace("root", root, "", "t1")
+		return &App{
+			state:  st,
+			cfg:    config.Default(),
+			opts:   Options{InitialCwd: root},
+			screen: sim,
+		}
+	}
+	ctx := context.Background()
+
+	// 1. Zero matches + nested missing path: create row is first & selected; Tab and -> are no-ops; Enter runs mkdir -p.
+	a := newApp()
+	a.openNewWorkspaceModal()
+	m := a.state.Modal
+	nestedTarget := filepath.Join(root, "brand-new", "sub", "proj")
+	m.Query = nestedTarget
+	a.refreshNewWorkspaceModal(m, true)
+	if m.DirError != "" || len(m.DirEntries) != 1 || m.DirEntries[0].Kind != "create" || m.DirEntries[0].Path != nestedTarget || m.Selected != 0 {
+		t.Fatalf("expected single selected create row for nested missing path, got err=%q sel=%d entries=%+v", m.DirError, m.Selected, m.DirEntries)
+	}
+	// Tab and Right on the create row must be no-ops.
+	qBefore := m.Query
+	a.handleNewWorkspaceModalKey(ctx, m, tcell.NewEventKey(tcell.KeyTab, 0, 0))
+	a.handleNewWorkspaceModalKey(ctx, m, tcell.NewEventKey(tcell.KeyRight, 0, 0))
+	if m.Query != qBefore || m.Selected != 0 || isExistingDir(nestedTarget) {
+		t.Fatalf("Tab/Right on create row should be no-ops: query=%q sel=%d created=%v", m.Query, m.Selected, isExistingDir(nestedTarget))
+	}
+	// Enter creates nested dirs and closes modal.
+	a.handleNewWorkspaceModalKey(ctx, m, tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+	if a.state.Modal != nil {
+		t.Fatalf("expected modal closed after Enter on create row")
+	}
+	if !isExistingDir(nestedTarget) {
+		t.Fatalf("expected %q created by Enter on create row", nestedTarget)
+	}
+
+	// 2. Partial match: create row comes AFTER matches; Enter opens the match and does NOT create "ship".
+	a = newApp()
+	a.openNewWorkspaceModal()
+	m = a.state.Modal
+	shipMissing := filepath.Join(root, "ship")
+	m.Query = shipMissing
+	a.refreshNewWorkspaceModal(m, true)
+	if len(m.DirEntries) != 2 || m.DirEntries[0].Kind != "dir" || m.DirEntries[0].Name != "ship-herdr" || m.DirEntries[1].Kind != "create" || m.DirEntries[1].Path != shipMissing {
+		t.Fatalf("expected [ship-herdr, create(ship)], got %+v", m.DirEntries)
+	}
+	if m.Selected != 0 {
+		t.Fatalf("expected match selected first, got %d", m.Selected)
+	}
+	a.handleNewWorkspaceModalKey(ctx, m, tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+	if a.state.Modal != nil {
+		t.Fatalf("expected modal closed when confirming existing match")
+	}
+	if isExistingDir(shipMissing) {
+		t.Fatalf("Enter on partial match must NOT create %q", shipMissing)
+	}
+	// Clicking the create row explicitly DOES create root/ship.
+	a = newApp()
+	a.openNewWorkspaceModal()
+	m = a.state.Modal
+	m.Query = shipMissing
+	a.refreshNewWorkspaceModal(m, true)
+	a.activateModalRow(ctx, m, 1, "")
+	if a.state.Modal != nil || !isExistingDir(shipMissing) {
+		t.Fatalf("clicking create row should create %q and close modal (modal=%v exists=%v)", shipMissing, a.state.Modal != nil, isExistingDir(shipMissing))
+	}
+
+	// 3. Trailing-slash missing path and relative/.. path cleaning both produce a clean create row.
+	a = newApp()
+	a.openNewWorkspaceModal()
+	m = a.state.Modal
+	trailingTarget := filepath.Join(root, "trail", "deep")
+	m.Query = trailingTarget + "/"
+	a.refreshNewWorkspaceModal(m, true)
+	if m.DirError != "" || len(m.DirEntries) != 1 || m.DirEntries[0].Kind != "create" || m.DirEntries[0].Path != trailingTarget {
+		t.Fatalf("trailing-slash missing path should emit clean create row, got err=%q entries=%+v", m.DirError, m.DirEntries)
+	}
+	m.Query = "foo/../clean-rel"
+	a.refreshNewWorkspaceModal(m, true)
+	wantRel := filepath.Join(root, "clean-rel")
+	if m.DirError != "" || len(m.DirEntries) != 1 || m.DirEntries[0].Kind != "create" || m.DirEntries[0].Path != wantRel {
+		t.Fatalf("relative .. path should emit cleaned absolute create row %q, got err=%q entries=%+v", wantRel, m.DirError, m.DirEntries)
+	}
+
+	// 4. File-in-path, existing-file target, and dangling symlink must NEVER offer a create row.
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{"existing-file", notesFile},
+		{"file-in-path", filepath.Join(notesFile, "sub")},
+		{"dangling-symlink", danglingLink},
+		{"dangling-symlink-sub", filepath.Join(danglingLink, "sub")},
+	} {
+		a = newApp()
+		a.openNewWorkspaceModal()
+		m = a.state.Modal
+		m.Query = tc.query
+		a.refreshNewWorkspaceModal(m, true)
+		for _, e := range m.DirEntries {
+			if e.Kind == "create" {
+				t.Fatalf("%s (%q): must not emit create row, got %+v", tc.name, tc.query, m.DirEntries)
+			}
+		}
+		if m.DirError != "not a directory" {
+			t.Fatalf("%s (%q): expected DirError='not a directory', got %q (entries=%+v)", tc.name, tc.query, m.DirError, m.DirEntries)
+		}
+		// Pressing Enter must keep modal open and show an error toast.
+		a.handleNewWorkspaceModalKey(ctx, m, tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+		if a.state.Modal == nil || a.state.Toast == nil || !a.state.Toast.IsError {
+			t.Fatalf("%s (%q): Enter should keep modal open with error toast, got modal=%v toast=%+v", tc.name, tc.query, a.state.Modal != nil, a.state.Toast)
+		}
+	}
+
+	// 4b. ~user paths (unsupported by expandHomePath) must not offer to create a literal "~user" folder.
+	a = newApp()
+	a.openNewWorkspaceModal()
+	m = a.state.Modal
+	m.Query = "~otheruser/proj"
+	a.refreshNewWorkspaceModal(m, true)
+	for _, e := range m.DirEntries {
+		if e.Kind == "create" {
+			t.Fatalf("~otheruser/proj must not emit create row, got %+v", m.DirEntries)
+		}
+	}
+	if m.DirError != "~user paths not supported" {
+		t.Fatalf("~otheruser/proj expected DirError='~user paths not supported', got %q", m.DirError)
+	}
+
+	// 5. MkdirAll permission failure (0500 parent; skip when running as root) shows toast and keeps modal open.
+	if os.Geteuid() != 0 {
+		roParent := filepath.Join(root, "readonly-parent")
+		if err := os.MkdirAll(roParent, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(roParent, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roParent, 0o755) })
+
+		a = newApp()
+		a.openNewWorkspaceModal()
+		m = a.state.Modal
+		m.Query = filepath.Join(roParent, "denied-child")
+		a.refreshNewWorkspaceModal(m, true)
+		if len(m.DirEntries) != 1 || m.DirEntries[0].Kind != "create" {
+			t.Fatalf("expected create row under 0500 parent, got err=%q entries=%+v", m.DirError, m.DirEntries)
+		}
+		a.handleNewWorkspaceModalKey(ctx, m, tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+		if a.state.Modal == nil {
+			t.Fatalf("expected modal to remain open when MkdirAll fails")
+		}
+		if a.state.Toast == nil || !a.state.Toast.IsError || !strings.HasPrefix(a.state.Toast.Message, "Cannot create folder:") {
+			t.Fatalf("expected 'Cannot create folder:' error toast, got %+v", a.state.Toast)
+		}
 	}
 }
 

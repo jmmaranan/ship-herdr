@@ -377,7 +377,7 @@ func renderNewWorkspaceModal(
 	if title == "" {
 		title = "New Workspace"
 	}
-	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "enter open  tab/→ browse  ← up  ↑↓ move  esc cancel", "tap folder · Open Here · esc"), pal)
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "enter open/create  tab/→ browse  ← up  ↑↓ move  esc cancel", "tap folder · Open Here · + Create · esc"), pal)
 	if inner.Empty() {
 		return 0, 0, false, mg
 	}
@@ -394,11 +394,15 @@ func renderNewWorkspaceModal(
 	promptW := runewidth.StringWidth(prompt)
 	drawText(screen, fieldX+1, fieldY, promptW, prompt, tcell.StyleDefault.Background(fieldBg).Foreground(pal.Focus).Bold(true))
 
-	// Count matching child dirs for live feedback.
+	// Count matching child dirs and detect synthetic create row for live feedback.
 	childDirCount := 0
+	hasCreate := false
 	for _, e := range m.DirEntries {
-		if e.Kind == "dir" {
+		switch e.Kind {
+		case "dir":
 			childDirCount++
+		case "create":
+			hasCreate = true
 		}
 	}
 
@@ -412,6 +416,12 @@ func renderNewWorkspaceModal(
 		case m.DirFilter != "" && childDirCount > 0:
 			badgeTxt = fmt.Sprintf(" %d match ", childDirCount)
 			badgeFg = pal.Accent
+		case hasCreate:
+			badgeTxt = " + new "
+			badgeFg = pal.Green
+		case m.DirError == "not a directory":
+			badgeTxt = " ✗ invalid "
+			badgeFg = pal.Red
 		case m.DirError != "" || strings.TrimSpace(m.Query) != "":
 			badgeTxt = " ✗ missing "
 			badgeFg = pal.Red
@@ -513,11 +523,15 @@ func renderNewWorkspaceModal(
 
 	if listH > 0 {
 		if m.DirError != "" {
-			drawText(screen, fieldX+1, listY, maxInt(1, fieldW-2), "Cannot read folder: "+m.DirError, tcell.StyleDefault.Background(bg).Foreground(pal.Yellow))
+			errMsg := "Cannot read folder: " + m.DirError
+			if m.DirError == "not a directory" {
+				errMsg = "Not a directory — choose another path"
+			}
+			drawText(screen, fieldX+1, listY, maxInt(1, fieldW-2), errMsg, tcell.StyleDefault.Background(bg).Foreground(pal.Yellow))
 		} else if len(entries) == 0 {
-			msg := "No matching folders"
+			msg := "No matching folders — type a new path to create it"
 			if m.DirFilter == "" {
-				msg = "No subfolders — press Enter to open here"
+				msg = "No subfolders — press Enter to open here, or type a name to create"
 			}
 			drawText(screen, fieldX+1, listY, maxInt(1, fieldW-2), msg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
 		} else {
@@ -549,7 +563,7 @@ func renderNewWorkspaceModal(
 					}
 				}
 
-				// Right-aligned tag(s): git / current / parent.
+				// Right-aligned tag(s): git / current / parent / create.
 				var rightTag string
 				var rightCol tcell.Color
 				switch e.Kind {
@@ -562,6 +576,9 @@ func renderNewWorkspaceModal(
 				case "parent":
 					rightTag = "parent"
 					rightCol = pal.Overlay0
+				case "create":
+					rightTag = "mkdir -p"
+					rightCol = pal.Green
 				default:
 					if e.IsGit {
 						rightTag = "git"
@@ -595,6 +612,14 @@ func renderNewWorkspaceModal(
 						stPar = tcell.StyleDefault.Background(rowBg).Foreground(pal.Text).Bold(true)
 					}
 					drawText(screen, col, y, maxInt(1, labelRight-col), "↑ ..", stPar)
+				case "create":
+					stCreate := tcell.StyleDefault.Background(rowBg).Foreground(pal.Green)
+					if isSel {
+						stCreate = stCreate.Bold(true)
+					}
+					if avail := labelRight - col; avail > 0 {
+						drawText(screen, col, y, avail, e.Name, stCreate)
+					}
 				default:
 					if m.DirFilter == "" {
 						conn := "├─ "
@@ -629,8 +654,12 @@ func renderNewWorkspaceModal(
 		if fieldW < 28 {
 			openLbl = "Open"
 		}
+		openHint := "↵"
+		if sel >= 0 && sel < len(entries) && entries[sel].Kind == "create" {
+			openHint = ""
+		}
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{
-			{"nw:create", HotkeyChip{KeyHint: "↵", Label: openLbl, HotkeyIdx: -1, Tone: ChipPrimary}},
+			{"nw:create", HotkeyChip{KeyHint: openHint, Label: openLbl, HotkeyIdx: -1, Tone: ChipPrimary}},
 			{"cancel", HotkeyChip{KeyHint: "esc", Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle}},
 		})
 	}

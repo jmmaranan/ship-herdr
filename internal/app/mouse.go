@@ -1896,7 +1896,7 @@ func (a *App) activateModalRow(ctx context.Context, m *state.ModalState, rowIdx 
 			m.Selected = rowIdx
 			sel := m.DirEntries[rowIdx]
 			switch sel.Kind {
-			case "current":
+			case "current", "create":
 				a.confirmNewWorkspaceModal(ctx, m, false)
 			case "parent", "dir":
 				a.newWorkspaceDrillInto(m, sel.Path)

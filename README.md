@@ -162,7 +162,7 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 | Keys | Action |
 |---|---|
 | `prefix c` / `p` / `n` / `1..9` | New / previous / next / jump tab |
-| `prefix N` / `W` / `D` | New / rename / close workspace |
+| `prefix N` / `W` / `D` | New (browse or create folder) / rename / close workspace |
 | `prefix H/J/K/L` | Swap pane left / down / up / right |
 | `prefix !` / `prefix M` / `prefix E` | Break pane to new tab / Move pane picker / Cycle BSP layout presets |
 | `prefix r` | Interactive pane resize mode |

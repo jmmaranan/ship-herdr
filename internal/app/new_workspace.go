@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -166,6 +167,98 @@ func resolveNewWorkspaceQuery(raw, fallbackDir string) (browseDir, filter, targe
 	return filepath.Dir(clean), filepath.Base(clean), clean, isExistingDir(clean)
 }
 
+func canCreateNewWorkspaceTarget(targetPath string) (bool, string) {
+	if targetPath == "" || strings.ContainsRune(targetPath, 0) {
+		return false, "invalid path"
+	}
+	clean := filepath.Clean(targetPath)
+	if !filepath.IsAbs(clean) || clean == "/" {
+		return false, "invalid path"
+	}
+	base := filepath.Base(clean)
+	if base == "" || base == "." || base == ".." || base == "/" {
+		return false, "invalid path"
+	}
+
+	// Use Lstat (not Stat) so existing files and dangling symlinks are never treated as creatable.
+	if fi, err := os.Lstat(clean); err == nil {
+		if fi.IsDir() {
+			return false, ""
+		}
+		if fi.Mode()&os.ModeSymlink != 0 && isExistingDir(clean) {
+			return false, ""
+		}
+		return false, "not a directory"
+	} else if !errors.Is(err, os.ErrNotExist) {
+		// Walk up ancestors to distinguish ENOTDIR (e.g. ~/notes.txt/x) from permission errors
+		// without relying on OS-specific syscall constants.
+		cur := filepath.Dir(clean)
+		for {
+			if lfi, lerr := os.Lstat(cur); lerr == nil {
+				if lfi.IsDir() || (lfi.Mode()&os.ModeSymlink != 0 && isExistingDir(cur)) {
+					break
+				}
+				return false, "not a directory"
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+		return false, compactErrMessage(err)
+	}
+
+	// Verify the nearest existing ancestor is a directory (following valid directory symlinks).
+	cur := filepath.Dir(clean)
+	for {
+		lfi, lerr := os.Lstat(cur)
+		if lerr == nil {
+			if lfi.IsDir() || (lfi.Mode()&os.ModeSymlink != 0 && isExistingDir(cur)) {
+				return true, ""
+			}
+			return false, "not a directory"
+		}
+		if !errors.Is(lerr, os.ErrNotExist) {
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				return false, compactErrMessage(lerr)
+			}
+			cur = parent
+			continue
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false, "invalid path"
+		}
+		cur = parent
+	}
+}
+
+func newCreateDirEntry(targetPath string) state.DirPickerEntry {
+	clean := filepath.Clean(targetPath)
+	return state.DirPickerEntry{
+		Kind: "create",
+		Name: "+ Create " + compactHomePath(clean),
+		Path: clean,
+	}
+}
+
+func compactErrMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := state.MaskTargetIP(err.Error())
+	if home, herr := os.UserHomeDir(); herr == nil && home != "" {
+		cleanHome := filepath.Clean(home)
+		if cleanHome != "/" {
+			msg = strings.ReplaceAll(msg, cleanHome+"/", "~/")
+			msg = strings.ReplaceAll(msg, cleanHome, "~")
+		}
+	}
+	return msg
+}
+
 func (a *App) refreshNewWorkspaceModal(m *state.ModalState, resetSelection bool) {
 	if m == nil {
 		return
@@ -176,15 +269,35 @@ func (a *App) refreshNewWorkspaceModal(m *state.ModalState, resetSelection bool)
 	m.DirFilter = filter
 	m.DirExists = exists
 	m.DirError = ""
-	_ = targetPath
+
+	canCreate := false
+	createBlockReason := ""
+	if !exists {
+		trimmedQuery := strings.TrimSpace(m.Query)
+		if strings.ContainsRune(m.Query, 0) {
+			createBlockReason = "invalid path"
+		} else if strings.HasPrefix(trimmedQuery, "~") && trimmedQuery != "~" && !strings.HasPrefix(trimmedQuery, "~/") {
+			createBlockReason = "~user paths not supported"
+		} else {
+			canCreate, createBlockReason = canCreateNewWorkspaceTarget(targetPath)
+		}
+	}
 
 	dirEntries, err := os.ReadDir(browseDir)
 	if err != nil {
+		if canCreate {
+			m.DirEntries = []state.DirPickerEntry{newCreateDirEntry(targetPath)}
+			m.Selected = 0
+			m.Scroll = 0
+			return
+		}
 		m.DirEntries = nil
-		if !isExistingDir(browseDir) {
+		if createBlockReason != "" {
+			m.DirError = createBlockReason
+		} else if !isExistingDir(browseDir) {
 			m.DirError = "folder not found"
 		} else {
-			m.DirError = err.Error()
+			m.DirError = compactErrMessage(err)
 		}
 		m.Selected = 0
 		m.Scroll = 0
@@ -240,7 +353,7 @@ func (a *App) refreshNewWorkspaceModal(m *state.ModalState, resetSelection bool)
 		children[len(children)-1].IsLast = true
 	}
 
-	entries := make([]state.DirPickerEntry, 0, len(children)+2)
+	entries := make([]state.DirPickerEntry, 0, len(children)+3)
 	if filter == "" {
 		entries = append(entries, state.DirPickerEntry{
 			Kind:  "current",
@@ -258,6 +371,11 @@ func (a *App) refreshNewWorkspaceModal(m *state.ModalState, resetSelection bool)
 		}
 	}
 	entries = append(entries, children...)
+	if canCreate {
+		entries = append(entries, newCreateDirEntry(targetPath))
+	} else if len(entries) == 0 && createBlockReason != "" {
+		m.DirError = createBlockReason
+	}
 
 	m.DirEntries = entries
 	if resetSelection || m.Selected < 0 || m.Selected >= len(entries) {
@@ -415,6 +533,20 @@ func (a *App) confirmNewWorkspaceModal(ctx context.Context, m *state.ModalState,
 		case "parent":
 			a.newWorkspaceDrillInto(m, sel.Path)
 			return
+		case "create":
+			// User project folders intentionally use 0o755 (umask applies, matching `mkdir -p`);
+			// the 0o600/0o700 private-write rule applies to config/cache/runtime files, not project dirs.
+			if err := os.MkdirAll(sel.Path, 0o755); err != nil {
+				a.state.SetToast("Cannot create folder: "+compactErrMessage(err), true, 3000*time.Millisecond)
+				return
+			}
+			if !isExistingDir(sel.Path) {
+				a.state.SetToast("Cannot create folder: not a directory", true, 3000*time.Millisecond)
+				return
+			}
+			a.state.Modal = nil
+			a.createWorkspace(ctx, sel.Path, "")
+			return
 		case "dir":
 			chosen = sel.Path
 			exists = isExistingDir(chosen)
@@ -435,7 +567,20 @@ func (a *App) confirmNewWorkspaceModal(ctx context.Context, m *state.ModalState,
 	}
 
 	if !exists || !isExistingDir(chosen) {
-		a.state.SetToast("Directory not found: "+compactHomePath(chosen), true, 2500*time.Millisecond)
+		hasCreate := false
+		for _, e := range m.DirEntries {
+			if e.Kind == "create" {
+				hasCreate = true
+				break
+			}
+		}
+		if hasCreate {
+			a.state.SetToast("Directory not found — select + Create to make it", true, 3000*time.Millisecond)
+		} else if m.DirError == "not a directory" {
+			a.state.SetToast("Not a directory: "+compactHomePath(chosen), true, 2500*time.Millisecond)
+		} else {
+			a.state.SetToast("Directory not found: "+compactHomePath(chosen), true, 2500*time.Millisecond)
+		}
 		return
 	}
 
