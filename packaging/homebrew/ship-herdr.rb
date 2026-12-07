@@ -1,7 +1,7 @@
 class ShipHerdr < Formula
   desc "Unofficial terminal workspace manager & TUI written in Go for herdr-core (hc)"
   homepage "https://github.com/jmmaranan/ship-herdr"
-  url "https://github.com/jmmaranan/ship-herdr/archive/refs/tags/v0.3.12.tar.gz"
+  url "https://github.com/jmmaranan/ship-herdr/archive/refs/tags/v0.3.13.tar.gz"
   sha256 "REPLACE_WITH_RELEASE_TARBALL_SHA256"
   license "MIT"
   head "https://github.com/jmmaranan/ship-herdr.git", branch: "main"

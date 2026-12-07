@@ -71,7 +71,7 @@ Once inside `ship` (default `prefix` = `ctrl+b`):
 
 ### Quick Install (`curl | sh`)
 
-Downloads the latest signed release binary (`linux` / `darwin`, `amd64` / `arm64`) with SHA-256 verification into `~/.local/bin` (override with `SHIP_INSTALL_DIR` or pin with `SHIP_VERSION=v0.3.12`):
+Downloads the latest signed release binary (`linux` / `darwin`, `amd64` / `arm64`) with SHA-256 verification into `~/.local/bin` (override with `SHIP_INSTALL_DIR` or pin with `SHIP_VERSION=v0.3.13`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/jmmaranan/ship-herdr/main/install.sh | sh
@@ -112,7 +112,7 @@ brew install --formula packaging/homebrew/ship-herdr.rb
 #### Build From Source
 
 ```sh
-go build -ldflags "-s -w -X main.version=0.3.12 -X main.commit=$(git rev-parse --short HEAD) -X main.buildDate=$(date -u +%Y-%m-%d)" -o ship ./cmd/ship
+go build -ldflags "-s -w -X main.version=0.3.13 -X main.commit=$(git rev-parse --short HEAD) -X main.buildDate=$(date -u +%Y-%m-%d)" -o ship ./cmd/ship
 ./ship
 ```
 
