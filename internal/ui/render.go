@@ -649,7 +649,6 @@ func VisibleRowSlots(height, step int) int {
 	return (height + step - 1) / step
 }
 
-// sidebarSpaceRowHeight returns the vertical height in terminal rows occupied by space row idx:
 // sidebarSpaceRowHeight returns the vertical height in terminal rows occupied by rows[idx]:
 // machine headers and nested tab rows are always 1 row tall,
 // while workspace rows occupy step rows (2 in comfortable mode, 1 in compact mode).
@@ -664,20 +663,12 @@ func sidebarSpaceRowHeight(rows []state.SidebarSpaceRow, idx, step int) int {
 }
 
 // sidebarSpaceRowAdvance returns the vertical row delta from row (idx-1) to row idx in SPACES.
-// Nested tabs stack tightly with zero blank rows between siblings, and a 1-row breathing gap
-// separates the last item of a group/workspace from the next machine header or workspace.
+// Rows stack tightly with zero extra blank spacers after nested tabs or between machine groups.
 func sidebarSpaceRowAdvance(rows []state.SidebarSpaceRow, idx, step int) int {
 	if idx <= 0 || idx >= len(rows) {
 		return 1
 	}
-	prevH := sidebarSpaceRowHeight(rows, idx-1, step)
-	if rows[idx].Kind == state.SidebarSpaceRowMachineHeader && rows[idx-1].Kind != state.SidebarSpaceRowMachineHeader {
-		return prevH + 1
-	}
-	if rows[idx].Kind == state.SidebarSpaceRowWorkspace && rows[idx-1].Kind == state.SidebarSpaceRowTab {
-		return prevH + 1
-	}
-	return prevH
+	return sidebarSpaceRowHeight(rows, idx-1, step)
 }
 
 // SidebarSpaceVisibleEnd returns the exclusive end index into spaceRows that fits within height.
@@ -762,18 +753,13 @@ func sidebarLowerRowHeight(rows []state.SidebarRow, rowIdx, step int) int {
 }
 
 // sidebarLowerRowAdvance returns the vertical row delta from row (rowIdx-1) to rowIdx
-// when both are visible in the HERD list. Accordion headers sit tightly above their first item
-// (and stack cleanly when collapsed), while a 1-row breathing margin separates the last item of
-// an expanded group from the next group header.
+// when both are visible in the HERD list. Accordion headers and grouped entries stack cleanly
+// with zero extra blank spacing between groups.
 func sidebarLowerRowAdvance(rows []state.SidebarRow, rowIdx, step int) int {
 	if rowIdx <= 0 || rowIdx >= len(rows) {
 		return 1
 	}
-	prevH := sidebarLowerRowHeight(rows, rowIdx-1, step)
-	if rows[rowIdx].Kind == state.SidebarRowGroupHeader && rows[rowIdx-1].Kind == state.SidebarRowEntry {
-		return prevH + 1
-	}
-	return prevH
+	return sidebarLowerRowHeight(rows, rowIdx-1, step)
 }
 
 // SidebarLowerVisibleEnd returns the exclusive end index into rows that fits within height

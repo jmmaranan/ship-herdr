@@ -286,6 +286,8 @@ func renderNavigatorModal(
 		return curX, curY, true, mg
 	}
 
+	unfiltered := strings.TrimSpace(m.Query) == ""
+	iconStyle := programs.IconStyle(cfg.IconStyle)
 	listBottom := listY + listH
 	for slot := 0; slot < slots && top+slot < len(items); slot++ {
 		idx := top + slot
@@ -307,22 +309,17 @@ func renderNavigatorModal(
 				putActiveBar(screen, inner.X, y+dy, pal.Accent)
 			}
 		}
+		rowEnd := inner.X + inner.W
 		x := inner.X + 2
+		if unfiltered && it.Kind == "pane" {
+			x += 2
+		}
 
 		dot, dotCol := StatusDotForWordStyled(it.Status, false, cfg.StatusIndicators, pal)
-		screen.SetContent(x, textY, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
-		x += 2
-
-		if it.HasProgram {
-			if icon := it.Program.Icon(programs.IconStyle(cfg.IconStyle)); icon != 0 {
-				iconCol := it.Program.Color
-				if iconCol == tcell.ColorDefault {
-					iconCol = pal.Overlay1
-				}
-				screen.SetContent(x, textY, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
-				x += 2
-			}
+		if x < rowEnd {
+			screen.SetContent(x, textY, dot, nil, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 		}
+		x += 2
 
 		kindW := 5
 		kindTag := fmt.Sprintf("%-4s", it.Kind)
@@ -341,8 +338,31 @@ func renderNavigatorModal(
 		} else if it.Kind == "terminal" {
 			kindTag = "live"
 		}
-		drawText(screen, x, textY, kindW, kindTag, tcell.StyleDefault.Background(rowBg).Foreground(pal.Mauve))
+		if availKind := rowEnd - x; availKind > 0 {
+			drawText(screen, x, textY, minInt(kindW, availKind), kindTag, tcell.StyleDefault.Background(rowBg).Foreground(pal.Mauve))
+		}
 		x += kindW
+
+		// Place program icon after the fixed-width kind tag so ws/pane/live tags align cleanly.
+		// Reserve the 2-col icon slot when flat/searching (or on program rows with icons enabled)
+		// so labels also align vertically across kinds.
+		iconDrawn := false
+		if it.HasProgram {
+			if icon := it.Program.Icon(iconStyle); icon != 0 {
+				iconCol := it.Program.Color
+				if iconCol == tcell.ColorDefault {
+					iconCol = pal.Overlay1
+				}
+				if x < rowEnd {
+					screen.SetContent(x, textY, icon, nil, tcell.StyleDefault.Background(rowBg).Foreground(iconCol))
+				}
+				x += 2
+				iconDrawn = true
+			}
+		}
+		if !iconDrawn && iconStyle != programs.IconStyleOff && (!unfiltered || it.HasProgram) {
+			x += 2
+		}
 
 		sub := ""
 		if it.Sublabel != "" {
@@ -353,10 +373,12 @@ func renderNavigatorModal(
 			lblStyle = lblStyle.Bold(true)
 		}
 		lw := runewidth.StringWidth(it.Label)
-		avail := inner.X + inner.W - x - 1
-		drawText(screen, x, textY, avail, it.Label, lblStyle)
-		if sub != "" && lw < avail {
-			drawText(screen, x+lw, textY, avail-lw, sub, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+		avail := rowEnd - x - 1
+		if avail > 0 {
+			drawText(screen, x, textY, avail, it.Label, lblStyle)
+			if sub != "" && lw < avail {
+				drawText(screen, x+lw, textY, avail-lw, sub, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+			}
 		}
 	}
 

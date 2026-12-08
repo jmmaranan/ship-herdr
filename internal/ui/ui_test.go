@@ -14,6 +14,7 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/programs"
 	"github.com/jmmaranan/ship-herdr/internal/state"
 	"github.com/jmmaranan/ship-herdr/internal/vt"
 	"github.com/jmmaranan/ship-herdr/internal/workspace"
@@ -1529,20 +1530,20 @@ func TestRowDensitySpacingInSidebarAndDrawer(t *testing.T) {
 	if oddWSBg != pal.AltRowBg {
 		t.Fatalf("expected odd compact SPACES row to use AltRowBg (%v), got %v", pal.AltRowBg, oddWSBg)
 	}
-	// Verify HERD has a blank line before the second group header (TERMINALS).
-	foundGroupGap := false
+	// Verify grouped HERD stacks tightly with zero blank bottom gap before subsequent group headers.
+	foundGroupTransition := false
 	for i := 1; i < len(geomComp.SidebarVisibleRows); i++ {
 		idx := geomComp.SidebarVisibleRows[i].Index
 		if idx < len(geomComp.SidebarLowerRows) && geomComp.SidebarLowerRows[idx].Kind == state.SidebarRowGroupHeader {
 			dy := geomComp.SidebarVisibleRows[i].Rect.Y - geomComp.SidebarVisibleRows[i-1].Rect.Y
-			if dy != 2 {
-				t.Fatalf("expected blank line (delta Y=2) before subsequent group header %q, got dy=%d", geomComp.SidebarLowerRows[idx].GroupTitle, dy)
+			if dy != 1 {
+				t.Fatalf("expected tight stacking (delta Y=1) before subsequent group header %q, got dy=%d", geomComp.SidebarLowerRows[idx].GroupTitle, dy)
 			}
-			foundGroupGap = true
+			foundGroupTransition = true
 		}
 	}
-	if !foundGroupGap {
-		t.Fatalf("expected at least two HERD groups to verify inter-group blank line")
+	if !foundGroupTransition {
+		t.Fatalf("expected at least two HERD groups to verify tight inter-group stacking")
 	}
 	if dy := geomComp.Drawer.FilesRows[1].Rect.Y - geomComp.Drawer.FilesRows[0].Rect.Y; dy != 1 {
 		t.Fatalf("expected compact FILES row delta Y=1, got %d", dy)
@@ -1564,9 +1565,9 @@ func TestRowDensitySpacingInSidebarAndDrawer(t *testing.T) {
 		t.Fatalf("expected 1-row HERD accordion header directly above first entry (delta Y=1), got %d", dy)
 	}
 	if len(geomComf.AgentRows) >= 3 {
-		// AgentRows[0] (AGENTS) -> 2-row entry + 1-row bottom gap + 1-row TERMINALS header -> AgentRows[1] (dy=4).
-		if dy := geomComf.AgentRows[1].Rect.Y - geomComf.AgentRows[0].Rect.Y; dy != 4 {
-			t.Fatalf("expected inter-group HERD entry delta Y=4 (2-row tile + 1-row bottom gap + 1-row header), got %d", dy)
+		// AgentRows[0] (AGENTS) -> 2-row entry + 1-row TERMINALS header (zero bottom gap) -> AgentRows[1] (dy=3).
+		if dy := geomComf.AgentRows[1].Rect.Y - geomComf.AgentRows[0].Rect.Y; dy != 3 {
+			t.Fatalf("expected inter-group HERD entry delta Y=3 (2-row tile + 1-row header, zero bottom gap), got %d", dy)
 		}
 		if dy := geomComf.AgentRows[2].Rect.Y - geomComf.AgentRows[1].Rect.Y; dy != 2 {
 			t.Fatalf("expected comfortable intra-group HERD entry delta Y=2, got %d", dy)
@@ -1698,8 +1699,8 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 	if !strings.Contains(txt, "shell") {
 		t.Fatalf("expected nested tab name in SPACES:\n%s", txt)
 	}
-	// Nested tab rows stack tightly (1 row each, zero blank spacer between sibling tabs)
-	// with a 1-row bottom breathing gap before the next workspace row (matching HERD rhythm).
+	// Nested tab rows stack tightly (1 row each, zero blank spacer between sibling tabs
+	// and zero bottom spacer before the next workspace row).
 	if len(gExpanded.SidebarSpaceVisibleRows) >= 4 {
 		tab1 := gExpanded.SidebarSpaceVisibleRows[1].Rect
 		tab2 := gExpanded.SidebarSpaceVisibleRows[2].Rect
@@ -1707,8 +1708,8 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 		if tab1.H != 1 || tab2.H != 1 || tab2.Y != tab1.Y+1 {
 			t.Fatalf("expected tightly stacked 1-row nested tabs in SPACES, got tab1=%+v tab2=%+v", tab1, tab2)
 		}
-		if wsNext.Y != tab2.Y+2 {
-			t.Fatalf("expected 1-row breathing gap after last nested tab before next workspace, got tab2=%+v wsNext=%+v", tab2, wsNext)
+		if wsNext.Y != tab2.Y+1 {
+			t.Fatalf("expected zero bottom gap after last nested tab before next workspace, got tab2=%+v wsNext=%+v", tab2, wsNext)
 		}
 	}
 
@@ -2317,8 +2318,8 @@ func TestM3BorderlessDialogStackedRailsAndLightThemeHerdHeaders(t *testing.T) {
 			}
 			if i > 0 && g2.SidebarLowerRows[g2.SidebarVisibleRows[i-1].Index].Kind == state.SidebarRowEntry {
 				prevHit := g2.SidebarVisibleRows[i-1]
-				if hit.Rect.Y != prevHit.Rect.Y+prevHit.Rect.H+1 {
-					t.Errorf("expected 1-row bottom margin after last entry of previous HERD group, prev=%+v cur=%+v", prevHit.Rect, hit.Rect)
+				if hit.Rect.Y != prevHit.Rect.Y+prevHit.Rect.H {
+					t.Errorf("expected zero extra bottom margin after last entry of previous HERD group, prev=%+v cur=%+v", prevHit.Rect, hit.Rect)
 				}
 				foundInterGroupGap = true
 			}
@@ -4722,6 +4723,15 @@ func TestSidebarSpacesTabStatusAlignedWithWorkspaceRoot(t *testing.T) {
 			if tabCount != 2 {
 				t.Fatalf("expected 2 expanded tab rows for alpha, got %d", tabCount)
 			}
+			// Verify consecutive visible SPACES rows stack tightly with zero extra blank gaps
+			// after nested tabs or before subsequent machine headers.
+			for i := 1; i < len(geom.SidebarSpaceVisibleRows); i++ {
+				prev := geom.SidebarSpaceVisibleRows[i-1].Rect
+				cur := geom.SidebarSpaceVisibleRows[i].Rect
+				if cur.Y != prev.Y+prev.H {
+					t.Errorf("expected tight SPACES row stacking without blank gaps, prev=%+v cur=%+v", prev, cur)
+				}
+			}
 		})
 	}
 
@@ -4747,4 +4757,221 @@ func TestSidebarSpacesTabStatusAlignedWithWorkspaceRoot(t *testing.T) {
 				tc.startCol, tc.width, tc.grouped, chev, idx, status, tc.wantChev, tc.wantIdx, tc.wantStatus)
 		}
 	}
+}
+
+func TestSessionNavigatorIndentationAndColumnAlignment(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	readRow := func(sim tcell.SimulationScreen, rect layout.Rect) string {
+		y := rect.Y + rect.H/2
+		var b strings.Builder
+		for x := rect.X; x < rect.X+rect.W; x++ {
+			r, _, _, _ := sim.GetContent(x, y)
+			if r == 0 {
+				r = ' '
+			}
+			b.WriteRune(r)
+		}
+		return b.String()
+	}
+
+	buildState := func() *state.AppState {
+		st := state.NewAppState()
+		st.Terminals["t1"] = &hc.Terminal{
+			Address:    "t1",
+			State:      "live",
+			Cwd:        "/srv/alpha",
+			Foreground: &hc.Foreground{Name: "claude"},
+			Status:     &hc.Status{State: "working"},
+		}
+		st.Terminals["t2"] = &hc.Terminal{
+			Address:    "t2",
+			State:      "live",
+			Cwd:        "/srv/alpha",
+			Foreground: &hc.Foreground{Name: "gemini"},
+			Status:     &hc.Status{State: "working"},
+		}
+		st.Terminals["t9"] = &hc.Terminal{
+			Address:    "t9",
+			State:      "live",
+			Cwd:        "/srv/alpha-orphan",
+			Foreground: &hc.Foreground{Name: "bash"},
+			Status:     &hc.Status{State: "working"},
+		}
+		st.AddWorkspace("alpha", "/srv/alpha", "", "t1")
+		st.AddTab(0, "gem", "t2")
+		return st
+	}
+
+	// 1. Unfiltered (desktop): pane rows indent +2 under their parent workspace,
+	//    and columns follow dot -> kind -> icon -> label.
+	t.Run("unfiltered_desktop", func(t *testing.T) {
+		st := buildState()
+		st.Modal = &state.ModalState{Kind: state.ModalNavigator, Query: ""}
+
+		sim := tcell.NewSimulationScreen("UTF-8")
+		if err := sim.Init(); err != nil {
+			t.Fatal(err)
+		}
+		defer sim.Fini()
+		sim.SetSize(120, 34)
+
+		cfg := config.Default()
+		cfg.StatusIndicators = "symbols"
+		cfg.IconStyle = string(programs.IconStyleUnicode)
+		pal := config.PaletteForConfig(cfg)
+		km, _ := config.BuildKeymap(cfg.Keys)
+
+		g := Render(sim, st, mapVT{}, cfg, pal, km, now)
+		if len(g.Modal.Rows) != 4 {
+			t.Fatalf("expected 4 navigator rows (ws + 2 panes + 1 live), got %d", len(g.Modal.Rows))
+		}
+		wsRow := readRow(sim, g.Modal.Rows[0].Rect)
+		pane1Row := readRow(sim, g.Modal.Rows[1].Rect)
+		pane2Row := readRow(sim, g.Modal.Rows[2].Rect)
+		liveRow := readRow(sim, g.Modal.Rows[3].Rect)
+
+		wsDot := runeIndex(wsRow, '◐')
+		p1Dot := runeIndex(pane1Row, '◐')
+		p2Dot := runeIndex(pane2Row, '◐')
+		liveDot := runeIndex(liveRow, '◐')
+
+		if wsDot != 2 || liveDot != 2 {
+			t.Errorf("expected ws and live dots at col 2, got ws=%d live=%d\nws:   %q\nlive: %q", wsDot, liveDot, wsRow, liveRow)
+		}
+		if p1Dot != wsDot+2 || p2Dot != wsDot+2 {
+			t.Errorf("expected child pane dots indented +2 under workspace (col %d), got p1=%d p2=%d\np1: %q\np2: %q", wsDot+2, p1Dot, p2Dot, pane1Row, pane2Row)
+		}
+
+		wsKind := runeIndexSubstr(wsRow, "ws  ")
+		p1Kind := runeIndexSubstr(pane1Row, "pane")
+		liveKind := runeIndexSubstr(liveRow, "live")
+		if wsKind != wsDot+2 || liveKind != liveDot+2 || p1Kind != p1Dot+2 {
+			t.Errorf("expected kind tag directly after dot (+2), got ws=%d p1=%d live=%d\nws:   %q\np1:   %q\nlive: %q", wsKind, p1Kind, liveKind, wsRow, pane1Row, liveRow)
+		}
+		p1Icon := runeIndex(pane1Row, programs.Resolve(st.Terminals["t1"]).Icon(programs.IconStyleUnicode))
+		if p1Icon != p1Kind+5 {
+			t.Errorf("expected pane program icon after 5-col kind tag (col %d), got %d\np1: %q", p1Kind+5, p1Icon, pane1Row)
+		}
+	})
+
+	// 2. Filtered (desktop, icons enabled): flat list with aligned dots, kinds, and labels.
+	t.Run("filtered_desktop_icons", func(t *testing.T) {
+		st := buildState()
+		st.Modal = &state.ModalState{Kind: state.ModalNavigator, Query: "alpha"}
+
+		sim := tcell.NewSimulationScreen("UTF-8")
+		if err := sim.Init(); err != nil {
+			t.Fatal(err)
+		}
+		defer sim.Fini()
+		sim.SetSize(120, 34)
+
+		cfg := config.Default()
+		cfg.StatusIndicators = "symbols"
+		cfg.IconStyle = string(programs.IconStyleUnicode)
+		pal := config.PaletteForConfig(cfg)
+		km, _ := config.BuildKeymap(cfg.Keys)
+
+		g := Render(sim, st, mapVT{}, cfg, pal, km, now)
+		if len(g.Modal.Rows) != 4 {
+			t.Fatalf("expected 4 filtered navigator rows matching 'alpha', got %d", len(g.Modal.Rows))
+		}
+		wsRow := readRow(sim, g.Modal.Rows[0].Rect)
+		p1Row := readRow(sim, g.Modal.Rows[1].Rect)
+		liveRow := readRow(sim, g.Modal.Rows[3].Rect)
+
+		wsDot, p1Dot, liveDot := runeIndex(wsRow, '◐'), runeIndex(p1Row, '◐'), runeIndex(liveRow, '◐')
+		if wsDot != 2 || p1Dot != 2 || liveDot != 2 {
+			t.Errorf("expected flat filtered dots all at col 2, got ws=%d p1=%d live=%d", wsDot, p1Dot, liveDot)
+		}
+		wsLbl := runeIndexSubstr(wsRow, "alpha")
+		p1Lbl := runeIndexSubstr(p1Row, "Claude")
+		liveLbl := runeIndexSubstr(liveRow, "Agent")
+		if wsLbl != 11 || p1Lbl != 11 || liveLbl != 11 {
+			t.Errorf("expected flat filtered labels aligned at col 11, got ws=%d p1=%d live=%d\nws:   %q\np1:   %q\nlive: %q", wsLbl, p1Lbl, liveLbl, wsRow, p1Row, liveRow)
+		}
+	})
+
+	// 3. Filtered with icons off: labels align at col 9 without reserving an empty icon slot.
+	t.Run("filtered_desktop_icons_off", func(t *testing.T) {
+		st := buildState()
+		st.Modal = &state.ModalState{Kind: state.ModalNavigator, Query: "alpha"}
+
+		sim := tcell.NewSimulationScreen("UTF-8")
+		if err := sim.Init(); err != nil {
+			t.Fatal(err)
+		}
+		defer sim.Fini()
+		sim.SetSize(120, 34)
+
+		cfg := config.Default()
+		cfg.StatusIndicators = "symbols"
+		cfg.IconStyle = string(programs.IconStyleOff)
+		pal := config.PaletteForConfig(cfg)
+		km, _ := config.BuildKeymap(cfg.Keys)
+
+		g := Render(sim, st, mapVT{}, cfg, pal, km, now)
+		if len(g.Modal.Rows) != 4 {
+			t.Fatalf("expected 4 filtered navigator rows, got %d", len(g.Modal.Rows))
+		}
+		wsRow := readRow(sim, g.Modal.Rows[0].Rect)
+		p1Row := readRow(sim, g.Modal.Rows[1].Rect)
+		wsLbl := runeIndexSubstr(wsRow, "alpha")
+		p1Lbl := runeIndexSubstr(p1Row, "Claude")
+		if wsLbl != 9 || p1Lbl != 9 {
+			t.Errorf("expected filtered labels with icons off aligned at col 9, got ws=%d p1=%d\nws: %q\np1: %q", wsLbl, p1Lbl, wsRow, p1Row)
+		}
+	})
+
+	// 4. Narrow/mobile viewport (<46 cols): compact kind tags + unfiltered pane indentation still work safely.
+	t.Run("unfiltered_narrow", func(t *testing.T) {
+		st := buildState()
+		st.Modal = &state.ModalState{Kind: state.ModalNavigator, Query: ""}
+
+		sim := tcell.NewSimulationScreen("UTF-8")
+		if err := sim.Init(); err != nil {
+			t.Fatal(err)
+		}
+		defer sim.Fini()
+		sim.SetSize(44, 24)
+
+		cfg := config.Default()
+		cfg.StatusIndicators = "symbols"
+		cfg.IconStyle = string(programs.IconStyleUnicode)
+		pal := config.PaletteForConfig(cfg)
+		km, _ := config.BuildKeymap(cfg.Keys)
+
+		g := Render(sim, st, mapVT{}, cfg, pal, km, now)
+		if len(g.Modal.Rows) < 2 {
+			t.Fatalf("expected >=2 visible navigator rows on narrow screen, got %d", len(g.Modal.Rows))
+		}
+		wsRow := readRow(sim, g.Modal.Rows[0].Rect)
+		p1Row := readRow(sim, g.Modal.Rows[1].Rect)
+		if runeIndex(wsRow, '◐') != 2 || runeIndex(p1Row, '◐') != 4 {
+			t.Errorf("expected narrow unfiltered dots at 2 and 4, got ws=%q p1=%q", wsRow, p1Row)
+		}
+		if runeIndexSubstr(wsRow, "ws") != 4 || runeIndexSubstr(p1Row, "pn") != 6 {
+			t.Errorf("expected compact ws/pn tags right after dots, got ws=%q p1=%q", wsRow, p1Row)
+		}
+	})
+}
+
+func runeIndex(s string, target rune) int {
+	col := 0
+	for _, r := range s {
+		if r == target {
+			return col
+		}
+		col++
+	}
+	return -1
+}
+
+func runeIndexSubstr(s, sub string) int {
+	byteIdx := strings.Index(s, sub)
+	if byteIdx < 0 {
+		return -1
+	}
+	return len([]rune(s[:byteIdx]))
 }
