@@ -571,6 +571,9 @@ func (c *Client) writeFrame(channel uint32, kind uint8, payload []byte) error {
 	if c.closed.Load() {
 		return net.ErrClosed
 	}
+	if len(payload) > MaxPayload {
+		return fmt.Errorf("hc wire: frame payload of %d bytes exceeds max %d", len(payload), MaxPayload)
+	}
 	frame := EncodeFrame(channel, kind, payload)
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()

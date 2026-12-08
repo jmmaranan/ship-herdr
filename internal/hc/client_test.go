@@ -34,6 +34,90 @@ func TestFrameEncodeDecode(t *testing.T) {
 	}
 }
 
+func TestWriteFrameRejectsOversizedPayload(t *testing.T) {
+	oversized := bytes.Repeat([]byte("x"), MaxPayload+1)
+
+	// 1. Direct writeFrame boundary: MaxPayload+1 fails with 0 bytes written; exact MaxPayload succeeds.
+	var wireBuf bytes.Buffer
+	rawClient := &Client{
+		w:       &wireBuf,
+		pending: make(map[uint64]chan rpcResponse),
+		done:    make(chan struct{}),
+	}
+	if err := rawClient.writeFrame(7, FrameData, oversized); err == nil || !strings.Contains(err.Error(), "exceeds max") {
+		t.Fatalf("writeFrame(MaxPayload+1) = %v, want exceeds max error", err)
+	}
+	if wireBuf.Len() != 0 {
+		t.Fatalf("writeFrame(MaxPayload+1) wrote %d bytes, want 0", wireBuf.Len())
+	}
+	if err := rawClient.writeFrame(7, FrameData, oversized[:MaxPayload]); err != nil {
+		t.Fatalf("writeFrame(MaxPayload) unexpected error: %v", err)
+	}
+	gotFrame, err := ReadFrame(&wireBuf)
+	if err != nil {
+		t.Fatalf("ReadFrame(MaxPayload): %v", err)
+	}
+	if gotFrame.Channel != 7 || gotFrame.Kind != FrameData || len(gotFrame.Payload) != MaxPayload {
+		t.Fatalf("unexpected decoded boundary frame: ch=%d kind=%d len=%d", gotFrame.Channel, gotFrame.Kind, len(gotFrame.Payload))
+	}
+
+	// 2. Call and Stream.SendInput reject oversized payloads without writing to the pipe,
+	//    clean up c.pending, and leave the connection healthy for subsequent RPCs.
+	c := newPipeClient(t, func(conn net.Conn) {
+		for {
+			f, err := ReadFrame(conn)
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     uint64 `json:"id"`
+				Method string `json:"method"`
+			}
+			_ = json.Unmarshal(f.Payload, &req)
+			reply, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"echo": req.Method},
+			})
+			if _, err := conn.Write(EncodeFrame(0, FrameData, reply)); err != nil {
+				return
+			}
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Marshaled JSON-RPC request exceeds MaxPayload due to the envelope around a MaxPayload string.
+	err = c.Call(ctx, "doc.set", map[string]string{"blob": string(oversized[:MaxPayload])}, nil)
+	if err == nil || !strings.Contains(err.Error(), "exceeds max") {
+		t.Fatalf("Call(oversized) = %v, want exceeds max error", err)
+	}
+	c.pendingMu.Lock()
+	pendingCount := len(c.pending)
+	c.pendingMu.Unlock()
+	if pendingCount != 0 {
+		t.Fatalf("Call(oversized) leaked %d pending RPC entries, want 0", pendingCount)
+	}
+
+	// Stream.SendInput also routes through writeFrame and fails fast on oversized data.
+	st := &Stream{client: c, Channel: 5}
+	if err := st.SendInput(oversized); err == nil || !strings.Contains(err.Error(), "exceeds max") {
+		t.Fatalf("Stream.SendInput(oversized) = %v, want exceeds max error", err)
+	}
+
+	// Follow-up normal RPC succeeds cleanly, confirming no corrupt bytes hit the wire.
+	var out struct {
+		Echo string `json:"echo"`
+	}
+	if err := c.Call(ctx, "ping", nil, &out); err != nil {
+		t.Fatalf("follow-up Call after oversized rejection failed: %v", err)
+	}
+	if out.Echo != "ping" {
+		t.Fatalf("follow-up Call echo = %q, want %q", out.Echo, "ping")
+	}
+}
+
 func newPipeClient(t *testing.T, serverFn func(conn net.Conn)) *Client {
 	t.Helper()
 	clientConn, serverConn := net.Pipe()
