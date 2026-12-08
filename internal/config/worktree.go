@@ -230,6 +230,7 @@ func IsWorktreeHookTrusted(storePath, repoKey, setupCmd string) bool {
 	if storePath == "" {
 		storePath = DefaultTrustedHooksPath()
 	}
+	// #nosec G304 -- reads ship's own trusted-hooks store from TrustedHooksPath()
 	data, err := os.ReadFile(storePath)
 	if err != nil {
 		return false
@@ -254,6 +255,7 @@ func TrustWorktreeHook(storePath, repoKey, setupCmd string) error {
 		storePath = DefaultTrustedHooksPath()
 	}
 	var f trustedHooksFile
+	// #nosec G304 -- reads ship's own trusted-hooks store from TrustedHooksPath()
 	if data, err := os.ReadFile(storePath); err == nil {
 		_ = json.Unmarshal(data, &f)
 	}

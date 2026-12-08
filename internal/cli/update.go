@@ -210,6 +210,7 @@ func runUpdate(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 }
 
 func defaultRunUpdateCmd(ctx context.Context, command string, stdout, stderr io.Writer) error {
+	// #nosec G204 -- executes ship-generated install-method upgrade command validated with IsValidReleaseTag
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = stdout

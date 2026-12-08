@@ -38,6 +38,7 @@ go test -race ./internal/ui
 go mod verify
 go vet ./...
 go test -race ./...
+go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 -conf=.gosec.json -quiet ./...
 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
 # Cross-compile smoke check (Linux & macOS)
@@ -49,6 +50,7 @@ go build -o ship ./cmd/ship
 ```
 
 - **macOS Unix socket path limit in tests:** Never bind Unix domain sockets (`control.Listen`, `net.Listen("unix", ...)`) inside `t.TempDir()` — on macOS `/var/folders/.../T/<TestName>/...` exceeds the 104-byte `sun_path` limit and fails `CI (macos-latest)` with `bind: invalid argument`. Always allocate a short `os.MkdirTemp("/tmp", "sh-*")` directory with `t.Cleanup(func() { _ = os.RemoveAll(dir) })`.
+- **`gosec` policy (`.gosec.json`):** Only `G602` is excluded (SSA false positives on guarded slice indexing). All other rules (including `G115`, `G204`, `G301`, `G302`, `G304`, `G703`, `G704`) stay enabled, and every `#nosec` annotation must list explicit rule IDs plus a `-- <justification>` (`nosec-require-rules` and `nosec-require-justification` are enforced).
 
 ---
 

@@ -266,6 +266,7 @@ func setClaudeHook(path string, install, dryRun bool) (bool, error) {
 }
 
 func readJSONObject(path string) (map[string]any, bool, error) {
+	// #nosec G304 -- reads user agent settings JSON (Claude/Gemini) from known home-dir config path
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {

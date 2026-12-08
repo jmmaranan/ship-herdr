@@ -53,6 +53,9 @@ jobs:
       - name: Verify Go modules
         run: go mod verify
 
+      - name: Security lint (gosec)
+        run: go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 -conf=.gosec.json -quiet ./...
+
       - name: Vulnerability check (govulncheck)
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 

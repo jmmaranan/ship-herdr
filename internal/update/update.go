@@ -312,6 +312,7 @@ func defaultDetectEnv() DetectEnv {
 		RunCmd: func(name string, args ...string) (string, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 			defer cancel()
+			// #nosec G204 -- package-manager detection runs fixed read-only probe commands (pacman/brew)
 			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 			return string(out), err
 		},
@@ -559,6 +560,7 @@ func readCache(path string) (cacheRecord, bool) {
 	if path == "" {
 		return cacheRecord{}, false
 	}
+	// #nosec G304 -- reads ship's own update-check cache file from CachePath()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return cacheRecord{}, false

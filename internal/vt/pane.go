@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -950,7 +951,7 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 				if len(rest) == 0 {
 					p.modifyOtherKeys = 0
 				} else if rest[0] == ';' {
-					if v, ok := parseASCIIUint(rest[1:]); ok && v <= 2 {
+					if v, ok := parseASCIIUint(rest[1:]); ok && v >= 0 && v <= 2 {
 						p.modifyOtherKeys = uint8(v)
 					}
 				}
@@ -1920,8 +1921,5 @@ func encodeTilde(code, mod int) []byte {
 }
 
 func smallInt(n int) string {
-	if n < 10 {
-		return string(rune('0' + n))
-	}
-	return string([]byte{byte('0' + n/10), byte('0' + n%10)})
+	return strconv.Itoa(n)
 }

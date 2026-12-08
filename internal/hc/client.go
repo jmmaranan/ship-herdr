@@ -411,6 +411,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 	if resolved, ok := ResolveBinary(bin); ok {
 		bin = resolved
 	}
+	// #nosec G204 -- launches configured herdr-core binary with fixed connect subcommand
 	cmd := exec.Command(bin, "connect")
 	env := os.Environ()
 	if opts.Session != "" {
@@ -802,7 +803,11 @@ func (c *Client) deliverEventFrameWithLock(es *EventStream, frame Frame, holdsSt
 			}
 		}
 		es.lineMu.Unlock()
-		return uint32(len(frame.Payload))
+		n := len(frame.Payload)
+		if n < 0 || n > MaxPayload {
+			n = MaxPayload
+		}
+		return uint32(n)
 	case FrameClose:
 		if !es.closed.Swap(true) {
 			if holdsStreamsMu {

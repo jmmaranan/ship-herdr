@@ -115,7 +115,7 @@ func colorToHex(c tcell.Color) string {
 		return ""
 	}
 	r, g, b := c.RGB()
-	if r < 0 || g < 0 || b < 0 {
+	if r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255 {
 		return ""
 	}
 	return fmt.Sprintf("#%02x%02x%02x", uint8(r), uint8(g), uint8(b))

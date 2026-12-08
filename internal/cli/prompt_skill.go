@@ -384,6 +384,7 @@ func runSkillInstall(args []string, opts GlobalOptions, dryRun, pathOnly bool, s
 	if !dryRun {
 		for _, dest := range paths {
 			if !force {
+				// #nosec G304 -- dest is a user-chosen skill install target path under ~/.config or --dir
 				if existing, err := os.ReadFile(dest); err == nil {
 					if !strings.Contains(string(existing), skillMarker) {
 						fmt.Fprintf(stderr, "ship skill install: refusing to overwrite non-ship-herdr file %s (pass --force to overwrite)\n", dest)

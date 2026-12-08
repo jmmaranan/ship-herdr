@@ -10,6 +10,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -746,7 +747,11 @@ func readRemoteViaFileRead(ctx context.Context, ex Executor, fr FileReader, mach
 	preview := buildFilePreview(cleanRel, raw, sizeBytes, truncatedByBytes, maxLines)
 	if res.Lines > uint64(len(preview.Lines)) {
 		preview.Truncated = true
-		preview.TotalLines = int(res.Lines)
+		lines := res.Lines
+		if lines > uint64(math.MaxInt) {
+			lines = uint64(math.MaxInt)
+		}
+		preview.TotalLines = int(lines)
 	}
 	if preview.Truncated {
 		preview.SizeBytes = lookupRemoteFileSize(ctx, ex, machine, rootDir, cleanRel, preview.SizeBytes)

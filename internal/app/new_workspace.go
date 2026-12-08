@@ -536,6 +536,7 @@ func (a *App) confirmNewWorkspaceModal(ctx context.Context, m *state.ModalState,
 		case "create":
 			// User project folders intentionally use 0o755 (umask applies, matching `mkdir -p`);
 			// the 0o600/0o700 private-write rule applies to config/cache/runtime files, not project dirs.
+			// #nosec G301 -- user-facing project workspace directory uses 0755 (subject to umask)
 			if err := os.MkdirAll(sel.Path, 0o755); err != nil {
 				a.state.SetToast("Cannot create folder: "+compactErrMessage(err), true, 3000*time.Millisecond)
 				return

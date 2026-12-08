@@ -48,17 +48,21 @@ func defaultOpenURL(rawURL string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.Command("open", cleanURL)
+		// #nosec G204 -- cleanURL validated by validateOpenURL (http/https/mailto, no leading -)
+		cmd = exec.Command("open", "--", cleanURL)
 	case "windows":
+		// #nosec G204 -- cleanURL validated by validateOpenURL (http/https/mailto, no leading -)
 		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", cleanURL)
 	default:
 		opener := "xdg-open"
 		if _, err := exec.LookPath("xdg-open"); err != nil {
 			if _, err2 := exec.LookPath("gio"); err2 == nil {
+				// #nosec G204 -- cleanURL validated by validateOpenURL with -- option terminator
 				cmd = exec.Command("gio", "open", "--", cleanURL)
 			}
 		}
 		if cmd == nil {
+			// #nosec G204 -- fixed xdg-open opener with cleanURL validated by validateOpenURL
 			cmd = exec.Command(opener, cleanURL)
 		}
 	}
@@ -83,15 +87,20 @@ func defaultOpenPath(absPath string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
+		// #nosec G204 -- clean is an existing absolute path with no leading - and -- terminator
 		cmd = exec.Command("open", "--", clean)
 	case "windows":
+		// #nosec G204 -- clean is an existing absolute path with no leading -
 		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", clean)
 	default:
 		if _, err := exec.LookPath("xdg-open"); err == nil {
+			// #nosec G204 -- clean is an existing absolute path with no leading -
 			cmd = exec.Command("xdg-open", clean)
 		} else if _, err2 := exec.LookPath("gio"); err2 == nil {
+			// #nosec G204 -- clean is an existing absolute path with -- option terminator
 			cmd = exec.Command("gio", "open", "--", clean)
 		} else {
+			// #nosec G204 -- clean is an existing absolute path with no leading -
 			cmd = exec.Command("xdg-open", clean)
 		}
 	}

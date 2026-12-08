@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"strings"
@@ -64,8 +65,10 @@ func (LocalExecutor) Exec(ctx context.Context, params hc.ExecParams) (hc.ExecRes
 
 	var cmd *exec.Cmd
 	if len(params.Argv) > 0 {
+		// #nosec G204 -- local executor runs explicit argv commands (git / trusted worktree hooks)
 		cmd = exec.CommandContext(execCtx, params.Argv[0], params.Argv[1:]...)
 	} else {
+		// #nosec G204 -- local executor runs user-approved worktree hook shell lines
 		cmd = exec.CommandContext(execCtx, "/bin/sh", "-c", params.Line)
 	}
 	if params.Cwd != "" {
@@ -83,7 +86,7 @@ func (LocalExecutor) Exec(ctx context.Context, params hc.ExecParams) (hc.ExecRes
 
 	start := time.Now()
 	err := cmd.Run()
-	elapsedMs := uint64(time.Since(start).Milliseconds())
+	elapsedMs := uint64(max(time.Since(start).Milliseconds(), 0))
 
 	res := hc.ExecResult{
 		Stdout:    base64.StdEncoding.EncodeToString(stdout.buf.Bytes()),
@@ -106,16 +109,26 @@ func (LocalExecutor) Exec(ctx context.Context, params hc.ExecParams) (hc.ExecRes
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			sig := int32(ws.Signal())
+			sig := clampInt32(int(ws.Signal()))
 			res.Signal = &sig
 		} else {
-			code := int32(exitErr.ExitCode())
+			code := clampInt32(exitErr.ExitCode())
 			res.Code = &code
 		}
 		return res, nil
 	}
 
 	return res, err
+}
+
+func clampInt32(v int) int32 {
+	if v < math.MinInt32 {
+		return math.MinInt32
+	}
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int32(v)
 }
 
 type limitedBuffer struct {

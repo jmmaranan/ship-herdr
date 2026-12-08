@@ -326,6 +326,7 @@ func Load(path string) (Config, *Keymap, []string) {
 	if path == "" {
 		path = DefaultConfigPath()
 	}
+	// #nosec G304 -- reads ship's own user configuration file from ConfigPath()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if !os.IsNotExist(err) {

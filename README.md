@@ -279,7 +279,7 @@ models = ["fast", "deep"]
 
 - Full `config.toml` & `[agents.<key>]` reference: [**Configuration**](https://github.com/jmmaranan/ship-herdr/wiki/Configuration)
 - Multi-pane `[[recipe]]` & Squad templates: [**Squads & Recipes**](https://github.com/jmmaranan/ship-herdr/wiki/Squads-and-Recipes)
-- Per-repository `.ship.toml` worktree hooks (`copy_files`, `setup_cmd`): [**Remote SSH & Worktrees**](https://github.com/jmmaranan/ship-herdr/wiki/Remote-SSH-and-Worktrees)
+- Per-repository `.ship.toml` worktree hooks (`copy_files`, `setup_cmd`; local `.ship.toml` must live inside the repo — symlinks pointing outside are ignored): [**Remote SSH & Worktrees**](https://github.com/jmmaranan/ship-herdr/wiki/Remote-SSH-and-Worktrees)
 
 ---
 

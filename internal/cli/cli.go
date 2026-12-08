@@ -278,6 +278,7 @@ func findLiveHerdrCoreSessionSocket(session string) (string, bool) {
 		seen[dir] = true
 		for _, name := range names {
 			cand := filepath.Join(dir, name)
+			// #nosec G704 -- probes local Unix domain socket only; session name rejects path separators
 			conn, err := net.DialTimeout("unix", cand, 250*time.Millisecond)
 			if err == nil {
 				_ = conn.Close()

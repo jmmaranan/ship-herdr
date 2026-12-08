@@ -1177,6 +1177,7 @@ func (a *App) editScrollback() {
 		return
 	}
 	argv := buildEditorArgv(parts, path, 0)
+	// #nosec G204 -- launches user-configured $EDITOR directly without shell interpolation
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout

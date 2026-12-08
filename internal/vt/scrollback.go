@@ -119,9 +119,9 @@ func unpackColor(packed uint32) color.Color {
 		return indexedColorTable[packed&0xFF]
 	case colorTagRGB:
 		return ansi.RGBColor{
-			R: uint8(packed >> 16),
-			G: uint8(packed >> 8),
-			B: uint8(packed),
+			R: uint8((packed >> 16) & 0xFF),
+			G: uint8((packed >> 8) & 0xFF),
+			B: uint8(packed & 0xFF),
 		}
 	default:
 		return nil

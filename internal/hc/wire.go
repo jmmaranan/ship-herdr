@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 )
 
 // Framed wire protocol constants matching herdr-core/src/wire.rs.
@@ -30,10 +31,14 @@ type Frame struct {
 
 // EncodeFrame encodes a single framed message into a byte slice.
 func EncodeFrame(channel uint32, kind uint8, payload []byte) []byte {
-	buf := make([]byte, HeaderSize+len(payload))
+	n := len(payload)
+	if n < 0 || n > math.MaxUint32 {
+		panic(fmt.Sprintf("hc wire: payload length %d exceeds uint32 frame header", n))
+	}
+	buf := make([]byte, HeaderSize+n)
 	binary.LittleEndian.PutUint32(buf[0:4], channel)
 	buf[4] = kind
-	binary.LittleEndian.PutUint32(buf[5:9], uint32(len(payload)))
+	binary.LittleEndian.PutUint32(buf[5:9], uint32(n))
 	copy(buf[HeaderSize:], payload)
 	return buf
 }

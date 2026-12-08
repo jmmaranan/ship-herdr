@@ -171,6 +171,7 @@ func SendHostAlert(mode string, bell bool, screen tcell.Screen, title, body stri
 		defer cancel()
 		if runtime.GOOS == "darwin" {
 			if osa, err := exec.LookPath("osascript"); err == nil {
+				// #nosec G204 -- invokes system osascript with static script and argv-passed notification text
 				_ = exec.CommandContext(ctx, osa,
 					"-e", "on run argv",
 					"-e", "display notification (item 1 of argv) with title (item 2 of argv)",
@@ -185,6 +186,7 @@ func SendHostAlert(mode string, bell bool, screen tcell.Screen, title, body stri
 			if b != "" {
 				args = append(args, b)
 			}
+			// #nosec G204 -- invokes system notify-send resolved via exec.LookPath with -- option terminator
 			_ = exec.CommandContext(ctx, ns, args...).Run()
 		}
 	}

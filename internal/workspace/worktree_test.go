@@ -332,3 +332,52 @@ func TestWorktreeCopyRefusesDstSymlinkAndRemoteHomeRules(t *testing.T) {
 		t.Errorf("remote ~/ expansion = (%q, %v), want (/Users/jm/wt/custom, nil)", gotExp, err)
 	}
 }
+
+func TestLoadRepoShipConfigSymlinkConfinement(t *testing.T) {
+	tmp := t.TempDir()
+	repoDir := filepath.Join(tmp, "repo")
+	subDir := filepath.Join(repoDir, "config")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+
+	// 1. Missing .ship.toml returns (zero, false, nil).
+	if _, found, err := LoadRepoShipConfig(ctx, LocalExecutor{}, "", repoDir); found || err != nil {
+		t.Fatalf("missing .ship.toml = (found=%v, err=%v), want (false, nil)", found, err)
+	}
+
+	// 2. Symlink pointing inside the repository loads cleanly.
+	insideTarget := filepath.Join(subDir, "ship.toml")
+	if err := os.WriteFile(insideTarget, []byte("[worktree]\nlayout = \"sibling\"\ncopy_files = [\".env\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shipToml := filepath.Join(repoDir, ".ship.toml")
+	if err := os.Symlink(filepath.Join("config", "ship.toml"), shipToml); err != nil {
+		t.Fatal(err)
+	}
+	pc, found, err := LoadRepoShipConfig(ctx, LocalExecutor{}, "", repoDir)
+	if err != nil || !found || pc.Worktree.Layout != config.WorktreeLayoutSibling || len(pc.Worktree.CopyFiles) != 1 || pc.Worktree.CopyFiles[0] != ".env" {
+		t.Fatalf("inside-repo symlink .ship.toml = (pc=%+v, found=%v, err=%v), want sibling/.env", pc, found, err)
+	}
+
+	// 3. Symlink pointing outside the repository is refused with a clear warning.
+	outsideTarget := filepath.Join(tmp, "outside-ship.toml")
+	if err := os.WriteFile(outsideTarget, []byte("[worktree]\nsetup_cmd = \"echo escaped\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(shipToml); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "outside-ship.toml"), shipToml); err != nil {
+		t.Fatal(err)
+	}
+	pc, found, err = LoadRepoShipConfig(ctx, LocalExecutor{}, "", repoDir)
+	if found || err == nil {
+		t.Fatalf("outside-repo symlink .ship.toml = (pc=%+v, found=%v, err=%v), want (zero, false, error)", pc, found, err)
+	}
+	if !strings.Contains(err.Error(), ".ship.toml ignored") || !strings.Contains(err.Error(), "symlinks pointing outside the repo") {
+		t.Fatalf("outside-repo symlink error = %q, want clear confinement warning", err.Error())
+	}
+}

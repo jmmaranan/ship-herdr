@@ -15,7 +15,7 @@ import (
 
 const (
 	// TokenEnv is the environment variable herdr-core injects into kept PTYs for OSC 7577.
-	TokenEnv = "OSC7577_TOKEN"
+	TokenEnv = "OSC7577_TOKEN" // #nosec G101 -- env var name, not a hardcoded credential
 
 	osc7577Open  = "\x1b]7577;"
 	osc7577Close = "\x07"

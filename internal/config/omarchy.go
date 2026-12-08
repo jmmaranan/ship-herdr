@@ -111,6 +111,7 @@ func readOmarchyThemeName(currentDir string) string {
 	if currentDir == "" {
 		return ""
 	}
+	// #nosec G304 -- reads Omarchy desktop theme metadata from user config directory
 	data, err := os.ReadFile(filepath.Join(currentDir, "theme.name"))
 	if err != nil {
 		return ""
@@ -127,6 +128,7 @@ func OmarchyThemeSignature() string {
 		return ""
 	}
 	gen := ""
+	// #nosec G304 -- reads Omarchy desktop theme generation marker from user config directory
 	if data, err := os.ReadFile(filepath.Join(cur, "theme.generation")); err == nil {
 		gen = strings.TrimSpace(string(data))
 	}
@@ -154,6 +156,7 @@ func LoadOmarchyPalette() (Palette, string, bool) {
 
 // LoadOmarchyPaletteFrom parses an Omarchy colors.toml file at path into a ship-herdr Palette.
 func LoadOmarchyPaletteFrom(path, themeName string) (Palette, bool) {
+	// #nosec G304 -- reads Omarchy theme palette TOML from user config directory
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Palette{}, false

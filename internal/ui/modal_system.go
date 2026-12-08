@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -746,8 +747,19 @@ func renderMobileShipQuickSheet(
 	return mg
 }
 
+func unixMilliSafe(ms uint64) time.Time {
+	if ms > math.MaxInt64 {
+		ms = math.MaxInt64
+	}
+	return time.UnixMilli(int64(ms))
+}
+
 func formatUptimeMs(ms uint64) string {
-	d := time.Duration(ms) * time.Millisecond
+	const maxDurationMs = uint64(math.MaxInt64 / int64(time.Millisecond))
+	if ms > maxDurationMs {
+		ms = maxDurationMs
+	}
+	d := time.Duration(int64(ms)) * time.Millisecond
 	if d < time.Minute {
 		return fmt.Sprintf("%ds", int(d.Seconds()))
 	}

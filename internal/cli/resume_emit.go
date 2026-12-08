@@ -293,6 +293,7 @@ func openAndWriteTTY(path, seq string) (bool, error) {
 	if path == "" || path == "-" {
 		return false, nil
 	}
+	// #nosec G304 -- path is /dev/tty or a verified slave PTY device path resolved from owner PID
 	f, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		return false, err
@@ -389,6 +390,7 @@ func resolveProcessTTY(ctx context.Context, pid int) string {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		pctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
+		// #nosec G204 -- pid is a positive integer formatted via strconv.Itoa
 		out, err := exec.CommandContext(pctx, "ps", "-o", "tty=", "-p", strconv.Itoa(pid)).Output()
 		if err == nil {
 			if candidate := parsePSTTYName(string(out)); candidate != "" && isCharDevice(candidate) {
@@ -460,6 +462,7 @@ func inspectShellWrapperProc(pid int) (ppid int, isShellWrapper bool) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		pctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
+		// #nosec G204 -- pid is a positive integer formatted via strconv.Itoa
 		out, err := exec.CommandContext(pctx, "ps", "-o", "ppid=,args=", "-p", strconv.Itoa(pid)).Output()
 		if err == nil {
 			fields := strings.Fields(string(out))

@@ -388,7 +388,7 @@ func renderBoardModal(
 					rightTag = fmt.Sprintf("%d%%", *e.Progress)
 					rightFg = pal.Accent
 				} else if e.StatusMs > 0 {
-					rightTag = formatRelativeAge(now.Sub(time.UnixMilli(int64(e.StatusMs))))
+					rightTag = formatRelativeAge(now.Sub(unixMilliSafe(e.StatusMs)))
 					rightFg = pal.Overlay1
 				}
 			} else {

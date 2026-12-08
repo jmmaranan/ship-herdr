@@ -644,11 +644,21 @@ func LoadRepoShipConfig(ctx context.Context, exec Executor, machine, mainRoot st
 		return config.ProjectConfig{}, false, nil
 	}
 	if machine == "" {
-		p := filepath.Join(mainRoot, ".ship.toml")
-		f, err := os.Open(p)
+		root, err := os.OpenRoot(mainRoot)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return config.ProjectConfig{}, false, nil
+			}
+			return config.ProjectConfig{}, false, err
+		}
+		defer root.Close()
+		f, err := root.Open(".ship.toml")
+		if err != nil {
+			if os.IsNotExist(err) {
+				return config.ProjectConfig{}, false, nil
+			}
+			if strings.Contains(err.Error(), "escapes from parent") {
+				return config.ProjectConfig{}, false, fmt.Errorf(".ship.toml ignored: it must live inside the repository (symlinks pointing outside the repo are not followed)")
 			}
 			return config.ProjectConfig{}, false, err
 		}
@@ -773,6 +783,7 @@ func CreateWorktree(ctx context.Context, exec Executor, params CreateWorktreePar
 
 	// Ensure parent directory exists.
 	if params.Machine == "" {
+		// #nosec G301 -- git worktree parent directory is a user project dir (0755, subject to umask)
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 			return CreateWorktreeResult{}, fmt.Errorf("create worktree parent dir: %w", err)
 		}
@@ -936,6 +947,7 @@ func copyWorktreeFile(ctx context.Context, ex Executor, machine, mainRoot, destR
 			}
 		}
 		dstParent := filepath.Dir(dst)
+		// #nosec G301 -- worktree subdirectory is a user project dir (0755, subject to umask)
 		if err := os.MkdirAll(dstParent, 0o755); err != nil {
 			return false, fmt.Sprintf("copy %s: %v", cleanRel, err)
 		}
@@ -947,10 +959,12 @@ func copyWorktreeFile(ctx context.Context, ex Executor, machine, mainRoot, destR
 				return false, fmt.Sprintf("skipped copy_files target %q: destination is a symlink or non-regular file", cleanRel)
 			}
 		}
+		// #nosec G304 -- src confined inside mainRoot via ensureLocalPathWithinRoot and regular-file/size checks above
 		data, err := os.ReadFile(src)
 		if err != nil {
 			return false, fmt.Sprintf("copy %s: %v", cleanRel, err)
 		}
+		// #nosec G703 -- dst confined inside evalDest via ensureLocalPathWithinRoot and Lstat symlink checks above
 		if err := os.WriteFile(dst, data, fi.Mode().Perm()); err != nil {
 			return false, fmt.Sprintf("copy %s: %v", cleanRel, err)
 		}

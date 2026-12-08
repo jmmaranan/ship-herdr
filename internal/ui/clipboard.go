@@ -47,6 +47,7 @@ func CopyToClipboard(text string) error {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		// #nosec G204 -- invokes fixed allowlisted clipboard binary resolved via exec.LookPath
 		cmd := exec.CommandContext(ctx, path, args[1:]...)
 		cmd.Stdin = strings.NewReader(text)
 		err = cmd.Run()
@@ -99,6 +100,7 @@ func ReadClipboardImage(ctx context.Context) (*ClipboardImage, error) {
 				tmpPath := tmp.Name()
 				_ = tmp.Close()
 				defer os.Remove(tmpPath)
+				// #nosec G204 -- invokes system osascript with static script and argv-passed private temp file
 				cmd := exec.CommandContext(tctx, path,
 					"-e", "on run argv",
 					"-e", "try",
@@ -111,6 +113,7 @@ func ReadClipboardImage(ctx context.Context) (*ClipboardImage, error) {
 					"--", tmpPath,
 				)
 				if cmd.Run() == nil {
+					// #nosec G304 -- reads our own private 0600 temp file created above via os.CreateTemp
 					if data, rerr := os.ReadFile(tmpPath); rerr == nil && len(data) <= MaxClipboardImageBytes && MatchesImageMagic("png", data) {
 						return &ClipboardImage{Bytes: data, Ext: "png"}, nil
 					}
@@ -153,6 +156,7 @@ func ReadClipboardImage(ctx context.Context) (*ClipboardImage, error) {
 }
 
 func readLimitedCmd(ctx context.Context, bin string, args ...string) ([]byte, bool) {
+	// #nosec G204 -- callers pass fixed allowlisted clipboard helper binaries and static flags
 	cmd := exec.CommandContext(ctx, bin, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -205,6 +209,7 @@ func SaveClipboardImageInDir(dir string, img *ClipboardImage, now time.Time) (st
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
+	// #nosec G302 -- private owner-only clipboard temp directory requires 0700 traverse bit
 	_ = os.Chmod(dir, 0o700)
 	// Best-effort prune of old temp screenshots (>24h).
 	if entries, err := os.ReadDir(dir); err == nil {

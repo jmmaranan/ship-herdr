@@ -1482,7 +1482,7 @@ func drawSidebarLowerRow(
 		if entry.Progress != nil && entry.Status == "working" {
 			statusTag = fmt.Sprintf("%d%%", *entry.Progress)
 		} else if entry.StatusMs > 0 {
-			elapsed := now.Sub(time.UnixMilli(int64(entry.StatusMs)))
+			elapsed := now.Sub(unixMilliSafe(entry.StatusMs))
 			statusTag = formatRelativeAge(elapsed)
 		}
 	}

@@ -631,7 +631,7 @@ func paneRightBadgeText(
 	var workAge, modelTag string
 	if t := st.Terminals[pane.TerminalAddr]; t != nil {
 		if word == "working" && t.StatusMs != nil && *t.StatusMs > 0 {
-			workAge = formatRelativeAge(now.Sub(time.UnixMilli(int64(*t.StatusMs))))
+			workAge = formatRelativeAge(now.Sub(unixMilliSafe(*t.StatusMs)))
 		}
 		if !isMobile && len(t.Argv) > 0 {
 			if m := programs.ExtractModelFromArgv(t.Argv); m != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(m)) {

@@ -44,10 +44,12 @@ func ensurePrivateDir(dir string) error {
 	if home, herr := os.UserHomeDir(); herr == nil && home != "" && cleanDir == filepath.Clean(home) {
 		return nil
 	}
+	// #nosec G302 -- private owner-only control socket directory requires 0700 traverse bit
 	return os.Chmod(cleanDir, 0o700)
 }
 
 func tryFlockExclusive(lockPath string) (*os.File, bool, error) {
+	// #nosec G304 -- lockPath is derived from session control socket path and opened with O_NOFOLLOW + uid/regular-file checks
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, false, err

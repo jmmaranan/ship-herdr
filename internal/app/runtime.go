@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"math"
 	"runtime/debug"
 	"sort"
 	"time"
@@ -11,6 +12,26 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/vt"
 )
+
+func clampUint16(v int) uint16 {
+	if v <= 0 {
+		return 0
+	}
+	if v > math.MaxUint16 {
+		return math.MaxUint16
+	}
+	return uint16(v)
+}
+
+func clampUint32(v int) uint32 {
+	if v <= 0 {
+		return 0
+	}
+	if v > math.MaxUint32 {
+		return math.MaxUint32
+	}
+	return uint32(v)
+}
 
 // evictIdleBackgroundRuntimes disposes live, re-attachable background PaneVT/stream runtimes
 // beyond the LRU hot cap or idle past idleBackgroundPaneTTL so long multi-workspace sessions
@@ -138,7 +159,7 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 			f := focused
 			doFocus := focusChanged
 			doResize := wantResize
-			cCols, cRows := uint16(cols), uint16(rows)
+			cCols, cRows := clampUint16(cols), clampUint16(rows)
 			if doResize {
 				freezeVT = rt.vt
 				rt.recordSentResize(cols, rows, time.Now())
@@ -274,8 +295,8 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 		stream, err := c.Attach(attachCtx, hc.AttachParams{
 			Terminal:            addr,
 			History:             historyLines,
-			Cols:                uint16(cols),
-			Rows:                uint16(rows),
+			Cols:                clampUint16(cols),
+			Rows:                clampUint16(rows),
 			Display:             attachDisplay,
 			ResizeNotifications: true,
 			Resumed:             !focused,
@@ -357,7 +378,7 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 			rt.enqueueStreamOp(func() {
 				_ = stream.Focus(true)
 				if wantCols != actualCols || wantRows != actualRows {
-					_ = stream.Resize(uint16(wantCols), uint16(wantRows))
+					_ = stream.Resize(clampUint16(wantCols), clampUint16(wantRows))
 				}
 			})
 		}
@@ -637,7 +658,7 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 					select {
 					case nextEv, ok := <-stream.Events():
 						if !ok {
-							_ = stream.SendCredit(uint32(len(data)))
+							_ = stream.SendCredit(clampUint32(len(data)))
 							rt.vt.Write(data)
 							rt.vt.FlushSync()
 							rt.vt.UnfreezeViewport()
@@ -660,7 +681,7 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 				// Return flow-control credit immediately after draining stream.Events() so
 				// herdr-core can pipeline subsequent chunks over the socket while PaneVT parses
 				// this batch, avoiding slow-client snapshot resyncs during multi-MB redraws.
-				_ = stream.SendCredit(uint32(len(data)))
+				_ = stream.SendCredit(clampUint32(len(data)))
 				wasSync := rt.vt.SyncActive()
 				was2048 := rt.vt.InBandResizeEnabled()
 				hasClear := vt.ContainsScreenClear(data)
@@ -686,8 +707,8 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 					}
 				}
 				now := time.Now()
-				nowMs := uint64(now.UnixMilli())
-				if nowSec := int64(nowMs / 1000); rt.lastTouchSec.Swap(nowSec) != nowSec {
+				nowMs := uint64(max(now.UnixMilli(), 0))
+				if nowSec := now.Unix(); rt.lastTouchSec.Swap(nowSec) != nowSec {
 					addr := rt.addr
 					a.post(func() { a.state.TouchTerminalActivity(addr, nowMs) })
 				}

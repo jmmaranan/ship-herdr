@@ -1,0 +1,7 @@
+{
+  "global": {
+    "exclude": "G602",
+    "nosec-require-rules": "enabled",
+    "nosec-require-justification": "enabled"
+  }
+}

@@ -3,6 +3,7 @@
 package app
 
 import (
+	"math"
 	"os"
 	"syscall"
 	"time"
@@ -45,6 +46,9 @@ func ProbeHostDisplay() hc.Display {
 		return facts
 	}
 
+	if inFd < 0 || inFd > math.MaxInt32 {
+		return facts
+	}
 	deadline := time.Now().Add(150 * time.Millisecond)
 	var carry []byte
 	buf := make([]byte, 512)
