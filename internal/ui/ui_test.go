@@ -4611,3 +4611,140 @@ func TestBoardAndPaneMenuResumeActions(t *testing.T) {
 		t.Errorf("BuildRowActionItems row:agent_resume: with=%v without=%v, want true/false", foundWith, foundWithout)
 	}
 }
+
+func TestSidebarSpacesTabStatusAlignedWithWorkspaceRoot(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	findRuneX := func(sim tcell.SimulationScreen, rect layout.Rect, want rune) int {
+		for x := rect.X; x < rect.X+rect.W; x++ {
+			r, _, _, _ := sim.GetContent(x, rect.Y)
+			if r == want {
+				return x
+			}
+		}
+		return -1
+	}
+
+	cases := []struct {
+		name         string
+		sidebarWidth int
+		grouped      bool
+		animate      bool
+	}{
+		{name: "wide_ungrouped_symbol", sidebarWidth: 30, grouped: false, animate: false},
+		{name: "wide_grouped_symbol", sidebarWidth: 30, grouped: true, animate: false},
+		{name: "wide_ungrouped_spinner", sidebarWidth: 30, grouped: false, animate: true},
+		{name: "narrow_ungrouped_symbol", sidebarWidth: 18, grouped: false, animate: false},
+		{name: "narrow_grouped_symbol", sidebarWidth: 18, grouped: true, animate: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := state.NewAppState()
+			st.SidebarWidth = tc.sidebarWidth
+			st.SidebarPanelMode = "split"
+			st.Terminals["t1"] = &hc.Terminal{
+				Address:    "t1",
+				State:      "live",
+				Cwd:        "/srv/a",
+				Foreground: &hc.Foreground{Name: "claude"},
+				Status:     &hc.Status{State: "working"},
+			}
+			st.Terminals["t2"] = &hc.Terminal{
+				Address:    "t2",
+				State:      "live",
+				Cwd:        "/srv/a",
+				Foreground: &hc.Foreground{Name: "codex"},
+				Status:     &hc.Status{State: "working"},
+			}
+			ws0, _, _ := st.AddWorkspace("alpha", "/srv/a", "", "t1")
+			st.AddTab(0, "review", "t2")
+			if tc.grouped {
+				st.Terminals["t3"] = &hc.Terminal{
+					Address:    "t3",
+					State:      "live",
+					Cwd:        "/srv/remote",
+					Foreground: &hc.Foreground{Name: "bash"},
+				}
+				st.AddWorkspace("remote", "/srv/remote", "devbox", "t3")
+			}
+			st.ToggleWorkspaceExpanded(ws0.ID)
+
+			sim := tcell.NewSimulationScreen("UTF-8")
+			if err := sim.Init(); err != nil {
+				t.Fatal(err)
+			}
+			defer sim.Fini()
+			sim.SetSize(120, 34)
+
+			cfg := config.Default()
+			cfg.StatusIndicators = "symbols"
+			cfg.AnimateSpinner = tc.animate
+			pal := config.PaletteForConfig(cfg)
+			km, _ := config.BuildKeymap(cfg.Keys)
+
+			geom := Render(sim, st, mapVT{}, cfg, pal, km, now)
+			wantRune, _ := StatusDotForWordAt("working", false, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
+
+			wsDotX := -1
+			tabCount := 0
+			for _, hr := range geom.SidebarSpaceVisibleRows {
+				if hr.Index < 0 || hr.Index >= len(geom.SidebarSpaceRows) {
+					continue
+				}
+				sr := geom.SidebarSpaceRows[hr.Index]
+				if sr.WorkspaceIdx != 0 {
+					continue
+				}
+				if sr.Grouped != tc.grouped {
+					t.Fatalf("row %+v grouped=%v, want %v", sr, sr.Grouped, tc.grouped)
+				}
+				dotX := findRuneX(sim, hr.Rect, wantRune)
+				if dotX < 0 {
+					t.Fatalf("working indicator %q not found on row %+v (rect=%+v)\n%s", wantRune, sr, hr.Rect, screenText(sim))
+				}
+				switch sr.Kind {
+				case state.SidebarSpaceRowWorkspace:
+					wsDotX = dotX
+				case state.SidebarSpaceRowTab:
+					tabCount++
+					if wsDotX < 0 {
+						t.Fatalf("saw child tab row before workspace root row")
+					}
+					if dotX != wsDotX {
+						t.Errorf("tab %d working indicator col=%d != workspace root col=%d (rect=%+v)\n%s", sr.TabIdx, dotX, wsDotX, hr.Rect, screenText(sim))
+					}
+				}
+			}
+			if wsDotX < 0 {
+				t.Fatalf("workspace root row not rendered in SidebarSpaceVisibleRows")
+			}
+			if tabCount != 2 {
+				t.Fatalf("expected 2 expanded tab rows for alpha, got %d", tabCount)
+			}
+		})
+	}
+
+	// Verify sidebarSpacePrefixCols directly across ultra-narrow, narrow, and wide widths
+	// including a non-zero startCol (e.g. horizontal split band).
+	for _, tc := range []struct {
+		startCol, width int
+		grouped         bool
+		wantChev        int
+		wantIdx         int
+		wantStatus      int
+	}{
+		{startCol: 0, width: 8, grouped: false, wantChev: 1, wantIdx: -1, wantStatus: 3},
+		{startCol: 0, width: 18, grouped: false, wantChev: 2, wantIdx: -1, wantStatus: 4},
+		{startCol: 0, width: 18, grouped: true, wantChev: 4, wantIdx: -1, wantStatus: 6},
+		{startCol: 0, width: 22, grouped: false, wantChev: 2, wantIdx: 4, wantStatus: 6},
+		{startCol: 0, width: 30, grouped: true, wantChev: 4, wantIdx: 6, wantStatus: 8},
+		{startCol: 5, width: 30, grouped: false, wantChev: 7, wantIdx: 9, wantStatus: 11},
+	} {
+		chev, idx, status := sidebarSpacePrefixCols(tc.startCol, tc.width, tc.grouped)
+		if chev != tc.wantChev || idx != tc.wantIdx || status != tc.wantStatus {
+			t.Errorf("sidebarSpacePrefixCols(%d, %d, %v) = (%d, %d, %d), want (%d, %d, %d)",
+				tc.startCol, tc.width, tc.grouped, chev, idx, status, tc.wantChev, tc.wantIdx, tc.wantStatus)
+		}
+	}
+}

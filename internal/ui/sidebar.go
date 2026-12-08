@@ -966,6 +966,32 @@ func drawSidebarSpaceSubRow(
 	}
 }
 
+// sidebarSpacePrefixCols returns the columns for the chevron, optional 1..9 workspace index
+// (-1 when omitted), and status/working indicator dot in a SPACES workspace root row.
+// Both drawSidebarWorkspaceRow and drawSidebarTabRow use it so expanded child tab indicators
+// stay vertically aligned with their parent workspace across all sidebar widths and grouping modes.
+func sidebarSpacePrefixCols(startCol, width int, grouped bool) (chevronCol, indexCol, statusCol int) {
+	col := startCol
+	endCol := startCol + width
+	if width >= 10 {
+		col += 2
+	} else {
+		col++
+	}
+	if grouped && col+2 < endCol-4 {
+		col += 2
+	}
+	chevronCol = col
+	col += 2 // chevron slot
+	indexCol = -1
+	if width >= 22 && col+2 <= endCol {
+		indexCol = col
+		col += 2 // 1..9 workspace index slot
+	}
+	statusCol = col
+	return chevronCol, indexCol, statusCol
+}
+
 func drawSidebarWorkspaceRow(
 	lb *lineBuf,
 	startCol, width, spaceRowIdx int,
@@ -998,22 +1024,14 @@ func drawSidebarWorkspaceRow(
 	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
 	lb.fillRange(startCol, width, " ", rowStyle)
 
-	col := startCol
 	endCol := startCol + width
-	if isSelected && col < endCol {
-		drawActiveBarInto(lb, col, pal.Focus)
-	} else if isActive && col < endCol {
-		drawActiveBarInto(lb, col, pal.Accent)
+	if isSelected && startCol < endCol {
+		drawActiveBarInto(lb, startCol, pal.Focus)
+	} else if isActive && startCol < endCol {
+		drawActiveBarInto(lb, startCol, pal.Accent)
 	}
-	if width >= 10 {
-		col += 2
-	} else {
-		col++
-	}
-	if sr.Grouped && col+2 < endCol-4 {
-		col += 2
-	}
-	if sr.HasTabs && col < endCol {
+	chevronCol, indexCol, col := sidebarSpacePrefixCols(startCol, width, sr.Grouped)
+	if sr.HasTabs && chevronCol < endCol {
 		chev := '▸'
 		if sr.Expanded {
 			chev = '▾'
@@ -1024,15 +1042,10 @@ func drawSidebarWorkspaceRow(
 		} else if sr.Expanded || isActive {
 			chevCol = pal.Subtext0
 		}
-		lb.setRune(col, chev, tcell.StyleDefault.Background(rowBg).Foreground(chevCol))
+		lb.setRune(chevronCol, chev, tcell.StyleDefault.Background(rowBg).Foreground(chevCol))
 	}
-	col += 2
-
-	if width >= 22 && col+2 <= endCol {
-		if idx < 9 {
-			lb.drawText(col, 2, fmt.Sprintf("%d", idx+1), tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
-		}
-		col += 2
+	if indexCol >= 0 && idx < 9 {
+		lb.drawText(indexCol, 2, fmt.Sprintf("%d", idx+1), tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
 	}
 
 	wsStatus, unseen := st.WorkspaceStatus(ws)
@@ -1197,23 +1210,15 @@ func drawSidebarTabRow(
 	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
 	lb.fillRange(startCol, width, " ", rowStyle)
 
-	col := startCol
 	endCol := startCol + width
-	if isSelected && col < endCol {
-		drawActiveBarInto(lb, col, pal.Focus)
-	} else if isActive && col < endCol {
-		drawActiveBarInto(lb, col, pal.Accent)
+	if isSelected && startCol < endCol {
+		drawActiveBarInto(lb, startCol, pal.Focus)
+	} else if isActive && startCol < endCol {
+		drawActiveBarInto(lb, startCol, pal.Accent)
 	}
-	col++
 
-	// Clean indentation matching HERD accordion children (extra +2 when under a SPACES machine header).
-	tabIndent := 3
-	if sr.Grouped {
-		tabIndent = 5
-	}
-	if col+tabIndent < endCol-2 {
-		col += tabIndent
-	}
+	// Align the tab's working/status indicator vertically with its parent workspace root entry.
+	_, _, col := sidebarSpacePrefixCols(startCol, width, sr.Grouped)
 
 	tabStatus, unseen := st.TabStatus(tab)
 	dot, dotCol := StatusDotForWordAt(tabStatus, unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
