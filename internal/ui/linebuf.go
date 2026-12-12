@@ -3,7 +3,17 @@ package ui
 import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
+	"github.com/rivo/uniseg"
 )
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
 
 var asciiStrings [128]string
 
@@ -103,13 +113,28 @@ func (b *lineBuf) drawText(col, maxW int, s string, style tcell.Style) {
 		return
 	}
 	off := 0
-	for _, r := range s {
-		rw := 1
-		if r >= 0x7f || r < 0x20 {
-			rw = runewidth.RuneWidth(r)
-			if rw == 0 {
+	if isASCII(s) {
+		for i := 0; i < len(s); i++ {
+			b0 := s[i]
+			if b0 < 0x20 || b0 == 0x7f {
 				continue
 			}
+			if off+1 > maxW {
+				return
+			}
+			b.cells[col+off] = lineCell{str: asciiStrings[b0], style: style}
+			off++
+		}
+		return
+	}
+	rest := s
+	state := -1
+	for len(rest) > 0 {
+		var g string
+		g, rest, _, state = uniseg.FirstGraphemeClusterInString(rest, state)
+		rw := runewidth.StringWidth(g)
+		if rw <= 0 {
+			continue
 		}
 		if off+rw > maxW {
 			if maxW >= 1 && off < maxW {
@@ -117,7 +142,7 @@ func (b *lineBuf) drawText(col, maxW int, s string, style tcell.Style) {
 			}
 			return
 		}
-		b.cells[col+off] = lineCell{str: runeToString(r), style: style}
+		b.cells[col+off] = lineCell{str: g, style: style}
 		for k := 1; k < rw; k++ {
 			b.cells[col+off+k] = lineCell{skip: true}
 		}
@@ -131,6 +156,12 @@ func (b *lineBuf) flush(screen tcell.Screen, x, y int) {
 		if c.skip {
 			continue
 		}
-		screen.Put(x+i, y, c.str, c.style)
+		_, putW := screen.Put(x+i, y, c.str, c.style)
+		if putW < 1 {
+			putW = 1
+		}
+		for k := putW; i+k < len(b.cells) && b.cells[i+k].skip; k++ {
+			screen.Put(x+i+k, y, " ", c.style)
+		}
 	}
 }

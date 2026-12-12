@@ -9,6 +9,7 @@ require (
 	github.com/charmbracelet/x/vt v0.1.1
 	github.com/gdamore/tcell/v2 v2.13.10
 	github.com/mattn/go-runewidth v0.0.32
+	github.com/rivo/uniseg v0.4.7
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.48.0
 )
@@ -24,7 +25,6 @@ require (
 	github.com/gdamore/encoding v1.0.1 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect
-	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

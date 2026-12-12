@@ -7,6 +7,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
+	"github.com/rivo/uniseg"
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
@@ -1558,20 +1559,16 @@ func tabPillWidth(prefix string, icon rune, name, status, workAge string) int {
 }
 
 func truncateRunewidth(s string, maxW int) string {
-	if maxW <= 1 {
+	if maxW <= 0 {
+		return ""
+	}
+	if runewidth.StringWidth(s) <= maxW {
+		return s
+	}
+	if maxW == 1 {
 		return "…"
 	}
-	var out []rune
-	w := 0
-	for _, r := range s {
-		rw := runewidth.RuneWidth(r)
-		if w+rw > maxW-1 {
-			return string(out) + "…"
-		}
-		out = append(out, r)
-		w += rw
-	}
-	return string(out)
+	return runewidth.Truncate(s, maxW, "…")
 }
 
 // tabBarMachinePill returns the prominent machine badge text shown at the left of the TabBar
@@ -2801,18 +2798,42 @@ func drawText(screen tcell.Screen, x, y, maxW int, s string, style tcell.Style) 
 		return
 	}
 	col := 0
-	for _, r := range s {
-		rw := runewidth.RuneWidth(r)
-		if rw == 0 {
+	if isASCII(s) {
+		for i := 0; i < len(s); i++ {
+			b := s[i]
+			if b < 0x20 || b == 0x7f {
+				continue
+			}
+			if col+1 > maxW {
+				return
+			}
+			screen.Put(x+col, y, asciiStrings[b], style)
+			col++
+		}
+		return
+	}
+	rest := s
+	state := -1
+	for len(rest) > 0 {
+		var g string
+		g, rest, _, state = uniseg.FirstGraphemeClusterInString(rest, state)
+		rw := runewidth.StringWidth(g)
+		if rw <= 0 {
 			continue
 		}
 		if col+rw > maxW {
 			if maxW >= 1 && col < maxW {
-				screen.SetContent(x+maxW-1, y, '…', nil, style)
+				screen.Put(x+maxW-1, y, "…", style)
 			}
 			return
 		}
-		screen.SetContent(x+col, y, r, nil, style)
+		_, putW := screen.Put(x+col, y, g, style)
+		if putW < 1 {
+			putW = 1
+		}
+		for k := putW; k < rw; k++ {
+			screen.Put(x+col+k, y, " ", style)
+		}
 		col += rw
 	}
 }
