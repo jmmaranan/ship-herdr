@@ -445,6 +445,91 @@ func TestWrapTrackerBottomRowEdgeCasesV011(t *testing.T) {
 	}
 }
 
+func TestReflowWideCharRightMarginWrap(t *testing.T) {
+	cases := []struct {
+		name       string
+		cols, rows int
+		prefix     string
+		input      string
+		wantBefore []string
+		wantJoined string
+	}{
+		{
+			name:       "early_wrap_mid",
+			cols:       4,
+			rows:       4,
+			input:      "abc世x",
+			wantBefore: []string{"abc", "世x"},
+			wantJoined: "abc世x",
+		},
+		{
+			name:       "early_wrap_bottom",
+			cols:       4,
+			rows:       3,
+			prefix:     "r0\r\nr1\r\n",
+			input:      "abc世x",
+			wantBefore: []string{"r0", "r1", "abc", "世x"},
+			wantJoined: "abc世x",
+		},
+		{
+			name:       "exact_fill_mid",
+			cols:       4,
+			rows:       4,
+			input:      "ab世x",
+			wantBefore: []string{"ab世", "x"},
+			wantJoined: "ab世x",
+		},
+		{
+			name:       "exact_fill_bottom",
+			cols:       4,
+			rows:       3,
+			prefix:     "r0\r\nr1\r\n",
+			input:      "ab世x",
+			wantBefore: []string{"r0", "r1", "ab世", "x"},
+			wantJoined: "ab世x",
+		},
+		{
+			name:       "odd_width_cjk_chain",
+			cols:       5,
+			rows:       5,
+			input:      "a日本語テストz",
+			wantBefore: []string{"a日本", "語テ", "ストz"},
+			wantJoined: "a日本語テストz",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewPaneVT(tc.cols, tc.rows, 50)
+			defer p.Close()
+			p.Write([]byte(tc.prefix + tc.input))
+
+			before := collectAllLines(p)
+			if len(before) < len(tc.wantBefore) {
+				t.Fatalf("before resize: got %d lines %q, want at least %d %q", len(before), before, len(tc.wantBefore), tc.wantBefore)
+			}
+			for i, want := range tc.wantBefore {
+				if before[i] != want {
+					t.Errorf("before resize row %d = %q, want %q (all=%q)", i, before[i], want, before)
+				}
+			}
+
+			p.Resize(20, tc.rows)
+			after := collectAllLines(p)
+			found := false
+			for _, ln := range after {
+				if ln == tc.wantJoined {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("after widening to 20 cols: want joined line %q, got %q", tc.wantJoined, after)
+			}
+		})
+	}
+}
+
 func BenchmarkReflowResize5000Lines(b *testing.B) {
 	p := NewPaneVT(100, 50, 5000)
 	p.DrainReplies(func([]byte) {})

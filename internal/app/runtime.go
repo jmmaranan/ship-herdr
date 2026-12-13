@@ -238,7 +238,7 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 			initCols, initRows = int(t.Cols), int(t.Rows)
 		}
 		pvt := vt.NewPaneVT(initCols, initRows, a.cfg.ScrollbackLines)
-		// Drain charmbracelet/x/vt's internal reply pipe continuously so emu.Write never blocks,
+		// Drain charm.land/cvt's internal reply pipe continuously so emu.Write never blocks,
 		// without forwarding duplicate DA1/DA2/CPR/OSC/Mode-2048 replies into herdr-core
 		// (herdr-core answers terminal queries authoritatively for all attached viewers).
 		pvt.DrainReplies(func([]byte) {})

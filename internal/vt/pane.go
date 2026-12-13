@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	xvt "charm.land/cvt"
 	uv "github.com/charmbracelet/ultraviolet"
-	xvt "github.com/charmbracelet/x/vt"
 	"github.com/gdamore/tcell/v2"
 )
 
@@ -25,7 +25,7 @@ const (
 	pendingResizeMaxWait   = 250 * time.Millisecond
 )
 
-// PaneVT wraps charmbracelet/x/vt.SafeEmulator with scrollback navigation,
+// PaneVT wraps charm.land/cvt.SafeEmulator with scrollback navigation,
 // text selection/search for Copy Mode, and tcell key/mouse translation.
 type PaneVT struct {
 	mu                 sync.RWMutex
@@ -165,7 +165,7 @@ func (p *PaneVT) DrainReplies(onReply func([]byte)) {
 }
 
 // Close stops accepting writes, unblocks any active DrainReplies goroutine without racing
-// against charmbracelet/x/vt's non-atomic closed flag, closes the emulator, and frees scrollback.
+// against charm.land/cvt's non-atomic closed flag, closes the emulator, and frees scrollback.
 func (p *PaneVT) Close() error {
 	p.replyMu.Lock()
 	p.onReply = nil
@@ -509,7 +509,7 @@ func (p *PaneVT) flushSyncLocked(unfreeze, holdIfEmpty bool) bool {
 	return hadSync || unfroze
 }
 
-// clearEmuScrollback zeroes charmbracelet/x/vt's internal scrollback slice elements before
+// clearEmuScrollback zeroes charm.land/cvt's internal scrollback slice elements before
 // resetting its length; upstream Scrollback.Clear() only reslices to [:0] and leaks every uv.Line!
 func clearEmuScrollback(emu *xvt.Emulator) {
 	if emu == nil {
@@ -522,7 +522,7 @@ func clearEmuScrollback(emu *xvt.Emulator) {
 }
 
 // chooseSafeWriteChunk splits data near maxChunk on a newline boundary (or ASCII-to-ASCII
-// boundary on huge single lines) so charmbracelet/x/vt's per-Write flushGrapheme() never cuts
+// boundary on huge single lines) so charm.land/cvt's per-Write flushGrapheme() never cuts
 // through a UTF-8 sequence, grapheme cluster (combining marks / ZWJ emoji), or escape sequence.
 func chooseSafeWriteChunk(data []byte, maxChunk int) int {
 	if len(data) <= maxChunk {
@@ -553,7 +553,7 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 	}
 	emu := p.emu.Emulator
 	// Chunk large writes (e.g. multi-thousand-line attach replays) on safe line boundaries so
-	// charmbracelet/x/vt's transient uv.Cell scrollback stays tiny and drains continuously.
+	// charm.land/cvt's transient uv.Cell scrollback stays tiny and drains continuously.
 	const writeChunkSize = 16 * 1024
 	pushed := 0
 	for len(data) > 0 {

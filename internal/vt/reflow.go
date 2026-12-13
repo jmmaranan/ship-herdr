@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"sync"
 
+	xvt "charm.land/cvt"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
-	xvt "github.com/charmbracelet/x/vt"
 )
 
 const maxPooledReflowCells = 16 * 1024
@@ -18,7 +18,7 @@ var reflowCellSlabPool = sync.Pool{
 	},
 }
 
-// wrapTracker maintains per-row soft-wrap flags in lockstep with charmbracelet/x/vt's
+// wrapTracker maintains per-row soft-wrap flags in lockstep with charm.land/cvt's
 // primary screen and scrollback buffer so PaneVT.Resize can reflow wrapped lines and
 // pull/push scrollback lines just like libghostty-vt — in pure Go with zero CGO.
 type wrapTracker struct {
@@ -41,10 +41,11 @@ type wrapTracker struct {
 	originMode    bool
 
 	// Small state machine driven by Callbacks.CursorPosition and emu.ScrollbackLen() deltas
-	// to detect soft-wraps and ScrollUp shifts with 100% fidelity against charmbracelet/x/vt v0.1.1+.
+	// to detect soft-wraps and ScrollUp shifts with 100% fidelity against charm.land/cvt.
 	seenSBLen    int
 	wrapPending  bool
 	wrapPendingY int
+	wrapPendingX int
 }
 
 func newWrapTracker(emu *xvt.Emulator, sb *compactScrollback, height, maxSB int, onAltScreen func(bool)) *wrapTracker {
@@ -291,7 +292,7 @@ func (wt *wrapTracker) installHooks() {
 	})
 
 	// Override ED 3 (`CSI 3 J`) to clear scrollback only (matching xterm/Ghostty/Kitty/Alacritty;
-	// charmbracelet/x/vt v0.1.x wipes the visible screen on ED 3) and keep wrap flags
+	// charm.land/cvt wipes the visible screen on ED 3) and keep wrap flags
 	// in sync across ED 0/1/2/3.
 	emu.RegisterCsiHandler('J', func(params ansi.Params) bool {
 		n, _, _ := params.Param(0, 0)
@@ -550,7 +551,7 @@ func (wt *wrapTracker) scrollUpRows(n int, pushSB bool) {
 	}
 }
 
-// syncScrollback reconciles any ScrollUp calls performed by charmbracelet/x/vt's linefeed/index
+// syncScrollback reconciles any ScrollUp calls performed by charm.land/cvt's linefeed/index
 // path (which in v0.1.1+ scrolls directly without emitting cursor bounce callbacks) since the
 // last tracked event, returning the number of newly pushed scrollback rows.
 // Note: inside narrow DECLRMM left/right margin regions, deleteLines does not push to scrollback,
@@ -585,12 +586,27 @@ func (wt *wrapTracker) clearAll() {
 	wt.wrapPending = false
 }
 
-// onCursorMove observes charmbracelet/x/vt's CursorPosition callback + ScrollbackLen deltas to detect:
+// isRightMarginPos reports whether x on row is at the right-margin wrap position:
+// either the last column (w-1) or the start of a width-2 glyph filling the last two
+// columns (w-2), where charm.land/cvt sets atPhantom without advancing X past w-2.
+func (wt *wrapTracker) isRightMarginPos(x, row, w int) bool {
+	if x == w-1 {
+		return true
+	}
+	if x == w-2 && row >= 0 && row < wt.emu.Height() {
+		if c := wt.emu.CellAt(w-2, row); c != nil && c.Width == 2 {
+			return true
+		}
+	}
+	return false
+}
+
+// onCursorMove observes charm.land/cvt's CursorPosition callback + ScrollbackLen deltas to detect:
 //  1. ScrollUp(n) within [scrollTop, scrollBot): detected via emu.ScrollbackLen() growth in
 //     syncScrollback(), shifting scrWrapped[top:bot] and pushing to sbWrapped (if full-width).
-//  2. Soft-wrap at bottom of scroll region: ScrollUp(1) at (W-1, bot-1) immediately followed by
-//     (W-1, bot-1) -> (1|2, bot-1) — sets scrWrapped[bot-2] = true.
-//  3. Soft-wrap in middle: (W-1, y) -> (W-1, y+1) -> (1|2, y+1) — sets scrWrapped[y] = true.
+//  2. Soft-wrap at bottom of scroll region: ScrollUp(1) at right margin (W-1, or W-2 on a wide
+//     glyph) immediately followed by (oldX, bot-1) -> (1|2, bot-1) — sets scrWrapped[bot-2] = true.
+//  3. Soft-wrap in middle: (oldX, y) -> (oldX, y+1) -> (1|2, y+1) — sets scrWrapped[y] = true.
 func (wt *wrapTracker) onCursorMove(oldPos, newPos uv.Position) {
 	scrolled := wt.syncScrollback()
 
@@ -603,23 +619,24 @@ func (wt *wrapTracker) onCursorMove(oldPos, newPos uv.Position) {
 	top, bot, left, right := wt.effectiveScrollBounds(w, h)
 	fullWidth := left == 0 && right == w
 
-	// Bottom-row soft-wrap (charmbracelet/x/vt v0.1.1+): printASCIICells/handleGrapheme calls
+	// Bottom-row soft-wrap (charm.land/cvt): printASCIICells/handleGrapheme calls
 	// index() -> ScrollUp(1) (incrementing ScrollbackLen without moving the cursor), writes the
-	// wrapped glyph at col 0, and moves directly (W-1, bot-1) -> (1|2, bot-1).
+	// wrapped glyph at col 0, and moves directly (oldX, bot-1) -> (1|2, bot-1).
 	if scrolled > 0 && fullWidth && bot-top >= 2 &&
-		oldPos.X == w-1 && oldPos.Y == bot-1 &&
+		wt.isRightMarginPos(oldPos.X, bot-2, w) && oldPos.Y == bot-1 &&
 		newPos.Y == bot-1 && (newPos.X == 1 || newPos.X == 2) {
 		wt.wrapPending = false
 		wt.scrWrapped[bot-2] = true
 		return
 	}
 
-	// Phase 2 of mid-screen soft-wrap: after index() moved (W-1, y) -> (W-1, y+1), the glyph
+	// Phase 2 of mid-screen soft-wrap: after index() moved (oldX, y) -> (oldX, y+1), the glyph
 	// writes at col 0 and advances the cursor to 1 (narrow) or 2 (wide).
 	if wt.wrapPending {
 		py := wt.wrapPendingY
+		px := wt.wrapPendingX
 		wt.wrapPending = false
-		if scrolled == 0 && oldPos.X == w-1 && newPos.Y == oldPos.Y && (newPos.X == 1 || newPos.X == 2) {
+		if scrolled == 0 && oldPos.X == px && newPos.Y == oldPos.Y && (newPos.X == 1 || newPos.X == 2) {
 			if py >= 0 && py < h {
 				wt.scrWrapped[py] = true
 			}
@@ -627,10 +644,12 @@ func (wt *wrapTracker) onCursorMove(oldPos, newPos uv.Position) {
 		}
 	}
 
-	// Phase 1 of mid-screen soft-wrap: index() moves (W-1, y) -> (W-1, y+1).
-	if scrolled == 0 && oldPos.X == w-1 && newPos.X == w-1 && newPos.Y == oldPos.Y+1 && oldPos.Y >= 0 && oldPos.Y < h-1 {
+	// Phase 1 of mid-screen soft-wrap: index() moves (oldX, y) -> (oldX, y+1).
+	if scrolled == 0 && wt.isRightMarginPos(oldPos.X, oldPos.Y, w) &&
+		newPos.X == oldPos.X && newPos.Y == oldPos.Y+1 && oldPos.Y >= 0 && oldPos.Y < h-1 {
 		wt.wrapPending = true
 		wt.wrapPendingY = oldPos.Y
+		wt.wrapPendingX = oldPos.X
 		return
 	}
 }
