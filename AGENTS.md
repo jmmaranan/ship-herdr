@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guide for coding agents contributing to **ship-herdr** (`ship`) — an unofficial Go TUI (`tcell/v2` + `charmbracelet/x/vt`) frontend and CLI controller for [`herdr-core`](https://github.com/herdrdev/herdr-core) (`hc`).
+Guide for coding agents contributing to **ship-herdr** (`ship`) — an unofficial Go TUI (`tcell/v2` + `charm.land/cvt`) frontend and CLI controller for [`herdr-core`](https://github.com/herdrdev/herdr-core) (`hc`).
 
 > **Note:** This file is for **developing `ship-herdr`**. For driving a running `ship` session or orchestrating `hc` terminals at runtime, read `internal/cli/skill.md` (or run `ship --skill`).
 
@@ -19,7 +19,7 @@ Guide for coding agents contributing to **ship-herdr** (`ship`) — an unofficia
 - `internal/state/` — Pure TUI state model (`model.go`), workspace/tab/pane mutations (`actions.go`, `pane_ops.go`), `herdr-app` interoperability (`herdr_app.go`), and `doc.get`/`doc.set` persistence (`persistence.go`).
 - `internal/ui/` — Frame renderer (`render.go`), SPACES/HERD sidebar (`sidebar.go`), FILES/CHANGES drawer (`drawer.go`, `drawer_mirrored.go`), panes (`panes.go`), modals & palette (`modals.go`), line buffer (`linebuf.go`), clipboard (`clipboard.go`), and notifications (`notify.go`).
 - `internal/update/` — GitHub release check, SemVer 2.0 comparison, and install-method detection.
-- `internal/vt/` — Virtual terminal wrapper over `charmbracelet/x/vt` (`pane.go`) and hyperlink/file:line scanning (`links.go`).
+- `internal/vt/` — Virtual terminal wrapper over `charm.land/cvt` (`pane.go`) and hyperlink/file:line scanning (`links.go`).
 - `internal/workspace/` — Local & remote (`hc`) file tree/preview (`files.go`), git status/diff (`git.go`), and process execution (`exec_unix.go`, `exec_other.go`).
 - `packaging/` — Arch `PKGBUILD` and Homebrew formula template.
 

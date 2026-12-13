@@ -24,7 +24,7 @@
 
 Running multiple shells and coding agents (Claude Code, Codex, Gemini, Antigravity, OpenCode, Pi) across repos, git worktrees, and SSH hosts quickly outgrows plain terminal tabs.
 
-`ship-herdr` pairs a fast, mouse- and keyboard-driven Go TUI (`tcell/v2` + `charmbracelet/x/vt`) with `herdr-core`'s persistent headless backend:
+`ship-herdr` pairs a fast, mouse- and keyboard-driven Go TUI (`tcell/v2` + `charm.land/cvt`) with `herdr-core`'s persistent headless backend:
 
 - **Zero lost sessions:** Every terminal lives inside `herdr-core`. Detach (`prefix q`) or restart `ship` at any time—your agents, builds, and shells keep running untouched, and workspaces, tabs, splits, and pins persist automatically.
 - **Built for coding agents:** Track live agent states (`working`, `blocked`, `done`, `error`), triage prompts inline from the **HERD** inbox, paste clipboard images over local or SSH panes, and get full Kitty keyboard protocol (`Shift+Enter`, `Ctrl+Enter`, `Shift+Tab`) support.
@@ -324,7 +324,7 @@ internal/programs/   Agent/tool detection, icons & telling-title heuristics
 internal/state/      Application, workspace, tab, pane & notification state
 internal/ui/         tcell/v2 renderer, Material 3 tokens, drawers & anchored popovers
 internal/update/     Non-blocking GitHub release check & install-method detection
-internal/vt/         charmbracelet/x/vt wrapper, scrollback, search & link detection
+internal/vt/         charm.land/cvt wrapper, scrollback, search & link detection
 internal/workspace/  Local/SSH file tree, git status/diffs & git worktree operations
 ```
 
