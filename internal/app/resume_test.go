@@ -457,3 +457,115 @@ func TestBoardAndPaneMenuResumeActionsAndNeedsPickGuard(t *testing.T) {
 		t.Fatalf("row:agent_resume on NeedsPick t2 failed guard: pending=%+v toast=%+v", p2.PendingResume, a.state.Toast)
 	}
 }
+
+func TestEvaluatePendingResumesLabelFallbackAndNeedsPickSafety(t *testing.T) {
+	a := newTestAppForResume(t)
+	a.cfg.ResumeAgents = "prompt"
+	a.state.AddWorkspace("ship", "/srv/ship", "", "t1")
+	p2 := a.state.SplitFocusedPane(layout.SplitVertical, "t2")
+	p3 := a.state.SplitFocusedPane(layout.SplitHorizontal, "t3")
+	p4 := a.state.SplitFocusedPane(layout.SplitHorizontal, "t4")
+	p5 := a.state.SplitFocusedPane(layout.SplitHorizontal, "t5")
+	p6 := a.state.SplitFocusedPane(layout.SplitHorizontal, "t6")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+
+	// t1 & t2: two antigravity panes in /srv/ship without session IDs -> both start NeedsPick=true.
+	p1.LastAgent = &state.PersistedAgentSession{AgentKey: "antigravity", Cwd: "/srv/ship", WasRunning: true}
+	p2.LastAgent = &state.PersistedAgentSession{AgentKey: "antigravity", Cwd: "/srv/ship", WasRunning: true}
+
+	// t3: LastAgent is nil (e.g. docs.json missed it), hc labels carry ship.resume_* + a DIFFERENT
+	// prior shell PID -> terminal respawned, so label fallback kicks in!
+	p3.LastAgent = nil
+
+	// t4: LastAgent explicitly marked WasRunning=false (clean exit) with stale labels -> must NOT resurrect!
+	p4.LastAgent = &state.PersistedAgentSession{AgentKey: "claude", Cwd: "/srv/ship", WasRunning: false}
+
+	// t5: LastAgent is nil, labels carry ship.resume_* + the SAME shell PID (clean exit while detached) -> must NOT resurrect!
+	p5.LastAgent = nil
+
+	// t6: LastAgent is nil, labels lack ship.resume_shell_pid -> cannot prove respawn -> must NOT resurrect!
+	p6.LastAgent = nil
+
+	pid1, pid2, pid3, pid4, pid5, pid6 := uint32(101), uint32(102), uint32(103), uint32(104), uint32(105), uint32(106)
+	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/ship", PID: &pid1, Foreground: &hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/ship"}}
+	a.state.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Cwd: "/srv/ship", PID: &pid2, Foreground: &hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/ship"}}
+	a.state.Terminals["t3"] = &hc.Terminal{
+		Address: "t3", State: "live", Cwd: "/srv/ship", PID: &pid3,
+		Foreground: &hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/ship"},
+		Labels: map[string]string{
+			labelResumeAgent:    "antigravity",
+			labelResumeID:       "conv-fallback-99",
+			labelResumeArgv:     `["agy","--conversation","conv-fallback-99"]`,
+			labelResumeShellPID: "999",
+		},
+	}
+	a.state.Terminals["t4"] = &hc.Terminal{
+		Address: "t4", State: "live", Cwd: "/srv/ship", PID: &pid4,
+		Foreground: &hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/ship"},
+		Labels: map[string]string{
+			labelResumeAgent:    "claude",
+			labelResumeID:       "stale-clean-exit",
+			labelResumeShellPID: "888",
+		},
+	}
+	a.state.Terminals["t5"] = &hc.Terminal{
+		Address: "t5", State: "live", Cwd: "/srv/ship", PID: &pid5,
+		Foreground: &hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/ship"},
+		Labels: map[string]string{
+			labelResumeAgent:    "claude",
+			labelResumeID:       "clean-exit-while-detached",
+			labelResumeShellPID: "105",
+		},
+	}
+	a.state.Terminals["t6"] = &hc.Terminal{
+		Address: "t6", State: "live", Cwd: "/srv/ship", PID: &pid6,
+		Foreground: &hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/ship"},
+		Labels: map[string]string{
+			labelResumeAgent: "claude",
+			labelResumeID:    "missing-shell-pid",
+		},
+	}
+
+	a.evaluatePendingResumes(context.Background(), nil)
+
+	// Verify label fallback worked on respawned t3 and did NOT resurrect t4, t5 (unchanged PID), or t6 (missing PID).
+	if p3.PendingResume == nil || !p3.PendingResume.ExactID || !slices.Equal(p3.PendingResume.Argv, []string{"agy", "--conversation", "conv-fallback-99"}) {
+		t.Fatalf("t3 label fallback failed: got %+v", p3.PendingResume)
+	}
+	if p4.PendingResume != nil {
+		t.Fatalf("t4 cleanly exited agent must not be resurrected from stale labels: got %+v", p4.PendingResume)
+	}
+	if p5.PendingResume != nil {
+		t.Fatalf("M1 regression: t5 non-respawned shell (same PID) must not be resurrected from labels: got %+v", p5.PendingResume)
+	}
+	if p6.PendingResume != nil {
+		t.Fatalf("M1 regression: t6 labels without ship.resume_shell_pid must not be resurrected: got %+v", p6.PendingResume)
+	}
+
+	// Verify both t1 and t2 start NeedsPick=true.
+	if p1.PendingResume == nil || !p1.PendingResume.NeedsPick || p2.PendingResume == nil || !p2.PendingResume.NeedsPick {
+		t.Fatalf("expected both t1 and t2 to be NeedsPick, got p1=%+v p2=%+v", p1.PendingResume, p2.PendingResume)
+	}
+
+	// H1 regression: when user starts `agy` in t1, t1 clears PendingResume while t2 MUST STAY NeedsPick
+	// (upgrading t2 to `agy --continue` would hijack t1's newly active conversation).
+	a.state.Terminals["t1"].Foreground = &hc.Foreground{Name: "agy", Argv: []string{"agy"}, Cwd: "/srv/ship"}
+	a.updatePaneAgentSession("t1")
+
+	if p1.PendingResume != nil || !p1.AgentSeenLive {
+		t.Fatalf("t1 should be live with cleared PendingResume, got pending=%+v live=%v", p1.PendingResume, p1.AgentSeenLive)
+	}
+	if p2.PendingResume == nil || !p2.PendingResume.NeedsPick {
+		t.Fatalf("H1 regression: t2 must stay NeedsPick after sibling t1 starts live agy, got %+v", p2.PendingResume)
+	}
+
+	// When t2's OWN exact session labels arrive, t2 safely upgrades to its exact resume argv.
+	a.state.Terminals["t2"].Labels = map[string]string{
+		labelResumeAgent: "antigravity",
+		labelResumeID:    "conv-t2-exact",
+	}
+	a.updatePaneAgentSession("t2")
+	if p2.PendingResume == nil || p2.PendingResume.NeedsPick || !p2.PendingResume.ExactID || !slices.Equal(p2.PendingResume.Argv, []string{"agy", "--conversation", "conv-t2-exact"}) {
+		t.Fatalf("expected t2 to upgrade on its own exact labels, got %+v", p2.PendingResume)
+	}
+}

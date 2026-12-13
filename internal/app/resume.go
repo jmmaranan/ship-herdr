@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,9 +15,10 @@ import (
 )
 
 const (
-	labelResumeAgent = "ship.resume_agent"
-	labelResumeID    = "ship.resume_id"
-	labelResumeArgv  = "ship.resume_argv"
+	labelResumeAgent    = "ship.resume_agent"
+	labelResumeID       = "ship.resume_id"
+	labelResumeArgv     = "ship.resume_argv"
+	labelResumeShellPID = "ship.resume_shell_pid"
 )
 
 // isTerminalAtBareShell reports whether t is live and currently confirmed to be sitting at
@@ -70,9 +72,10 @@ func (a *App) clearResumeLabelsAsync(addr string) {
 	go func(target string) {
 		lctx, cancel := context.WithTimeout(bg, 3*time.Second)
 		_ = c.LabelTerminal(lctx, target, map[string]string{
-			labelResumeAgent: "",
-			labelResumeID:    "",
-			labelResumeArgv:  "",
+			labelResumeAgent:    "",
+			labelResumeID:       "",
+			labelResumeArgv:     "",
+			labelResumeShellPID: "",
 		})
 		cancel()
 	}(addr)
@@ -151,7 +154,7 @@ func (a *App) updatePaneAgentSession(addr string) {
 				a.state.StateDirty = true
 			}
 			pane.PendingResume = nil
-			if lblAgent != "" || lblID != "" || len(lblArgv) > 0 {
+			if lblAgent != "" || lblID != "" || len(lblArgv) > 0 || (t.Labels != nil && strings.TrimSpace(t.Labels[labelResumeShellPID]) != "") {
 				a.clearResumeLabelsAsync(addr)
 			}
 		}
@@ -185,6 +188,27 @@ func (a *App) updatePaneAgentSession(addr string) {
 				prev.UpdatedMs = nowMs
 				a.state.StateDirty = true
 			}
+			// If this pane is currently NeedsPick and its own exact session evidence just arrived
+			// via labels, safely upgrade ONLY this pane to its exact resume argv.
+			if pane.PendingResume != nil && pane.PendingResume.NeedsPick && labelMatchesAgent(lblAgent, lblArgv, pane.PendingResume.AgentKey) {
+				info := programs.LookupByName(pane.PendingResume.AgentKey)
+				var exact []string
+				if len(lblArgv) > 0 {
+					exact = append([]string(nil), lblArgv...)
+				} else if lblID != "" {
+					exact = resume.BuildResumeArgv(info.Run, info.ResumeArgs, nil, lblID, false)
+				}
+				if len(exact) > 0 {
+					pane.PendingResume = &state.PendingAgentResume{
+						AgentKey:  pane.PendingResume.AgentKey,
+						AgentName: pane.PendingResume.AgentName,
+						SessionID: lblID,
+						Argv:      exact,
+						Cwd:       pane.PendingResume.Cwd,
+						ExactID:   true,
+					}
+				}
+			}
 		}
 		return
 	}
@@ -205,6 +229,9 @@ func (a *App) updatePaneAgentSession(addr string) {
 	}
 
 	// Agent is actively running — mark observed live and clear any pending resume.
+	// Note: never upgrade NeedsPick siblings in the same (agent, cwd) to --continue when a
+	// pane starts/resumes here, because --continue targets the most recent conversation in cwd
+	// (which is now this sibling's active session) and would collide.
 	pane.AgentSeenLive = true
 	pane.AwaitingRestartForeground = false
 	pane.PendingResume = nil
@@ -316,7 +343,7 @@ func (a *App) evaluatePendingResumes(ctx context.Context, addrs []string) {
 		for _, tab := range ws.Tabs {
 			for _, pid := range tab.Layout.PaneIDs() {
 				pane := tab.Panes[pid]
-				if pane == nil || pane.TerminalAddr == "" || pane.LastAgent == nil || !pane.LastAgent.WasRunning {
+				if pane == nil || pane.TerminalAddr == "" {
 					continue
 				}
 				if len(filter) > 0 && !filter[pane.TerminalAddr] {
@@ -324,6 +351,20 @@ func (a *App) evaluatePendingResumes(ctx context.Context, addrs []string) {
 				}
 				t := a.state.Terminals[pane.TerminalAddr]
 				if t == nil || !t.IsLive() {
+					continue
+				}
+				la := pane.LastAgent
+				if la == nil {
+					// Fallback: recover resume metadata from hc terminal labels when docs.json
+					// lacked LastAgent (e.g. adopted from herdr-app or crashed before doc.set).
+					// Never fall back when LastAgent exists with WasRunning=false (clean exit).
+					if !pane.AgentSeenLive {
+						la = persistedSessionFromLabels(t, pane.LastKnownCwd)
+					}
+					if la == nil {
+						continue
+					}
+				} else if !la.WasRunning {
 					continue
 				}
 				// M4 fix: if Foreground is not yet known (e.g. initial snapshot right after reboot before
@@ -339,15 +380,23 @@ func (a *App) evaluatePendingResumes(ctx context.Context, addrs []string) {
 					continue
 				}
 				// L5 fix: if the shell PID is unchanged, herdr-core never respawned this terminal —
-				// the user exited the agent while ship was detached, so clear WasRunning instead of resurrecting.
-				if pane.LastAgent.ShellPID > 0 && t.PID != nil && *t.PID == pane.LastAgent.ShellPID {
-					pane.LastAgent.WasRunning = false
+				// the user exited the agent while ship was detached, so clear WasRunning (and any
+				// stale ship.resume_* labels) instead of resurrecting. For label-only fallback,
+				// also require a known current shell PID proving respawn occurred.
+				if pane.LastAgent == nil && t.PID == nil {
+					continue
+				}
+				if la.ShellPID > 0 && t.PID != nil && *t.PID == la.ShellPID {
+					if pane.LastAgent != nil {
+						pane.LastAgent.WasRunning = false
+						a.state.StateDirty = true
+					} else {
+						a.clearResumeLabelsAsync(pane.TerminalAddr)
+					}
 					pane.PendingResume = nil
-					a.state.StateDirty = true
 					continue
 				}
 
-				la := pane.LastAgent
 				info := programs.LookupByName(la.AgentKey)
 				if !info.IsAgent || len(info.Run) == 0 {
 					info = programs.Info{Key: la.AgentKey, Name: la.AgentKey, Run: []string{la.AgentKey}, IsAgent: true}
@@ -373,6 +422,9 @@ func (a *App) evaluatePendingResumes(ctx context.Context, addrs []string) {
 					cwd:  cwd,
 					argv: exactArgv,
 				})
+				if pane.LastAgent == nil {
+					pane.LastAgent = la
+				}
 			}
 		}
 	}
@@ -545,6 +597,39 @@ func (a *App) resumeAllPendingAgents(ctx context.Context) (resumed []string, ski
 	a.staggerResumePanes(ctx, addrs)
 	a.state.SetToast(fmt.Sprintf("Resuming %d interrupted agent(s)…", len(addrs)), false, 2500*time.Millisecond)
 	return addrs, skipped
+}
+
+// persistedSessionFromLabels synthesizes a PersistedAgentSession from hc terminal labels
+// (`ship.resume_agent`, `ship.resume_shell_pid`, plus `ship.resume_id` or `ship.resume_argv`)
+// when docs.json did not persist LastAgent for the pane.
+// Requires a positive `ship.resume_shell_pid` so the L5 unchanged-PID guard reliably rejects
+// agents the user exited cleanly while ship was detached.
+func persistedSessionFromLabels(t *hc.Terminal, fallbackCwd string) *state.PersistedAgentSession {
+	if t == nil || t.Labels == nil {
+		return nil
+	}
+	lblAgent := strings.ToLower(strings.TrimSpace(t.Labels[labelResumeAgent]))
+	lblID := strings.TrimSpace(t.Labels[labelResumeID])
+	lblArgv := parseResumeArgvLabel(t.Labels[labelResumeArgv])
+	if lblAgent == "" || (lblID == "" && len(lblArgv) == 0) {
+		return nil
+	}
+	shellPID64, err := strconv.ParseUint(strings.TrimSpace(t.Labels[labelResumeShellPID]), 10, 32)
+	if err != nil || shellPID64 == 0 {
+		return nil
+	}
+	cwd := t.EffectiveCwd()
+	if cwd == "" {
+		cwd = fallbackCwd
+	}
+	return &state.PersistedAgentSession{
+		AgentKey:   lblAgent,
+		SessionID:  lblID,
+		ResumeArgv: lblArgv,
+		Cwd:        cwd,
+		ShellPID:   uint32(shellPID64),
+		WasRunning: true,
+	}
 }
 
 // pendingResumeSummary returns counts of resumable and needs-pick interrupted panes.

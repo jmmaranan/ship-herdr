@@ -4975,3 +4975,126 @@ func runeIndexSubstr(s, sub string) int {
 	}
 	return len([]rune(s[:byteIdx]))
 }
+
+func TestPendingResumeIndicatorsInSpacesHerdPaneAndLS(t *testing.T) {
+	now := time.Date(2026, 12, 12, 18, 30, 0, 0, time.UTC)
+
+	st := state.NewAppState()
+	st.SidebarWidth = 34
+	st.SidebarPanelMode = "split"
+	st.Terminals["t1"] = &hc.Terminal{
+		Address:    "t1",
+		State:      "live",
+		Cwd:        "/srv/ship",
+		Foreground: &hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/ship"},
+	}
+	ws0, _, p1 := st.AddWorkspace("ship", "/srv/ship", "", "t1")
+	p1.CustomName = "ship-explorer"
+	p1.PendingResume = &state.PendingAgentResume{
+		AgentKey:  "antigravity",
+		AgentName: "Antigravity",
+		SessionID: "conv-1234",
+		Argv:      []string{"agy", "--conversation", "conv-1234"},
+		Cwd:       "/srv/ship",
+		ExactID:   true,
+	}
+	st.ToggleWorkspaceExpanded(ws0.ID)
+
+	// 1. Verify BuildLSSnapshot exposes PendingResume.
+	snap := st.BuildLSSnapshot(true)
+	if len(snap.Workspaces) != 1 || len(snap.Workspaces[0].Tabs) != 1 || len(snap.Workspaces[0].Tabs[0].Panes) != 1 {
+		t.Fatalf("unexpected LSSnapshot structure: %+v", snap)
+	}
+	pv := snap.Workspaces[0].Tabs[0].Panes[0]
+	if pv.PendingResume == nil || pv.PendingResume.AgentKey != "antigravity" || !pv.PendingResume.ExactID || pv.PendingResume.SessionID != "conv-1234" {
+		t.Fatalf("expected PendingResume in LSSnapshot PaneView, got %+v", pv.PendingResume)
+	}
+
+	// 2. Render desktop frame and assert '↻' appears in SPACES workspace, SPACES tab, HERD row, and pane header.
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 34)
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	geom := Render(sim, st, mapVT{}, cfg, pal, km, now)
+
+	rowContains := func(rect layout.Rect, sub string) bool {
+		var b strings.Builder
+		for x := rect.X; x < rect.X+rect.W; x++ {
+			r, _, _, _ := sim.GetContent(x, rect.Y)
+			if r == 0 {
+				r = ' '
+			}
+			b.WriteRune(r)
+		}
+		return strings.Contains(b.String(), sub)
+	}
+
+	// SPACES workspace root row + expanded tab row.
+	wsSeen, tabSeen := false, false
+	for _, hr := range geom.SidebarSpaceVisibleRows {
+		sr := geom.SidebarSpaceRows[hr.Index]
+		switch sr.Kind {
+		case state.SidebarSpaceRowWorkspace:
+			wsSeen = true
+			if !rowContains(hr.Rect, "↻") {
+				t.Errorf("expected '↻' on SPACES workspace root row:\n%s", screenText(sim))
+			}
+		case state.SidebarSpaceRowTab:
+			tabSeen = true
+			if !rowContains(hr.Rect, "↻") {
+				t.Errorf("expected '↻' on SPACES child tab row:\n%s", screenText(sim))
+			}
+		}
+	}
+	if !wsSeen || !tabSeen {
+		t.Fatalf("expected both SPACES workspace and tab rows rendered (ws=%v tab=%v)", wsSeen, tabSeen)
+	}
+
+	// HERD agent row shows '↻ resume'.
+	if len(geom.AgentRows) == 0 {
+		t.Fatalf("expected interrupted pane in HERD AgentRows")
+	}
+	if !rowContains(geom.AgentRows[0].Rect, "↻ resume") {
+		t.Errorf("expected '↻ resume' on HERD row:\n%s", screenText(sim))
+	}
+
+	// Pane header shows '[↻ Antigravity]'.
+	if len(geom.Panes) == 0 {
+		t.Fatalf("expected rendered pane rect")
+	}
+	headerRect := layout.Rect{X: geom.Panes[0].Rect.X, Y: geom.Panes[0].Rect.Y, W: geom.Panes[0].Rect.W, H: 1}
+	if !rowContains(headerRect, "[↻ Antigravity]") {
+		t.Errorf("expected '[↻ Antigravity]' on pane header:\n%s", screenText(sim))
+	}
+
+	// 3. L4 regression: mixed workspace (1 live working pane + 1 interrupted pane) still shows '↻' on SPACES workspace row.
+	st.Terminals["t2"] = &hc.Terminal{
+		Address:    "t2",
+		State:      "live",
+		Cwd:        "/srv/ship",
+		Foreground: &hc.Foreground{Name: "claude", Argv: []string{"claude"}, Cwd: "/srv/ship"},
+		Status:     &hc.Status{State: "working", Message: "building"},
+	}
+	st.AddTab(0, "t2", "")
+	geomMixed := Render(sim, st, mapVT{}, cfg, pal, km, now)
+	mixedWSFound := false
+	for _, hr := range geomMixed.SidebarSpaceVisibleRows {
+		sr := geomMixed.SidebarSpaceRows[hr.Index]
+		if sr.Kind == state.SidebarSpaceRowWorkspace {
+			mixedWSFound = true
+			if !rowContains(hr.Rect, "↻") {
+				t.Errorf("L4 regression: mixed workspace with live working + interrupted panes must still show '↻' on workspace row:\n%s", screenText(sim))
+			}
+		}
+	}
+	if !mixedWSFound {
+		t.Fatalf("expected workspace row in mixed render")
+	}
+}

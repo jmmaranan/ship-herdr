@@ -13,8 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/control"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/programs"
 	"github.com/jmmaranan/ship-herdr/internal/resume"
 )
 
@@ -29,6 +31,8 @@ Flags:
   --agent <key>        Canonical agent key (e.g. claude, codex, antigravity)
   --session <id>       Native agent session ID
   --from-claude-hook   Read session_id and cwd from Claude Code SessionStart JSON on stdin
+  --from-agy-hook      Read conversationId and cwd from Antigravity hook JSON on stdin (prints {})
+  --from-codex-hook    Read session_id and cwd from Codex SessionStart JSON on stdin
   --clear              Clear the current terminal's resume command
   --tty <path>         Override TTY device path for OSC 7577 output (default: /dev/tty)`
 
@@ -103,6 +107,20 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 		return 0
 	}
 
+	// Pre-scan for --from-agy-hook before flag parsing so every exit path (even malformed flags)
+	// honors Antigravity's strict protojson stdout contract (`{}`).
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--from-agy-hook" {
+			defer func() {
+				_, _ = io.WriteString(stdout, "{}\n")
+			}()
+			break
+		}
+	}
+
 	var (
 		pid            = 0
 		pidExplicit    = false
@@ -110,6 +128,8 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 		agentKey       string
 		sessionID      string
 		fromClaudeHook bool
+		fromAgyHook    bool
+		fromCodexHook  bool
 		clearMode      bool
 		ttyPath        = "/dev/tty"
 		ttyExplicit    = false
@@ -127,6 +147,10 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 			clearMode = true
 		case "--from-claude-hook":
 			fromClaudeHook = true
+		case "--from-agy-hook":
+			fromAgyHook = true
+		case "--from-codex-hook":
+			fromCodexHook = true
 		case "--pid":
 			if i+1 >= len(args) {
 				fmt.Fprintln(stderr, "ship resume-emit: --pid requires a value")
@@ -175,6 +199,22 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 		}
 	}
 
+	hookModes := 0
+	if fromClaudeHook {
+		hookModes++
+	}
+	if fromAgyHook {
+		hookModes++
+	}
+	if fromCodexHook {
+		hookModes++
+	}
+	if hookModes > 1 {
+		fmt.Fprintln(stderr, "ship resume-emit: specify at most one --from-*-hook flag")
+		return 2
+	}
+	fromHook := hookModes > 0
+
 	if fromClaudeHook {
 		raw, err := io.ReadAll(io.LimitReader(stdin, 64<<10))
 		if err != nil {
@@ -182,12 +222,22 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 			return 1
 		}
 		var payload struct {
-			SessionID string `json:"session_id"`
-			Cwd       string `json:"cwd"`
+			SessionID     string `json:"session_id"`
+			Cwd           string `json:"cwd"`
+			HookEventName string `json:"hook_event_name"`
+			AgentID       string `json:"agent_id"`
+			CursorVersion string `json:"cursor_version"`
 		}
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			fmt.Fprintf(stderr, "ship resume-emit: parse claude hook JSON: %v\n", err)
 			return 1
+		}
+		// Never clobber the parent Claude session from Cursor-imported hooks, non-SessionStart events, or subagents.
+		if os.Getenv("CURSOR_VERSION") != "" || strings.TrimSpace(payload.CursorVersion) != "" || strings.TrimSpace(payload.AgentID) != "" {
+			return 0
+		}
+		if ev := strings.TrimSpace(payload.HookEventName); ev != "" && ev != "SessionStart" {
+			return 0
 		}
 		if agentKey == "" {
 			agentKey = "claude"
@@ -199,13 +249,87 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 			cwd = payload.Cwd
 		}
 		if !clearMode && len(argv) == 0 && resume.ValidSessionID(sessionID) {
-			argv = []string{"claude", "--resume", sessionID}
+			argv = buildHookResumeArgv(opts.ConfigPath, agentKey, sessionID)
+		}
+	}
+
+	if fromAgyHook {
+		raw, err := io.ReadAll(io.LimitReader(stdin, 64<<10))
+		if err != nil {
+			return 0
+		}
+		var payload struct {
+			ConversationID string   `json:"conversationId"`
+			Cwd            string   `json:"cwd"`
+			WorkspacePaths []string `json:"workspacePaths"`
+			HookEventName  string   `json:"hookEventName"`
+			InvocationNum  int      `json:"invocationNum"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return 0
+		}
+		// PreInvocation fires before every model call within a turn; emit only on the first call (invocationNum == 0)
+		// to keep multi-tool turns fast while still re-arming OSC 7577 after --conversation resumes.
+		if strings.TrimSpace(payload.HookEventName) == "PreInvocation" && payload.InvocationNum > 0 {
+			return 0
+		}
+		if agentKey == "" {
+			agentKey = "antigravity"
+		}
+		if sessionID == "" {
+			sessionID = strings.TrimSpace(payload.ConversationID)
+		}
+		if cwd == "" {
+			if filepath.IsAbs(payload.Cwd) {
+				cwd = payload.Cwd
+			} else if len(payload.WorkspacePaths) > 0 && filepath.IsAbs(payload.WorkspacePaths[0]) {
+				cwd = payload.WorkspacePaths[0]
+			}
+		}
+		if !clearMode && len(argv) == 0 && resume.ValidSessionID(sessionID) {
+			argv = buildHookResumeArgv(opts.ConfigPath, agentKey, sessionID)
+		}
+	}
+
+	if fromCodexHook {
+		raw, err := io.ReadAll(io.LimitReader(stdin, 64<<10))
+		if err != nil {
+			fmt.Fprintf(stderr, "ship resume-emit: read stdin: %v\n", err)
+			return 1
+		}
+		var payload struct {
+			SessionID     string `json:"session_id"`
+			Cwd           string `json:"cwd"`
+			HookEventName string `json:"hook_event_name"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			fmt.Fprintf(stderr, "ship resume-emit: parse codex hook JSON: %v\n", err)
+			return 1
+		}
+		if ev := strings.TrimSpace(payload.HookEventName); ev != "" && ev != "SessionStart" {
+			return 0
+		}
+		if agentKey == "" {
+			agentKey = "codex"
+		}
+		if sessionID == "" {
+			sessionID = strings.TrimSpace(payload.SessionID)
+		}
+		// Ignore nested sub-agent threads when CODEX_THREAD_ID belongs to a different parent thread.
+		if inherited := strings.TrimSpace(os.Getenv("CODEX_THREAD_ID")); inherited != "" && sessionID != "" && inherited != sessionID {
+			return 0
+		}
+		if cwd == "" && filepath.IsAbs(payload.Cwd) {
+			cwd = payload.Cwd
+		}
+		if !clearMode && len(argv) == 0 && resume.ValidSessionID(sessionID) {
+			argv = buildHookResumeArgv(opts.ConfigPath, agentKey, sessionID)
 		}
 	}
 
 	if !clearMode && len(argv) == 0 {
 		// Nothing to emit (e.g. hook payload had no session_id); exit cleanly without disrupting the agent.
-		if fromClaudeHook {
+		if fromHook {
 			return 0
 		}
 		fmt.Fprintln(stderr, "ship resume-emit: provide --clear or command args after --")
@@ -227,15 +351,21 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 			seq, err = resume.FormatSet(pid, time.Now(), argv, cwd, token)
 		}
 		if err != nil {
+			if fromAgyHook {
+				return 0
+			}
 			fmt.Fprintf(stderr, "ship resume-emit: %v\n", err)
 			return 1
 		}
-		// Never fall back to stdout in --from-claude-hook mode (Claude injects hook stdout into context).
+		// Never fall back to stdout in hook modes (agents parse or inject hook stdout).
 		var fallback io.Writer = stdout
-		if fromClaudeHook {
+		if fromHook {
 			fallback = nil
 		}
 		if wrote, err := writeOSC7577(ctx, ttyPath, ttyExplicit, pid, fallback, seq); err != nil {
+			if fromAgyHook {
+				return 0
+			}
 			fmt.Fprintf(stderr, "ship resume-emit: write osc7577: %v\n", err)
 			return 1
 		} else {
@@ -251,6 +381,7 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 			labels["ship.resume_agent"] = ""
 			labels["ship.resume_id"] = ""
 			labels["ship.resume_argv"] = ""
+			labels["ship.resume_shell_pid"] = ""
 		} else {
 			if agentKey != "" {
 				labels["ship.resume_agent"] = agentKey
@@ -270,6 +401,11 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 				HCBinary: opts.HCBinary,
 			})
 			if err == nil {
+				if !clearMode {
+					if term, gerr := client.GetTerminal(lctx, addr); gerr == nil && term.PID != nil && *term.PID > 0 {
+						labels["ship.resume_shell_pid"] = strconv.FormatUint(uint64(*term.PID), 10)
+					}
+				}
 				if err := client.LabelTerminal(lctx, addr, labels); err == nil {
 					labelsUpdated = true
 				}
@@ -279,7 +415,7 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 		}
 	}
 
-	if opts.wantJSON() && !fromClaudeHook {
+	if opts.wantJSON() && !fromHook {
 		return writePrettyJSON(stdout, map[string]any{
 			"osc7577": oscEmitted,
 			"labels":  labelsUpdated,
@@ -287,6 +423,30 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 		})
 	}
 	return 0
+}
+
+func buildHookResumeArgv(cfgPath, agentKey, sessionID string) []string {
+	info := programs.LookupByName(agentKey)
+	run := info.Run
+	resumeArgs := info.ResumeArgs
+	cfg, _, _ := config.Load(cfgPath)
+	overrides := cfg.ProgramOverrides()
+	ov, ok := overrides[info.Key]
+	if !ok {
+		ov, ok = overrides[strings.ToLower(strings.TrimSpace(agentKey))]
+	}
+	if ok {
+		if len(ov.Run) > 0 {
+			run = ov.Run
+		}
+		if len(ov.ResumeArgs) > 0 {
+			resumeArgs = ov.ResumeArgs
+		}
+	}
+	if argv := resume.BuildResumeArgv(run, resumeArgs, nil, sessionID, false); len(argv) > 0 {
+		return argv
+	}
+	return nil
 }
 
 func openAndWriteTTY(path, seq string) (bool, error) {

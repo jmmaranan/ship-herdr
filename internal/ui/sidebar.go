@@ -1049,7 +1049,11 @@ func drawSidebarWorkspaceRow(
 	}
 
 	wsStatus, unseen := st.WorkspaceStatus(ws)
+	wsPendingResume := st.WorkspaceHasPendingResume(ws)
 	dot, dotCol := StatusDotForWordAt(wsStatus, unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
+	if wsStatus == "" && wsPendingResume {
+		dot, dotCol = '↻', pal.Yellow
+	}
 	if col < endCol {
 		lb.setRune(col, dot, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 	}
@@ -1071,11 +1075,20 @@ func drawSidebarWorkspaceRow(
 	}
 
 	suffix := ""
+	sufPendingResume := false
 	if ws.Machine != "" && !sr.Grouped {
 		_, compactM := st.MachineLabels(ws.Machine)
 		suffix = "@" + compactM
 	} else if len(ws.Tabs) > 1 {
 		suffix = fmt.Sprintf("%dt", len(ws.Tabs))
+	}
+	if wsPendingResume && wsStatus != "" {
+		if suffix != "" {
+			suffix = "↻ " + suffix
+		} else {
+			suffix = "↻"
+		}
+		sufPendingResume = true
 	}
 	sw := runewidth.StringWidth(suffix)
 
@@ -1088,7 +1101,9 @@ func drawSidebarWorkspaceRow(
 	}
 	if sw > 0 && rightEdge-sw >= col {
 		sufCol := pal.Overlay0
-		if ws.Machine != "" && !sr.Grouped {
+		if sufPendingResume {
+			sufCol = pal.Yellow
+		} else if ws.Machine != "" && !sr.Grouped {
 			sufCol = pal.Mauve
 		}
 		lb.drawText(rightEdge-sw, sw, suffix, tcell.StyleDefault.Background(rowBg).Foreground(sufCol))
@@ -1221,7 +1236,11 @@ func drawSidebarTabRow(
 	_, _, col := sidebarSpacePrefixCols(startCol, width, sr.Grouped)
 
 	tabStatus, unseen := st.TabStatus(tab)
+	tabPendingResume := st.TabHasPendingResume(tab)
 	dot, dotCol := StatusDotForWordAt(tabStatus, unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
+	if tabStatus == "" && tabPendingResume {
+		dot, dotCol = '↻', pal.Yellow
+	}
 	if col < endCol {
 		lb.setRune(col, dot, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 		col += 2
@@ -1240,13 +1259,22 @@ func drawSidebarTabRow(
 
 	rightEdge := endCol - 1
 	tag := ""
+	tagColor := pal.Overlay0
 	if tab.Zoomed {
 		tag = "[Z]"
 	} else if tab.Layout != nil && tab.Layout.PaneCount() > 1 {
 		tag = fmt.Sprintf("%dp", tab.Layout.PaneCount())
 	}
+	if tabPendingResume && tabStatus != "" {
+		if tag != "" {
+			tag = "↻ " + tag
+		} else {
+			tag = "↻"
+		}
+		tagColor = pal.Yellow
+	}
 	if tw := runewidth.StringWidth(tag); tw > 0 && rightEdge-tw >= col+3 {
-		lb.drawText(rightEdge-tw, tw, tag, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+		lb.drawText(rightEdge-tw, tw, tag, tcell.StyleDefault.Background(rowBg).Foreground(tagColor))
 		rightEdge -= tw + 1
 	}
 
@@ -1455,6 +1483,9 @@ func drawSidebarLowerRow(
 	}
 
 	dot, dotCol := StatusDotForWordAt(entry.Status, entry.Unseen, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
+	if entry.Status == "" && entry.PendingResume != nil {
+		dot, dotCol = '↻', pal.Yellow
+	}
 	if col < endCol {
 		lb.setRune(col, dot, tcell.StyleDefault.Background(rowBg).Foreground(dotCol))
 		col += 2
@@ -1478,8 +1509,16 @@ func drawSidebarLowerRow(
 	contentEnd := endCol - trailReserve
 
 	statusTag := formatShelfTag(entry, now)
+	pendingResumeTag := false
 	if statusTag == "" {
-		if entry.Progress != nil && entry.Status == "working" {
+		if entry.PendingResume != nil {
+			pendingResumeTag = true
+			if width >= 26 {
+				statusTag = "↻ resume"
+			} else {
+				statusTag = "↻"
+			}
+		} else if entry.Progress != nil && entry.Status == "working" {
 			statusTag = fmt.Sprintf("%d%%", *entry.Progress)
 		} else if entry.StatusMs > 0 {
 			elapsed := now.Sub(unixMilliSafe(entry.StatusMs))
@@ -1510,16 +1549,21 @@ func drawSidebarLowerRow(
 	if tw > 0 && contentEnd-tw-1 >= col {
 		tagCol := pal.Overlay0
 		tagBold := false
-		switch entry.Status {
-		case "blocked", "error":
-			tagCol = dotCol
+		if pendingResumeTag {
+			tagCol = pal.Yellow
 			tagBold = true
-		case "working", "lost":
-			tagCol = dotCol
-		case "done":
-			if entry.Unseen {
+		} else {
+			switch entry.Status {
+			case "blocked", "error":
 				tagCol = dotCol
 				tagBold = true
+			case "working", "lost":
+				tagCol = dotCol
+			case "done":
+				if entry.Unseen {
+					tagCol = dotCol
+					tagBold = true
+				}
 			}
 		}
 		tagStyle := tcell.StyleDefault.Background(rowBg).Foreground(tagCol)

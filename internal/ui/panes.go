@@ -599,6 +599,15 @@ func buildPaneTitleInfo(
 	if t != nil && t.Keep && !isMobile {
 		title += " [keep]"
 	}
+	if pane.PendingResume != nil {
+		if isMobile {
+			title += " [↻]"
+		} else if pane.PendingResume.AgentName != "" {
+			title += " [↻ " + pane.PendingResume.AgentName + "]"
+		} else {
+			title += " [↻ resume]"
+		}
+	}
 	if tab.Zoomed && isFocused {
 		if isMobile {
 			title += " [Z]"
@@ -866,6 +875,9 @@ func renderPaneBoxFrame(
 
 		prog, title, word, addr := buildPaneTitleInfo(st, tab, pane, pr.IsFocused, broadcasting, geom.IsMobile)
 		dot, dotColor := StatusDotForWordAt(word, false, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
+		if word == "" && pane.PendingResume != nil {
+			dot, dotColor = '↻', pal.Yellow
+		}
 
 		// Left-aligned: [stat icon][agent icon].
 		if leftCol+3 < maxCol {
@@ -1045,6 +1057,9 @@ func renderPaneHeader(
 
 	prog, title, word, addr := buildPaneTitleInfo(st, tab, pane, pr.IsFocused, broadcasting, geom.IsMobile)
 	dot, dotColor := StatusDotForWordAt(word, false, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
+	if word == "" && pane.PendingResume != nil {
+		dot, dotColor = '↻', pal.Yellow
+	}
 
 	// Left-aligned: [stat icon][agent icon].
 	if leftCol+2 <= maxCol {

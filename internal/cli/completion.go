@@ -422,6 +422,35 @@ _ship_completions() {
         COMPREPLY=( $(compgen -W "--target --dir --force -f --dry-run --json --text --help" -- "$cur") )
       fi
       ;;
+    hook)
+      if (( arg_pos == 1 )); then
+        COMPREPLY=( $(compgen -W "install uninstall status --help" -- "$cur") )
+      elif [[ "$prev" == "--settings" ]]; then
+        COMPREPLY=( $(compgen -f -- "$cur") )
+      elif [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--dry-run --settings --json --text --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "claude antigravity agy codex all" -- "$cur") )
+      fi
+      ;;
+    resume)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--json --text --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
+      fi
+      ;;
+    resume-emit)
+      if [[ "$prev" == "--cwd" ]]; then
+        COMPREPLY=( $(compgen -d -- "$cur") )
+      elif [[ "$prev" == "--tty" ]]; then
+        COMPREPLY=( $(compgen -f -- "$cur") )
+      elif [[ "$prev" == "--agent" ]]; then
+        COMPREPLY=( $(compgen -W "claude antigravity agy codex gemini" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "--pid --cwd --agent --session --from-claude-hook --from-agy-hook --from-codex-hook --clear --tty --json --text --help" -- "$cur") )
+      fi
+      ;;
     update)
       COMPREPLY=( $(compgen -W "--check --dry-run --version -v --force -f --json --text --help" -- "$cur") )
       ;;
@@ -854,6 +883,38 @@ _ship() {
             '--text[Force human-readable output]' \
             '(-h --help)'{-h,--help}'[Show help]'
           ;;
+        hook)
+          _arguments \
+            '1:action:(install uninstall status)' \
+            '2:agent:(claude antigravity agy codex all)' \
+            '--dry-run[Show planned changes without modifying files]' \
+            '--settings[Override agent hook config path (single agent only)]:path:_files' \
+            '--json[Force JSON output]' \
+            '--text[Force human-readable output]' \
+            '(-h --help)'{-h,--help}'[Show help]'
+          ;;
+        resume)
+          _arguments \
+            '--json[Force JSON output]' \
+            '--text[Force human-readable output]' \
+            '(-h --help)'{-h,--help}'[Show help]' \
+            '1:target:_ship_targets'
+          ;;
+        resume-emit)
+          _arguments \
+            '--pid[Owner process PID]:pid:' \
+            '--cwd[Absolute working directory for resume]:dir:_files -/' \
+            '--agent[Canonical agent key]:agent:(claude antigravity agy codex gemini)' \
+            '--session[Native agent session ID]:session:' \
+            '--from-claude-hook[Read Claude Code SessionStart JSON from stdin]' \
+            '--from-agy-hook[Read Antigravity hook JSON from stdin]' \
+            '--from-codex-hook[Read Codex SessionStart JSON from stdin]' \
+            '--clear[Clear current terminal resume command]' \
+            '--tty[Override TTY device path]:tty:_files' \
+            '--json[Force JSON output]' \
+            '--text[Force human-readable output]' \
+            '(-h --help)'{-h,--help}'[Show help]'
+          ;;
         update)
           _arguments \
             '--check[Check for updates without installing]' \
@@ -1079,6 +1140,20 @@ complete -c ship -n '__fish_seen_subcommand_from skill' -l target -r -a 'claude 
 complete -c ship -n '__fish_seen_subcommand_from skill' -l dir -r -d 'Explicit destination directory'
 complete -c ship -n '__fish_seen_subcommand_from skill' -s f -l force -d 'Overwrite existing non-ship-herdr SKILL.md'
 complete -c ship -n '__fish_seen_subcommand_from skill' -l dry-run -d 'Preview target paths without writing'
+complete -c ship -n '__fish_seen_subcommand_from hook; and not __fish_seen_subcommand_from install uninstall status' -a 'install uninstall status' -d 'Hook action'
+complete -c ship -n '__fish_seen_subcommand_from hook; and __fish_seen_subcommand_from install uninstall status' -a 'claude antigravity agy codex all' -d 'Target agent'
+complete -c ship -n '__fish_seen_subcommand_from hook' -l dry-run -d 'Preview hook changes without writing'
+complete -c ship -n '__fish_seen_subcommand_from hook' -l settings -r -F -d 'Override hook config file path (single agent)'
+complete -c ship -n '__fish_seen_subcommand_from resume' -a '(__ship_targets)' -d 'Target terminal to resume'
+complete -c ship -n '__fish_seen_subcommand_from resume-emit' -l pid -r -d 'Owner process PID'
+complete -c ship -n '__fish_seen_subcommand_from resume-emit' -l cwd -r -a '(__fish_complete_directories)' -d 'Working directory'
+complete -c ship -n '__fish_seen_subcommand_from resume-emit' -l agent -r -a 'claude antigravity agy codex gemini' -d 'Canonical agent key'
+complete -c ship -n '__fish_seen_subcommand_from resume-emit' -l session -r -d 'Native session ID'
+complete -c ship -n '__fish_seen_subcommand_from resume-emit' -l from-claude-hook -d 'Read Claude SessionStart JSON from stdin'
+complete -c ship -n '__fish_seen_subcommand_from resume-emit' -l from-agy-hook -d 'Read Antigravity hook JSON from stdin'
+complete -c ship -n '__fish_seen_subcommand_from resume-emit' -l from-codex-hook -d 'Read Codex SessionStart JSON from stdin'
+complete -c ship -n '__fish_seen_subcommand_from resume-emit' -l clear -d 'Clear terminal resume command'
+complete -c ship -n '__fish_seen_subcommand_from resume-emit' -l tty -r -F -d 'Override TTY device path'
 complete -c ship -n '__fish_seen_subcommand_from update' -l check -d 'Check for updates without installing'
 complete -c ship -n '__fish_seen_subcommand_from update' -l dry-run -d 'Print upgrade command without running it'
 complete -c ship -n '__fish_seen_subcommand_from update' -s v -l version -r -d 'Install a specific release tag'

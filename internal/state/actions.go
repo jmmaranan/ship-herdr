@@ -436,6 +436,40 @@ func EffectiveTerminalStatus(t *hc.Terminal, pane *Pane) (word, kind, msg string
 	return rawState, kind, msg, progress, u
 }
 
+// TabHasPendingResume reports whether any pane in tab has an interrupted agent awaiting Layer 2 resume.
+func (s *AppState) TabHasPendingResume(tab *Tab) bool {
+	if tab == nil {
+		return false
+	}
+	if tab.Layout != nil {
+		for _, pid := range tab.Layout.PaneIDs() {
+			if pane := tab.Panes[pid]; pane != nil && pane.PendingResume != nil {
+				return true
+			}
+		}
+		return false
+	}
+	for _, pane := range tab.Panes {
+		if pane != nil && pane.PendingResume != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// WorkspaceHasPendingResume reports whether any tab in ws has an interrupted agent awaiting Layer 2 resume.
+func (s *AppState) WorkspaceHasPendingResume(ws *Workspace) bool {
+	if ws == nil {
+		return false
+	}
+	for _, tab := range ws.Tabs {
+		if s.TabHasPendingResume(tab) {
+			return true
+		}
+	}
+	return false
+}
+
 // TabStatus aggregates the highest-priority OSC 7501 status and unseen marker across a tab's panes.
 func (s *AppState) TabStatus(tab *Tab) (bestStatus string, unseen bool) {
 	if tab == nil {
@@ -1090,6 +1124,16 @@ func (s *AppState) BuildLSSnapshot(liveTUI bool) control.LSSnapshot {
 					Unseen:     unseen,
 					Focused:    tab.Layout != nil && tab.Layout.Focus == pid,
 					Cwd:        cwd,
+				}
+				if p.PendingResume != nil {
+					pv.PendingResume = &control.PendingResumeView{
+						AgentKey:  p.PendingResume.AgentKey,
+						AgentName: p.PendingResume.AgentName,
+						SessionID: p.PendingResume.SessionID,
+						Argv:      append([]string(nil), p.PendingResume.Argv...),
+						ExactID:   p.PendingResume.ExactID,
+						NeedsPick: p.PendingResume.NeedsPick,
+					}
 				}
 				if p.TerminalAddr != "" {
 					visited := map[string]bool{p.TerminalAddr: true}
@@ -2166,7 +2210,7 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 		prog := programs.Resolve(t)
 		st, kind, msg, progPct, unseen := EffectiveTerminalStatus(t, pane)
 		st, msg, unseen = overlayUnreadNotification(unreadNotifs, pane.TerminalAddr, st, msg, unseen)
-		isAgent := prog.IsAgent || (!prog.IsShell && t != nil && t.Status != nil)
+		isAgent := prog.IsAgent || (!prog.IsShell && t != nil && t.Status != nil) || pane.PendingResume != nil
 
 		name := TerminalCustomName(t, pane)
 		title := ""
@@ -2239,6 +2283,7 @@ func (s *AppState) SidebarLowerRows() ([]SidebarRow, []AgentEntry) {
 			SnoozeMode:    snoozeMode,
 			Settled:       settled,
 			Mounted:       true,
+			PendingResume: pane.PendingResume,
 		}
 	}
 
@@ -3000,6 +3045,9 @@ func agentSortWeight(e AgentEntry) int {
 	case "lost":
 		return 40
 	default:
+		if e.PendingResume != nil {
+			return 45
+		}
 		if e.Program.IsAgent {
 			return 30
 		}

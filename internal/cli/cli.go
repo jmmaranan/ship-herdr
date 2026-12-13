@@ -1930,6 +1930,17 @@ func formatLS(w io.Writer, snap control.LSSnapshot) {
 				if p.StatusMsg != "" && status != "" {
 					status += " — " + p.StatusMsg
 				}
+				if p.PendingResume != nil {
+					rTag := "↻ resume " + p.PendingResume.AgentName
+					if p.PendingResume.NeedsPick {
+						rTag += " (pick)"
+					}
+					if status != "" {
+						status += " · " + rTag
+					} else {
+						status = rTag
+					}
+				}
 				pin := ""
 				if p.Pinned {
 					pin = " ★"

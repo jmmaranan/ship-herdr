@@ -100,21 +100,32 @@ type TabView struct {
 }
 
 type PaneView struct {
-	PaneID     string         `json:"pane_id"`
-	Terminal   string         `json:"terminal"`
-	Name       string         `json:"name,omitempty"`
-	TermName   string         `json:"term_name,omitempty"`
-	Program    string         `json:"program,omitempty"`
-	ProgramKey string         `json:"program_key,omitempty"`
-	IsAgent    bool           `json:"is_agent,omitempty"`
-	Status     string         `json:"status,omitempty"`
-	StatusMsg  string         `json:"status_msg,omitempty"`
-	Progress   *uint8         `json:"progress,omitempty"`
-	Pinned     bool           `json:"pinned,omitempty"`
-	Unseen     bool           `json:"unseen,omitempty"`
-	Focused    bool           `json:"focused,omitempty"`
-	Cwd        string         `json:"cwd,omitempty"`
-	SubAgents  []SubAgentView `json:"sub_agents,omitempty"`
+	PaneID        string             `json:"pane_id"`
+	Terminal      string             `json:"terminal"`
+	Name          string             `json:"name,omitempty"`
+	TermName      string             `json:"term_name,omitempty"`
+	Program       string             `json:"program,omitempty"`
+	ProgramKey    string             `json:"program_key,omitempty"`
+	IsAgent       bool               `json:"is_agent,omitempty"`
+	Status        string             `json:"status,omitempty"`
+	StatusMsg     string             `json:"status_msg,omitempty"`
+	Progress      *uint8             `json:"progress,omitempty"`
+	Pinned        bool               `json:"pinned,omitempty"`
+	Unseen        bool               `json:"unseen,omitempty"`
+	Focused       bool               `json:"focused,omitempty"`
+	Cwd           string             `json:"cwd,omitempty"`
+	PendingResume *PendingResumeView `json:"pending_resume,omitempty"`
+	SubAgents     []SubAgentView     `json:"sub_agents,omitempty"`
+}
+
+// PendingResumeView describes an interrupted agent waiting for Layer 2 resume in a pane.
+type PendingResumeView struct {
+	AgentKey  string   `json:"agent_key"`
+	AgentName string   `json:"agent_name"`
+	SessionID string   `json:"session_id,omitempty"`
+	Argv      []string `json:"argv,omitempty"`
+	ExactID   bool     `json:"exact_id,omitempty"`
+	NeedsPick bool     `json:"needs_pick,omitempty"`
 }
 
 type SubAgentView struct {
