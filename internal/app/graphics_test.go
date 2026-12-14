@@ -422,6 +422,64 @@ func TestPaneMouseForwardingPressReleaseShiftBypassAndWheel(t *testing.T) {
 	}
 }
 
+func TestPaneMouseForwardingCtrlAltClickLinksBypass(t *testing.T) {
+	a, _ := newTestAppForGraphics(t, true)
+	var opened []string
+	a.openURLFn = func(u string) error {
+		opened = append(opened, u)
+		return nil
+	}
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+	vt1 := attachTestPaneForGraphics(a, p1.ID, "t1")
+	defer vt1.Close()
+
+	// Enable mouse tracking (like agy / Claude Code / nvim) and write a URL on row 0,
+	// an OSC 8 link on row 1, and plain text on row 2.
+	vt1.Write([]byte("\x1b[?1002;1006h"))
+	vt1.Write([]byte("Visit https://example.com/docs today\r\n"))
+	vt1.Write([]byte("\x1b]8;;https://example.org/osc8\x1b\\ClickHere\x1b]8;;\x1b\\\r\n"))
+	vt1.Write([]byte("plain non-link text"))
+	a.renderNow()
+	if len(a.geom.Panes) == 0 {
+		t.Fatalf("expected rendered pane geometry")
+	}
+	inner := a.geom.Panes[0].Inner
+
+	// 1. Ctrl+Click on URL opens link and does NOT forward/capture mouse press.
+	urlX, urlY := inner.X+10, inner.Y
+	a.handleMouse(context.Background(), tcell.NewEventMouse(urlX, urlY, tcell.Button1, tcell.ModCtrl))
+	if a.mouseCapBtn != -1 || a.drag.kind != dragNone {
+		t.Fatalf("Ctrl+Click on URL should not forward or start drag, got capBtn=%d drag=%v", a.mouseCapBtn, a.drag.kind)
+	}
+	if len(opened) != 1 || opened[0] != "https://example.com/docs" {
+		t.Fatalf("Ctrl+Click on URL opened = %v, want [https://example.com/docs]", opened)
+	}
+	a.handleMouse(context.Background(), tcell.NewEventMouse(urlX, urlY, tcell.ButtonNone, tcell.ModCtrl))
+
+	// 2. Alt+Click on OSC 8 hyperlink opens link and does NOT forward/capture mouse press.
+	oscX, oscY := inner.X+2, inner.Y+1
+	a.handleMouse(context.Background(), tcell.NewEventMouse(oscX, oscY, tcell.Button1, tcell.ModAlt))
+	if a.mouseCapBtn != -1 || a.drag.kind != dragNone {
+		t.Fatalf("Alt+Click on OSC 8 link should not forward or start drag, got capBtn=%d drag=%v", a.mouseCapBtn, a.drag.kind)
+	}
+	if len(opened) != 2 || opened[1] != "https://example.org/osc8" {
+		t.Fatalf("Alt+Click on OSC 8 link opened = %v, want second https://example.org/osc8", opened)
+	}
+	a.handleMouse(context.Background(), tcell.NewEventMouse(oscX, oscY, tcell.ButtonNone, tcell.ModAlt))
+
+	// 3. Ctrl+Click on a non-link cell in the same mouse-tracking pane still forwards to the app.
+	plainX, plainY := inner.X+2, inner.Y+2
+	a.handleMouse(context.Background(), tcell.NewEventMouse(plainX, plainY, tcell.Button1, tcell.ModCtrl))
+	if a.mouseCapBtn != 0 || a.mouseCapPane != p1.ID || a.drag.kind != dragNone {
+		t.Fatalf("Ctrl+Click on non-link cell should forward to pane app, got capBtn=%d capPane=%d drag=%v", a.mouseCapBtn, a.mouseCapPane, a.drag.kind)
+	}
+	if len(opened) != 2 {
+		t.Fatalf("Ctrl+Click on non-link cell must not open a link, got opened=%v", opened)
+	}
+	a.handleMouse(context.Background(), tcell.NewEventMouse(plainX, plainY, tcell.ButtonNone, tcell.ModCtrl))
+}
+
 func TestHostGraphicsTransmitCoalescing(t *testing.T) {
 	mgr := newHostGraphicsManager(nil, nil)
 
@@ -602,8 +660,12 @@ func TestGraphicsSettingsToggleShutdownRemoteAndIdleEviction(t *testing.T) {
 	a.renderNow()
 	sink.Reset()
 
-	// Toggle "graphics" via Settings modal adjustSettingRow.
+	// Cycle "graphics" via Settings modal adjustSettingRow: auto -> all -> off.
 	m := &state.ModalState{Kind: state.ModalSettings, Query: "graphics", Selected: 0}
+	a.adjustSettingRow(context.Background(), m, 1)
+	if a.cfg.Graphics != "all" {
+		t.Fatalf("cfg.Graphics = %q, want all", a.cfg.Graphics)
+	}
 	a.adjustSettingRow(context.Background(), m, 1)
 	if a.cfg.Graphics != "off" {
 		t.Fatalf("cfg.Graphics = %q, want off", a.cfg.Graphics)
@@ -820,5 +882,109 @@ func TestLiveHCKittyGraphicsQueryRoundTrip(t *testing.T) {
 	})
 	if b, _ := os.ReadFile(offFile); bytes.Contains(b, []byte("_Gi=31;OK")) {
 		t.Fatalf("graphics=off must not reply OK to a=q, got %q", string(b))
+	}
+}
+
+func TestGraphicsConfigAllEnablesRemoteInlineOnlyAndDisablesShm(t *testing.T) {
+	a, _ := newTestAppForGraphics(t, true)
+	a.opts.HostKittyShm = true
+
+	if !a.graphicsEnabledForAddr("t1") {
+		t.Fatal("auto should enable local pane")
+	}
+	if a.graphicsEnabledForAddr("box/t1") {
+		t.Fatal("auto must keep remote pane disabled")
+	}
+	if a.graphicsShmEnabledForAddr("box/t1") {
+		t.Fatal("auto must keep remote shm disabled")
+	}
+
+	localVT := vt.NewPaneVT(80, 24, 100)
+	defer localVT.Close()
+	remoteVT := vt.NewPaneVT(80, 24, 100)
+	defer remoteVT.Close()
+	var remoteReplies []string
+	remoteVT.SetGraphicsReplyHandler(func(b []byte) { remoteReplies = append(remoteReplies, string(b)) })
+
+	a.runtimes[1] = &paneRuntime{paneID: 1, addr: "t1", vt: localVT}
+	a.runtimes[2] = &paneRuntime{paneID: 2, addr: "box/t1", vt: remoteVT}
+	a.configurePaneGraphics(1, "t1", localVT)
+	a.configurePaneGraphics(2, "box/t1", remoteVT)
+
+	// Switch to graphics="all": remote pane enables inline t=d ONLY, never t=s.
+	a.cfg.Graphics = "all"
+	a.applyGraphicsConfigChange()
+
+	if !a.graphicsEnabledForAddr("box/t1") {
+		t.Fatal("all should enable remote pane inline graphics")
+	}
+	if a.graphicsShmEnabledForAddr("box/t1") {
+		t.Fatal("all must NEVER enable t=s shm on remote panes")
+	}
+
+	remoteVT.Write([]byte("\x1b_Gi=10,a=q,t=d,f=24,s=1,v=1;AAAA\x1b\\"))
+	remoteVT.Write([]byte("\x1b_Gi=11,a=q,t=s,f=32,s=1,v=1;L3Rlc3Q=\x1b\\"))
+	if len(remoteReplies) != 2 || remoteReplies[0] != "\x1b_Gi=10;OK\x1b\\" || !strings.Contains(remoteReplies[1], "ENOTSUP") {
+		t.Fatalf("remote pane replies under graphics=all = %v, want [OK, ENOTSUP]", remoteReplies)
+	}
+
+	// Upload one image on local pane and one on remote pane.
+	localVT.Write([]byte("\x1b_Ga=T,U=1,i=1,f=24,s=1,v=1,c=1,r=1;AAAA\x1b\\"))
+	remoteVT.Write([]byte("\x1b_Ga=T,U=1,i=2,f=24,s=1,v=1,c=1,r=1;BBBB\x1b\\"))
+	_ = a.gfxMgr.DrainForRender()
+	if got := a.gfxMgr.ResidentCount(); got != 2 {
+		t.Fatalf("ResidentCount = %d, want 2", got)
+	}
+
+	// Switch back "all" -> "auto": remote pane disabled & deleted via scoped d=I, local stays resident.
+	a.cfg.Graphics = "auto"
+	a.applyGraphicsConfigChange()
+	wire := string(a.gfxMgr.DrainForRender())
+	if !strings.Contains(wire, "\x1b_Ga=d,d=I,i=") {
+		t.Fatalf("switching all->auto must emit scoped d=I for remote pane, got %q", wire)
+	}
+	if got := a.gfxMgr.ResidentCount(); got != 1 {
+		t.Fatalf("local image should stay resident after all->auto, ResidentCount = %d", got)
+	}
+	if !localVT.HasGraphicsImages() || remoteVT.HasGraphicsImages() {
+		t.Fatalf("expected local active=%v remote active=%v, want true/false", localVT.HasGraphicsImages(), remoteVT.HasGraphicsImages())
+	}
+}
+
+func TestRehydrateGraphicsAfterResume(t *testing.T) {
+	a, sink := newTestAppForGraphics(t, true)
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+	pvt := attachTestPaneForGraphics(a, p1.ID, "t1")
+	defer pvt.Close()
+
+	// Static C=0 inline image (retained) + direct C=1 streaming image (not retained).
+	pvt.Write([]byte("\x1b[1;1H\x1b_Ga=T,i=1,f=24,s=10,v=20;AAAA\x1b\\"))
+	pvt.Write([]byte("\x1b[4;1H\x1b_Ga=T,i=2,f=24,s=10,v=20,C=1;BBBB\x1b\\"))
+	a.renderNow()
+	sink.Reset()
+	if len(a.directPlaced) != 1 {
+		t.Fatalf("expected 1 direct placement before suspend, got %d", len(a.directPlaced))
+	}
+
+	// Simulate $EDITOR Suspend/Resume clearing the outer alt screen.
+	a.rehydrateGraphicsAfterResume()
+
+	if len(a.directPlaced) != 0 {
+		t.Fatalf("directPlaced must be cleared on resume, got %d", len(a.directPlaced))
+	}
+	a.renderNow()
+	wire := sink.String()
+	if !strings.Contains(wire, ";AAAA\x1b\\") || !strings.Contains(wire, "a=p,U=1,i=") {
+		t.Fatalf("expected retained static image re-uploaded after resume, got %q", wire)
+	}
+	if strings.Contains(wire, ";BBBB\x1b\\") {
+		t.Fatalf("non-retained direct C=1 image must not re-upload, got %q", wire)
+	}
+	if dps := pvt.DirectPlacementsSnapshot(); len(dps) != 0 {
+		t.Fatalf("non-retained direct C=1 placement must be evicted after resume, got %+v", dps)
+	}
+	if got := a.gfxMgr.ResidentCount(); got != 1 {
+		t.Fatalf("ResidentCount after rehydration = %d, want 1", got)
 	}
 }

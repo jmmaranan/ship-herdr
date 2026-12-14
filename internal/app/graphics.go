@@ -664,6 +664,34 @@ func (m *hostGraphicsManager) DrainAllShutdownDeletes() []byte {
 	return out
 }
 
+// ResetAfterHostAltScreenClear drops all tracked host resident/queued state after an
+// external screen.Suspend/Resume round-trip (e.g. $EDITOR) cleared the host terminal's
+// alternate-screen image store, without emitting redundant deletes for already-gone IDs.
+// Any undrained t=s shm objects are unlinked outside m.mu to prevent /dev/shm leaks.
+func (m *hostGraphicsManager) ResetAfterHostAltScreenClear() {
+	m.mu.Lock()
+	var droppedShm []string
+	for _, pq := range m.paneQueues {
+		if pq == nil {
+			continue
+		}
+		for _, b := range pq.batches {
+			if b.ShmName != "" {
+				droppedShm = append(droppedShm, b.ShmName)
+			}
+		}
+	}
+	clear(m.resident)
+	clear(m.paneQueues)
+	m.paneOrder = m.paneOrder[:0]
+	m.pendingDeletes = m.pendingDeletes[:0]
+	clear(m.pendingDeleteSet)
+	m.pendingEvictions = nil
+	m.mu.Unlock()
+
+	cleanupDroppedShmList(droppedShm)
+}
+
 func (m *hostGraphicsManager) ResidentCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -707,8 +735,12 @@ func (a *App) graphicsEnabledForAddr(addr string) bool {
 	if !a.opts.HostKittyGraphics || !a.hostSupportsTrueColor() {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(a.cfg.Graphics), "off") {
+	mode := strings.ToLower(strings.TrimSpace(a.cfg.Graphics))
+	if mode == "off" {
 		return false
+	}
+	if mode == "all" {
+		return true
 	}
 	return !isRemotePaneAddr(addr)
 }
@@ -731,6 +763,9 @@ func (a *App) canFlushPaneGraphics(pid layout.PaneID) bool {
 }
 
 func (a *App) graphicsShmEnabledForAddr(addr string) bool {
+	if isRemotePaneAddr(addr) {
+		return false
+	}
 	return a.graphicsEnabledForAddr(addr) && a.opts.HostKittyShm && vt.LocalShmSupported()
 }
 
@@ -756,7 +791,6 @@ func (a *App) applyGraphicsConfigChange() {
 	}
 	cw, ch := a.hostCellPixels()
 	enabledGlobal := a.opts.HostKittyGraphics && a.hostSupportsTrueColor() && !strings.EqualFold(strings.TrimSpace(a.cfg.Graphics), "off")
-	shmGlobal := enabledGlobal && a.opts.HostKittyShm && vt.LocalShmSupported()
 
 	a.runtimesMu.RLock()
 	type target struct {
@@ -773,9 +807,9 @@ func (a *App) applyGraphicsConfigChange() {
 	a.runtimesMu.RUnlock()
 
 	for _, tg := range targets {
-		if enabledGlobal && !isRemotePaneAddr(tg.addr) {
+		if a.graphicsEnabledForAddr(tg.addr) {
 			tg.pvt.SetGraphicsConfig(true, cw, ch, paneGraphicsSink{paneID: tg.paneID, mgr: a.gfxMgr})
-			tg.pvt.SetGraphicsShmEnabled(shmGlobal)
+			tg.pvt.SetGraphicsShmEnabled(a.graphicsShmEnabledForAddr(tg.addr))
 		} else {
 			tg.pvt.SetGraphicsConfig(false, cw, ch, nil)
 		}
@@ -786,6 +820,37 @@ func (a *App) applyGraphicsConfigChange() {
 	}
 	a.paneCache.Clear()
 	a.markDirty()
+}
+
+// rehydrateGraphicsAfterResume restores static retained images (<=512 KiB inline t=d)
+// and cleanly evicts non-retained images after a screen.Suspend/Resume round-trip (e.g.
+// launching $EDITOR), because leaving and re-entering the host terminal's alternate screen
+// clears the host's image store (fixes r65g L1).
+func (a *App) rehydrateGraphicsAfterResume() {
+	clear(a.directPlaced)
+	if a.gfxMgr == nil {
+		return
+	}
+	a.gfxMgr.ResetAfterHostAltScreenClear()
+
+	a.runtimesMu.RLock()
+	type target struct {
+		paneID layout.PaneID
+		pvt    *vt.PaneVT
+	}
+	targets := make([]target, 0, len(a.runtimes))
+	for pid, rt := range a.runtimes {
+		if rt != nil && rt.vt != nil {
+			targets = append(targets, target{paneID: pid, pvt: rt.vt})
+		}
+	}
+	a.runtimesMu.RUnlock()
+
+	for _, tg := range targets {
+		if tg.pvt.RehydrateHostGraphics() {
+			a.paneCache.Drop(tg.paneID)
+		}
+	}
 }
 
 func (a *App) applyPendingGraphicsEvictions() {

@@ -575,6 +575,15 @@ func TestGraphicsConfigDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("off.toml: graphics=%q diags=%v", cfgOff.Graphics, diagsOff)
 	}
 
+	allPath := filepath.Join(dir, "all.toml")
+	if err := os.WriteFile(allPath, []byte("graphics = \"all\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgAll, _, diagsAll := Load(allPath)
+	if len(diagsAll) != 0 || cfgAll.Graphics != "all" {
+		t.Fatalf("all.toml: graphics=%q diags=%v", cfgAll.Graphics, diagsAll)
+	}
+
 	badPath := filepath.Join(dir, "bad.toml")
 	if err := os.WriteFile(badPath, []byte("graphics = \"sixel\"\n"), 0o600); err != nil {
 		t.Fatal(err)

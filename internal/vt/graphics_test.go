@@ -620,16 +620,144 @@ func TestDirectPlacementScrollAltScreenAndED2Lifecycle(t *testing.T) {
 		t.Fatalf("D6 regression: same-write pre-scroll must not shift new placement (want row 19), got %+v", dps)
 	}
 
-	// D7 (H1): herdr-core alt-screen replacement paint (DECSTR + ?1049l + 2J + primary + ?1049h + DECSTR)
+	// D7 (H1): herdr-core alt-screen replacement paint (\x18\x1b[!p ... \x1b[?9001l)
 	// must preserve active alt-screen direct placements; D7b: main paint preserves main placements.
-	p2.Write([]byte("\x1b[!p\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2Jreplayed primary\r\n"))
+	p2.Write([]byte("\x18\x1b[!p\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2Jreplayed primary\r\n\x1b[?9001l"))
 	if dps := p2.DirectPlacementsSnapshot(); len(dps) != 1 || dps[0].PaneID != 10 {
 		t.Fatalf("D7b regression: main-screen herdr-core replacement paint must preserve main placements, got %+v", dps)
 	}
 	p2.Write([]byte("\x1b[?1049h\x1b[1;1H\x1b_Ga=T,i=11,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
-	p2.Write([]byte("\x1b[!p\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2Jreplayed primary\r\n\x1b[?1049h\x1b[!palt frame"))
+	p2.Write([]byte("\x18\x1b[!p\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2Jreplayed primary\r\n\x1b[?1049h\x1b[!palt frame\x1b[?9001l"))
 	if dps := p2.DirectPlacementsSnapshot(); len(dps) != 1 || dps[0].PaneID != 11 {
 		t.Fatalf("D7 regression: alt-screen herdr-core replacement paint must preserve alt placements, got %+v", dps)
+	}
+
+	// D7bs (r65i L1): main-screen direct placement + open Mode 2026 + main replacement paint
+	// must keep the main placement across writeWithSyncLocked's DECSTR segment split.
+	p3 := NewPaneVT(80, 24, 100)
+	defer p3.Close()
+	sink3 := &testGraphicsSink{}
+	p3.SetGraphicsConfig(true, 10, 20, sink3)
+	p3.Write([]byte("\x1b[5;5H\x1b_Ga=T,i=20,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p3.Write([]byte("\x1b[?2026h"))
+	p3.Write([]byte("\x18\x1b[!p\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2Jreplayed main under sync\x1b[?9001l"))
+	if dps := p3.DirectPlacementsSnapshot(); len(dps) != 1 || dps[0].PaneID != 20 {
+		t.Fatalf("D7bs regression: main-screen paint while Mode 2026 open lost placements: %+v", dps)
+	}
+
+	// D7f (r65i L2): app's own CSI 2 J coalesced BEFORE a herdr-core paint in one write
+	// must clear the stale direct placement (suppression activates at \x18\x1b[!p, not whole batch).
+	p3.Write([]byte("\x1b[2J\x18\x1b[!p\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2Jpost-clear paint\x1b[?9001l"))
+	if dps := p3.DirectPlacementsSnapshot(); len(dps) != 0 {
+		t.Fatalf("D7f regression: app ED2 before herdr-core paint in same write must clear placement, got %+v", dps)
+	}
+
+	// r66 M1 probes: multi-frame split paints, trailing app clear, and bare app DECSTR.
+	// S1: alt-screen paint split mid-primary across two writes -> placement survives.
+	p4 := NewPaneVT(80, 24, 100)
+	defer p4.Close()
+	p4.SetGraphicsConfig(true, 10, 20, &testGraphicsSink{})
+	p4.Write([]byte("\x1b[?1049h\x1b[1;1H\x1b_Ga=T,i=30,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p4.Write([]byte("\x18\x1b[!p\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2Jprimary part 1"))
+	p4.Write([]byte(" primary part 2\r\n\x1b[?1049h\x1b[!palt frame\x1b[?9001l"))
+	if dps := p4.DirectPlacementsSnapshot(); len(dps) != 1 || dps[0].PaneID != 30 {
+		t.Fatalf("S1 regression: split alt-screen paint lost placement: %+v", dps)
+	}
+
+	// S4: realistic ~160 KB alt-screen paint fed in 16 KiB FrameData chunks -> placement survives.
+	bigPrimary := strings.Repeat("\x1b[38;2;120;180;240mX", 8000) // ~160 KB
+	fullPaint := []byte("\x18\x1b[!p\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2J" + bigPrimary + "\x1b[?1049h\x1b[!palt body\x1b[?9001h")
+	for off := 0; off < len(fullPaint); off += 16 * 1024 {
+		end := min(off+16*1024, len(fullPaint))
+		p4.Write(fullPaint[off:end])
+	}
+	if dps := p4.DirectPlacementsSnapshot(); len(dps) != 1 || dps[0].PaneID != 30 {
+		t.Fatalf("S4 regression: 160KB chunked recovery paint lost placement: %+v", dps)
+	}
+
+	// T1: paint + ?9001l + trailing app CSI 2 J in ONE write -> trailing app clear takes effect.
+	p4.Write([]byte("\x18\x1b[!p\x1b[?1049l\x1b[H\x1b[2Jpri\x1b[?1049h\x1b[!palt\x1b[?9001l\x1b[2J"))
+	if dps := p4.DirectPlacementsSnapshot(); len(dps) != 0 {
+		t.Fatalf("T1 regression: app ED2 after ?9001l in same write must clear placement, got %+v", dps)
+	}
+
+	// S3: main-screen paint split right after leading \x18\x1b[!p (and split ?9001l across frames).
+	p5 := NewPaneVT(80, 24, 100)
+	defer p5.Close()
+	p5.SetGraphicsConfig(true, 10, 20, &testGraphicsSink{})
+	p5.Write([]byte("\x1b[3;3H\x1b_Ga=T,i=40,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p5.Write([]byte("\x18\x1b"))
+	p5.Write([]byte("[!p"))
+	p5.Write([]byte("\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2Jmain replay\x1b[?900"))
+	p5.Write([]byte("1l"))
+	if dps := p5.DirectPlacementsSnapshot(); len(dps) != 1 || dps[0].PaneID != 40 {
+		t.Fatalf("S3 regression: split start/end main paint lost placement: %+v", dps)
+	}
+
+	// S5: bare app DECSTR + ED2 (without leading CAN 0x18, e.g. tput init) must NOT suppress clear.
+	p5.Write([]byte("\x1b[!p\x1b[2J"))
+	if dps := p5.DirectPlacementsSnapshot(); len(dps) != 0 {
+		t.Fatalf("S5 regression: bare app DECSTR+ED2 must clear placement, got %+v", dps)
+	}
+
+	// D7c: alt-screen program exited during dropped backlog; split recovery paint lands on main -> alt placements cleared.
+	p5.Write([]byte("\x1b[?1049h\x1b[1;1H\x1b_Ga=T,i=41,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p5.Write([]byte("\x18\x1b[!p\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2Jshell prompt "))
+	p5.Write([]byte("ready\x1b[?9001l"))
+	p5.Write([]byte("\x1b[?1049h"))
+	if dps := p5.DirectPlacementsSnapshot(); len(dps) != 0 {
+		t.Fatalf("D7c regression: alt placement must not resurrect after paint landed on main, got %+v", dps)
+	}
+}
+
+func TestKittyRehydrateHostGraphicsStaticAndEvictsNonRetained(t *testing.T) {
+	p := NewPaneVT(80, 24, 100)
+	defer p.Close()
+	sink := &testGraphicsSink{}
+	var replies []string
+	p.SetGraphicsReplyHandler(func(b []byte) { replies = append(replies, string(b)) })
+	p.SetGraphicsConfig(true, 10, 20, sink)
+
+	// 1. Transmit-only retained image (a=t, i=1).
+	p.Write([]byte("\x1b_Ga=t,i=1,f=24,s=1,v=1;AAAA\x1b\\"))
+	// 2. Virtual U=1 retained image (a=T, U=1, i=2).
+	p.Write([]byte("\x1b_Ga=T,U=1,i=2,p=7,f=24,s=1,v=1,c=2,r=1;BBBB\x1b\\"))
+	// 3. Static C=0 inline numbered image (i=3) and anonymous C=0 inline image.
+	p.Write([]byte("\x1b[3;1H\x1b_Ga=T,i=3,f=24,s=10,v=20;CCCC\x1b\\"))
+	p.Write([]byte("\x1b[5;1H\x1b_Ga=T,f=24,s=10,v=20;DDDD\x1b\\"))
+	// 4. Direct C=1 streaming image (i=4) — NOT retained, must evict cleanly on rehydration.
+	p.Write([]byte("\x1b[7;1H\x1b_Ga=T,i=4,f=24,s=10,v=20,C=1;EEEE\x1b\\"))
+	_ = sink.drain()
+	replies = nil
+
+	evicted := p.RehydrateHostGraphics()
+	if !evicted {
+		t.Fatalf("expected evicted=true because non-retained direct C=1 image i=4 was evicted")
+	}
+
+	batches := sink.drain()
+	var combined strings.Builder
+	for _, b := range batches {
+		combined.Write(b.Payload)
+	}
+	wire := combined.String()
+	for _, want := range []string{";AAAA\x1b\\", ";BBBB\x1b\\", ";CCCC\x1b\\", ";DDDD\x1b\\"} {
+		if !strings.Contains(wire, want) {
+			t.Fatalf("rehydration missing retained payload %q in %q", want, wire)
+		}
+	}
+	if strings.Contains(wire, ";EEEE\x1b\\") {
+		t.Fatalf("non-retained direct C=1 image must not be re-uploaded, got %q", wire)
+	}
+	if dps := p.DirectPlacementsSnapshot(); len(dps) != 0 {
+		t.Fatalf("non-retained direct C=1 placement must be evicted, got %+v", dps)
+	}
+
+	// Transmit-only image i=1 must still be placeable after rehydration; evicted i=4 must ENOENT.
+	p.Write([]byte("\x1b_Ga=p,i=1,p=9,U=1,c=1,r=1\x1b\\"))
+	p.Write([]byte("\x1b_Ga=p,i=4,p=1,U=1,c=1,r=1\x1b\\"))
+	if len(replies) != 2 || replies[0] != "\x1b_Gi=1,p=9;OK\x1b\\" || !strings.Contains(replies[1], "ENOENT") {
+		t.Fatalf("post-rehydrate a=p replies = %v, want [OK, ENOENT]", replies)
 	}
 }
 

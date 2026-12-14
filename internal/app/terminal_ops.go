@@ -1188,7 +1188,7 @@ func (a *App) editScrollback() {
 	a.mouseCapBtn = -1
 	a.mouseCapPane = 0
 	a.mouseHoverPane = 0
-	clear(a.directPlaced)
+	a.rehydrateGraphicsAfterResume()
 	if a.cfg.Mouse {
 		a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
 	}

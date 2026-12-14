@@ -391,10 +391,12 @@ func Load(path string) (Config, *Keymap, []string) {
 	switch strings.ToLower(strings.TrimSpace(cfg.Graphics)) {
 	case "", "auto":
 		cfg.Graphics = "auto"
+	case "all":
+		cfg.Graphics = "all"
 	case "off":
 		cfg.Graphics = "off"
 	default:
-		diags = append(diags, fmt.Sprintf("unknown graphics mode %q (want auto or off); using auto", cfg.Graphics))
+		diags = append(diags, fmt.Sprintf("unknown graphics mode %q (want auto, all, or off); using auto", cfg.Graphics))
 		cfg.Graphics = "auto"
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.RowDensity)) {

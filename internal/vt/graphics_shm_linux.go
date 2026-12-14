@@ -4,8 +4,6 @@ package vt
 
 import (
 	"crypto/rand"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,57 +13,14 @@ import (
 	"syscall"
 )
 
-var (
-	// localShmDir is the Linux POSIX shared-memory mountpoint (overridable in unit tests).
-	localShmDir = "/dev/shm"
+const linuxMaxShmBaseLen = 250
 
-	errInvalidShm = errors.New("invalid shared memory object")
-)
+// localShmDir is the Linux POSIX shared-memory mountpoint (overridable in unit tests).
+var localShmDir = "/dev/shm"
 
 // LocalShmSupported reports whether this OS supports confined local POSIX shared-memory
 // Kitty graphics passthrough (t=s).
 func LocalShmSupported() bool { return true }
-
-// validateLocalShmName validates a decoded POSIX shared-memory object name, returning its
-// clean single-component basename (without leading '/'). Rejects empty names, '.', '..',
-// path separators, NULs, and any characters outside [A-Za-z0-9._-].
-func validateLocalShmName(raw []byte) (string, bool) {
-	if len(raw) == 0 || len(raw) > 250 {
-		return "", false
-	}
-	if raw[0] == '/' {
-		raw = raw[1:]
-	}
-	if len(raw) == 0 || (len(raw) == 1 && raw[0] == '.') || (len(raw) == 2 && raw[0] == '.' && raw[1] == '.') {
-		return "", false
-	}
-	for _, c := range raw {
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-		isDigit := c >= '0' && c <= '9'
-		if !isAlpha && !isDigit && c != '.' && c != '_' && c != '-' {
-			return "", false
-		}
-	}
-	return string(raw), true
-}
-
-func decodeShmB64(b64 []byte) ([]byte, bool) {
-	if len(b64) == 0 || len(b64) > 512 {
-		return nil, false
-	}
-	var out [512]byte
-	var n int
-	var err error
-	if len(b64)%4 == 0 {
-		n, err = base64.StdEncoding.Decode(out[:], b64)
-	} else {
-		n, err = base64.RawStdEncoding.Decode(out[:], b64)
-	}
-	if err != nil || n == 0 {
-		return nil, false
-	}
-	return out[:n], true
-}
 
 func verifyOwnedRegularInfo(info os.FileInfo) error {
 	if !info.Mode().IsRegular() {
@@ -95,7 +50,7 @@ func ValidateLocalShmB64(b64 []byte) (string, error) {
 	if !ok {
 		return "", errInvalidShm
 	}
-	base, ok := validateLocalShmName(decoded)
+	base, ok := validateLocalShmName(decoded, linuxMaxShmBaseLen)
 	if !ok {
 		return "", errInvalidShm
 	}
@@ -113,7 +68,7 @@ func ValidateLocalShmB64(b64 []byte) (string, error) {
 // PeekLocalShmPNGDimensions reads a 24-byte PNG IHDR header from a validated local shm
 // object at the given byte offset (used when f=100,t=s omits explicit s/v/c/r).
 func PeekLocalShmPNGDimensions(base string, offset uint32) (uint32, uint32, bool) {
-	clean, ok := validateLocalShmName([]byte(base))
+	clean, ok := validateLocalShmName([]byte(base), linuxMaxShmBaseLen)
 	if !ok {
 		return 0, 0, false
 	}
@@ -138,17 +93,7 @@ func PeekLocalShmPNGDimensions(base string, offset uint32) (uint32, uint32, bool
 	if n < 24 || (err != nil && !errors.Is(err, io.EOF)) {
 		return 0, 0, false
 	}
-	if raw[0] != 0x89 || raw[1] != 'P' || raw[2] != 'N' || raw[3] != 'G' ||
-		raw[4] != '\r' || raw[5] != '\n' || raw[6] != 0x1a || raw[7] != '\n' ||
-		raw[12] != 'I' || raw[13] != 'H' || raw[14] != 'D' || raw[15] != 'R' {
-		return 0, 0, false
-	}
-	w := binary.BigEndian.Uint32(raw[16:20])
-	h := binary.BigEndian.Uint32(raw[20:24])
-	if w == 0 || h == 0 {
-		return 0, 0, false
-	}
-	return w, h, true
+	return parsePNGIHDRHeader(raw)
 }
 
 // CleanupDroppedShm safely unlinks a validated, user-owned regular file inside localShmDir
@@ -157,7 +102,7 @@ func CleanupDroppedShm(base string) {
 	if base == "" {
 		return
 	}
-	clean, ok := validateLocalShmName([]byte(base))
+	clean, ok := validateLocalShmName([]byte(base), linuxMaxShmBaseLen)
 	if !ok {
 		return
 	}

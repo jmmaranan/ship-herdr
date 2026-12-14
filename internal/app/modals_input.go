@@ -538,11 +538,15 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 	case "dim_inactive_panes":
 		a.cfg.DimInactivePanes = !a.cfg.DimInactivePanes
 	case "graphics":
-		if strings.EqualFold(strings.TrimSpace(a.cfg.Graphics), "off") {
-			a.cfg.Graphics = "auto"
-		} else {
-			a.cfg.Graphics = "off"
+		modes := []string{"auto", "all", "off"}
+		cur := 0
+		for i, mode := range modes {
+			if mode == strings.ToLower(strings.TrimSpace(a.cfg.Graphics)) {
+				cur = i
+				break
+			}
 		}
+		a.cfg.Graphics = modes[(cur+delta+len(modes))%len(modes)]
 		a.applyGraphicsConfigChange()
 	case "notifications":
 		modes := []string{"auto", "osc", "desktop", "off"}

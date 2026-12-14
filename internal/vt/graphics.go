@@ -301,6 +301,23 @@ type kittyCmd struct {
 	d         byte
 }
 
+type virtualPutSpec struct {
+	cols        int
+	rows        int
+	includeCols bool
+	includeRows bool
+	x, y, w, h  uint32
+}
+
+type retainedAnonImage struct {
+	hostID      uint32
+	format      uint32
+	compression byte
+	pxW, pxH    uint32
+	b64         []byte
+	put         virtualPutSpec
+}
+
 type paneImageRecord struct {
 	paneID        uint32
 	imgNum        uint32
@@ -311,7 +328,8 @@ type paneImageRecord struct {
 	compression   byte
 	pxW, pxH      uint32
 	retainedB64   []byte
-	placements    map[uint32]uint32 // placementID -> hostID
+	placements    map[uint32]uint32         // placementID -> hostID
+	virtualPuts   map[uint32]virtualPutSpec // placementID -> U=1 host put args for $EDITOR resume rehydration
 }
 
 type gfxStaging struct {
@@ -339,6 +357,7 @@ type paneGraphics struct {
 	images           map[uint32]*paneImageRecord
 	placements       map[GraphicsKey]uint32
 	directPlacements map[GraphicsKey]DirectPlacement
+	anonRetained     map[uint32]retainedAnonImage
 	directGen        uint64
 	lastByNumber     map[uint32]uint32
 	nextAllocID      uint32
@@ -375,6 +394,7 @@ func newPaneGraphics(cellPxW, cellPxH uint32, sink GraphicsSink) *paneGraphics {
 		images:           make(map[uint32]*paneImageRecord),
 		placements:       make(map[GraphicsKey]uint32),
 		directPlacements: make(map[GraphicsKey]DirectPlacement),
+		anonRetained:     make(map[uint32]retainedAnonImage),
 		lastByNumber:     make(map[uint32]uint32),
 	}
 }
@@ -617,6 +637,9 @@ func (p *PaneVT) EvictHostGraphicsID(hostID uint32) bool {
 	for k, h := range g.placements {
 		if h == hostID {
 			delete(g.placements, k)
+			if k.PlacementID == SyntheticAnonymousPlacementID {
+				delete(g.anonRetained, k.ImageID)
+			}
 			removed = true
 		}
 	}
@@ -630,6 +653,7 @@ func (p *PaneVT) EvictHostGraphicsID(hostID uint32) bool {
 		for pID, h := range rec.placements {
 			if h == hostID {
 				delete(rec.placements, pID)
+				delete(rec.virtualPuts, pID)
 				removed = true
 			}
 		}
@@ -694,6 +718,135 @@ func (g *paneGraphics) acquireStageBuf(initialLen int) []byte {
 	return make([]byte, initialLen)
 }
 
+// RehydrateHostGraphics re-uploads retained inline static images (<=512 KiB) to the outer
+// host after an alt-screen suspend/resume (e.g. $EDITOR) cleared the host terminal's image
+// store, and cleanly evicts any non-retained images (e.g. t=s or >512 KiB frames) so stale
+// U+10EEEE cells degrade to spaces instead of referencing missing host IDs (fixes r65g L1).
+// Returns true if any non-retained images were evicted and the pane cache should drop.
+func (p *PaneVT) RehydrateHostGraphics() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	g := p.gfx
+	if g == nil || !g.enabled || g.sink == nil {
+		return false
+	}
+	if len(g.images) == 0 && len(g.placements) == 0 && len(g.directPlacements) == 0 {
+		return false
+	}
+	evicted := false
+	reuploaded := make(map[uint32]bool)
+
+	dropRecord := func(paneID uint32, rec *paneImageRecord) {
+		for pID := range rec.placements {
+			delete(g.placements, GraphicsKey{ImageID: paneID, PlacementID: pID})
+			delete(g.directPlacements, GraphicsKey{ImageID: paneID, PlacementID: pID})
+		}
+		delete(g.images, paneID)
+		if rec.imgNum > 0 && g.lastByNumber[rec.imgNum] == paneID {
+			delete(g.lastByNumber, rec.imgNum)
+		}
+		evicted = true
+	}
+
+	for paneID, rec := range g.images {
+		if len(rec.retainedB64) == 0 || rec.primaryHostID == 0 {
+			dropRecord(paneID, rec)
+			continue
+		}
+		// Always ensure primaryHostID is uploaded to the host first so subsequent a=p/a=f
+		// and direct placements reference a live host image.
+		primarySeq := appendHostTransmitChunks(nil, rec.primaryHostID, rec.format, rec.pxW, rec.pxH, 'd', 0, 0, rec.compression, rec.retainedB64)
+		if !g.sink.EnqueueGraphics(HostGraphicBatch{
+			Kind:          HostGraphicTransmit,
+			HostID:        rec.primaryHostID,
+			ReplacesImage: true,
+			Payload:       primarySeq,
+		}) {
+			dropRecord(paneID, rec)
+			continue
+		}
+		reuploaded[rec.primaryHostID] = true
+
+		for pID, hostID := range rec.placements {
+			if hostID == 0 {
+				continue
+			}
+			key := GraphicsKey{ImageID: paneID, PlacementID: pID}
+			var seq []byte
+			needsUpload := !reuploaded[hostID]
+			if needsUpload {
+				seq = appendHostTransmitChunks(seq, hostID, rec.format, rec.pxW, rec.pxH, 'd', 0, 0, rec.compression, rec.retainedB64)
+			}
+			if _, isVirt := g.placements[key]; isVirt {
+				vp := rec.virtualPuts[pID]
+				seq = appendHostVirtualPut(seq, hostID, vp.cols, vp.rows, vp.includeCols, vp.includeRows, vp.x, vp.y, vp.w, vp.h)
+			}
+			if len(seq) > 0 {
+				if !g.sink.EnqueueGraphics(HostGraphicBatch{
+					Kind:          HostGraphicTransmit,
+					HostID:        hostID,
+					ReplacesImage: needsUpload,
+					Payload:       seq,
+				}) {
+					delete(rec.placements, pID)
+					delete(rec.virtualPuts, pID)
+					delete(g.placements, key)
+					delete(g.directPlacements, key)
+					evicted = true
+					continue
+				}
+				if needsUpload {
+					reuploaded[hostID] = true
+				}
+			}
+			if dp, isDirect := g.directPlacements[key]; isDirect {
+				g.directGen++
+				dp.Gen = g.directGen
+				g.directPlacements[key] = dp
+			}
+		}
+	}
+
+	// Rehydrate retained anonymous U=1/C=0 images; drop non-retained anonymous images.
+	for k := range g.placements {
+		if k.PlacementID != SyntheticAnonymousPlacementID {
+			continue
+		}
+		anon, ok := g.anonRetained[k.ImageID]
+		if !ok || len(anon.b64) == 0 || anon.hostID == 0 {
+			delete(g.placements, k)
+			delete(g.anonRetained, k.ImageID)
+			evicted = true
+			continue
+		}
+		var seq []byte
+		seq = appendHostTransmitChunks(seq, anon.hostID, anon.format, anon.pxW, anon.pxH, 'd', 0, 0, anon.compression, anon.b64)
+		seq = appendHostVirtualPut(seq, anon.hostID, anon.put.cols, anon.put.rows, anon.put.includeCols, anon.put.includeRows, anon.put.x, anon.put.y, anon.put.w, anon.put.h)
+		if !g.sink.EnqueueGraphics(HostGraphicBatch{
+			Kind:          HostGraphicTransmit,
+			HostID:        anon.hostID,
+			ReplacesImage: true,
+			Payload:       seq,
+		}) {
+			delete(g.placements, k)
+			delete(g.anonRetained, k.ImageID)
+			evicted = true
+		}
+	}
+	for k := range g.directPlacements {
+		if k.PlacementID == SyntheticAnonymousPlacementID {
+			delete(g.directPlacements, k)
+			evicted = true
+		}
+	}
+
+	p.rebuildGraphicsSnapshotLocked()
+	if evicted {
+		p.renderGen.Add(1)
+	}
+	return evicted
+}
+
 func (p *PaneVT) clearAllGraphicsLocked() {
 	g := p.gfx
 	if g == nil {
@@ -710,6 +863,7 @@ func (p *PaneVT) clearAllGraphicsLocked() {
 	clear(g.images)
 	clear(g.placements)
 	clear(g.directPlacements)
+	clear(g.anonRetained)
 	clear(g.lastByNumber)
 	hadAny := len(hostIDs) > 0 || g.cachedSnap != nil
 	g.cachedSnap = nil
@@ -762,6 +916,11 @@ func collectUniqueHostIDs(g *paneGraphics) []uint32 {
 // handleRisLocked is registered on ESC c (RIS) and clears all pane graphics via scoped d=I deletes.
 // Returns false so charm.land/cvt still performs its built-in fullReset().
 func (p *PaneVT) handleRisLocked() bool {
+	p.inReplacementPaint = false
+	p.replPaintStartAlt = false
+	p.replPaintBytes = 0
+	p.replStartMatch = 0
+	p.replEndCarry = p.replEndCarry[:0]
 	if p.gfx != nil && p.gfx.enabled {
 		p.clearAllGraphicsLocked()
 	}
@@ -1336,6 +1495,19 @@ func (g *paneGraphics) allocSynthID() uint32 {
 	return g.nextSynthID
 }
 
+func vputFromCmd(cmd kittyCmd, cols, rows int) virtualPutSpec {
+	return virtualPutSpec{
+		cols:        cols,
+		rows:        rows,
+		includeCols: cmd.hasC,
+		includeRows: cmd.hasR,
+		x:           cmd.x,
+		y:           cmd.y,
+		w:           cmd.w,
+		h:           cmd.h,
+	}
+}
+
 func (p *PaneVT) commitTransmitLocked(cmd kittyCmd, b64 []byte) {
 	g := p.gfx
 	if g.sink == nil {
@@ -1421,10 +1593,12 @@ func (p *PaneVT) commitTransmitLocked(cmd kittyCmd, b64 []byte) {
 	seq = appendHostTransmitChunks(seq, hostID, format, cmd.s, cmd.v, cmd.medium, cmd.S, cmd.O, cmd.compress, b64)
 
 	var directPlacement *pendingDirectPlacement
+	var vput virtualPutSpec
 	directHost := cmd.action == 'T' && useDirectHostPlacement(cmd)
 	if cmd.action == 'T' {
 		if cmd.U == 1 {
-			seq = appendHostVirtualPut(seq, hostID, int(min(cmd.c, math.MaxInt32)), int(min(cmd.r, math.MaxInt32)), cmd.hasC, cmd.hasR, cmd.x, cmd.y, cmd.w, cmd.h)
+			vput = vputFromCmd(cmd, int(min(cmd.c, math.MaxInt32)), int(min(cmd.r, math.MaxInt32)))
+			seq = appendHostVirtualPut(seq, hostID, vput.cols, vput.rows, vput.includeCols, vput.includeRows, vput.x, vput.y, vput.w, vput.h)
 		} else if directHost {
 			if cmd.C != 1 {
 				cols, rows := computePlacementCells(cmd, pxW, pxH, g.cellPxW, g.cellPxH)
@@ -1437,8 +1611,9 @@ func (p *PaneVT) commitTransmitLocked(cmd kittyCmd, b64 []byte) {
 			}
 		} else {
 			cols, rows := computePlacementCells(cmd, pxW, pxH, g.cellPxW, g.cellPxH)
+			vput = vputFromCmd(cmd, cols, rows)
 			// Crisp 1:1 pixel rule: include c,r on host a=p,U=1 ONLY when client passed c or r.
-			seq = appendHostVirtualPut(seq, hostID, cols, rows, cmd.hasC, cmd.hasR, cmd.x, cmd.y, cmd.w, cmd.h)
+			seq = appendHostVirtualPut(seq, hostID, vput.cols, vput.rows, vput.includeCols, vput.includeRows, vput.x, vput.y, vput.w, vput.h)
 			directPlacement = &pendingDirectPlacement{
 				paneID:       paneID,
 				placementID:  placementID,
@@ -1501,6 +1676,19 @@ func (p *PaneVT) commitTransmitLocked(cmd kittyCmd, b64 []byte) {
 			mappingChanged = false
 		} else {
 			g.placements[GraphicsKey{ImageID: paneID, PlacementID: SyntheticAnonymousPlacementID}] = hostID
+			if cmd.medium == 'd' && len(b64) <= maxRetainedTransmitBytes {
+				cp := make([]byte, len(b64))
+				copy(cp, b64)
+				g.anonRetained[paneID] = retainedAnonImage{
+					hostID:      hostID,
+					format:      format,
+					compression: cmd.compress,
+					pxW:         cmd.s,
+					pxH:         cmd.v,
+					b64:         cp,
+					put:         vput,
+				}
+			}
 		}
 	} else {
 		// Check whether this is a pure in-place hostID reuse on the exact same placement
@@ -1517,11 +1705,12 @@ func (p *PaneVT) commitTransmitLocked(cmd kittyCmd, b64 []byte) {
 				delete(g.directPlacements, GraphicsKey{ImageID: paneID, PlacementID: pID})
 			}
 		}
-		// Only retain inline t=d transmit bytes for explicit a=t or virtual U=1 images
-		// (potential multi-placement a=p clones); skip the 512 KiB copy on direct a=T
-		// streaming frames, and never retain t=s names (the host unlinks shm on read).
+		// Retain inline t=d transmit bytes (<=512 KiB) for explicit a=t, virtual U=1, and
+		// static C=0 shell images so multi-placement clones and $EDITOR suspend/resume
+		// rehydration work seamlessly; skip the 512 KiB copy on direct C=1 streaming frames,
+		// and never retain t=s names (the host unlinks shm on read).
 		var retained []byte
-		if cmd.medium == 'd' && (cmd.action == 't' || cmd.U == 1) && len(b64) <= maxRetainedTransmitBytes {
+		if cmd.medium == 'd' && !directHost && len(b64) <= maxRetainedTransmitBytes {
 			retained = make([]byte, len(b64))
 			copy(retained, b64)
 		}
@@ -1535,6 +1724,7 @@ func (p *PaneVT) commitTransmitLocked(cmd kittyCmd, b64 []byte) {
 			pxH:           pxH,
 			retainedB64:   retained,
 			placements:    make(map[uint32]uint32, 2),
+			virtualPuts:   make(map[uint32]virtualPutSpec, 2),
 		}
 		if cmd.action == 'T' {
 			rec.placedOnHost = true
@@ -1572,6 +1762,7 @@ func (p *PaneVT) commitTransmitLocked(cmd kittyCmd, b64 []byte) {
 					mappingChanged = false
 				}
 			} else {
+				rec.virtualPuts[placementID] = vput
 				g.placements[GraphicsKey{ImageID: paneID, PlacementID: placementID}] = hostID
 			}
 		}
@@ -1651,6 +1842,7 @@ func (p *PaneVT) handleGfxPutLocked(cmd kittyCmd) {
 			rec.primaryP = placementID
 		}
 		rec.placements[placementID] = hostID
+		delete(rec.virtualPuts, placementID)
 		p.gfxActiveAtomic.Store(true)
 		if cmd.C != 1 {
 			cols, rows := computePlacementCells(cmd, pxW, pxH, g.cellPxW, g.cellPxH)
@@ -1691,12 +1883,15 @@ func (p *PaneVT) handleGfxPutLocked(cmd kittyCmd) {
 	}
 
 	var directPlacement *pendingDirectPlacement
+	var vput virtualPutSpec
 	if cmd.U == 1 {
-		seq = appendHostVirtualPut(seq, hostID, int(min(cmd.c, math.MaxInt32)), int(min(cmd.r, math.MaxInt32)), cmd.hasC, cmd.hasR, cmd.x, cmd.y, cmd.w, cmd.h)
+		vput = vputFromCmd(cmd, int(min(cmd.c, math.MaxInt32)), int(min(cmd.r, math.MaxInt32)))
+		seq = appendHostVirtualPut(seq, hostID, vput.cols, vput.rows, vput.includeCols, vput.includeRows, vput.x, vput.y, vput.w, vput.h)
 	} else {
 		pxW, pxH := resolvePixelDims(cmd, nil, rec.pxW, rec.pxH)
 		cols, rows := computePlacementCells(cmd, pxW, pxH, g.cellPxW, g.cellPxH)
-		seq = appendHostVirtualPut(seq, hostID, cols, rows, cmd.hasC, cmd.hasR, cmd.x, cmd.y, cmd.w, cmd.h)
+		vput = vputFromCmd(cmd, cols, rows)
+		seq = appendHostVirtualPut(seq, hostID, vput.cols, vput.rows, vput.includeCols, vput.includeRows, vput.x, vput.y, vput.w, vput.h)
 		directPlacement = &pendingDirectPlacement{
 			paneID:       paneID,
 			placementID:  placementID,
@@ -1720,6 +1915,10 @@ func (p *PaneVT) handleGfxPutLocked(cmd kittyCmd) {
 		rec.primaryP = placementID
 	}
 	rec.placements[placementID] = hostID
+	if rec.virtualPuts == nil {
+		rec.virtualPuts = make(map[uint32]virtualPutSpec, 2)
+	}
+	rec.virtualPuts[placementID] = vput
 	g.placements[GraphicsKey{ImageID: paneID, PlacementID: placementID}] = hostID
 
 	if directPlacement != nil {
@@ -1869,6 +2068,7 @@ func (p *PaneVT) handleGfxDeleteLocked(cmd kittyCmd) {
 			}
 		}
 		clear(rec.placements)
+		clear(rec.virtualPuts)
 		if rec.placedOnHost && rec.primaryHostID != 0 {
 			addUnplace(rec.primaryHostID)
 		}
@@ -1889,6 +2089,7 @@ func (p *PaneVT) handleGfxDeleteLocked(cmd kittyCmd) {
 		}
 		mutated = true
 		delete(rec.placements, pID)
+		delete(rec.virtualPuts, pID)
 		delete(g.placements, GraphicsKey{ImageID: paneID, PlacementID: pID})
 		delete(g.directPlacements, GraphicsKey{ImageID: paneID, PlacementID: pID})
 
@@ -1957,6 +2158,7 @@ func (p *PaneVT) handleGfxDeleteLocked(cmd kittyCmd) {
 			if h, exists := g.placements[GraphicsKey{ImageID: imgID, PlacementID: pID}]; exists {
 				mutated = true
 				delete(g.placements, GraphicsKey{ImageID: imgID, PlacementID: pID})
+				delete(g.anonRetained, imgID)
 				addFree(h)
 			}
 			return
@@ -1986,6 +2188,7 @@ func (p *PaneVT) handleGfxDeleteLocked(cmd kittyCmd) {
 			if k.PlacementID == SyntheticAnonymousPlacementID {
 				mutated = true
 				delete(g.placements, k)
+				delete(g.anonRetained, k.ImageID)
 				addFree(h)
 			}
 		}

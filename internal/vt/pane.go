@@ -93,6 +93,10 @@ type PaneVT struct {
 	mouseTrackFlags    uint8
 	mouseEncFlags      uint8
 	inReplacementPaint bool
+	replPaintStartAlt  bool
+	replPaintBytes     int
+	replStartMatch     int
+	replEndCarry       []byte
 	csiCarry           []byte
 
 	// Active mouse drag selection in absolute line coordinates (0..TotalLines-1).
@@ -573,6 +577,95 @@ func chooseSafeWriteChunk(data []byte, maxChunk int) int {
 	return len(data)
 }
 
+const maxReplacementPaintBytes = 4 << 20
+
+var (
+	canDecstr   = []byte("\x18\x1b[!p")
+	win32Prefix = []byte("\x1b[?9001")
+)
+
+func trailingCanDecstrPrefix(b []byte) int {
+	n := len(b)
+	if n == 0 {
+		return 0
+	}
+	switch b[n-1] {
+	case 0x18:
+		return 1
+	case 0x1b:
+		if n >= 2 && b[n-2] == 0x18 {
+			return 2
+		}
+	case '[':
+		if n >= 3 && b[n-3] == 0x18 && b[n-2] == 0x1b {
+			return 3
+		}
+	case '!':
+		if n >= 4 && b[n-4] == 0x18 && b[n-3] == 0x1b && b[n-2] == '[' {
+			return 4
+		}
+	}
+	return 0
+}
+
+func findCanDecstrStart(prevMatch int, b []byte) (splitIdx int, nextMatch int, found bool) {
+	if prevMatch > 0 {
+		state := prevMatch
+		for i := 0; i < len(b); i++ {
+			if b[i] == canDecstr[state] {
+				state++
+				if state == len(canDecstr) {
+					return 0, 0, true
+				}
+				continue
+			}
+			tail := b[i:]
+			if idx := bytes.Index(tail, canDecstr); idx >= 0 {
+				return i + idx, 0, true
+			}
+			return -1, trailingCanDecstrPrefix(tail), false
+		}
+		return -1, state, false
+	}
+	if idx := bytes.Index(b, canDecstr); idx >= 0 {
+		return idx, 0, true
+	}
+	return -1, trailingCanDecstrPrefix(b), false
+}
+
+func findWin32Toggle(b []byte) int {
+	i1 := bytes.Index(b, win32On)
+	i2 := bytes.Index(b, win32Off)
+	switch {
+	case i1 >= 0 && i2 >= 0:
+		return min(i1, i2)
+	case i1 >= 0:
+		return i1
+	default:
+		return i2
+	}
+}
+
+func trailingWin32PrefixLen(b []byte) int {
+	maxLen := min(len(b), len(win32Prefix))
+	for n := maxLen; n >= 1; n-- {
+		if bytes.Equal(b[len(b)-n:], win32Prefix[:n]) {
+			return n
+		}
+	}
+	return 0
+}
+
+func (p *PaneVT) endReplacementPaintLocked() {
+	p.inReplacementPaint = false
+	p.replPaintBytes = 0
+	p.replEndCarry = p.replEndCarry[:0]
+	if p.replPaintStartAlt && !p.emu.Emulator.IsAltScreen() {
+		p.clearDirectPlacementsForScreenLocked(true)
+	}
+	p.replPaintStartAlt = false
+}
+
 func (p *PaneVT) applyToEmuLocked(data []byte) {
 	if len(data) == 0 {
 		return
@@ -581,14 +674,6 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 		p.syncSawClear = true
 	}
 	emu := p.emu.Emulator
-	// herdr-core replacement paints (attach/recovery) begin with DECSTR (CSI ! p) followed
-	// by ?1049l + CSI 2J + primary replay [+ ?1049h + CSI ! p + alt replay]. Preserve active
-	// direct placements across the repaint if it lands back on the same screen (fixes H1).
-	isReplPaint := bytes.Contains(data, csiDecstr)
-	startAlt := emu.IsAltScreen()
-	if isReplPaint {
-		p.inReplacementPaint = true
-	}
 	// Chunk large writes (e.g. multi-thousand-line attach replays) on safe line boundaries so
 	// charm.land/cvt's transient uv.Cell scrollback stays tiny and drains continuously.
 	const writeChunkSize = 16 * 1024
@@ -636,12 +721,6 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 			pushed += n
 		}
 	}
-	if isReplPaint {
-		p.inReplacementPaint = false
-		if startAlt && !emu.IsAltScreen() {
-			p.clearDirectPlacementsForScreenLocked(true)
-		}
-	}
 	p.contentGen++
 	if !p.freezeActive {
 		p.renderGen.Add(1)
@@ -662,7 +741,6 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 var (
 	decPrivPrefix = []byte("\x1b[?")
 	csiClear2J    = []byte("\x1b[2J")
-	csiDecstr     = []byte("\x1b[!p")
 )
 
 // ContainsScreenClear reports whether data contains an ED 2 (`CSI 2 J`) full-screen erase
@@ -685,7 +763,6 @@ func (p *PaneVT) WriteSyncStatus(data []byte) (syncCompleted bool) {
 	if len(data) == 0 {
 		return false
 	}
-	cleaned := stripWin32Input(data)
 	var kittyReplies [][]byte
 	var gfxReplies [][]byte
 
@@ -694,8 +771,84 @@ func (p *PaneVT) WriteSyncStatus(data []byte) (syncCompleted bool) {
 		p.mu.Unlock()
 		return false
 	}
-	kittyReplies = p.scanKeyboardModesLocked(cleaned)
-	syncCompleted = p.writeWithSyncLocked(cleaned)
+
+	feed := func(seg []byte) {
+		if len(seg) == 0 {
+			return
+		}
+		cleaned := stripWin32Input(seg)
+		if len(cleaned) == 0 {
+			return
+		}
+		if reps := p.scanKeyboardModesLocked(cleaned); len(reps) > 0 {
+			kittyReplies = append(kittyReplies, reps...)
+		}
+		if p.writeWithSyncLocked(cleaned) {
+			syncCompleted = true
+		}
+	}
+
+	// Bracket herdr-core paint_state envelopes (\x18\x1b[!p ... \x1b[?9001h|l) across
+	// arbitrary 16 KiB FrameData batch boundaries (fixes r66 M1 / r65i L1-L2):
+	// - App output before \x18\x1b[!p or after \x1b[?9001h|l (and bare app DECSTR without
+	//   CAN) executes normally with inReplacementPaint=false so app clears still apply.
+	// - Suppression persists across multi-batch recovery paints until \x1b[?9001h|l (or a
+	//   4 MiB safety cap), then drops alt placements only if the paint landed on main.
+	rem := data
+	for len(rem) > 0 {
+		if !p.inReplacementPaint {
+			splitIdx, nextMatch, found := findCanDecstrStart(p.replStartMatch, rem)
+			if !found {
+				p.replStartMatch = nextMatch
+				feed(rem)
+				break
+			}
+			p.replStartMatch = 0
+			if splitIdx > 0 {
+				feed(rem[:splitIdx])
+				rem = rem[splitIdx:]
+			}
+			p.inReplacementPaint = true
+			p.replPaintStartAlt = p.emu.Emulator.IsAltScreen()
+			p.replPaintBytes = 0
+			p.replEndCarry = p.replEndCarry[:0]
+		}
+
+		buf := rem
+		if len(p.replEndCarry) > 0 {
+			merged := make([]byte, len(p.replEndCarry)+len(rem))
+			copy(merged, p.replEndCarry)
+			copy(merged[len(p.replEndCarry):], rem)
+			p.replEndCarry = p.replEndCarry[:0]
+			buf = merged
+		}
+		if endIdx := findWin32Toggle(buf); endIdx >= 0 {
+			if endIdx > 0 {
+				feed(buf[:endIdx])
+			}
+			p.endReplacementPaintLocked()
+			rem = buf[endIdx+len(win32On):]
+			continue
+		}
+		if carry := trailingWin32PrefixLen(buf); carry > 0 {
+			p.replEndCarry = append(p.replEndCarry[:0], buf[len(buf)-carry:]...)
+			buf = buf[:len(buf)-carry]
+		}
+		if len(buf) > 0 {
+			feed(buf)
+			p.replPaintBytes += len(buf)
+		}
+		if p.replPaintBytes >= maxReplacementPaintBytes {
+			if len(p.replEndCarry) > 0 {
+				tail := append([]byte(nil), p.replEndCarry...)
+				p.replEndCarry = p.replEndCarry[:0]
+				feed(tail)
+			}
+			p.endReplacementPaintLocked()
+		}
+		break
+	}
+
 	if len(p.pendingGfxReplies) > 0 {
 		gfxReplies = p.pendingGfxReplies
 		p.pendingGfxReplies = nil

@@ -232,6 +232,16 @@ func (a *App) tryForwardPaneMousePress(ctx context.Context, x, y int, btn tcell.
 		if pvt == nil || pvt.IsScrolled() || !pvt.MouseTrackingEnabled() {
 			return false, false
 		}
+		// Let Ctrl+Click / Alt+Click on detected links (URLs, OSC 8, file:line) fall
+		// through to handlePrimaryClick -> openDetectedLink while preserving forwarding
+		// on non-link cells (e.g. terminal-browser canvases or nvim).
+		if btn&tcell.Button1 != 0 && mods&(tcell.ModCtrl|tcell.ModAlt) != 0 {
+			absRow := pvt.ViewportTopAbsRow() + (y - pr.Inner.Y)
+			col := x - pr.Inner.X
+			if _, ok := pvt.LinkAt(absRow, col); ok {
+				return false, false
+			}
+		}
 		if a.state.Mode != state.ModeNormal {
 			a.state.Mode = state.ModeNormal
 			a.recomputeAndSync(ctx)
