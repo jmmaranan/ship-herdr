@@ -617,15 +617,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 		return err
 	}
 
-	select {
-	case <-ctx.Done():
-		c.pendingMu.Lock()
-		delete(c.pending, id)
-		c.pendingMu.Unlock()
-		return ctx.Err()
-	case <-c.done:
-		return c.closedErr()
-	case resp, ok := <-respCh:
+	handleResp := func(resp rpcResponse, ok bool) error {
 		if !ok {
 			return c.closedErr()
 		}
@@ -638,6 +630,26 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 			}
 		}
 		return nil
+	}
+
+	select {
+	case <-ctx.Done():
+		c.pendingMu.Lock()
+		delete(c.pending, id)
+		c.pendingMu.Unlock()
+		return ctx.Err()
+	case <-c.done:
+		// If the server sent our reply and immediately closed the connection,
+		// readLoop delivers the reply to respCh before closing c.done. Prefer
+		// the buffered reply over EOF when both channels are ready simultaneously.
+		select {
+		case resp, ok := <-respCh:
+			return handleResp(resp, ok)
+		default:
+			return c.closedErr()
+		}
+	case resp, ok := <-respCh:
+		return handleResp(resp, ok)
 	}
 }
 

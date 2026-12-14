@@ -118,6 +118,45 @@ func TestWriteFrameRejectsOversizedPayload(t *testing.T) {
 	}
 }
 
+func TestCallPrefersBufferedReplyOverImmediateClose(t *testing.T) {
+	// Reproduce the teardown race where the server writes a valid JSON-RPC reply
+	// and immediately closes the connection back-to-back, making both respCh and
+	// c.done ready in Client.Call's select (Fixes #39).
+	for i := 0; i < 200; i++ {
+		c := newPipeClient(t, func(conn net.Conn) {
+			f, err := ReadFrame(conn)
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID uint64 `json:"id"`
+			}
+			_ = json.Unmarshal(f.Payload, &req)
+			reply, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"iter": i},
+			})
+			_, _ = conn.Write(EncodeFrame(0, FrameData, reply))
+			// Return immediately so newPipeClient's deferred serverConn.Close() fires right after reply.
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		var out struct {
+			Iter int `json:"iter"`
+		}
+		err := c.Call(ctx, "ping", nil, &out)
+		cancel()
+		if err != nil {
+			t.Fatalf("iter %d: Call returned %v instead of buffered reply", i, err)
+		}
+		if out.Iter != i {
+			t.Fatalf("iter %d: Call result iter = %d, want %d", i, out.Iter, i)
+		}
+		_ = c.Close()
+	}
+}
+
 func newPipeClient(t *testing.T, serverFn func(conn net.Conn)) *Client {
 	t.Helper()
 	clientConn, serverConn := net.Pipe()
