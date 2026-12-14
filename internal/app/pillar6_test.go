@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -45,29 +44,9 @@ func TestDefaultKeybindsHaveNoConflicts(t *testing.T) {
 }
 
 func TestPillar6PaneOpsUnreadToggleAndDetachPersist(t *testing.T) {
-	hcBin, err := exec.LookPath("hc")
-	if err != nil {
-		t.Skip("hc binary not found in PATH; skipping live pillar 6 E2E test")
-	}
-
-	tmpDir := t.TempDir()
-	xdgState := filepath.Join(tmpDir, "state")
+	hcBin, tmpDir, session, sockPath, extraEnv := startIsolatedHC(t, "sh-p6-")
 	xdgConfig := filepath.Join(tmpDir, "config")
-	xdgRuntime := filepath.Join(tmpDir, "run")
-	_ = os.MkdirAll(xdgState, 0o755)
-	_ = os.MkdirAll(xdgConfig, 0o755)
-	_ = os.MkdirAll(xdgRuntime, 0o755)
-
-	sockPath := filepath.Join(tmpDir, "s.sock")
 	ctrlSock := filepath.Join(tmpDir, "c.sock")
-	session := fmt.Sprintf("shp6-%d", os.Getpid())
-	extraEnv := []string{
-		"XDG_STATE_HOME=" + xdgState,
-		"XDG_CONFIG_HOME=" + xdgConfig,
-		"XDG_RUNTIME_DIR=" + xdgRuntime,
-		"HC_SOCKET=" + sockPath,
-		"HC_SESSION=" + session,
-	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
@@ -80,14 +59,7 @@ func TestPillar6PaneOpsUnreadToggleAndDetachPersist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hc.Connect: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = client.Close()
-		stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer stopCancel()
-		cmd := exec.CommandContext(stopCtx, hcBin, "server", "stop")
-		cmd.Env = append(os.Environ(), extraEnv...)
-		_ = cmd.Run()
-	})
+	defer client.Close()
 
 	sim := tcell.NewSimulationScreen("UTF-8")
 	if err := sim.Init(); err != nil {

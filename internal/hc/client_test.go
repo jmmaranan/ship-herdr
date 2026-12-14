@@ -790,7 +790,9 @@ func TestLiveHerdrCoreIntegration(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(stopCtx, hcPath, "server", "stop")
 		cmd.Env = append(os.Environ(), env...)
-		_ = cmd.Run()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("hc server stop (%s): %v: %s", session, err, strings.TrimSpace(string(out)))
+		}
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

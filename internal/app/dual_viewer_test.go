@@ -24,28 +24,12 @@ import (
 //  3. Refocusing ship (EventFocus(true)) reclaims ship's viewport size and Neovim cleanly redraws
 //     its statusline to match ship's pane height.
 func TestDualViewerHerdrAppAndShipNeovimSync(t *testing.T) {
-	hcPath, err := exec.LookPath("hc")
-	if err != nil {
-		t.Skip("hc not on PATH; skipping dual-viewer Neovim test")
-	}
 	nvimPath, err := exec.LookPath("nvim")
 	if err != nil {
 		t.Skip("nvim not on PATH; skipping dual-viewer Neovim test")
 	}
 
-	tmpDir, err := os.MkdirTemp("/tmp", "sh-dual-nv-")
-	if err != nil {
-		t.Fatalf("mkdirtemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
-
-	session := fmt.Sprintf("dualnv-%d", time.Now().UnixNano()%100000)
-	env := []string{
-		"XDG_STATE_HOME=" + filepath.Join(tmpDir, "state"),
-		"XDG_CONFIG_HOME=" + filepath.Join(tmpDir, "config"),
-		"XDG_RUNTIME_DIR=" + filepath.Join(tmpDir, "run"),
-		"HC_SESSION=" + session,
-	}
+	hcPath, tmpDir, session, _, env := startIsolatedHC(t, "sh-dual-nv-")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
@@ -55,12 +39,7 @@ func TestDualViewerHerdrAppAndShipNeovimSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Connect herdr-app: %v", err)
 	}
-	defer func() {
-		_ = herdrClient.Close()
-		stopCmd := exec.Command(hcPath, "core", "stop")
-		stopCmd.Env = append(os.Environ(), env...)
-		_ = stopCmd.Run()
-	}()
+	defer herdrClient.Close()
 
 	sampleFile := filepath.Join(tmpDir, "demo.txt")
 	var lines []string

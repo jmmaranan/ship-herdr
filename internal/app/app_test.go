@@ -61,36 +61,7 @@ func startTestAppRun(t *testing.T, a *App, ctx context.Context, cancel context.C
 }
 
 func TestAppEndToEndWithLiveHerdrCore(t *testing.T) {
-	hcPath, err := exec.LookPath("hc")
-	if err != nil {
-		t.Skip("hc binary not on PATH; skipping end-to-end test")
-	}
-
-	tmpDir, err := os.MkdirTemp("/tmp", "sh-app-")
-	if err != nil {
-		t.Fatalf("mkdirtemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
-
-	session := fmt.Sprintf("sa%d", os.Getpid())
-	sockPath := filepath.Join(tmpDir, "s.sock")
-	env := []string{
-		"HC_SESSION=" + session,
-		"HC_SOCKET=" + sockPath,
-		"XDG_STATE_HOME=" + filepath.Join(tmpDir, "state"),
-		"XDG_CONFIG_HOME=" + filepath.Join(tmpDir, "config"),
-		"XDG_RUNTIME_DIR=" + filepath.Join(tmpDir, "run"),
-	}
-	for _, d := range []string{"state", "config", "run"} {
-		_ = os.MkdirAll(filepath.Join(tmpDir, d), 0o700)
-	}
-	t.Cleanup(func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(stopCtx, hcPath, "server", "stop")
-		cmd.Env = append(os.Environ(), env...)
-		_ = cmd.Run()
-	})
+	hcPath, tmpDir, session, _, env := startIsolatedHC(t, "sh-app-")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -225,36 +196,7 @@ func TestAppEndToEndWithLiveHerdrCore(t *testing.T) {
 }
 
 func TestAppInheritsHerdrAppTabNamesAndLiveRenames(t *testing.T) {
-	hcPath, err := exec.LookPath("hc")
-	if err != nil {
-		t.Skip("hc binary not on PATH; skipping end-to-end test")
-	}
-
-	tmpDir, err := os.MkdirTemp("/tmp", "sh-ha-")
-	if err != nil {
-		t.Fatalf("mkdirtemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
-
-	session := fmt.Sprintf("ha%d", os.Getpid())
-	sockPath := filepath.Join(tmpDir, "s.sock")
-	env := []string{
-		"HC_SESSION=" + session,
-		"HC_SOCKET=" + sockPath,
-		"XDG_STATE_HOME=" + filepath.Join(tmpDir, "state"),
-		"XDG_CONFIG_HOME=" + filepath.Join(tmpDir, "config"),
-		"XDG_RUNTIME_DIR=" + filepath.Join(tmpDir, "run"),
-	}
-	for _, d := range []string{"state", "config", "run"} {
-		_ = os.MkdirAll(filepath.Join(tmpDir, d), 0o700)
-	}
-	t.Cleanup(func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(stopCtx, hcPath, "server", "stop")
-		cmd.Env = append(os.Environ(), env...)
-		_ = cmd.Run()
-	})
+	hcPath, tmpDir, session, _, env := startIsolatedHC(t, "sh-ha-")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -385,9 +327,11 @@ func startIsolatedHC(t *testing.T, prefix string) (hcPath, tmpDir, session, sock
 	if err != nil {
 		t.Fatalf("mkdirtemp: %v", err)
 	}
+	// Register dir removal FIRST so LIFO cleanup stops the scratch daemon BEFORE
+	// removing tmpDir and its socket file (Fixes #45).
 	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
 
-	session = fmt.Sprintf("%s%d", strings.TrimRight(prefix, "-"), os.Getpid())
+	session = filepath.Base(tmpDir)
 	sockPath = filepath.Join(tmpDir, "s.sock")
 	env = []string{
 		"HC_SESSION=" + session,
@@ -404,7 +348,9 @@ func startIsolatedHC(t *testing.T, prefix string) (hcPath, tmpDir, session, sock
 		defer cancel()
 		cmd := exec.CommandContext(stopCtx, hcPath, "server", "stop")
 		cmd.Env = append(os.Environ(), env...)
-		_ = cmd.Run()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("hc server stop (%s): %v: %s", session, err, strings.TrimSpace(string(out)))
+		}
 	})
 	return
 }
@@ -2270,19 +2216,10 @@ func TestTouchModalsKeybindEditorAndCommandPalette(t *testing.T) {
 }
 
 func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
-	hcPath, err := exec.LookPath("hc")
-	if err != nil {
-		t.Skip("hc binary not on PATH; skipping live drawer test")
-	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git binary not on PATH; skipping live drawer test")
 	}
-
-	tmpDir, err := os.MkdirTemp("/tmp", "sh-drw-")
-	if err != nil {
-		t.Fatalf("mkdirtemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
+	hcPath, tmpDir, session, _, env := startIsolatedHC(t, "sh-drw-")
 
 	// Create a real temporary git repo with tracked, modified, untracked, and .gitignore'd files.
 	repoDir := filepath.Join(tmpDir, "repo")
@@ -2329,26 +2266,7 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	session := fmt.Sprintf("shdrw%d", os.Getpid())
-	sockPath := filepath.Join(tmpDir, "s.sock")
 	ctrlSock := filepath.Join(tmpDir, "c.sock")
-	env := []string{
-		"HC_SESSION=" + session,
-		"HC_SOCKET=" + sockPath,
-		"XDG_STATE_HOME=" + filepath.Join(tmpDir, "state"),
-		"XDG_CONFIG_HOME=" + filepath.Join(tmpDir, "config"),
-		"XDG_RUNTIME_DIR=" + filepath.Join(tmpDir, "run"),
-	}
-	for _, d := range []string{"state", "config", "run"} {
-		_ = os.MkdirAll(filepath.Join(tmpDir, d), 0o700)
-	}
-	t.Cleanup(func() {
-		sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer scancel()
-		cmd := exec.CommandContext(sctx, hcPath, "server", "stop")
-		cmd.Env = append(os.Environ(), env...)
-		_ = cmd.Run()
-	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
@@ -2747,42 +2665,14 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 }
 
 func TestTerminalLinksMultiClickSelectionAndScrollbackSearch(t *testing.T) {
-	hcPath, err := exec.LookPath("hc")
-	if err != nil {
-		t.Skip("hc binary not on PATH; skipping live terminal fidelity test")
-	}
-
-	tmpDir, err := os.MkdirTemp("/tmp", "sh-lnk-")
-	if err != nil {
-		t.Fatalf("mkdirtemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
+	hcPath, tmpDir, session, _, env := startIsolatedHC(t, "sh-lnk-")
 
 	// Create a real local file so Ctrl+Click on notes.txt:2 opens it in the Code panel at line 2.
 	if err := os.WriteFile(filepath.Join(tmpDir, "notes.txt"), []byte("alpha line\nbeta target line\ngamma line\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	session := fmt.Sprintf("shlnk%d", os.Getpid())
-	sockPath := filepath.Join(tmpDir, "s.sock")
 	ctrlSock := filepath.Join(tmpDir, "c.sock")
-	env := []string{
-		"HC_SESSION=" + session,
-		"HC_SOCKET=" + sockPath,
-		"XDG_STATE_HOME=" + filepath.Join(tmpDir, "state"),
-		"XDG_CONFIG_HOME=" + filepath.Join(tmpDir, "config"),
-		"XDG_RUNTIME_DIR=" + filepath.Join(tmpDir, "run"),
-	}
-	for _, d := range []string{"state", "config", "run"} {
-		_ = os.MkdirAll(filepath.Join(tmpDir, d), 0o700)
-	}
-	t.Cleanup(func() {
-		sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer scancel()
-		cmd := exec.CommandContext(sctx, hcPath, "server", "stop")
-		cmd.Env = append(os.Environ(), env...)
-		_ = cmd.Run()
-	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
@@ -3015,32 +2905,8 @@ func TestTerminalLinksMultiClickSelectionAndScrollbackSearch(t *testing.T) {
 }
 
 func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
-	hcPath, err := exec.LookPath("hc")
-	if err != nil {
-		t.Skip("hc binary not installed on PATH")
-	}
-
-	tmpDir := t.TempDir()
-	session := fmt.Sprintf("shtri%d", os.Getpid())
-	sockPath := filepath.Join(tmpDir, "s.sock")
+	hcPath, tmpDir, session, _, env := startIsolatedHC(t, "sh-tri-")
 	ctrlSock := filepath.Join(tmpDir, "c.sock")
-	env := []string{
-		"HC_SESSION=" + session,
-		"HC_SOCKET=" + sockPath,
-		"XDG_STATE_HOME=" + filepath.Join(tmpDir, "state"),
-		"XDG_CONFIG_HOME=" + filepath.Join(tmpDir, "config"),
-		"XDG_RUNTIME_DIR=" + filepath.Join(tmpDir, "run"),
-	}
-	for _, d := range []string{"state", "config", "run"} {
-		_ = os.MkdirAll(filepath.Join(tmpDir, d), 0o700)
-	}
-	t.Cleanup(func() {
-		sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer scancel()
-		cmd := exec.CommandContext(sctx, hcPath, "server", "stop")
-		cmd.Env = append(os.Environ(), env...)
-		_ = cmd.Run()
-	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
