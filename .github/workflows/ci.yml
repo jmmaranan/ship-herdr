@@ -55,6 +55,15 @@ jobs:
       - name: Verify Go modules
         run: go mod verify
 
+      - name: Check formatting (gofmt)
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Files not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
       - name: Security lint (gosec)
         run: go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 -conf=.gosec.json -quiet ./...
 
