@@ -19,6 +19,7 @@ class ShipHerdr < Formula
 
     system "go", "build", *std_go_args(output: bin/"ship", ldflags: ldflags), "./cmd/ship"
     generate_completions_from_executable(bin/"ship", "completion")
+    prefix.install "THIRD_PARTY_NOTICES"
   end
 
   def caveats

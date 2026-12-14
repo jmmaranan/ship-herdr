@@ -58,4 +58,7 @@ package() {
   if [[ -f LICENSE ]]; then
     install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   fi
+  if [[ -f THIRD_PARTY_NOTICES ]]; then
+    install -Dm644 THIRD_PARTY_NOTICES "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_NOTICES"
+  fi
 }
