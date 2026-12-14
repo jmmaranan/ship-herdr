@@ -3,8 +3,10 @@
 package app
 
 import (
+	"encoding/base64"
 	"math"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 
@@ -12,42 +14,61 @@ import (
 	"golang.org/x/term"
 
 	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/vt"
 )
 
 // ProbeHostDisplay briefly queries the outer host terminal (before tcell initializes)
 // for its default colors (OSC 10/11/12) and cell pixel dimensions (CSI 16t / TIOCGWINSZ).
 // Returns immediately when stdin/stdout are not a TTY.
 func ProbeHostDisplay() hc.Display {
+	return ProbeHostDisplayInfo().Display
+}
+
+// ProbeHostDisplayInfo briefly queries the outer host terminal (before tcell initializes)
+// for its default colors (OSC 10/11/12), cell pixel dimensions (CSI 16t / TIOCGWINSZ),
+// and Kitty Graphics Protocol support (APC G a=q).
+// Returns immediately when stdin/stdout are not a TTY.
+func ProbeHostDisplayInfo() HostDisplayInfo {
 	inFd := int(os.Stdin.Fd())
 	outFd := int(os.Stdout.Fd())
 	if !term.IsTerminal(inFd) || !term.IsTerminal(outFd) {
-		return hc.Display{}
+		return HostDisplayInfo{}
 	}
 
-	var facts hc.Display
+	var info HostDisplayInfo
 	if ws, err := unix.IoctlGetWinsize(outFd, unix.TIOCGWINSZ); err == nil && ws != nil {
 		if ws.Col > 0 && ws.Row > 0 && ws.Xpixel > 0 && ws.Ypixel > 0 {
 			cw := uint32(ws.Xpixel) / uint32(ws.Col)
 			ch := uint32(ws.Ypixel) / uint32(ws.Row)
 			if cw > 0 && ch > 0 {
 				cell := [2]uint32{cw, ch}
-				facts.Cell = &cell
+				info.Display.Cell = &cell
 			}
 		}
 	}
 
 	oldState, err := term.MakeRaw(inFd)
 	if err != nil {
-		return facts
+		return info
 	}
 	defer func() { _ = term.Restore(inFd, oldState) }()
 
-	if _, err := os.Stdout.WriteString(askDisplaySeq); err != nil {
-		return facts
+	probeSeq := askDisplaySeq
+	if vt.LocalShmSupported() && os.Getenv("SSH_CONNECTION") == "" && os.Getenv("SSH_TTY") == "" {
+		if shmPath, _, cleanup, ok := vt.CreateLocalShmProbe(); ok {
+			defer cleanup()
+			shmB64 := base64.StdEncoding.EncodeToString([]byte(shmPath))
+			shmQuery := "\x1b_Gi=31338,s=1,v=1,a=q,t=s,f=32;" + shmB64 + "\x1b\\"
+			probeSeq = strings.Replace(askDisplaySeq, "\x1b[>0q\x1b[c", shmQuery+"\x1b[>0q\x1b[c", 1)
+		}
+	}
+
+	if _, err := os.Stdout.WriteString(probeSeq); err != nil {
+		return info
 	}
 
 	if inFd < 0 || inFd > math.MaxInt32 {
-		return facts
+		return info
 	}
 	deadline := time.Now().Add(150 * time.Millisecond)
 	var carry []byte
@@ -83,7 +104,7 @@ func ProbeHostDisplay() hc.Display {
 			carry = append(carry, buf[:nr]...)
 			cut := incompleteDisplayTail(carry)
 			if cut > 0 {
-				done := ParseDisplayReplies(carry[:cut], &facts)
+				done := ParseHostDisplayReplies(carry[:cut], &info)
 				carry = append(carry[:0], carry[cut:]...)
 				if done {
 					break
@@ -95,7 +116,14 @@ func ProbeHostDisplay() hc.Display {
 		}
 	}
 	if len(carry) > 0 {
-		ParseDisplayReplies(carry, &facts)
+		ParseHostDisplayReplies(carry, &info)
 	}
-	return facts
+	info.KittyGraphics = info.KittyQueryOK && HostSupportsKittyUnicodePlaceholders(
+		info.HostVersion,
+		os.Getenv("TERM_PROGRAM"),
+		os.Getenv("TERM"),
+		os.Getenv("KITTY_WINDOW_ID"),
+	)
+	info.KittyShm = info.KittyGraphics && info.KittyShmOK && vt.LocalShmSupported()
+	return info
 }

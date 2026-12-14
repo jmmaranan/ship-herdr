@@ -22,15 +22,16 @@ var reflowCellSlabPool = sync.Pool{
 // primary screen and scrollback buffer so PaneVT.Resize can reflow wrapped lines and
 // pull/push scrollback lines just like libghostty-vt — in pure Go with zero CGO.
 type wrapTracker struct {
-	emu         *xvt.Emulator
-	sb          *compactScrollback
-	maxSB       int
-	inAlt       bool
-	reflowing   bool
-	sbCleared   bool
-	onAltScreen func(bool)
-	scrWrapped  []bool // len == emu.Height(); scrWrapped[y] == true iff row y soft-wrapped onto y+1
-	sbWrapped   []bool // parallel to emu.Scrollback().Lines()
+	emu           *xvt.Emulator
+	sb            *compactScrollback
+	maxSB         int
+	inAlt         bool
+	reflowing     bool
+	sbCleared     bool
+	onAltScreen   func(bool)
+	onClearScreen func()
+	scrWrapped    []bool // len == emu.Height(); scrWrapped[y] == true iff row y soft-wrapped onto y+1
+	sbWrapped     []bool // parallel to emu.Scrollback().Lines()
 
 	// Active scroll region margins mirrored from DECSTBM (CSI r) / DECSLRM (CSI s) + modes.
 	scrollTop     int
@@ -48,7 +49,7 @@ type wrapTracker struct {
 	wrapPendingX int
 }
 
-func newWrapTracker(emu *xvt.Emulator, sb *compactScrollback, height, maxSB int, onAltScreen func(bool)) *wrapTracker {
+func newWrapTracker(emu *xvt.Emulator, sb *compactScrollback, height, maxSB int, onAltScreen func(bool), onClearScreen func()) *wrapTracker {
 	if height < 1 {
 		height = 1
 	}
@@ -60,15 +61,16 @@ func newWrapTracker(emu *xvt.Emulator, sb *compactScrollback, height, maxSB int,
 		w = 1
 	}
 	wt := &wrapTracker{
-		emu:         emu,
-		sb:          sb,
-		maxSB:       maxSB,
-		onAltScreen: onAltScreen,
-		scrWrapped:  make([]bool, height),
-		scrollTop:   0,
-		scrollBot:   height,
-		scrollLeft:  0,
-		scrollRight: w,
+		emu:           emu,
+		sb:            sb,
+		maxSB:         maxSB,
+		onAltScreen:   onAltScreen,
+		onClearScreen: onClearScreen,
+		scrWrapped:    make([]bool, height),
+		scrollTop:     0,
+		scrollBot:     height,
+		scrollLeft:    0,
+		scrollRight:   w,
 	}
 	wt.installHooks()
 	return wt
@@ -296,6 +298,9 @@ func (wt *wrapTracker) installHooks() {
 	// in sync across ED 0/1/2/3.
 	emu.RegisterCsiHandler('J', func(params ansi.Params) bool {
 		n, _, _ := params.Param(0, 0)
+		if n == 2 && wt.onClearScreen != nil {
+			wt.onClearScreen()
+		}
 		if wt.inAlt {
 			if n == 3 {
 				clearEmuScrollback(emu)

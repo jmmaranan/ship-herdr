@@ -3,8 +3,10 @@ package ui
 import (
 	"fmt"
 	"image/color"
+	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -29,6 +31,16 @@ type PaneCacheProvider interface {
 	PaneRenderCache() *PaneRenderCache
 }
 
+// HostGraphicsTracker is an optional interface implemented by VTProvider to receive
+// per-frame LRU touches of rendered host image IDs and drain host-bound APC G batches
+// right before screen.Show().
+type HostGraphicsTracker interface {
+	TouchHostGraphicsID(hostID uint32)
+	DrainHostGraphics() []byte
+	ReconcileDirectGraphics(geom ViewGeometry) (preDeletes []byte, postPlaces []byte)
+	HostGraphicsTestSink() io.Writer
+}
+
 const maxCachedPaneSurfaces = 6
 
 type cachedPaneCell struct {
@@ -44,6 +56,7 @@ type cachedPaneSurface struct {
 	bg, fg    tcell.Color
 	dimmed    bool
 	cells     []cachedPaneCell
+	hostIDs   []uint32
 	lastFrame uint64
 }
 
@@ -105,6 +118,41 @@ func ConvertColor(c color.Color) tcell.Color {
 		}
 		return tcell.NewRGBColor(int32(r>>8), int32(g>>8), int32(b>>8))
 	}
+}
+
+// decodeKittyColorID extracts a 24-bit RGB or 8-bit 256-color Kitty image/placement ID
+// from a cell color, rejecting 4-bit BasicColor per the Kitty Unicode placeholder spec.
+func decodeKittyColorID(c color.Color) (uint32, bool) {
+	if c == nil {
+		return 0, false
+	}
+	switch v := c.(type) {
+	case ansi.BasicColor:
+		return 0, false
+	case ansi.IndexedColor:
+		return uint32(v), true
+	case ansi.RGBColor:
+		return uint32(v.R)<<16 | uint32(v.G)<<8 | uint32(v.B), true
+	case color.RGBA:
+		return uint32(v.R)<<16 | uint32(v.G)<<8 | uint32(v.B), true
+	case color.NRGBA:
+		return uint32(v.R)<<16 | uint32(v.G)<<8 | uint32(v.B), true
+	default:
+		r, g, b, a := c.RGBA()
+		if a == 0 {
+			return 0, false
+		}
+		return ((r >> 8) << 16) | ((g >> 8) << 8) | (b >> 8), true
+	}
+}
+
+func appendUniqueUint32(dst []uint32, v uint32) []uint32 {
+	for _, x := range dst {
+		if x == v {
+			return dst
+		}
+	}
+	return append(dst, v)
 }
 
 // ConvertStyle converts an ultraviolet cell Style into a tcell.Style.
@@ -172,6 +220,10 @@ func RenderPanesAt(
 			cache.frame++
 		}
 	}
+	var gfxTracker HostGraphicsTracker
+	if tr, ok := vts.(HostGraphicsTracker); ok {
+		gfxTracker = tr
+	}
 
 	multiPane := len(geom.Panes) > 1
 	for _, pr := range geom.Panes {
@@ -180,7 +232,7 @@ func RenderPanesAt(
 		if vts != nil {
 			pvt = vts.PaneVT(pr.ID)
 		}
-		renderSinglePane(screen, st, tab, pane, pr, pvt, cache, geom, multiPane, cfg, pal, now)
+		renderSinglePane(screen, st, tab, pane, pr, pvt, cache, gfxTracker, geom, multiPane, cfg, pal, now)
 	}
 	if cache != nil {
 		cache.evictOldestIfNeeded()
@@ -241,6 +293,7 @@ func renderSinglePane(
 	pr layout.PaneRect,
 	pvt *vt.PaneVT,
 	cache *PaneRenderCache,
+	gfxTracker HostGraphicsTracker,
 	geom ViewGeometry,
 	multiPane bool,
 	cfg config.Config,
@@ -343,6 +396,11 @@ func renderSinglePane(
 			entry.dimmed == dimPane &&
 			len(entry.cells) == content.W*content.H {
 			entry.lastFrame = cache.frame
+			if gfxTracker != nil && len(entry.hostIDs) > 0 {
+				for _, hid := range entry.hostIDs {
+					gfxTracker.TouchHostGraphicsID(hid)
+				}
+			}
 			for vy := 0; vy < content.H; vy++ {
 				rowOff := vy * content.W
 				screenY := content.Y + vy
@@ -396,6 +454,9 @@ func renderSinglePane(
 		topAbsRow := view.TopAbsRow
 		selActive := view.SelActive
 		selR0, selC0, selR1, selC1 := view.SelR0, view.SelC0, view.SelR1, view.SelC1
+		gfxSnap := view.GraphicsSnapshot
+		var lastTouchedHostID uint32
+		var renderedHostIDs []uint32
 		var haveCachedStyle bool
 		var lastUVStyle uv.Style
 		var lastTcellStyle tcell.Style
@@ -408,16 +469,23 @@ func renderSinglePane(
 			if matchRows != nil {
 				rowMatches = matchRows[absRow]
 			}
+			var prevRowPlaceholder bool
+			var prevRowFg24 uint32
+			var prevRowMSB uint32
+
 			for vx := 0; vx < vtWidth; vx++ {
 				cell := view.CellAt(vx, vy)
 				str := " "
 				cellStyle := defaultCellStyle
 				width := 1
+				isPlaceholder := false
+				var placeholderFg tcell.Color
 
 				if cell != nil {
 					if cell.Width == 0 {
 						// Normal continuation columns of wide glyphs are skipped via vx += width-1 below,
 						// so any cell.Width == 0 reached here is orphaned — clear it cleanly.
+						prevRowPlaceholder = false
 						screen.Put(content.X+vx, screenY, " ", defaultCellStyle)
 						if cacheCells != nil {
 							cacheCells[rowOff+vx] = cachedPaneCell{str: " ", style: defaultCellStyle, width: 1}
@@ -425,59 +493,153 @@ func renderSinglePane(
 						continue
 					}
 					width = cell.Width
-					if haveCachedStyle &&
-						cell.Style.Attrs == lastUVStyle.Attrs &&
-						cell.Style.Underline == lastUVStyle.Underline &&
-						cell.Style.Fg == lastUVStyle.Fg &&
-						cell.Style.Bg == lastUVStyle.Bg {
-						cellStyle = lastTcellStyle
-					} else {
-						lastUVStyle = cell.Style
-						lastTcellStyle = ConvertStyle(cell.Style)
-						if paneBg != tcell.ColorDefault {
-							if cell.Style.Bg == nil {
-								lastTcellStyle = lastTcellStyle.Background(paneBg)
-							}
-							if cell.Style.Fg == nil && pal.Text != tcell.ColorDefault {
-								lastTcellStyle = lastTcellStyle.Foreground(pal.Text)
-							}
-						}
-						haveCachedStyle = true
-						cellStyle = lastTcellStyle
-					}
-					if cell.Link.URL != "" {
-						cellStyle = cellStyle.Underline(true)
-					}
 					if cell.Content != "" {
 						str = cell.Content
 					}
-					// Never allow a wide glyph (e.g. from a wider frozen snapshot during shrink)
-					// to spill its trailing column past the pane's right content edge.
-					if width > 1 && vx+width > vtWidth {
-						str = " "
-						width = 1
+
+					if vt.IsKittyPlaceholder(str) {
+						fg24, hasFg := decodeKittyColorID(cell.Style.Fg)
+						placementID, _ := decodeKittyColorID(cell.Style.UnderlineColor)
+						diacCount := 0
+						thirdOffset := -1
+						var thirdRune rune
+						for off := 4; off < len(str); {
+							r, sz := utf8.DecodeRuneInString(str[off:])
+							if sz <= 0 {
+								break
+							}
+							diacCount++
+							if diacCount == 3 {
+								thirdOffset = off
+								thirdRune = r
+								break
+							}
+							off += sz
+						}
+						var msb uint32
+						if diacCount >= 3 {
+							if idx, ok := vt.KittyDiacriticIndex(thirdRune); ok && idx >= 0 && idx <= 255 {
+								msb = uint32(idx)
+							}
+							if thirdOffset > 0 {
+								str = str[:thirdOffset]
+							}
+						} else if prevRowPlaceholder && prevRowFg24 == fg24 {
+							msb = prevRowMSB
+						}
+						prevRowPlaceholder = true
+						prevRowFg24 = fg24
+						prevRowMSB = msb
+
+						paneImageID := (msb << 24) | fg24
+						var hostID uint32
+						var mapped bool
+						if hasFg && gfxSnap != nil {
+							hostID, mapped = gfxSnap.Lookup(paneImageID, placementID)
+						}
+						if mapped && hostID != 0 {
+							isPlaceholder = true
+							placeholderFg = tcell.NewRGBColor(
+								int32((hostID>>16)&0xff),
+								int32((hostID>>8)&0xff),
+								int32(hostID&0xff),
+							)
+							cellBg := ConvertColor(cell.Style.Bg)
+							if cell.Style.Bg == nil && paneBg != tcell.ColorDefault {
+								cellBg = paneBg
+							}
+							cellStyle = tcell.StyleDefault.Foreground(placeholderFg).Background(cellBg).Underline(false)
+							width = 1
+							if hostID != lastTouchedHostID {
+								lastTouchedHostID = hostID
+								if gfxTracker != nil {
+									gfxTracker.TouchHostGraphicsID(hostID)
+								}
+								if cacheEntry != nil {
+									renderedHostIDs = appendUniqueUint32(renderedHostIDs, hostID)
+								}
+							}
+						} else {
+							// Unmapped/evicted/stale replayed U+10EEEE cell: blank cleanly so raw IDs never leak to host.
+							str = " "
+							cellStyle = defaultCellStyle
+							width = 1
+						}
+					} else {
+						prevRowPlaceholder = false
+						if haveCachedStyle &&
+							cell.Style.Attrs == lastUVStyle.Attrs &&
+							cell.Style.Underline == lastUVStyle.Underline &&
+							cell.Style.Fg == lastUVStyle.Fg &&
+							cell.Style.Bg == lastUVStyle.Bg {
+							cellStyle = lastTcellStyle
+						} else {
+							lastUVStyle = cell.Style
+							lastTcellStyle = ConvertStyle(cell.Style)
+							if paneBg != tcell.ColorDefault {
+								if cell.Style.Bg == nil {
+									lastTcellStyle = lastTcellStyle.Background(paneBg)
+								}
+								if cell.Style.Fg == nil && pal.Text != tcell.ColorDefault {
+									lastTcellStyle = lastTcellStyle.Foreground(pal.Text)
+								}
+							}
+							haveCachedStyle = true
+							cellStyle = lastTcellStyle
+						}
+						if cell.Link.URL != "" {
+							cellStyle = cellStyle.Underline(true)
+						}
+						// Never allow a wide glyph (e.g. from a wider frozen snapshot during shrink)
+						// to spill its trailing column past the pane's right content edge.
+						if width > 1 && vx+width > vtWidth {
+							str = " "
+							width = 1
+						}
 					}
+				} else {
+					prevRowPlaceholder = false
 				}
 
-				if cm != nil {
-					if cm.CursorRow == absRow && cm.CursorCol == vx {
-						cellStyle = cmCursorStyle
-					} else if cm.Visual && inCopySelection(cm, absRow, vx) {
-						cellStyle = selStyle
-					} else if m, ok := searchMatchAtCol(rowMatches, vx); ok {
-						if cm.CursorRow == m.AbsRow && cm.CursorCol >= m.StartCol && cm.CursorCol <= m.EndCol {
-							cellStyle = curMatchStyle
-						} else {
-							cellStyle = matchStyle
+				if isPlaceholder {
+					// Protect Kitty placeholder foreground (24-bit hostID) and Underline(false) from
+					// Copy Mode, selection, search, link hover, and dim_inactive_panes overrides.
+					if cm != nil {
+						if cm.CursorRow == absRow && cm.CursorCol == vx {
+							cellStyle = cellStyle.Background(pal.Focus).Foreground(placeholderFg).Underline(false)
+						} else if cm.Visual && inCopySelection(cm, absRow, vx) {
+							cellStyle = cellStyle.Background(pal.SelectionBg).Foreground(placeholderFg).Underline(false)
+						} else if m, ok := searchMatchAtCol(rowMatches, vx); ok {
+							if cm.CursorRow == m.AbsRow && cm.CursorCol >= m.StartCol && cm.CursorCol <= m.EndCol {
+								cellStyle = cellStyle.Background(pal.Focus).Foreground(placeholderFg).Underline(false)
+							} else {
+								cellStyle = cellStyle.Background(pal.Yellow).Foreground(placeholderFg).Underline(false)
+							}
 						}
-					} else if hasCurLink && absRow == curLink.AbsRow && vx >= curLink.StartCol && vx <= curLink.EndCol {
-						cellStyle = cellStyle.Underline(true).Foreground(pal.Teal)
+					} else if selActive && inRange(absRow, vx, selR0, selC0, selR1, selC1) {
+						cellStyle = cellStyle.Background(pal.SelectionBg).Foreground(placeholderFg).Underline(false)
 					}
-				} else if selActive && inRange(absRow, vx, selR0, selC0, selR1, selC1) {
-					cellStyle = selStyle
-				}
-				if dimPane {
-					cellStyle = cellStyle.Dim(true)
+				} else {
+					if cm != nil {
+						if cm.CursorRow == absRow && cm.CursorCol == vx {
+							cellStyle = cmCursorStyle
+						} else if cm.Visual && inCopySelection(cm, absRow, vx) {
+							cellStyle = selStyle
+						} else if m, ok := searchMatchAtCol(rowMatches, vx); ok {
+							if cm.CursorRow == m.AbsRow && cm.CursorCol >= m.StartCol && cm.CursorCol <= m.EndCol {
+								cellStyle = curMatchStyle
+							} else {
+								cellStyle = matchStyle
+							}
+						} else if hasCurLink && absRow == curLink.AbsRow && vx >= curLink.StartCol && vx <= curLink.EndCol {
+							cellStyle = cellStyle.Underline(true).Foreground(pal.Teal)
+						}
+					} else if selActive && inRange(absRow, vx, selR0, selC0, selR1, selC1) {
+						cellStyle = selStyle
+					}
+					if dimPane {
+						cellStyle = cellStyle.Dim(true)
+					}
 				}
 
 				screen.Put(content.X+vx, screenY, str, cellStyle)
@@ -501,6 +663,7 @@ func renderSinglePane(
 			cacheEntry.bg = paneBg
 			cacheEntry.fg = pal.Text
 			cacheEntry.dimmed = dimPane
+			cacheEntry.hostIDs = renderedHostIDs
 			cacheEntry.lastFrame = cache.frame
 		}
 	})

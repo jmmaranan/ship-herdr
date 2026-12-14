@@ -140,9 +140,9 @@ func main() {
 	}
 	defer client.Close()
 
-	// Probe host terminal colors/cell size (for "terminal" theme & CSI 16t/Mode 2031 FACTS)
-	// before tcell takes ownership of stdin/stdout.
-	hostDisplay := app.ProbeHostDisplay()
+	// Probe host terminal colors/cell size/Kitty graphics support (for "terminal" theme,
+	// CSI 16t/Mode 2031 FACTS, and Kitty graphics passthrough) before tcell takes ownership.
+	hostInfo := app.ProbeHostDisplayInfo()
 
 	screen, err := tcell.NewScreen()
 	if err != nil {
@@ -161,16 +161,18 @@ func main() {
 	}
 
 	application := app.New(screen, client, app.Options{
-		Version:        version,
-		HostDisplay:    hostDisplay,
-		Session:        *sessionFlag,
-		Socket:         *socketFlag,
-		ControlSocket:  *controlSockFlag,
-		Takeover:       *takeoverFlag,
-		HCBinary:       hcBin,
-		ConfigPath:     *configFlag,
-		ThemeOverride:  *themeFlag,
-		LayoutOverride: *layoutFlag,
+		Version:           version,
+		HostDisplay:       hostInfo.Display,
+		HostKittyGraphics: hostInfo.KittyGraphics,
+		HostKittyShm:      hostInfo.KittyShm,
+		Session:           *sessionFlag,
+		Socket:            *socketFlag,
+		ControlSocket:     *controlSockFlag,
+		Takeover:          *takeoverFlag,
+		HCBinary:          hcBin,
+		ConfigPath:        *configFlag,
+		ThemeOverride:     *themeFlag,
+		LayoutOverride:    *layoutFlag,
 	})
 	defer application.CloseClient()
 	if err := application.Run(ctx); err != nil {

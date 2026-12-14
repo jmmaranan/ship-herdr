@@ -13,9 +13,40 @@ import (
 )
 
 // askDisplaySeq asks the outer host terminal for its default foreground (OSC 10),
-// background (OSC 11), cursor color (OSC 12), and cell pixel size (CSI 16t),
+// background (OSC 11), cursor color (OSC 12), cell pixel size (CSI 16t), Kitty
+// Graphics Protocol capability (APC G a=q), and terminal identity (XTVERSION CSI >0q),
 // followed by DA1 (CSI c) as an end-of-reply sentinel. Mirrors hc attach.
-const askDisplaySeq = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\x1b[16t\x1b[c"
+const askDisplaySeq = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\x1b[16t\x1b_Gi=31337,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[>0q\x1b[c"
+
+// HostDisplayInfo holds outer host terminal facts probed at startup before tcell initializes.
+type HostDisplayInfo struct {
+	Display       hc.Display
+	KittyQueryOK  bool
+	KittyShmOK    bool
+	HostVersion   string // XTVERSION reply payload (e.g. "ghostty 1.1.3", "kitty(0.40.0)")
+	KittyGraphics bool   // true only when KittyQueryOK && host is known to support U=1 placeholders
+	KittyShm      bool   // true only when KittyGraphics && host verified local /dev/shm (t=s) access
+}
+
+// HostSupportsKittyUnicodePlaceholders reports whether the outer terminal is known to
+// support Kitty Graphics Unicode placeholders (U=1). Requires Ghostty or Kitty via
+// XTVERSION (works even across SSH) or local environment variables when XTVERSION is absent.
+func HostSupportsKittyUnicodePlaceholders(hostVersion, termProgram, term, kittyWindowID string) bool {
+	if hv := strings.ToLower(strings.TrimSpace(hostVersion)); hv != "" {
+		return strings.Contains(hv, "ghostty") || strings.Contains(hv, "kitty")
+	}
+	if strings.EqualFold(strings.TrimSpace(termProgram), "ghostty") {
+		return true
+	}
+	if strings.TrimSpace(kittyWindowID) != "" {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(term)) {
+	case "xterm-ghostty", "xterm-kitty":
+		return true
+	}
+	return false
+}
 
 // DisplayFactsForPalette builds the herdr-core Display facts (used by herdr-core to answer
 // OSC 10/11/12, CSI ?996n, CSI 16t, and emit DEC mode 2031 CSI ?997;1|2n updates) from the
@@ -124,6 +155,24 @@ func colorToHex(c tcell.Color) string {
 // ParseDisplayReplies extracts OSC 10/11/12 color replies, CSI 6;H;Wt cell pixel size replies,
 // and the DA1 sentinel from raw terminal reply bytes. Returns true once DA1 has been observed.
 func ParseDisplayReplies(input []byte, facts *hc.Display) bool {
+	if facts == nil {
+		var dummy HostDisplayInfo
+		return ParseHostDisplayReplies(input, &dummy)
+	}
+	info := HostDisplayInfo{Display: *facts}
+	done := ParseHostDisplayReplies(input, &info)
+	*facts = info.Display
+	return done
+}
+
+// ParseHostDisplayReplies extracts OSC 10/11/12 colors, CSI 6;H;Wt cell pixel size,
+// Kitty Graphics a=q capability reply (`\x1b_Gi=31337;OK\x1b\\` or BEL), and the DA1
+// sentinel from raw terminal reply bytes. Returns true once DA1 has been observed.
+func ParseHostDisplayReplies(input []byte, info *HostDisplayInfo) bool {
+	if info == nil {
+		return false
+	}
+	facts := &info.Display
 	done := false
 	i := 0
 	for i < len(input) {
@@ -150,6 +199,27 @@ func ParseDisplayReplies(input []byte, facts *hc.Display) bool {
 						facts.Cursor = &hex
 					}
 				}
+				i += seqLen
+				continue
+			}
+		}
+		if bytes.HasPrefix(tail, []byte("\x1b_G")) {
+			bodyEnd, seqLen := findOSCEnd(tail)
+			if seqLen > 0 {
+				body := tail[3:bodyEnd]
+				if bytes.Equal(body, []byte("i=31337;OK")) {
+					info.KittyQueryOK = true
+				} else if bytes.Equal(body, []byte("i=31338;OK")) {
+					info.KittyShmOK = true
+				}
+				i += seqLen
+				continue
+			}
+		}
+		if bytes.HasPrefix(tail, []byte("\x1bP>|")) {
+			bodyEnd, seqLen := findOSCEnd(tail)
+			if seqLen > 0 {
+				info.HostVersion = strings.TrimSpace(string(tail[4:bodyEnd]))
 				i += seqLen
 				continue
 			}
@@ -230,23 +300,23 @@ func parseX11RGB(body []byte) string {
 	return fmt.Sprintf("#%02x%02x%02x", rgb[0], rgb[1], rgb[2])
 }
 
-// incompleteDisplayTail returns the index where a trailing incomplete ESC/CSI/OSC sequence
+// incompleteDisplayTail returns the index where a trailing incomplete ESC/CSI/OSC/APC sequence
 // begins (or len(buf) if complete) so chunked reads never split a display reply.
 func incompleteDisplayTail(buf []byte) int {
 	trailingEsc := -1
-	for i := len(buf) - 1; i >= 0 && len(buf)-i <= 64; i-- {
+	for i := len(buf) - 1; i >= 0 && len(buf)-i <= 128; i-- {
 		if buf[i] != 0x1b {
 			continue
 		}
 		tail := buf[i:]
 		if len(tail) == 1 {
 			// A lone trailing ESC may be the first byte of an ST (\x1b\\) closing an earlier
-			// OSC sequence — keep scanning backward for an unclosed \x1b] before settling on i.
+			// OSC or APC sequence — keep scanning backward before settling on i.
 			trailingEsc = i
 			continue
 		}
 		switch tail[1] {
-		case ']':
+		case ']', '_', 'P':
 			if _, seqLen := findOSCEnd(tail); seqLen == 0 {
 				return i
 			}

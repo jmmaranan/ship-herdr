@@ -1184,6 +1184,11 @@ func (a *App) editScrollback() {
 	cmd.Stderr = os.Stderr
 	_ = cmd.Run()
 	_ = a.screen.Resume()
+	a.mouseMotionEnabled = false
+	a.mouseCapBtn = -1
+	a.mouseCapPane = 0
+	a.mouseHoverPane = 0
+	clear(a.directPlaced)
 	if a.cfg.Mouse {
 		a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
 	}

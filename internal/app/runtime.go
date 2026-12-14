@@ -55,6 +55,7 @@ func (a *App) evictIdleBackgroundRuntimes(now time.Time) {
 	type bgCandidate struct {
 		paneID       layout.PaneID
 		lastViewedAt time.Time
+		hasGraphics  bool
 	}
 	var candidates []bgCandidate
 	a.runtimesMu.Lock()
@@ -79,6 +80,7 @@ func (a *App) evictIdleBackgroundRuntimes(now time.Time) {
 		candidates = append(candidates, bgCandidate{
 			paneID:       pid,
 			lastViewedAt: rt.lastViewedAt,
+			hasGraphics:  rt.vt != nil && rt.vt.HasGraphicsImages(),
 		})
 	}
 	a.runtimesMu.Unlock()
@@ -94,7 +96,14 @@ func (a *App) evictIdleBackgroundRuntimes(now time.Time) {
 	})
 
 	evicted := 0
+	protectedGfx := 0
 	for i, c := range candidates {
+		// Protect up to maxProtectedGraphicsBgPanes background panes with active Kitty images
+		// from the 2-minute idle sweep since herdr-core re-attach replay drops APC G state.
+		if c.hasGraphics && protectedGfx < maxProtectedGraphicsBgPanes {
+			protectedGfx++
+			continue
+		}
 		overCap := i >= maxHotBackgroundPanes
 		expired := !c.lastViewedAt.IsZero() && now.Sub(c.lastViewedAt) >= idleBackgroundPaneTTL
 		if overCap || expired {
@@ -242,6 +251,7 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 		// without forwarding duplicate DA1/DA2/CPR/OSC/Mode-2048 replies into herdr-core
 		// (herdr-core answers terminal queries authoritatively for all attached viewers).
 		pvt.DrainReplies(func([]byte) {})
+		a.configurePaneGraphics(paneID, addr, pvt)
 		if canAttach {
 			pvt.BeginAttachHold()
 		}
@@ -257,6 +267,15 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 			ptyRows:          initRows,
 			resizeFreezeWake: make(chan struct{}, 1),
 		}
+		curRT := rt
+		pvt.SetGraphicsReplyHandler(func(rep []byte) {
+			a.runtimesMu.RLock()
+			s := curRT.stream
+			a.runtimesMu.RUnlock()
+			if s != nil {
+				_ = s.SendAutomaticInput(rep)
+			}
+		})
 		a.runtimes[paneID] = rt
 	}
 
@@ -652,8 +671,8 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 				data := ev.Data
 				var pending *hc.StreamEvent
 				// Coalesce immediately available FrameData chunks so rapid redraws
-				// take one PaneVT write lock and one flow-control credit frame.
-				const maxBatch = 128 * 1024
+				// and large chunked Kitty graphics uploads take fewer PaneVT locks.
+				const maxBatch = 512 * 1024
 				for len(data) < maxBatch {
 					select {
 					case nextEv, ok := <-stream.Events():
@@ -684,6 +703,7 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 				_ = stream.SendCredit(clampUint32(len(data)))
 				wasSync := rt.vt.SyncActive()
 				was2048 := rt.vt.InBandResizeEnabled()
+				wasGfxUpload := rt.vt.GraphicsUploadInFlight()
 				hasClear := vt.ContainsScreenClear(data)
 				if hasClear && !wasSync {
 					rt.vt.FreezeViewport()
@@ -720,9 +740,15 @@ func (a *App) readStreamLoop(rt *paneRuntime, stream *hc.Stream) {
 				if rt.vt.SyncActive() {
 					stopBurstTimer()
 					armSyncTimer()
+				} else if rt.vt.GraphicsUploadInFlight() {
+					// Defer TUI redraws while a multi-chunk (m=1) Kitty upload is mid-flight;
+					// host graphics flushing is held until m=0 anyway. Arm burstTimer as a
+					// fallback in case a crashed client never finishes the chunk stream.
+					stopSyncTimer()
+					armBurstTimer()
 				} else {
 					stopSyncTimer()
-					if (syncCompleted || wasFrozen) && !rt.vt.IsFrozen() {
+					if (syncCompleted || wasFrozen || wasGfxUpload) && !rt.vt.IsFrozen() {
 						stopBurstTimer()
 						attachHolding = false
 						recentResizeUntil = time.Time{}

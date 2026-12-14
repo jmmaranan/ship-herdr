@@ -57,6 +57,69 @@ func TestParseDisplayRepliesAndIncompleteTail(t *testing.T) {
 	}
 }
 
+func TestParseHostDisplayRepliesKittyProbeAndSplitAPC(t *testing.T) {
+	// 1. Kitty Graphics OK reply (ST) + XTVERSION DCS split right before '\\' alongside OSC + CSI 16t + DA1.
+	chunksST := [][]byte{
+		[]byte("\x1b]10;rgb:c0/ca/f5\x1b\\\x1b[6;20;10t\x1b_Gi=31337;OK\x1b"),
+		[]byte("\\\x1bP>|ghostty 1.1.3\x1b"),
+		[]byte("\\\x1b[?62;22c"),
+	}
+	var infoST HostDisplayInfo
+	var carry []byte
+	done := false
+	for _, ch := range chunksST {
+		carry = append(carry, ch...)
+		cut := incompleteDisplayTail(carry)
+		if cut > 0 {
+			if ParseHostDisplayReplies(carry[:cut], &infoST) {
+				done = true
+			}
+			carry = append(carry[:0], carry[cut:]...)
+		}
+	}
+	if !done || !infoST.KittyQueryOK || infoST.HostVersion != "ghostty 1.1.3" {
+		t.Fatalf("expected done=true, KittyQueryOK=true, HostVersion=ghostty 1.1.3, got done=%v info=%+v", done, infoST)
+	}
+	if infoST.Display.Cell == nil || *infoST.Display.Cell != [2]uint32{10, 20} {
+		t.Fatalf("cell = %v, want [10 20]", infoST.Display.Cell)
+	}
+
+	// 2. BEL-terminated Kitty Graphics OK reply + local shm probe (i=31338;OK) are detected.
+	var infoBEL HostDisplayInfo
+	if !ParseHostDisplayReplies([]byte("\x1b_Gi=31337;OK\x07\x1b_Gi=31338;OK\x1b\\\x1b[?62;22c"), &infoBEL) || !infoBEL.KittyQueryOK || !infoBEL.KittyShmOK {
+		t.Fatalf("expected KittyQueryOK=true and KittyShmOK=true, got %+v", infoBEL)
+	}
+
+	// 2b. ENOENT on shm probe (e.g. remote SSH session) keeps KittyShmOK=false while KittyQueryOK=true.
+	var infoShmFail HostDisplayInfo
+	if !ParseHostDisplayReplies([]byte("\x1b_Gi=31337;OK\x1b\\\x1b_Gi=31338;ENOENT:no such file\x1b\\\x1b[?62;22c"), &infoShmFail) || !infoShmFail.KittyQueryOK || infoShmFail.KittyShmOK {
+		t.Fatalf("expected KittyQueryOK=true, KittyShmOK=false on ENOENT, got %+v", infoShmFail)
+	}
+
+	// 3. Non-supporting host (DA1 only, no APC G reply) reports KittyQueryOK=false.
+	var infoNoGfx HostDisplayInfo
+	if !ParseHostDisplayReplies([]byte("\x1b[?62;22c"), &infoNoGfx) || infoNoGfx.KittyQueryOK {
+		t.Fatalf("expected KittyQueryOK=false when only DA1 arrives, got %+v", infoNoGfx)
+	}
+
+	// 4. M2 U=1 host gating: Ghostty & Kitty pass (via XTVERSION or env), Konsole/WezTerm/unknown are gated off.
+	if !HostSupportsKittyUnicodePlaceholders("ghostty 1.1.3", "", "", "") {
+		t.Errorf("expected Ghostty XTVERSION accepted even without env vars (SSH case)")
+	}
+	if !HostSupportsKittyUnicodePlaceholders("kitty(0.40.0)", "", "", "") {
+		t.Errorf("expected Kitty XTVERSION accepted")
+	}
+	if !HostSupportsKittyUnicodePlaceholders("", "ghostty", "xterm-256color", "") {
+		t.Errorf("expected TERM_PROGRAM=ghostty fallback accepted when XTVERSION empty")
+	}
+	if HostSupportsKittyUnicodePlaceholders("WezTerm 20240203", "ghostty", "xterm-ghostty", "") {
+		t.Errorf("expected non-Ghostty/Kitty XTVERSION rejected even if stale env vars present")
+	}
+	if HostSupportsKittyUnicodePlaceholders("Konsole 24.08", "", "", "") {
+		t.Errorf("expected Konsole XTVERSION rejected")
+	}
+}
+
 func TestDisplayFactsForPalette(t *testing.T) {
 	hostFg := "#eeeeee"
 	hostBg := "#121314"

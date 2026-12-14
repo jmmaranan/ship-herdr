@@ -23,6 +23,7 @@ type Config struct {
 	StatusIndicators     string                         `toml:"status_indicators"`     // "dots", "symbols"
 	AnimateSpinner       bool                           `toml:"animate_spinner"`
 	DimInactivePanes     bool                           `toml:"dim_inactive_panes"` // subtly dim unfocused split panes so the active pane stands out
+	Graphics             string                         `toml:"graphics"`           // "auto" (Kitty graphics when outer host supports it) or "off"
 	Notifications        string                         `toml:"notifications"`      // "auto", "osc", "desktop", "off"
 	BellOnAlert          bool                           `toml:"bell_on_alert"`
 	LayoutMode           string                         `toml:"layout_mode"`       // "auto", "desktop", "mobile"
@@ -256,6 +257,7 @@ func Default() Config {
 		StatusIndicators:     "dots",
 		AnimateSpinner:       true,
 		DimInactivePanes:     false,
+		Graphics:             "auto",
 		Notifications:        "auto",
 		BellOnAlert:          false,
 		LayoutMode:           "auto",
@@ -386,6 +388,15 @@ func Load(path string) (Config, *Keymap, []string) {
 	}
 
 	cfg.FocusColor = NormalizeFocusColor(cfg.FocusColor)
+	switch strings.ToLower(strings.TrimSpace(cfg.Graphics)) {
+	case "", "auto":
+		cfg.Graphics = "auto"
+	case "off":
+		cfg.Graphics = "off"
+	default:
+		diags = append(diags, fmt.Sprintf("unknown graphics mode %q (want auto or off); using auto", cfg.Graphics))
+		cfg.Graphics = "auto"
+	}
 	switch strings.ToLower(strings.TrimSpace(cfg.RowDensity)) {
 	case "comfortable", "compact":
 		cfg.RowDensity = strings.ToLower(strings.TrimSpace(cfg.RowDensity))

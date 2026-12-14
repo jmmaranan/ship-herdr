@@ -24,51 +24,101 @@ func (a *App) resetModalDrag() {
 	a.modalDragHitAddr = ""
 }
 
-func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
+func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) bool {
 	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
+		a.mouseCapBtn = -1
+		a.mouseCapPane = 0
+		a.mouseHoverPane = 0
 		a.handleModalMouse(ctx, ev)
-		return
+		return true
 	}
 	a.modalMouseDown = false
 	a.resetModalDrag()
 	x, y := ev.Position()
 	btn := ev.Buttons()
+	mods := ev.Modifiers()
+
+	// Ongoing forwarded mouse press inside a mouse-tracking pane (drag & release).
+	if a.mouseCapBtn >= 0 {
+		col := x - a.mouseCapRect.X
+		row := y - a.mouseCapRect.Y
+		if col < 0 {
+			col = 0
+		} else if a.mouseCapRect.W > 0 && col >= a.mouseCapRect.W {
+			col = a.mouseCapRect.W - 1
+		}
+		if row < 0 {
+			row = 0
+		} else if a.mouseCapRect.H > 0 && row >= a.mouseCapRect.H {
+			row = a.mouseCapRect.H - 1
+		}
+		pvt := a.PaneVT(a.mouseCapPane)
+		cw, ch := a.hostCellPixels()
+		if btn&(tcell.Button1|tcell.Button2|tcell.Button3) == 0 {
+			if pvt != nil {
+				if seq := pvt.EncodeMouseEvent(a.mouseCapBtn, true, false, mods, col, row, cw, ch); len(seq) > 0 {
+					a.sendPaneMouse(a.mouseCapPane, seq)
+				}
+			}
+			a.mouseCapBtn = -1
+			a.mouseCapPane = 0
+			a.mouseHoverPane = 0
+			return false
+		}
+		if col == a.mouseCapLastCol && row == a.mouseCapLastRow && mods == a.mouseCapLastMods {
+			return false
+		}
+		a.mouseCapLastCol = col
+		a.mouseCapLastRow = row
+		a.mouseCapLastMods = mods
+		if pvt != nil {
+			if seq := pvt.EncodeMouseEvent(a.mouseCapBtn, false, true, mods, col, row, cw, ch); len(seq) > 0 {
+				a.sendPaneMouse(a.mouseCapPane, seq)
+			}
+		}
+		return false
+	}
 
 	// Mouse wheel: horizontal scroll (WheelLeft/WheelRight or Shift+Wheel) or vertical scrollback.
 	if btn&(tcell.WheelLeft|tcell.WheelRight) != 0 {
-		a.handleDrawerWheelHorizontal(x, y, btn&tcell.WheelLeft != 0)
-		return
+		left := btn&tcell.WheelLeft != 0
+		if a.tryForwardPaneMouseWheel(x, y, left, true, mods) {
+			return false
+		}
+		a.handleDrawerWheelHorizontal(x, y, left)
+		return true
 	}
 	if btn&tcell.WheelUp != 0 || btn&tcell.WheelDown != 0 {
 		up := btn&tcell.WheelUp != 0
-		if ev.Modifiers()&tcell.ModShift != 0 && a.handleDrawerWheelHorizontal(x, y, up) {
-			return
+		if mods&tcell.ModShift != 0 && a.handleDrawerWheelHorizontal(x, y, up) {
+			return true
 		}
-		a.handleMouseWheel(x, y, up)
-		return
+		return a.handleMouseWheel(x, y, up, mods)
 	}
 
 	// Ongoing drag handling.
 	if a.drag.kind != dragNone {
 		if btn&tcell.Button1 == 0 {
 			a.finishMouseDrag(ctx)
-			return
+			return true
 		}
 		a.updateMouseDrag(ctx, x, y)
-		return
+		return true
 	}
 
 	// Right-click (Button2) or middle-click (Button3):
-	// - On a tab pill: confirm-close tab.
-	// - On a HERD agent row or SPACES workspace row: open M3 Row Action Menu.
+	// Forward to mouse-tracking panes first (unless Shift held); otherwise open ship menus.
 	if btn&(tcell.Button2|tcell.Button3) != 0 {
+		if handled, uiChanged := a.tryForwardPaneMousePress(ctx, x, y, btn, mods); handled {
+			return uiChanged
+		}
 		for _, hit := range a.geom.TabHits {
 			if hit.Rect.Contains(x, y) {
 				if m := a.confirmCloseTabModal(a.state.ActiveWorkspace, hit.TabIdx); m != nil {
 					a.state.Modal = m
 					a.modalMouseDown = true
 				}
-				return
+				return true
 			}
 		}
 		for _, hit := range a.geom.SidebarVisibleRows {
@@ -79,7 +129,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 					a.openAgentRowActionsModal(row.Entry)
 					a.anchorModalDesktop(x, y)
 					a.modalMouseDown = true
-					return
+					return true
 				}
 			}
 		}
@@ -91,17 +141,199 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 				a.openWorkspaceRowActionsModal(hit.Index)
 				a.anchorModalDesktop(x, y)
 				a.modalMouseDown = true
-				return
+				return true
 			}
 		}
-		return
+		return false
+	}
+
+	// Hover motion (ButtonNone) when a visible pane subscribed to DEC mode 1003.
+	// Return false so high-frequency mouse movement does not trigger redundant TUI redraws.
+	if btn == tcell.ButtonNone {
+		a.tryForwardPaneMouseHover(x, y, mods)
+		return false
 	}
 
 	// Only handle primary button press below.
 	if btn&tcell.Button1 == 0 {
+		return false
+	}
+	if handled, uiChanged := a.tryForwardPaneMousePress(ctx, x, y, tcell.Button1, mods); handled {
+		return uiChanged
+	}
+	a.handlePrimaryClick(ctx, x, y, mods, false)
+	return true
+}
+
+func (a *App) syncMouseMotionMode() {
+	if !a.cfg.Mouse || a.screen == nil {
 		return
 	}
-	a.handlePrimaryClick(ctx, x, y, ev.Modifiers(), false)
+	wantMotion := false
+	for _, pr := range a.geom.Panes {
+		if pvt := a.PaneVT(pr.ID); pvt != nil && pvt.MouseAnyMotionEnabled() {
+			wantMotion = true
+			break
+		}
+	}
+	if wantMotion == a.mouseMotionEnabled {
+		return
+	}
+	a.mouseMotionEnabled = wantMotion
+	if wantMotion {
+		a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents | tcell.MouseMotionEvents)
+	} else {
+		a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)
+	}
+}
+
+func (a *App) sendPaneMouse(paneID layout.PaneID, seq []byte) {
+	if len(seq) == 0 {
+		return
+	}
+	var stream *hc.Stream
+	a.runtimesMu.RLock()
+	if rt := a.runtimes[paneID]; rt != nil {
+		stream = rt.stream
+	}
+	a.runtimesMu.RUnlock()
+	if stream != nil {
+		_ = stream.SendInput(seq)
+	}
+}
+
+func (a *App) panesOverlayBlocked() bool {
+	return a.geom.MobileInboxOpen || (a.geom.DrawerOpen && a.geom.DrawerDock == ui.DockNone)
+}
+
+func (a *App) tryForwardPaneMousePress(ctx context.Context, x, y int, btn tcell.ButtonMask, mods tcell.ModMask) (handled bool, uiChanged bool) {
+	if mods&tcell.ModShift != 0 || a.panesOverlayBlocked() {
+		return false, false
+	}
+	if a.state.Mode != state.ModeNormal && a.state.Mode != state.ModeNavigate && a.state.Mode != state.ModeDrawer {
+		return false, false
+	}
+	var xtermBtn int
+	switch {
+	case btn&tcell.Button1 != 0:
+		xtermBtn = 0
+	case btn&tcell.Button3 != 0:
+		xtermBtn = 1 // tcell Button3 = middle button
+	case btn&tcell.Button2 != 0:
+		xtermBtn = 2 // tcell Button2 = right button
+	default:
+		return false, false
+	}
+	for _, pr := range a.geom.Panes {
+		if !pr.Inner.Contains(x, y) {
+			continue
+		}
+		pvt := a.PaneVT(pr.ID)
+		if pvt == nil || pvt.IsScrolled() || !pvt.MouseTrackingEnabled() {
+			return false, false
+		}
+		if a.state.Mode != state.ModeNormal {
+			a.state.Mode = state.ModeNormal
+			a.recomputeAndSync(ctx)
+			uiChanged = true
+		}
+		if tab := a.state.CurrentTab(); tab != nil && tab.Layout != nil && tab.Layout.Focus != pr.ID {
+			if tab.Layout.SetFocus(pr.ID) {
+				a.state.MarkFocusedSeen()
+				a.state.StateDirty = true
+				a.recomputeAndSync(ctx)
+				uiChanged = true
+			}
+		}
+		col := x - pr.Inner.X
+		row := y - pr.Inner.Y
+		cw, ch := a.hostCellPixels()
+		seq := pvt.EncodeMouseEvent(xtermBtn, false, false, mods, col, row, cw, ch)
+		if len(seq) == 0 {
+			return false, uiChanged
+		}
+		a.sendPaneMouse(pr.ID, seq)
+		a.mouseCapPane = pr.ID
+		a.mouseCapBtn = xtermBtn
+		a.mouseCapRect = pr.Inner
+		a.mouseCapLastCol = col
+		a.mouseCapLastRow = row
+		a.mouseCapLastMods = mods
+		a.mouseHoverPane = 0
+		return true, uiChanged
+	}
+	return false, false
+}
+
+func (a *App) tryForwardPaneMouseHover(x, y int, mods tcell.ModMask) {
+	if mods&tcell.ModShift != 0 || a.state.Mode != state.ModeNormal || a.panesOverlayBlocked() {
+		a.mouseHoverPane = 0
+		return
+	}
+	for _, pr := range a.geom.Panes {
+		if !pr.Inner.Contains(x, y) {
+			continue
+		}
+		pvt := a.PaneVT(pr.ID)
+		if pvt == nil || pvt.IsScrolled() || !pvt.MouseAnyMotionEnabled() {
+			a.mouseHoverPane = 0
+			return
+		}
+		col := x - pr.Inner.X
+		row := y - pr.Inner.Y
+		if a.mouseHoverPane == pr.ID && a.mouseHoverCol == col && a.mouseHoverRow == row && a.mouseHoverMods == mods {
+			return
+		}
+		a.mouseHoverPane = pr.ID
+		a.mouseHoverCol = col
+		a.mouseHoverRow = row
+		a.mouseHoverMods = mods
+		cw, ch := a.hostCellPixels()
+		if seq := pvt.EncodeMouseEvent(3, false, true, mods, col, row, cw, ch); len(seq) > 0 {
+			a.sendPaneMouse(pr.ID, seq)
+		}
+		return
+	}
+	a.mouseHoverPane = 0
+}
+
+func (a *App) tryForwardPaneMouseWheel(x, y int, firstDir, horiz bool, mods tcell.ModMask) bool {
+	if a.panesOverlayBlocked() {
+		return false
+	}
+	for _, pr := range a.geom.Panes {
+		if !pr.Inner.Contains(x, y) {
+			continue
+		}
+		pvt := a.PaneVT(pr.ID)
+		if pvt == nil || pvt.IsScrolled() {
+			return false
+		}
+		if !pvt.MouseTrackingEnabled() && !(pvt.IsAltScreen() && !horiz) {
+			return false
+		}
+		btnCode := 65
+		if horiz {
+			if firstDir {
+				btnCode = 66
+			} else {
+				btnCode = 67
+			}
+		} else if firstDir {
+			btnCode = 64
+		}
+		cw, ch := a.hostCellPixels()
+		seq := pvt.EncodeMouseEvent(btnCode, false, false, mods, x-pr.Inner.X, y-pr.Inner.Y, cw, ch)
+		if len(seq) == 0 && pvt.IsAltScreen() && !horiz {
+			seq = []byte(fmt.Sprintf("\x1b[<%d;%d;%dM", btnCode, (x-pr.Inner.X)+1, (y-pr.Inner.Y)+1))
+		}
+		if len(seq) > 0 {
+			a.sendPaneMouse(pr.ID, seq)
+			return true
+		}
+		return false
+	}
+	return false
 }
 
 func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMask, skipTouchDrag bool) {
@@ -1351,7 +1583,7 @@ func (a *App) scrollSidebarHerdBy(delta int) {
 	}
 }
 
-func (a *App) handleMouseWheel(x, y int, up bool) {
+func (a *App) handleMouseWheel(x, y int, up bool, mods tcell.ModMask) bool {
 	rowStep := ui.EffectiveListRowStep(a.cfg, a.geom.IsMobile)
 	wheelStep := 3
 	if rowStep > 1 {
@@ -1365,13 +1597,13 @@ func (a *App) handleMouseWheel(x, y int, up bool) {
 	// 1. Sidebar Workspaces section scroll.
 	if !a.geom.SidebarWSRect.Empty() && a.geom.SidebarWSRect.Contains(x, y) {
 		a.scrollSidebarSpacesBy(delta)
-		return
+		return true
 	}
 
 	// 2. Sidebar Agents / Terminals section scroll.
 	if !a.geom.SidebarAgentRect.Empty() && a.geom.SidebarAgentRect.Contains(x, y) {
 		a.scrollSidebarHerdBy(delta)
-		return
+		return true
 	}
 
 	// 2b. Fallback anywhere inside SidebarRect (e.g. mobile header/padding zone).
@@ -1381,7 +1613,7 @@ func (a *App) handleMouseWheel(x, y int, up bool) {
 		} else {
 			a.scrollSidebarSpacesBy(delta)
 		}
-		return
+		return true
 	}
 
 	// 3. Tab bar horizontal scroll.
@@ -1397,15 +1629,19 @@ func (a *App) handleMouseWheel(x, y int, up bool) {
 				ws.TabScrollManual = true
 			}
 		}
-		return
+		return true
 	}
 
 	if a.geom.MobileInboxOpen {
-		return
+		return false
 	}
 
 	if a.handleDrawerWheel(x, y, up) {
-		return
+		return true
+	}
+
+	if a.tryForwardPaneMouseWheel(x, y, up, false, mods) {
+		return false
 	}
 
 	for _, pr := range a.geom.Panes {
@@ -1414,33 +1650,16 @@ func (a *App) handleMouseWheel(x, y int, up bool) {
 		}
 		pvt := a.PaneVT(pr.ID)
 		if pvt == nil {
-			return
-		}
-		if pvt.IsAltScreen() {
-			// Forward SGR wheel event to full-screen app (vim, less, coding agents).
-			var stream *hc.Stream
-			a.runtimesMu.RLock()
-			if rt := a.runtimes[pr.ID]; rt != nil {
-				stream = rt.stream
-			}
-			a.runtimesMu.RUnlock()
-			if stream != nil {
-				btnCode := 65
-				if up {
-					btnCode = 64
-				}
-				seq := fmt.Sprintf("\x1b[<%d;%d;%dM", btnCode, (x-pr.Inner.X)+1, (y-pr.Inner.Y)+1)
-				_ = stream.SendInput([]byte(seq))
-			}
-			return
+			return false
 		}
 		if up {
 			pvt.ScrollBy(3)
 		} else {
 			pvt.ScrollBy(-3)
 		}
-		return
+		return true
 	}
+	return false
 }
 
 func (a *App) scrollModalBy(m *state.ModalState, delta int) {

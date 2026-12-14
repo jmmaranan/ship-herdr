@@ -163,6 +163,7 @@ func (a *App) reloadConfigFromDisk(auto bool) bool {
 	a.palette = config.PaletteForConfig(cfg)
 	a.omarchyThemeSig = config.OmarchyThemeSignature()
 	a.paneCache.Clear()
+	a.applyGraphicsConfigChange()
 	a.syncDisplayFacts()
 	a.state.LayoutMode = cfg.LayoutMode
 	a.state.SidebarVisible = cfg.SidebarVisible

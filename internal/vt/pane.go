@@ -28,23 +28,31 @@ const (
 // PaneVT wraps charm.land/cvt.SafeEmulator with scrollback navigation,
 // text selection/search for Copy Mode, and tcell key/mouse translation.
 type PaneVT struct {
-	mu                 sync.RWMutex
-	emu                *xvt.SafeEmulator
-	sb                 *compactScrollback
-	wt                 *wrapTracker
-	scrollOffset       int // 0 = live bottom; >0 = lines scrolled up into scrollback
-	scrolled           atomic.Bool
-	selActive          atomic.Bool
-	syncAtomic         atomic.Bool
-	freezeAtomic       atomic.Bool
-	collapseHoldAtomic atomic.Bool
-	keyboardAtomic     atomic.Uint32 // packed: low 8 bits = active kittyFlags, bits 8..15 = modifyOtherKeys
-	renderGen          atomic.Uint64
-	closed             bool
-	draining           bool
-	drainDone          chan struct{}
-	replyMu            sync.RWMutex
-	onReply            func([]byte)
+	mu                  sync.RWMutex
+	emu                 *xvt.SafeEmulator
+	sb                  *compactScrollback
+	wt                  *wrapTracker
+	scrollOffset        int // 0 = live bottom; >0 = lines scrolled up into scrollback
+	scrolled            atomic.Bool
+	selActive           atomic.Bool
+	syncAtomic          atomic.Bool
+	freezeAtomic        atomic.Bool
+	collapseHoldAtomic  atomic.Bool
+	keyboardAtomic      atomic.Uint32 // packed: low 8 bits = active kittyFlags, bits 8..15 = modifyOtherKeys
+	mouseAtomic         atomic.Uint32 // packed: low 8 bits = mouseTrackFlags (1000/1002/1003), bits 8..15 = mouseEncFlags (1006/1016)
+	gfxActiveAtomic     atomic.Bool   // true when this pane owns active Kitty graphics placements
+	gfxUploadDeadlineNs atomic.Int64  // UnixNano deadline while an m=1 upload is in flight (0 when idle)
+	renderGen           atomic.Uint64
+	closed              bool
+	draining            bool
+	drainDone           chan struct{}
+	replyMu             sync.RWMutex
+	onReply             func([]byte)
+	onGfxReply          func([]byte)
+
+	// Optional Kitty Graphics Protocol state (lazily allocated only when enabled on local panes).
+	gfx               *paneGraphics
+	pendingGfxReplies [][]byte
 
 	// DEC Mode 2026 synchronized output state (`CSI ? 2026 h` ... `CSI ? 2026 l`).
 	// Streams incoming bytes directly into p.emu while pinning the visible viewport on the
@@ -72,6 +80,7 @@ type PaneVT struct {
 	freezeCursorY       int
 	freezeCursorVisible bool
 	freezeCursorStyle   xvt.CursorStyle
+	freezeGfxSnap       *GraphicsSnapshot
 
 	// Kitty keyboard protocol stacks (main & alt screen), xterm modifyOtherKeys,
 	// Mode 2031 color scheme updates, and Mode 2048 in-band resize.
@@ -81,6 +90,9 @@ type PaneVT struct {
 	modifyOtherKeys    uint8
 	colorSchemeUpdates bool
 	inBandResize       bool
+	mouseTrackFlags    uint8
+	mouseEncFlags      uint8
+	inReplacementPaint bool
 	csiCarry           []byte
 
 	// Active mouse drag selection in absolute line coordinates (0..TotalLines-1).
@@ -120,7 +132,12 @@ func NewPaneVT(cols, rows, scrollback int) *PaneVT {
 	}
 	p.wt = newWrapTracker(emu.Emulator, sb, rows, scrollback, func(on bool) {
 		p.scrolled.Store(p.scrollOffset > 0 && !on)
+		p.clearDirectPlacementsForScreenLocked(true)
+	}, func() {
+		p.clearDirectPlacementsForScreenLocked(emu.Emulator.IsAltScreen())
 	})
+	emu.Emulator.RegisterApcHandler(p.handleApcLocked)
+	emu.Emulator.RegisterEscHandler('c', p.handleRisLocked)
 	return p
 }
 
@@ -169,6 +186,7 @@ func (p *PaneVT) DrainReplies(onReply func([]byte)) {
 func (p *PaneVT) Close() error {
 	p.replyMu.Lock()
 	p.onReply = nil
+	p.onGfxReply = nil
 	p.replyMu.Unlock()
 
 	p.mu.Lock()
@@ -197,6 +215,8 @@ func (p *PaneVT) Close() error {
 	}
 
 	p.mu.Lock()
+	p.clearAllGraphicsLocked()
+	p.pendingGfxReplies = nil
 	err := emu.Close()
 	clearEmuScrollback(emu.Emulator)
 	p.sb.Clear()
@@ -215,6 +235,7 @@ func (p *PaneVT) Close() error {
 	p.searchCacheHits = nil
 	p.searchCacheQuery = ""
 	p.keyboardAtomic.Store(0)
+	p.mouseAtomic.Store(0)
 	p.mu.Unlock()
 	return err
 }
@@ -355,6 +376,7 @@ func (p *PaneVT) freezeViewportLocked(allowBlank, fromResize bool) bool {
 		p.freezeCollapseHold = false
 		p.collapseHoldAtomic.Store(false)
 		p.freezeCursorVisible = false
+		p.freezeGfxSnap = nil
 		p.freezeActive = true
 		p.freezeAtomic.Store(true)
 		return true
@@ -386,6 +408,11 @@ func (p *PaneVT) freezeViewportLocked(allowBlank, fromResize bool) bool {
 	p.freezeCursorY = pos.Y
 	p.freezeCursorVisible = !emu.CursorHidden()
 	p.freezeCursorStyle, _ = emu.CursorStyle()
+	if p.gfx != nil {
+		p.freezeGfxSnap = p.gfx.cachedSnap
+	} else {
+		p.freezeGfxSnap = nil
+	}
 	p.freezeActive = true
 	p.freezeAtomic.Store(true)
 	return true
@@ -406,6 +433,7 @@ func (p *PaneVT) BeginAttachHold() {
 	p.freezeCollapseHold = false
 	p.collapseHoldAtomic.Store(false)
 	p.freezeCursorVisible = false
+	p.freezeGfxSnap = nil
 	p.freezeActive = true
 	p.freezeAtomic.Store(true)
 	p.renderGen.Add(1)
@@ -433,6 +461,7 @@ func (p *PaneVT) clearFreezeLocked() {
 	p.freezeNonEmptyRows = 0
 	p.freezeCols = 0
 	p.freezeRows = 0
+	p.freezeGfxSnap = nil
 	p.pendingResizeCols = 0
 	p.pendingResizeRows = 0
 	p.pendingResizeUntil = time.Time{}
@@ -552,15 +581,43 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 		p.syncSawClear = true
 	}
 	emu := p.emu.Emulator
+	// herdr-core replacement paints (attach/recovery) begin with DECSTR (CSI ! p) followed
+	// by ?1049l + CSI 2J + primary replay [+ ?1049h + CSI ! p + alt replay]. Preserve active
+	// direct placements across the repaint if it lands back on the same screen (fixes H1).
+	isReplPaint := bytes.Contains(data, csiDecstr)
+	startAlt := emu.IsAltScreen()
+	if isReplPaint {
+		p.inReplacementPaint = true
+	}
 	// Chunk large writes (e.g. multi-thousand-line attach replays) on safe line boundaries so
 	// charm.land/cvt's transient uv.Cell scrollback stays tiny and drains continuously.
 	const writeChunkSize = 16 * 1024
 	pushed := 0
 	for len(data) > 0 {
 		nChunk := chooseSafeWriteChunk(data, writeChunkSize)
+		if p.gfx != nil && p.gfx.enabled {
+			if apcEnd := p.gfx.nextAPCGChunkEnd(data[:nChunk]); apcEnd < nChunk {
+				nChunk = apcEnd
+			}
+		}
 		chunk := data[:nChunk]
 		data = data[nChunk:]
 		_, _ = emu.Write(chunk)
+		if p.gfx != nil && len(p.gfx.pendingDirect) > 0 {
+			if p.wt != nil {
+				p.wt.syncScrollback()
+			}
+			if n := emu.ScrollbackLen(); n > 0 {
+				p.sb.PushUVLines(emu.Scrollback().Lines())
+				clearEmuScrollback(emu)
+				if p.wt != nil {
+					p.wt.resetSeenSBLen()
+				}
+				p.shiftDirectPlacementsOnScrollLocked(n, emu.IsAltScreen(), nil)
+				pushed += n
+			}
+			pushed += p.flushPendingDirectPlacementsLocked(emu)
+		}
 		if p.wt != nil {
 			p.wt.syncScrollback()
 		}
@@ -575,7 +632,14 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 			if p.wt != nil {
 				p.wt.resetSeenSBLen()
 			}
+			p.shiftDirectPlacementsOnScrollLocked(n, emu.IsAltScreen(), nil)
 			pushed += n
+		}
+	}
+	if isReplPaint {
+		p.inReplacementPaint = false
+		if startAlt && !emu.IsAltScreen() {
+			p.clearDirectPlacementsForScreenLocked(true)
 		}
 	}
 	p.contentGen++
@@ -598,6 +662,7 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 var (
 	decPrivPrefix = []byte("\x1b[?")
 	csiClear2J    = []byte("\x1b[2J")
+	csiDecstr     = []byte("\x1b[!p")
 )
 
 // ContainsScreenClear reports whether data contains an ED 2 (`CSI 2 J`) full-screen erase
@@ -622,6 +687,7 @@ func (p *PaneVT) WriteSyncStatus(data []byte) (syncCompleted bool) {
 	}
 	cleaned := stripWin32Input(data)
 	var kittyReplies [][]byte
+	var gfxReplies [][]byte
 
 	p.mu.Lock()
 	if p.closed {
@@ -630,6 +696,10 @@ func (p *PaneVT) WriteSyncStatus(data []byte) (syncCompleted bool) {
 	}
 	kittyReplies = p.scanKeyboardModesLocked(cleaned)
 	syncCompleted = p.writeWithSyncLocked(cleaned)
+	if len(p.pendingGfxReplies) > 0 {
+		gfxReplies = p.pendingGfxReplies
+		p.pendingGfxReplies = nil
+	}
 	if p.freezeCollapseHold && !p.syncActive && p.countLiveTextRowsLocked() > max(8, p.emu.Emulator.Height()/5) {
 		p.freezeCollapseHold = false
 		p.collapseHoldAtomic.Store(false)
@@ -643,6 +713,16 @@ func (p *PaneVT) WriteSyncStatus(data []byte) (syncCompleted bool) {
 		if cb != nil {
 			for _, rep := range kittyReplies {
 				cb(rep)
+			}
+		}
+	}
+	if len(gfxReplies) > 0 {
+		p.replyMu.RLock()
+		gcb := p.onGfxReply
+		p.replyMu.RUnlock()
+		if gcb != nil {
+			for _, rep := range gfxReplies {
+				gcb(rep)
 			}
 		}
 	}
@@ -919,6 +999,18 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 			break
 		}
 		if buf[i+1] != '[' {
+			if buf[i+1] == 'c' {
+				// RIS (ESC c) full reset — process in-order so mode enables following RIS
+				// in the same write are preserved.
+				p.colorSchemeUpdates = false
+				p.inBandResize = false
+				p.kittyInAlt = false
+				p.kittyMain = nil
+				p.kittyAlt = nil
+				p.modifyOtherKeys = 0
+				p.mouseTrackFlags = 0
+				p.mouseEncFlags = 0
+			}
 			i += 2
 			continue
 		}
@@ -969,13 +1061,44 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 						rest = nil
 					}
 					if v, ok := parseASCIIUint(tok); ok {
+						on := final == 'h'
 						switch v {
 						case 1049, 1047, 47:
-							p.kittyInAlt = final == 'h'
+							p.kittyInAlt = on
 						case 2031:
-							p.colorSchemeUpdates = final == 'h'
+							p.colorSchemeUpdates = on
 						case 2048:
-							p.inBandResize = final == 'h'
+							p.inBandResize = on
+						case 1000:
+							if on {
+								p.mouseTrackFlags |= mouseTrackNormal
+							} else {
+								p.mouseTrackFlags &^= mouseTrackNormal
+							}
+						case 1002:
+							if on {
+								p.mouseTrackFlags |= mouseTrackButton
+							} else {
+								p.mouseTrackFlags &^= mouseTrackButton
+							}
+						case 1003:
+							if on {
+								p.mouseTrackFlags |= mouseTrackAny
+							} else {
+								p.mouseTrackFlags &^= mouseTrackAny
+							}
+						case 1006:
+							if on {
+								p.mouseEncFlags |= mouseEncSGR
+							} else {
+								p.mouseEncFlags &^= mouseEncSGR
+							}
+						case 1016:
+							if on {
+								p.mouseEncFlags |= mouseEncSGRPixel
+							} else {
+								p.mouseEncFlags &^= mouseEncSGRPixel
+							}
 						}
 					}
 				}
@@ -989,10 +1112,13 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 				p.kittyMain = nil
 				p.kittyAlt = nil
 				p.modifyOtherKeys = 0
+				p.mouseTrackFlags = 0
+				p.mouseEncFlags = 0
 			}
 		}
 	}
 	p.syncKeyboardStateAtomicLocked()
+	p.mouseAtomic.Store(uint32(p.mouseTrackFlags) | (uint32(p.mouseEncFlags) << 8))
 	return replies
 }
 
@@ -1313,14 +1439,15 @@ func (p *PaneVT) Clear() {
 
 // ViewportView exposes fast lock-free cell reads inside PaneVT.WithViewportRead.
 type ViewportView struct {
-	RenderGen     uint64
-	ScrollbackLen int
-	ScrollOffset  int
-	TotalLines    int
-	TopAbsRow     int
-	SelActive     bool
-	SelR0, SelC0  int
-	SelR1, SelC1  int
+	RenderGen        uint64
+	ScrollbackLen    int
+	ScrollOffset     int
+	TotalLines       int
+	TopAbsRow        int
+	SelActive        bool
+	SelR0, SelC0     int
+	SelR1, SelC1     int
+	GraphicsSnapshot *GraphicsSnapshot
 
 	emu         *xvt.Emulator
 	sb          *compactScrollback
@@ -1386,27 +1513,34 @@ func (p *PaneVT) WithViewportRead(fn func(v *ViewportView)) {
 		c0, c1 = c1, c0
 	}
 	frozen := p.freezeActive && scrollOff == 0
+	var gfxSnap *GraphicsSnapshot
+	if frozen {
+		gfxSnap = p.freezeGfxSnap
+	} else if p.gfx != nil {
+		gfxSnap = p.gfx.cachedSnap
+	}
 	v := ViewportView{
-		RenderGen:     p.renderGen.Load(),
-		ScrollbackLen: sbLen,
-		ScrollOffset:  scrollOff,
-		TotalLines:    sbLen + emu.Height(),
-		TopAbsRow:     topAbs,
-		SelActive:     p.SelActive,
-		SelR0:         r0,
-		SelC0:         c0,
-		SelR1:         r1,
-		SelC1:         c1,
-		emu:           emu,
-		sb:            p.sb,
-		alt:           alt,
-		sbLen:         sbLen,
-		scrollOff:     scrollOff,
-		emuH:          emu.Height(),
-		frozen:        frozen,
-		freezeCols:    p.freezeCols,
-		freezeRows:    p.freezeRows,
-		freezeCells:   p.freezeCells,
+		RenderGen:        p.renderGen.Load(),
+		ScrollbackLen:    sbLen,
+		ScrollOffset:     scrollOff,
+		TotalLines:       sbLen + emu.Height(),
+		TopAbsRow:        topAbs,
+		SelActive:        p.SelActive,
+		SelR0:            r0,
+		SelC0:            c0,
+		SelR1:            r1,
+		SelC1:            c1,
+		GraphicsSnapshot: gfxSnap,
+		emu:              emu,
+		sb:               p.sb,
+		alt:              alt,
+		sbLen:            sbLen,
+		scrollOff:        scrollOff,
+		emuH:             emu.Height(),
+		frozen:           frozen,
+		freezeCols:       p.freezeCols,
+		freezeRows:       p.freezeRows,
+		freezeCells:      p.freezeCells,
 	}
 	fn(&v)
 }
@@ -1551,7 +1685,7 @@ func (p *PaneVT) lineTextLocked(absRow int) string {
 			}
 			continue
 		}
-		if c.Content == "" {
+		if c.Content == "" || IsKittyPlaceholder(c.Content) {
 			sb.WriteByte(' ')
 		} else {
 			sb.WriteString(c.Content)
@@ -1618,7 +1752,7 @@ func (p *PaneVT) ExtractSelection(r0, c0, r1, c1 int, lineMode bool) string {
 			if c.Width == 0 {
 				continue
 			}
-			if c.Content == "" {
+			if c.Content == "" || IsKittyPlaceholder(c.Content) {
 				line.WriteByte(' ')
 			} else {
 				line.WriteString(c.Content)
@@ -1922,4 +2056,108 @@ func encodeTilde(code, mod int) []byte {
 
 func smallInt(n int) string {
 	return strconv.Itoa(n)
+}
+
+const (
+	mouseTrackNormal uint8 = 1 << iota // DEC mode 1000
+	mouseTrackButton                   // DEC mode 1002
+	mouseTrackAny                      // DEC mode 1003
+)
+
+const (
+	mouseEncSGR      uint8 = 1 << iota // DEC mode 1006 (1-based cell coords)
+	mouseEncSGRPixel                   // DEC mode 1016 (pixel coords)
+)
+
+// MouseTrackingEnabled reports whether the pane app has enabled xterm mouse tracking (1000/1002/1003).
+func (p *PaneVT) MouseTrackingEnabled() bool {
+	return uint8(p.mouseAtomic.Load()&0xff) != 0
+}
+
+// MouseAnyMotionEnabled reports whether the pane app has enabled DEC mode 1003 hover motion tracking.
+func (p *PaneVT) MouseAnyMotionEnabled() bool {
+	return uint8(p.mouseAtomic.Load()&0xff)&mouseTrackAny != 0
+}
+
+// EncodeMouseEvent encodes a pane-local mouse event (0-based col, row) according to the app's
+// active DEC mouse tracking (1000/1002/1003) and encoding (1016 SGR-Pixels, 1006 SGR cells,
+// or legacy X10) modes. Returns nil if the app has not subscribed to this event type.
+// btn uses xterm codes: 0=left, 1=middle, 2=right, 3=none(hover), 64..67=wheel up/down/left/right.
+func (p *PaneVT) EncodeMouseEvent(btn int, release, motion bool, mods tcell.ModMask, col, row int, cellPxW, cellPxH uint32) []byte {
+	packed := p.mouseAtomic.Load()
+	track := uint8(packed & 0xff)
+	enc := uint8((packed >> 8) & 0xff)
+	if track == 0 {
+		return nil
+	}
+	if motion {
+		if btn == 3 {
+			if track&mouseTrackAny == 0 {
+				return nil
+			}
+		} else if track&(mouseTrackButton|mouseTrackAny) == 0 {
+			return nil
+		}
+	}
+	if col < 0 {
+		col = 0
+	}
+	if row < 0 {
+		row = 0
+	}
+
+	cb := btn
+	if motion {
+		cb |= 32
+	}
+	if mods&tcell.ModShift != 0 {
+		cb |= 4
+	}
+	if mods&tcell.ModAlt != 0 {
+		cb |= 8
+	}
+	if mods&tcell.ModCtrl != 0 {
+		cb |= 16
+	}
+
+	if enc&mouseEncSGRPixel != 0 {
+		if cellPxW == 0 {
+			cellPxW = defaultCellPxW
+		}
+		if cellPxH == 0 {
+			cellPxH = defaultCellPxH
+		}
+		cw := int(min(cellPxW, 4096))
+		ch := int(min(cellPxH, 4096))
+		px := col*cw + cw/2
+		py := row*ch + ch/2
+		if px < 1 {
+			px = 1
+		}
+		if py < 1 {
+			py = 1
+		}
+		suffix := byte('M')
+		if release {
+			suffix = 'm'
+		}
+		return []byte(fmt.Sprintf("\x1b[<%d;%d;%d%c", cb, px, py, suffix))
+	}
+
+	if enc&mouseEncSGR != 0 {
+		suffix := byte('M')
+		if release {
+			suffix = 'm'
+		}
+		return []byte(fmt.Sprintf("\x1b[<%d;%d;%d%c", cb, col+1, row+1, suffix))
+	}
+
+	// Legacy X10/normal encoding (only valid up to cell 222).
+	if col > 222 || row > 222 {
+		return nil
+	}
+	if release {
+		cb = (cb &^ 3) | 3
+	}
+	return []byte{0x1b, '[', 'M', byte((32 + (cb & 0x7f)) & 0xff), byte((33 + col) & 0xff), byte((33 + row) & 0xff)}
 }

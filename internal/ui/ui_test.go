@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -5096,5 +5097,138 @@ func TestPendingResumeIndicatorsInSpacesHerdPaneAndLS(t *testing.T) {
 	}
 	if !mixedWSFound {
 		t.Fatalf("expected workspace row in mixed render")
+	}
+}
+
+type uiTestGfxSink struct {
+	nextID uint32
+}
+
+func (s *uiTestGfxSink) AllocHostID() uint32 {
+	s.nextID++
+	return 0x00123400 + s.nextID
+}
+
+func (s *uiTestGfxSink) EnqueueGraphics(_ vt.HostGraphicBatch) bool { return true }
+
+func TestRenderPanesKittyGraphicsTranslationAndGuards(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 34)
+
+	cfg := config.Default()
+	cfg.DimInactivePanes = true
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live"}
+	st.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live"}
+	_, _, p1 := st.AddWorkspace("ship", "/srv/ship", "", "t1")
+	p2 := st.SplitFocusedPane(layout.SplitVertical, "t2")
+	// Focus p2 so p1 is unfocused and subjected to dim_inactive_panes!
+	st.CurrentTab().Layout.SetFocus(p2.ID)
+
+	pvt1 := vt.NewPaneVT(60, 24, 100)
+	defer pvt1.Close()
+	sink := &uiTestGfxSink{}
+	pvt1.SetGraphicsConfig(true, 10, 20, sink)
+
+	// Upload 4 images into pvt1:
+	// 1. i=42, p=0 -> hostID 0x123401 (tested via 8-bit SGR 38;5;42)
+	pvt1.Write([]byte("\x1b_Ga=T,U=1,i=42,f=24,s=10,v=20,c=2,r=1;AAAA\x1b\\"))
+	// 2. i=0x00010203, p=7 -> hostID 0x123402 (tested via 24-bit SGR 38;2;1;2;3 + SGR 58;5;7 + Underline(false))
+	pvt1.Write([]byte("\x1b_Ga=T,U=1,i=66051,p=7,f=24,s=10,v=20,c=1,r=1;AAAA\x1b\\"))
+	// 3. 32-bit i=0x02000005 (msb=2, fg24=5), p=0 -> hostID 0x123403 (tested via 3rd diacritic + 0-diacritic continuation!)
+	pvt1.Write([]byte("\x1b_Ga=T,U=1,i=33554437,f=24,s=10,v=20,c=2,r=1;AAAA\x1b\\"))
+
+	d0, _ := vt.KittyDiacritic(0)
+	d1, _ := vt.KittyDiacritic(1)
+	d2, _ := vt.KittyDiacritic(2)
+	ph := string(vt.KittyPlaceholderRune)
+
+	// Row 0:
+	// col 0: 8-bit indexed fg=42 (mapped -> 0x123401)
+	// col 1: 4-bit basic fg=31 (MUST be rejected -> rendered as blank " ")
+	// col 2: 24-bit RGB fg=(1,2,3) + SGR 58;5;7 + SGR 4 (mapped -> 0x123402, Underline MUST be cleared!)
+	// col 3: 32-bit ID (msb=2 via 3rd diacritic + fg24=5 -> mapped -> 0x123403, 3rd diacritic MUST be stripped!)
+	// col 4: 0-diacritic continuation with matching fg24=5 (inherits msb=2 -> mapped -> 0x123403!)
+	// col 5: unmapped ID 99 (MUST render blank " " instead of leaking U+10EEEE!)
+	rowSeq := "\x1b[1;1H" +
+		"\x1b[38;5;42m" + ph + string(d0) + string(d0) +
+		"\x1b[0;31m" + ph + string(d0) + string(d1) +
+		"\x1b[0;4;38;2;1;2;3;58;5;7m" + ph + string(d0) + string(d0) +
+		"\x1b[0;38;5;5m" + ph + string(d0) + string(d0) + string(d2) +
+		ph +
+		"\x1b[0;38;5;99m" + ph + string(d0) + string(d0) +
+		"\x1b[0m"
+	pvt1.Write([]byte(rowSeq))
+
+	// Put Copy Mode cursor right on col 0 AND visual selection across col 0..4 to verify fg guard!
+	st.Mode = state.ModeCopy
+	st.CopyMode = &state.CopyModeState{
+		PaneID:      p1.ID,
+		CursorRow:   0,
+		CursorCol:   0,
+		Visual:      true,
+		AnchorRow:   0,
+		AnchorCol:   0,
+		SearchQuery: "",
+	}
+
+	vts := mapVT{p1.ID: pvt1}
+	geom := Render(sim, st, vts, cfg, pal, km, time.Now())
+	if len(geom.Panes) < 1 {
+		t.Fatalf("expected rendered panes")
+	}
+	inner := geom.Panes[0].Inner
+
+	checkCell := func(col int, wantHost uint32, wantBlank bool, wantNoThird bool) {
+		t.Helper()
+		str, style, _ := sim.Get(inner.X+col, inner.Y)
+		fg, _, attrs := style.Decompose()
+		if wantBlank {
+			if str != " " {
+				t.Errorf("col %d: got %q, want blank space for rejected/unmapped placeholder", col, str)
+			}
+			return
+		}
+		if !vt.IsKittyPlaceholder(str) {
+			t.Fatalf("col %d: expected U+10EEEE placeholder, got %q", col, str)
+		}
+		r, g, b := fg.RGB()
+		gotHost := (uint32(r) << 16) | (uint32(g) << 8) | uint32(b)
+		if gotHost != wantHost {
+			t.Errorf("col %d: fg hostID = 0x%06x, want 0x%06x", col, gotHost, wantHost)
+		}
+		if attrs&tcell.AttrUnderline != 0 {
+			t.Errorf("col %d: Underline must be cleared on placeholder cell", col)
+		}
+		if attrs&tcell.AttrDim != 0 {
+			t.Errorf("col %d: Dim must not be set on placeholder cell (dim_inactive_panes guard)", col)
+		}
+		if wantNoThird {
+			if utf8.RuneCountInString(str) > 3 {
+				t.Errorf("col %d: expected 3rd diacritic stripped (<=3 runes), got %d runes (%q)", col, utf8.RuneCountInString(str), str)
+			}
+		}
+	}
+
+	checkCell(0, 0x123401, false, false) // 8-bit indexed + Copy Mode cursor + dim guard
+	checkCell(1, 0, true, false)         // 4-bit BasicColor rejected
+	checkCell(2, 0x123402, false, false) // 24-bit RGB + SGR 58 placement + Underline cleared
+	checkCell(3, 0x123403, false, true)  // 32-bit 3rd diacritic decoded & stripped
+	checkCell(4, 0x123403, false, false) // 0-diacritic continuation inherited msb=2
+	checkCell(5, 0, true, false)         // unmapped ID blanked
+
+	// Verify FlushScreenWithGraphics wraps pre/post bytes in Mode 2026 sync frame with DECSC/DECRC.
+	var sinkBuf bytes.Buffer
+	FlushScreenWithGraphics(sim, []byte("\x1b_Ga=d,d=I,i=1,q=2\x1b\\"), []byte("\x1b[2;3H\x1b_Ga=p,i=2,C=1,q=2\x1b\\"), &sinkBuf)
+	if got := sinkBuf.String(); got != "\x1b[?2026h\x1b_Ga=d,d=I,i=1,q=2\x1b\\\x1b7\x1b[2;3H\x1b_Ga=p,i=2,C=1,q=2\x1b\\\x1b8\x1b[?2026l" {
+		t.Fatalf("FlushScreenWithGraphics wrote %q", got)
 	}
 }

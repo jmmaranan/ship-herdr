@@ -559,3 +559,28 @@ func TestSavePreservesSymlinkAndMode(t *testing.T) {
 		t.Fatalf("expected error on symlink loop")
 	}
 }
+
+func TestGraphicsConfigDefaultsAndValidation(t *testing.T) {
+	if got := Default().Graphics; got != "auto" {
+		t.Fatalf("Default().Graphics = %q, want auto", got)
+	}
+	dir := t.TempDir()
+
+	offPath := filepath.Join(dir, "off.toml")
+	if err := os.WriteFile(offPath, []byte("graphics = \"off\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgOff, _, diagsOff := Load(offPath)
+	if len(diagsOff) != 0 || cfgOff.Graphics != "off" {
+		t.Fatalf("off.toml: graphics=%q diags=%v", cfgOff.Graphics, diagsOff)
+	}
+
+	badPath := filepath.Join(dir, "bad.toml")
+	if err := os.WriteFile(badPath, []byte("graphics = \"sixel\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgBad, _, diagsBad := Load(badPath)
+	if cfgBad.Graphics != "auto" || len(diagsBad) == 0 {
+		t.Fatalf("bad.toml: expected fallback to auto with diagnostic, got graphics=%q diags=%v", cfgBad.Graphics, diagsBad)
+	}
+}

@@ -260,6 +260,7 @@ Global settings live in `~/.config/ship-herdr/config.toml` (also editable live v
 ```toml
 theme = "auto" # built-in theme name, or "auto" / "omarchy" for live Omarchy sync
 dim_inactive_panes = false
+graphics = "auto" # "auto" (Kitty Graphics Protocol in local panes on Ghostty/Kitty) or "off"
 
 [worktree]
 layout = "sibling" # "sibling" (<parent>/.worktrees) or "dedicated" ($XDG_DATA_HOME)
@@ -278,6 +279,7 @@ models = ["fast", "deep"]
 ```
 
 - Full `config.toml` & `[agents.<key>]` reference: [**Configuration**](https://github.com/jmmaranan/ship-herdr/wiki/Configuration)
+- **Mouse forwarding:** When a pane app enables mouse tracking (`?1000`/`?1002`/`?1003` with X10, SGR `?1006`, or SGR-Pixels `?1016`, e.g. `terminal-browser`, `nvim`, `htop`), clicks, drags, wheel, hover, and `Ctrl+Click` are forwarded to the app; hold **`Shift+Click` / `Shift+Drag`** to bypass and select text in `ship`.
 - Multi-pane `[[recipe]]` & Squad templates: [**Squads & Recipes**](https://github.com/jmmaranan/ship-herdr/wiki/Squads-and-Recipes)
 - Per-repository `.ship.toml` worktree hooks (`copy_files`, `setup_cmd`; local `.ship.toml` must live inside the repo — symlinks pointing outside are ignored): [**Remote SSH & Worktrees**](https://github.com/jmmaranan/ship-herdr/wiki/Remote-SSH-and-Worktrees)
 

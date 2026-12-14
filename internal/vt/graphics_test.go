@@ -1,0 +1,681 @@
+package vt
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/binary"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/charmbracelet/x/ansi"
+	"github.com/gdamore/tcell/v2"
+)
+
+type testGraphicsSink struct {
+	mu      sync.Mutex
+	nextID  uint32
+	batches []HostGraphicBatch
+	reject  bool
+}
+
+func (s *testGraphicsSink) AllocHostID() uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextID++
+	return s.nextID
+}
+
+func (s *testGraphicsSink) EnqueueGraphics(batch HostGraphicBatch) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reject && (batch.Kind == HostGraphicTransmit || batch.Kind == HostGraphicAnimFrame) {
+		return false
+	}
+	s.batches = append(s.batches, batch)
+	return true
+}
+
+func (s *testGraphicsSink) drain() []HostGraphicBatch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := append([]HostGraphicBatch(nil), s.batches...)
+	s.batches = nil
+	return out
+}
+
+func makeTestPNGBase64(w, h uint32) string {
+	var hdr [24]byte
+	copy(hdr[0:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	binary.BigEndian.PutUint32(hdr[8:12], 13)
+	copy(hdr[12:16], []byte("IHDR"))
+	binary.BigEndian.PutUint32(hdr[16:20], w)
+	binary.BigEndian.PutUint32(hdr[20:24], h)
+	return base64.StdEncoding.EncodeToString(hdr[:])
+}
+
+func TestKittyDiacriticsTableSortedAndSearchable(t *testing.T) {
+	if len(KittyDiacritics) != 297 {
+		t.Fatalf("len(KittyDiacritics) = %d, want 297", len(KittyDiacritics))
+	}
+	for i := 1; i < len(KittyDiacritics); i++ {
+		if KittyDiacritics[i] <= KittyDiacritics[i-1] {
+			t.Fatalf("KittyDiacritics not strictly ascending at %d: %U <= %U", i, KittyDiacritics[i], KittyDiacritics[i-1])
+		}
+	}
+	for i, r := range KittyDiacritics {
+		got, ok := KittyDiacriticIndex(r)
+		if !ok || got != i {
+			t.Fatalf("KittyDiacriticIndex(%U) = (%d, %v), want (%d, true)", r, got, ok, i)
+		}
+	}
+	if _, ok := KittyDiacriticIndex('A'); ok {
+		t.Fatalf("expected non-diacritic 'A' to miss KittyDiacriticIndex")
+	}
+}
+
+func TestKittyGraphicsQueryAndReplyRules(t *testing.T) {
+	p := NewPaneVT(80, 24, 100)
+	defer p.Close()
+	sink := &testGraphicsSink{}
+
+	var replies []string
+	p.SetGraphicsReplyHandler(func(b []byte) {
+		replies = append(replies, string(b))
+	})
+
+	// 1. Disabled by default: a=q must stay completely silent.
+	p.Write([]byte("\x1b_Gi=42,a=q,t=d,f=24,s=1,v=1;AAAA\x1b\\"))
+	if len(replies) != 0 {
+		t.Fatalf("disabled PaneVT emitted replies: %v", replies)
+	}
+
+	// 2. Enabled: a=q with t=d replies OK, never enqueues anything to host sink.
+	p.SetGraphicsConfig(true, 10, 20, sink)
+	p.Write([]byte("\x1b_Gi=42,a=q,t=d,f=24,s=1,v=1;AAAA\x1b\\"))
+	if len(replies) != 1 || replies[0] != "\x1b_Gi=42;OK\x1b\\" {
+		t.Fatalf("a=q replies = %v, want [\\x1b_Gi=42;OK\\x1b\\\\]", replies)
+	}
+	if len(sink.drain()) != 0 {
+		t.Fatalf("a=q must not enqueue host graphics batches")
+	}
+
+	// 3. Anonymous i==0 && I==0 must NEVER emit any reply (prevents prompt garbage after chafa/timg).
+	replies = nil
+	p.Write([]byte("\x1b_Ga=q,t=d,f=24,s=1,v=1;AAAA\x1b\\"))
+	p.Write([]byte("\x1b_Ga=q,t=f,f=24;AAAA\x1b\\"))
+	if len(replies) != 0 {
+		t.Fatalf("anonymous i==0 && I==0 must emit zero replies, got %v", replies)
+	}
+
+	// 4. Reject t=f, t=t, t=s with ENOTSUP on a=q and a=t/a=T/a=f.
+	replies = nil
+	p.Write([]byte("\x1b_Gi=299,a=q,t=s;AAAA\x1b\\"))
+	p.Write([]byte("\x1b_Gi=300,a=q,t=f;AAAA\x1b\\"))
+	p.Write([]byte("\x1b_Gi=301,a=T,t=t;AAAA\x1b\\"))
+	p.Write([]byte("\x1b_Gi=302,a=f,t=s;AAAA\x1b\\"))
+	if len(replies) != 4 {
+		t.Fatalf("expected 4 ENOTSUP replies, got %v", replies)
+	}
+	for _, rep := range replies {
+		if !strings.Contains(rep, "ENOTSUP") {
+			t.Errorf("expected ENOTSUP in %q", rep)
+		}
+	}
+	if len(sink.drain()) != 0 {
+		t.Fatalf("rejected t=f/t=t/t=s must never enqueue host batches")
+	}
+
+	// 5. Quiet flags: q=1 suppresses OK but keeps errors; q=2 suppresses all.
+	replies = nil
+	p.Write([]byte("\x1b_Gi=10,a=q,q=1,t=d;AAAA\x1b\\"))
+	p.Write([]byte("\x1b_Gi=11,a=q,q=1,t=s;AAAA\x1b\\"))
+	p.Write([]byte("\x1b_Gi=12,a=q,q=2,t=s;AAAA\x1b\\"))
+	if len(replies) != 1 || !strings.HasPrefix(replies[0], "\x1b_Gi=11;ENOTSUP") {
+		t.Fatalf("quiet flag replies = %v, want only i=11 ENOTSUP", replies)
+	}
+}
+
+func TestKittyGraphicsChunkedStagingDoubleBufferAndGuards(t *testing.T) {
+	p := NewPaneVT(80, 24, 100)
+	defer p.Close()
+	sink := &testGraphicsSink{}
+	p.SetGraphicsConfig(true, 10, 20, sink)
+
+	var replies []string
+	p.SetGraphicsReplyHandler(func(b []byte) {
+		replies = append(replies, string(b))
+	})
+
+	// 1. Multi-chunk upload with non-4-byte-aligned intermediate chunks (len 5 + 3 = 8, >4096 total on second test).
+	p.Write([]byte("\x1b_Ga=T,U=1,i=7,p=1,f=24,s=2,v=1,c=2,r=1,m=1;AAAAA\x1b\\"))
+	if len(replies) != 0 || len(sink.drain()) != 0 {
+		t.Fatalf("intermediate m=1 chunk must neither reply nor flush host bytes early")
+	}
+	p.Write([]byte("\x1b_Gm=0;AAA\x1b\\"))
+	if len(replies) != 1 || replies[0] != "\x1b_Gi=7,p=1;OK\x1b\\" {
+		t.Fatalf("m=0 reply = %v, want i=7,p=1;OK", replies)
+	}
+	batches := sink.drain()
+	if len(batches) != 1 || batches[0].Kind != HostGraphicTransmit || batches[0].HostID != 1 {
+		t.Fatalf("unexpected batches after m=0: %+v", batches)
+	}
+	payloadStr := string(batches[0].Payload)
+	if !strings.Contains(payloadStr, "a=t,i=1,f=24,s=2,v=1,q=2;AAAAAAAA\x1b\\") ||
+		!strings.Contains(payloadStr, "a=p,U=1,i=1,c=2,r=1,q=2\x1b\\") {
+		t.Fatalf("unexpected host payload: %q", payloadStr)
+	}
+
+	// 2. Large >4096-byte in-place replacement of i=7: double-buffered until m=0, reuses hostID=1
+	//    in place (zero d=I flicker, zero tcell cell-diff churn), and splits into <=4096 host chunks!
+	replies = nil
+	bigB64 := strings.Repeat("AAAA", 1500) // 6000 bytes
+	p.Write([]byte("\x1b_Ga=T,U=1,i=7,p=1,f=32,s=4,v=4,m=1;" + bigB64[:3001] + "\x1b\\"))
+	// While m=1 is in flight, GraphicsUploadInFlight() is true and old mapping (7,1)->1 is intact!
+	if !p.GraphicsUploadInFlight() {
+		t.Fatalf("expected GraphicsUploadInFlight() == true during m=1 staging")
+	}
+	p.WithViewportRead(func(v *ViewportView) {
+		if h, ok := v.GraphicsSnapshot.Lookup(7, 1); !ok || h != 1 {
+			t.Fatalf("old mapping dropped mid-upload: got (%d, %v), want (1, true)", h, ok)
+		}
+	})
+	p.Write([]byte("\x1b_Gm=0;" + bigB64[3001:] + "\x1b\\"))
+	if p.GraphicsUploadInFlight() {
+		t.Fatalf("expected GraphicsUploadInFlight() == false after m=0")
+	}
+	batches = sink.drain()
+	if len(batches) != 1 || batches[0].HostID != 1 || len(batches[0].SupersededIDs) != 0 {
+		t.Fatalf("expected in-place hostID=1 reuse (no d=I delete), got %+v", batches)
+	}
+	pStr := string(batches[0].Payload)
+	if !strings.Contains(pStr, "m=1,q=2;") || !strings.Contains(pStr, "\x1b_Gm=0,q=2;") || strings.Contains(pStr, "a=d,d=I,i=1") {
+		t.Fatalf("expected <=4096 chunking with in-place reuse and no self-delete, got len=%d tail=%q", len(pStr), pStr[max(0, len(pStr)-80):])
+	}
+	p.WithViewportRead(func(v *ViewportView) {
+		if h, ok := v.GraphicsSnapshot.Lookup(7, 1); !ok || h != 1 {
+			t.Fatalf("mapping after replacement = (%d, %v), want (1, true)", h, ok)
+		}
+	})
+
+	// 3. Invalid base64 rejects with EINVAL and drains remaining m=1..m=0 chunks cleanly.
+	replies = nil
+	p.Write([]byte("\x1b_Ga=T,i=9,f=24,m=1;!!!bad!!!\x1b\\"))
+	p.Write([]byte("\x1b_Gm=1;AAAA\x1b\\"))
+	p.Write([]byte("\x1b_Gm=0;AAAA\x1b\\"))
+	if len(replies) != 1 || !strings.Contains(replies[0], "EINVAL") {
+		t.Fatalf("invalid base64 replies = %v, want single EINVAL", replies)
+	}
+	if len(sink.drain()) != 0 {
+		t.Fatalf("invalid base64 must emit zero host batches")
+	}
+
+	// 4. 4 MiB parser truncation cap triggers EINVAL without forwarding corrupt payload.
+	replies = nil
+	oversizedSingle := "\x1b_Ga=t,i=10,f=24;" + strings.Repeat("A", cvtApcBufferCap) + "\x1b\\"
+	p.Write([]byte(oversizedSingle))
+	if len(replies) != 1 || !strings.Contains(replies[0], "EINVAL") {
+		t.Fatalf("4 MiB cap replies = %v, want EINVAL", replies)
+	}
+	if len(sink.drain()) != 0 {
+		t.Fatalf("4 MiB truncated APC must emit zero host batches")
+	}
+
+	// 5. >8 MiB multi-chunk cap aborts staging with EINVAL and zero host emissions.
+	replies = nil
+	chunk3M := strings.Repeat("A", 3<<20)
+	p.Write([]byte("\x1b_Ga=t,i=11,f=24,m=1;" + chunk3M + "\x1b\\"))
+	p.Write([]byte("\x1b_Gm=1;" + chunk3M + "\x1b\\"))
+	p.Write([]byte("\x1b_Gm=0;" + chunk3M + "\x1b\\"))
+	if len(replies) != 1 || !strings.Contains(replies[0], "EINVAL") {
+		t.Fatalf(">8 MiB multi-chunk replies = %v, want EINVAL", replies)
+	}
+	if len(sink.drain()) != 0 {
+		t.Fatalf(">8 MiB multi-chunk must emit zero host batches")
+	}
+}
+
+func TestKittyGraphicsDirectPlacementSizingScrollAndCursor(t *testing.T) {
+	p := NewPaneVT(20, 6, 100)
+	defer p.Close()
+	sink := &testGraphicsSink{}
+	p.SetGraphicsConfig(true, 10, 20, sink)
+
+	// 1. Direct a=T with PNG IHDR peek (30x40 px -> 3 cols x 2 rows at 10x20 cell px),
+	//    anonymous i==0, omitted c/r so host a=p,U=1 omits c,r for crisp 1:1 pixels,
+	//    and trailing text "AFTER" in the SAME Write() lands right after the image!
+	pngB64 := makeTestPNGBase64(30, 40)
+	p.Write([]byte("\x1b_Ga=T,f=100;" + pngB64 + "\x1b\\AFTER"))
+
+	batches := sink.drain()
+	if len(batches) != 1 {
+		t.Fatalf("expected 1 host batch, got %d", len(batches))
+	}
+	hostStr := string(batches[0].Payload)
+	if !strings.Contains(hostStr, "a=p,U=1,i=1,q=2\x1b\\") {
+		t.Fatalf("expected host a=p,U=1 to omit c,r for 1:1 natural pixels, got %q", hostStr)
+	}
+
+	// Check stamped U+10EEEE + diacritics at (0..2, 0..1) and "AFTER" starting at (3, 1)!
+	p.WithViewportRead(func(v *ViewportView) {
+		for r := 0; r < 2; r++ {
+			for c := 0; c < 3; c++ {
+				cell := v.CellAt(c, r)
+				want := FormatKittyPlaceholderCell(r, c)
+				if cell == nil || cell.Content != want {
+					t.Fatalf("cell(%d,%d) = %+v, want %q", c, r, cell, want)
+				}
+				if ul, ok := cell.Style.UnderlineColor.(ansi.RGBColor); !ok ||
+					(uint32(ul.R)<<16|uint32(ul.G)<<8|uint32(ul.B)) != SyntheticAnonymousPlacementID {
+					t.Fatalf("anonymous cell(%d,%d) missing synthetic placement sentinel: %+v", c, r, cell.Style.UnderlineColor)
+				}
+			}
+		}
+		if cell := v.CellAt(3, 1); cell == nil || cell.Content != "A" {
+			t.Fatalf("expected trailing text 'A' at (3,1) after 3x2 direct image, got %+v", cell)
+		}
+	})
+
+	// 2. Direct a=T with C=1 leaves cursor untouched and records a DirectPlacement
+	//    (rendered directly on the host with exact X/Y/z/c/r rather than U=1 cell stamping).
+	p.Write([]byte("\x1b[3;2H")) // 1-based (row 3, col 2) -> 0-based (x=1, y=2)
+	p.Write([]byte("\x1b_Ga=T,i=5,f=24,s=20,v=20,c=2,r=1,C=1;AAAA\x1b\\"))
+	cx, cy, _, _ := p.Cursor()
+	if cx != 1 || cy != 2 {
+		t.Fatalf("C=1 moved cursor to (%d,%d), want (1,2)", cx, cy)
+	}
+	batches = sink.drain()
+	if len(batches) != 1 || !strings.Contains(string(batches[0].Payload), "a=t,i=2,f=24,s=20,v=20,q=2;AAAA\x1b\\") {
+		t.Fatalf("expected C=1 a=T to emit host a=t upload, got %+v", batches)
+	}
+	dps := p.DirectPlacementsSnapshot()
+	if len(dps) != 1 || dps[0].PaneCol != 1 || dps[0].PaneRow != 2 || !dps[0].HasCols || dps[0].Cols != 2 || !dps[0].HasRows || dps[0].Rows != 1 {
+		t.Fatalf("expected DirectPlacement at (1,2) c=2 r=1, got %+v", dps)
+	}
+
+	// 2b. Direct a=T with C=0 and explicit c=2,r=1 forwards c=2,r=1 on host a=p,U=1.
+	p.Write([]byte("\x1b[3;2H\x1b_Ga=T,i=7,f=24,s=20,v=20,c=2,r=1;AAAA\x1b\\"))
+	batches = sink.drain()
+	if len(batches) != 1 || !strings.Contains(string(batches[0].Payload), "a=p,U=1,i=3,c=2,r=1,q=2\x1b\\") {
+		t.Fatalf("expected explicit c=2,r=1 forwarded to host a=p,U=1, got %+v", batches)
+	}
+
+	// 3. Direct a=T near bottom row with C=0 scrolls existing lines into scrollback!
+	p.Write([]byte("\x1b[1;1HTOP_LINE\x1b[6;1H"))              // row 6 (y=5, bottom row of 6-row pane)
+	p.Write([]byte("\x1b_Ga=T,i=6,f=24,s=20,v=60;AAAA\x1b\\")) // 2 cols x 3 rows -> scrolls 2 lines up
+	if p.ScrollbackLen() < 2 {
+		t.Fatalf("expected bottom direct image to scroll >=2 lines into scrollback, got %d", p.ScrollbackLen())
+	}
+	if got := p.LineText(0); got != "TOP_LINE" {
+		t.Fatalf("expected TOP_LINE preserved in scrollback row 0, got %q", got)
+	}
+
+	// 4. Multi-placement a=p cloning: second distinct p=2 allocates a fresh 1:1 hostID cleanly.
+	_ = sink.drain()
+	p.Write([]byte("\x1b_Ga=t,i=20,f=24,s=10,v=20;AAAA\x1b\\"))
+	p.Write([]byte("\x1b_Ga=p,U=1,i=20,p=1,c=1,r=1\x1b\\"))
+	p.Write([]byte("\x1b_Ga=p,U=1,i=20,p=2,c=2,r=2\x1b\\"))
+	p.WithViewportRead(func(v *ViewportView) {
+		h1, ok1 := v.GraphicsSnapshot.Lookup(20, 1)
+		h2, ok2 := v.GraphicsSnapshot.Lookup(20, 2)
+		if !ok1 || !ok2 || h1 == 0 || h2 == 0 || h1 == h2 {
+			t.Fatalf("expected distinct 1:1 hostIDs for p=1 and p=2, got h1=(%d,%v) h2=(%d,%v)", h1, ok1, h2, ok2)
+		}
+	})
+}
+
+func TestKittyGraphicsAnimDeletesRISCloseAndPlainTextSanitization(t *testing.T) {
+	p := NewPaneVT(40, 10, 100)
+	sink := &testGraphicsSink{}
+	p.SetGraphicsConfig(true, 10, 20, sink)
+
+	// Transmit image via I=55 (image number) and numbered image i=2, plus direct placement on row 0.
+	var replies []string
+	p.SetGraphicsReplyHandler(func(b []byte) { replies = append(replies, string(b)) })
+	p.Write([]byte("LEFT"))
+	p.Write([]byte("\x1b_Ga=T,I=55,f=24,s=20,v=20;AAAA\x1b\\"))
+	p.Write([]byte("RIGHT"))
+	if len(replies) != 1 || !strings.Contains(replies[0], ",I=55;OK") {
+		t.Fatalf("expected I=55 allocation reply, got %v", replies)
+	}
+	p.Write([]byte("\x1b_Ga=T,U=1,i=2,p=3,f=24,s=10,v=20;AAAA\x1b\\"))
+	_ = sink.drain()
+
+	// Plain-text sanitization: U+10EEEE cells between LEFT and RIGHT become spaces!
+	if got := p.LineText(0); got != "LEFT  RIGHT" {
+		t.Fatalf("LineText sanitized = %q, want %q", got, "LEFT  RIGHT")
+	}
+	if tail := p.TailLines(5); len(tail) == 0 || tail[0] != "LEFT  RIGHT" {
+		t.Fatalf("TailLines leaked placeholder: %q", tail)
+	}
+	if dump := p.DumpPlainText(); strings.ContainsRune(dump, KittyPlaceholderRune) {
+		t.Fatalf("DumpPlainText leaked U+10EEEE: %q", dump)
+	}
+	if sel := p.ExtractSelection(0, 0, 0, 12, false); sel != "LEFT  RIGHT" {
+		t.Fatalf("ExtractSelection = %q, want %q", sel, "LEFT  RIGHT")
+	}
+
+	// a=f animation frame edit emits HostGraphicAnimFrame with rewritten hostID + q=2.
+	p.Write([]byte("\x1b_Ga=f,i=2,r=2,x=1,y=1,s=4,v=4,f=32,o=z;AAAA\x1b\\"))
+	fBatches := sink.drain()
+	if len(fBatches) != 1 || fBatches[0].Kind != HostGraphicAnimFrame || fBatches[0].FrameNum != 2 {
+		t.Fatalf("unexpected a=f batch: %+v", fBatches)
+	}
+	if !strings.Contains(string(fBatches[0].Payload), "a=f,i=2,") || !strings.Contains(string(fBatches[0].Payload), ",q=2;") {
+		t.Fatalf("unexpected a=f host payload: %q", string(fBatches[0].Payload))
+	}
+
+	// ED 3 (CSI 3 J) must leave images intact to match Kitty semantics.
+	p.Write([]byte("\x1b[3J"))
+	if !p.HasGraphicsImages() || len(sink.drain()) != 0 {
+		t.Fatalf("ED 3 must not delete Kitty graphics images")
+	}
+
+	// a=d,d=N (uppercase) frees image data by image number I=55 using scoped d=I (never global d=a/d=A).
+	p.Write([]byte("\x1b_Ga=d,d=N,I=55\x1b\\"))
+	delBatches := sink.drain()
+	if len(delBatches) != 1 || delBatches[0].Kind != HostGraphicDelete || string(delBatches[0].Payload) != "\x1b_Ga=d,d=I,i=1,q=2\x1b\\" {
+		t.Fatalf("d=N delete batches = %+v", delBatches)
+	}
+
+	// RIS (ESC c) emits scoped d=I for remaining image i=2 (hostID=2) and clears table.
+	p.Write([]byte("\x1bc"))
+	risBatches := sink.drain()
+	if len(risBatches) != 1 || string(risBatches[0].Payload) != "\x1b_Ga=d,d=I,i=2,q=2\x1b\\" {
+		t.Fatalf("RIS delete batches = %+v", risBatches)
+	}
+	if p.HasGraphicsImages() {
+		t.Fatalf("expected HasGraphicsImages() == false after RIS")
+	}
+
+	// PaneVT.Close() emits scoped d=I for any images still owned at close time.
+	p.Write([]byte("\x1b_Ga=T,U=1,i=9,f=24,s=10,v=20;AAAA\x1b\\"))
+	_ = sink.drain()
+	_ = p.Close()
+	closeBatches := sink.drain()
+	if len(closeBatches) != 1 || closeBatches[0].Kind != HostGraphicDelete || !bytes.Contains(closeBatches[0].Payload, []byte("d=I,i=")) {
+		t.Fatalf("Close() delete batches = %+v", closeBatches)
+	}
+}
+
+func TestKittyGraphicsLowercaseDeletesKeepImageDataAndFrameBackpressure(t *testing.T) {
+	p := NewPaneVT(40, 10, 100)
+	defer p.Close()
+	sink := &testGraphicsSink{}
+	p.SetGraphicsConfig(true, 10, 20, sink)
+
+	var replies []string
+	p.SetGraphicsReplyHandler(func(b []byte) { replies = append(replies, string(b)) })
+
+	// P3 regression (M1): a=t,i=7 -> a=p,i=7,p=1,U=1 -> a=d,d=i,i=7 (lowercase!) -> a=p,i=7,p=2,U=1 must succeed with OK!
+	p.Write([]byte("\x1b_Ga=t,i=7,f=24,s=10,v=20;AAAA\x1b\\"))
+	p.Write([]byte("\x1b_Ga=p,i=7,p=1,U=1,c=1,r=1\x1b\\"))
+	_ = sink.drain()
+	replies = nil
+
+	p.Write([]byte("\x1b_Ga=d,d=i,i=7\x1b\\"))
+	delBatches := sink.drain()
+	if len(delBatches) != 1 || delBatches[0].Kind != HostGraphicPlacementDelete || string(delBatches[0].Payload) != "\x1b_Ga=d,d=i,i=1,q=2\x1b\\" {
+		t.Fatalf("lowercase d=i should emit placement-only HostGraphicPlacementDelete (d=i), got %+v", delBatches)
+	}
+
+	p.Write([]byte("\x1b_Ga=p,i=7,p=2,U=1,c=2,r=2\x1b\\"))
+	if len(replies) != 1 || replies[0] != "\x1b_Gi=7,p=2;OK\x1b\\" {
+		t.Fatalf("P3 regression: re-placing after lowercase d=i failed: replies=%v", replies)
+	}
+	p.WithViewportRead(func(v *ViewportView) {
+		if h, ok := v.GraphicsSnapshot.Lookup(7, 2); !ok || h != 1 {
+			t.Fatalf("expected (7,2) mapped to reused primaryHostID=1, got (%d,%v)", h, ok)
+		}
+	})
+
+	// Lowercase d=a also keeps numbered image data for subsequent a=p!
+	replies = nil
+	p.Write([]byte("\x1b_Ga=d,d=a\x1b\\"))
+	p.UnfreezeViewport()
+	_ = sink.drain()
+	p.Write([]byte("\x1b_Ga=p,i=7,p=3,U=1,c=1,r=1\x1b\\"))
+	if len(replies) != 1 || replies[0] != "\x1b_Gi=7,p=3;OK\x1b\\" {
+		t.Fatalf("re-placing after lowercase d=a failed: replies=%v", replies)
+	}
+
+	// L3 regression: a=f rejected by sink replies ENOMEM (not OK).
+	replies = nil
+	sink.reject = true
+	p.Write([]byte("\x1b_Ga=f,i=7,r=2,f=24,s=1,v=1;AAAA\x1b\\"))
+	sink.reject = false
+	if len(replies) != 1 || !strings.Contains(replies[0], "ENOMEM") {
+		t.Fatalf("L3 regression: rejected a=f should reply ENOMEM, got %v", replies)
+	}
+
+	// Uppercase d=I frees image data so subsequent a=p gets ENOENT.
+	replies = nil
+	p.Write([]byte("\x1b_Ga=d,d=I,i=7\x1b\\"))
+	p.UnfreezeViewport()
+	p.Write([]byte("\x1b_Ga=p,i=7,p=4,U=1,c=1,r=1\x1b\\"))
+	if len(replies) != 1 || !strings.Contains(replies[0], "ENOENT") {
+		t.Fatalf("expected ENOENT after uppercase d=I free, got %v", replies)
+	}
+
+	// P5 regression (M3): interrupted a=T,i=1,m=1 (e.g. Ctrl-C during icat), followed by plain text,
+	// followed by a new a=T,i=2 MUST drop stale i=1 staging and process i=2 cleanly (not glue onto i=1).
+	replies = nil
+	_ = sink.drain()
+	p.Write([]byte("\x1b_Ga=T,U=1,i=1,f=24,s=1,v=1,c=1,r=1,m=1;AAAA\x1b\\"))
+	if !p.GraphicsUploadInFlight() {
+		t.Fatalf("expected GraphicsUploadInFlight() == true during m=1")
+	}
+	p.Write([]byte("^C\r\n$ "))
+	p.Write([]byte("\x1b_Ga=T,U=1,i=2,f=24,s=1,v=1,c=1,r=1;BBBB\x1b\\"))
+	if p.GraphicsUploadInFlight() {
+		t.Fatalf("expected GraphicsUploadInFlight() == false after new a=T,i=2")
+	}
+	if len(replies) != 1 || replies[0] != "\x1b_Gi=2;OK\x1b\\" {
+		t.Fatalf("P5 regression: expected i=2;OK reply after interrupted i=1, got %v", replies)
+	}
+	p.WithViewportRead(func(v *ViewportView) {
+		if _, ok1 := v.GraphicsSnapshot.Lookup(1, 0); ok1 {
+			t.Fatalf("P5 regression: interrupted i=1 should not have committed")
+		}
+		if h2, ok2 := v.GraphicsSnapshot.Lookup(2, 0); !ok2 || h2 == 0 {
+			t.Fatalf("P5 regression: new i=2 should be mapped, got (%d,%v)", h2, ok2)
+		}
+	})
+	p5Batches := sink.drain()
+	if len(p5Batches) != 1 || bytes.Contains(p5Batches[0].Payload, []byte("AAAA")) || !bytes.Contains(p5Batches[0].Payload, []byte("BBBB")) {
+		t.Fatalf("P5 regression: i=2 payload glued onto stale i=1: %+v", p5Batches)
+	}
+}
+
+func BenchmarkPaneVTWriteNonGraphics(b *testing.B) {
+	p := NewPaneVT(120, 40, 2000)
+	defer p.Close()
+	sink := &testGraphicsSink{}
+	p.SetGraphicsConfig(true, 10, 20, sink)
+
+	payload := []byte("\x1b[38;2;192;202;245mBuilding package github.com/jmmaranan/ship-herdr/internal/vt... done in 42ms\x1b[0m\r\n")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		p.Write(payload)
+	}
+}
+
+func TestPaneVTMouseModeTrackingAndEncoding(t *testing.T) {
+	p := NewPaneVT(80, 24, 100)
+	defer p.Close()
+
+	// 1. Disabled by default.
+	if p.MouseTrackingEnabled() || p.MouseAnyMotionEnabled() {
+		t.Fatalf("expected mouse tracking disabled by default")
+	}
+	if got := p.EncodeMouseEvent(0, false, false, tcell.ModNone, 5, 3, 10, 20); got != nil {
+		t.Fatalf("expected nil mouse encoding when disabled, got %q", got)
+	}
+
+	// 2. SGR cell mode (1000 + 1006): press, release, no drag/hover.
+	p.Write([]byte("\x1b[?1000;1006h"))
+	if !p.MouseTrackingEnabled() || p.MouseAnyMotionEnabled() {
+		t.Fatalf("expected 1000 enabled, 1003 disabled")
+	}
+	if got := string(p.EncodeMouseEvent(0, false, false, tcell.ModNone, 4, 2, 10, 20)); got != "\x1b[<0;5;3M" {
+		t.Fatalf("SGR press = %q, want \\x1b[<0;5;3M", got)
+	}
+	if got := string(p.EncodeMouseEvent(0, true, false, tcell.ModNone, 4, 2, 10, 20)); got != "\x1b[<0;5;3m" {
+		t.Fatalf("SGR release = %q, want \\x1b[<0;5;3m", got)
+	}
+	if got := p.EncodeMouseEvent(0, false, true, tcell.ModNone, 4, 2, 10, 20); got != nil {
+		t.Fatalf("1000 mode should not emit drag motion, got %q", got)
+	}
+
+	// 3. SGR-Pixels (1016) + any-event motion (1003): center-of-cell pixel coords + hover + drag.
+	p.Write([]byte("\x1b[?1003;1016h"))
+	if !p.MouseAnyMotionEnabled() {
+		t.Fatalf("expected 1003 hover motion enabled")
+	}
+	// col=4, row=2 at 10x20 cell -> center px=(45, 50)
+	if got := string(p.EncodeMouseEvent(0, false, false, tcell.ModNone, 4, 2, 10, 20)); got != "\x1b[<0;45;50M" {
+		t.Fatalf("SGR-Pixels press = %q, want \\x1b[<0;45;50M", got)
+	}
+	if got := string(p.EncodeMouseEvent(3, false, true, tcell.ModNone, 4, 2, 10, 20)); got != "\x1b[<35;45;50M" {
+		t.Fatalf("SGR-Pixels hover = %q, want \\x1b[<35;45;50M", got)
+	}
+	if got := string(p.EncodeMouseEvent(2, false, false, tcell.ModCtrl, 0, 0, 10, 20)); got != "\x1b[<18;5;10M" {
+		t.Fatalf("SGR-Pixels Ctrl+RightClick = %q, want \\x1b[<18;5;10M", got)
+	}
+
+	// 4. RIS (ESC c) resets mouse modes cleanly, and mode enables after RIS in the SAME write survive.
+	p.Write([]byte("\x1bc"))
+	if p.MouseTrackingEnabled() || p.MouseAnyMotionEnabled() {
+		t.Fatalf("expected RIS to clear mouse tracking modes")
+	}
+	p.Write([]byte("\x1bc\x1b[?1000h\x1b[?1006h"))
+	if !p.MouseTrackingEnabled() || p.MouseAnyMotionEnabled() {
+		t.Fatalf("L1 regression: RIS followed by ?1000h;?1006h in one write must enable mouse tracking")
+	}
+	if got := string(p.EncodeMouseEvent(0, false, false, tcell.ModNone, 4, 2, 10, 20)); got != "\x1b[<0;5;3M" {
+		t.Fatalf("post-RIS SGR press = %q, want \\x1b[<0;5;3M", got)
+	}
+}
+
+func TestDirectPlacementScrollAltScreenAndED2Lifecycle(t *testing.T) {
+	p := NewPaneVT(40, 10, 100)
+	defer p.Close()
+	sink := &testGraphicsSink{}
+	p.SetGraphicsConfig(true, 10, 20, sink)
+
+	// D1 (M2): C=0 with X=2, 2-row image at bottom row (row 9 of 10-row screen) scrolls 1 line
+	// and updates the placement's PaneRow from 9 -> 8.
+	p.Write([]byte("\x1b[10;1H\x1b_Ga=T,i=1,f=24,s=20,v=40,X=2;AAAA\x1b\\"))
+	dps := p.DirectPlacementsSnapshot()
+	if len(dps) != 1 || dps[0].PaneRow != 8 {
+		t.Fatalf("D1 regression: bottom-row 2-row C=0 direct placement should scroll to PaneRow=8, got %+v", dps)
+	}
+
+	// D2 (M2): scrolling text shifts PaneRow up and drops placements that scroll past row 0.
+	p.Write([]byte("\x1b[5;1H\x1b_Ga=T,i=2,f=24,s=10,v=20,C=1;AAAA\x1b\\"))
+	p.Write([]byte("\x1b[10;1H\n\n")) // push 2 lines into scrollback -> i=2 moves 4->2, i=1 moves 8->6
+	dps = p.DirectPlacementsSnapshot()
+	rowByID := make(map[uint32]int, len(dps))
+	for _, dp := range dps {
+		rowByID[dp.PaneID] = dp.PaneRow
+	}
+	if rowByID[2] != 2 || rowByID[1] != 6 {
+		t.Fatalf("D2 regression: expected rows {1:6, 2:2} after 2-line scroll, got %v", rowByID)
+	}
+	p.Write([]byte(strings.Repeat("\n", 15)))
+	if len(p.DirectPlacementsSnapshot()) != 0 {
+		t.Fatalf("D2 regression: placements scrolled off top must be dropped, got %+v", p.DirectPlacementsSnapshot())
+	}
+
+	// D3b (M3): main-screen placement is hidden while on alt screen (?1049h) and restored on ?1049l;
+	// D3 (M3): alt-screen placement is cleared on ?1049l exit (never leaks onto main shell).
+	p.Write([]byte("\x1b[2;1H\x1b_Ga=T,i=3,f=24,s=10,v=20,C=1;AAAA\x1b\\"))
+	p.Write([]byte("\x1b[?1049h"))
+	if len(p.DirectPlacementsSnapshot()) != 0 {
+		t.Fatalf("D3b regression: main-screen direct placement leaked onto alt screen: %+v", p.DirectPlacementsSnapshot())
+	}
+	p.Write([]byte("\x1b[1;1H\x1b_Ga=T,i=4,f=24,s=10,v=20,C=1;AAAA\x1b\\"))
+	if dps := p.DirectPlacementsSnapshot(); len(dps) != 1 || dps[0].PaneID != 4 {
+		t.Fatalf("expected alt-screen placement i=4 active, got %+v", dps)
+	}
+	p.Write([]byte("\x1b[?1049l"))
+	if dps := p.DirectPlacementsSnapshot(); len(dps) != 1 || dps[0].PaneID != 3 {
+		t.Fatalf("D3/D3b regression: expected only main-screen i=3 after ?1049l, got %+v", dps)
+	}
+
+	// D4 (M3): CSI 2J (ED 2) clears current screen's direct placements.
+	p.Write([]byte("\x1b[2J"))
+	if len(p.DirectPlacementsSnapshot()) != 0 {
+		t.Fatalf("D4 regression: CSI 2J must clear direct placements on current screen, got %+v", p.DirectPlacementsSnapshot())
+	}
+
+	// D6 (M1): scrolling lines BEFORE an image in the SAME Write must not over-shift the new placement.
+	p2 := NewPaneVT(40, 24, 100)
+	defer p2.Close()
+	p2.SetGraphicsConfig(true, 10, 20, &testGraphicsSink{})
+	sameWrite := strings.Repeat("scroll line\r\n", 30) + "\x1b[20;1H\x1b_Ga=T,i=10,f=24,s=10,v=20,C=1;AAAA\x1b\\"
+	p2.Write([]byte(sameWrite))
+	if dps := p2.DirectPlacementsSnapshot(); len(dps) != 1 || dps[0].PaneRow != 19 {
+		t.Fatalf("D6 regression: same-write pre-scroll must not shift new placement (want row 19), got %+v", dps)
+	}
+
+	// D7 (H1): herdr-core alt-screen replacement paint (DECSTR + ?1049l + 2J + primary + ?1049h + DECSTR)
+	// must preserve active alt-screen direct placements; D7b: main paint preserves main placements.
+	p2.Write([]byte("\x1b[!p\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2Jreplayed primary\r\n"))
+	if dps := p2.DirectPlacementsSnapshot(); len(dps) != 1 || dps[0].PaneID != 10 {
+		t.Fatalf("D7b regression: main-screen herdr-core replacement paint must preserve main placements, got %+v", dps)
+	}
+	p2.Write([]byte("\x1b[?1049h\x1b[1;1H\x1b_Ga=T,i=11,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p2.Write([]byte("\x1b[!p\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2Jreplayed primary\r\n\x1b[?1049h\x1b[!palt frame"))
+	if dps := p2.DirectPlacementsSnapshot(); len(dps) != 1 || dps[0].PaneID != 11 {
+		t.Fatalf("D7 regression: alt-screen herdr-core replacement paint must preserve alt placements, got %+v", dps)
+	}
+}
+
+func BenchmarkPaneVTWriteKittyDirectInPlace(b *testing.B) {
+	p := NewPaneVT(80, 30, 100)
+	defer p.Close()
+	sink := &discardGraphicsSink{nextID: 1}
+	p.SetGraphicsConfig(true, 10, 20, sink)
+
+	// Build a realistic ~128 KiB chunked (32 x 4096B) direct a=T frame payload (like terminal-browser).
+	chunk := bytes.Repeat([]byte("QUFB"), 1024) // 4096 valid base64 bytes
+	var frame bytes.Buffer
+	frame.WriteString("\x1b[H")
+	for i := 0; i < 32; i++ {
+		switch i {
+		case 0:
+			frame.WriteString("\x1b_Ga=T,i=1,f=100,o=z,s=800,v=600,c=80,r=30,C=1,q=2,m=1;")
+		case 31:
+			frame.WriteString("\x1b_Gm=0;")
+		default:
+			frame.WriteString("\x1b_Gm=1;")
+		}
+		frame.Write(chunk)
+		frame.WriteString("\x1b\\")
+	}
+	payload := frame.Bytes()
+
+	// Warm up initial image creation & placeholder stamp.
+	p.Write(payload)
+
+	b.ReportAllocs()
+	b.SetBytes(int64(len(payload)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		p.Write(payload)
+	}
+}
+
+type discardGraphicsSink struct {
+	nextID uint32
+}
+
+func (s *discardGraphicsSink) AllocHostID() uint32 {
+	id := s.nextID
+	s.nextID++
+	return id
+}
+
+func (s *discardGraphicsSink) EnqueueGraphics(HostGraphicBatch) bool { return true }

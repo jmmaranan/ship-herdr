@@ -1,0 +1,824 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+
+	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
+	"github.com/jmmaranan/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/vt"
+)
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *lockedBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+func newTestAppForGraphics(t *testing.T, hostKitty bool) (*App, *lockedBuffer) {
+	t.Helper()
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim init: %v", err)
+	}
+	t.Cleanup(func() { sim.Fini() })
+	sim.SetSize(100, 30)
+
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	cell := [2]uint32{10, 20}
+	a := New(sim, nil, Options{
+		ConfigPath:        cfgPath,
+		HostDisplay:       hc.Display{Cell: &cell},
+		HostKittyGraphics: hostKitty,
+	})
+	sink := &lockedBuffer{}
+	a.gfxTestSink = sink
+	return a, sink
+}
+
+func attachTestPaneForGraphics(a *App, paneID layout.PaneID, addr string) *vt.PaneVT {
+	pvt := vt.NewPaneVT(80, 24, 100)
+	a.configurePaneGraphics(paneID, addr, pvt)
+	a.runtimesMu.Lock()
+	a.runtimes[paneID] = &paneRuntime{
+		paneID:       paneID,
+		addr:         addr,
+		vt:           pvt,
+		lastViewedAt: time.Now(),
+		cols:         80,
+		rows:         24,
+		ptyCols:      80,
+		ptyRows:      24,
+	}
+	a.runtimesMu.Unlock()
+	return pvt
+}
+
+func TestHostGraphicsTwoPaneNonInterleavingAndAtomicFlush(t *testing.T) {
+	a, sink := newTestAppForGraphics(t, true)
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	p2 := a.state.SplitFocusedPane(layout.SplitVertical, "t2")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+
+	vt1 := attachTestPaneForGraphics(a, p1.ID, "t1")
+	vt2 := attachTestPaneForGraphics(a, p2.ID, "t2")
+	defer vt1.Close()
+	defer vt2.Close()
+
+	// Interleave m=1 chunks from two panes concurrently.
+	big1 := strings.Repeat("AAAA", 1300) // 5200 bytes (>4096 host chunk)
+	big2 := strings.Repeat("BBBB", 1300)
+	vt1.Write([]byte("\x1b_Ga=T,U=1,i=1,f=24,s=4,v=4,m=1;" + big1[:2500] + "\x1b\\"))
+	vt2.Write([]byte("\x1b_Ga=T,U=1,i=1,f=24,s=4,v=4,m=1;" + big2[:2500] + "\x1b\\"))
+	vt1.Write([]byte("\x1b_Gm=0;" + big1[2500:] + "\x1b\\"))
+	vt2.Write([]byte("\x1b_Gm=0;" + big2[2500:] + "\x1b\\"))
+
+	a.renderNow()
+	flushed := sink.String()
+	if !strings.HasPrefix(flushed, "\x1b[?2026h") || !strings.HasSuffix(flushed, "\x1b[?2026l") {
+		t.Fatalf("expected Mode 2026 wrapping around flushed host graphics, got head=%q tail=%q",
+			flushed[:min(24, len(flushed))], flushed[max(0, len(flushed)-24):])
+	}
+
+	// Verify pane 1's entire m=1..m=0 + a=p,U=1 sequence finishes before pane 2's m=1 starts (zero interleaving).
+	idxAEnd := strings.Index(flushed, "AAAA\x1b\\\x1b_Ga=p,U=1,")
+	idxBStart := strings.Index(flushed, "BBBB")
+	if idxAEnd < 0 || idxBStart < 0 || idxAEnd > idxBStart {
+		t.Fatalf("detected interleaved m=1 chunks between panes (idxAEnd=%d idxBStart=%d)", idxAEnd, idxBStart)
+	}
+}
+
+func TestHostGraphicsAntiFlickerFreezeAndDeleteCoalescing(t *testing.T) {
+	a, sink := newTestAppForGraphics(t, true)
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+	vt1 := attachTestPaneForGraphics(a, p1.ID, "t1")
+	defer vt1.Close()
+
+	// 1. Initial direct inline (C=0) U=1-stamped image renders cleanly.
+	vt1.Write([]byte("\x1b_Ga=T,i=1,f=24,s=20,v=20;AAAA\x1b\\"))
+	a.renderNow()
+	var initialHostID uint32
+	vt1.WithViewportRead(func(v *vt.ViewportView) {
+		var ok bool
+		initialHostID, ok = v.GraphicsSnapshot.Lookup(1, 0)
+		if !ok || initialHostID == 0 {
+			t.Fatalf("expected initial image mapped")
+		}
+	})
+	sink.Reset()
+
+	// 2. Client sends a=d,d=A followed in the NEXT packet by chunked a=T (m=1..m=0):
+	//    While frozen / mid-m=1 upload, renderNow() must NOT flush d=I and MUST keep serving the frozen snapshot!
+	vt1.Write([]byte("\x1b_Ga=d,d=A\x1b\\"))
+	if !vt1.IsFrozen() {
+		t.Fatalf("expected a=d on active image to freeze viewport briefly")
+	}
+	vt1.Write([]byte("\x1b_Ga=T,i=2,f=24,s=20,v=20,m=1;AA\x1b\\"))
+	a.renderNow()
+	if got := sink.String(); got != "" {
+		t.Fatalf("d=I leaked to host TTY while replacement m=1 upload was still in flight: %q", got)
+	}
+	vt1.WithViewportRead(func(v *vt.ViewportView) {
+		if h, ok := v.GraphicsSnapshot.Lookup(1, 0); !ok || h != initialHostID {
+			t.Fatalf("frozen viewport lost GraphicsSnapshot during a=d + m=1: got (%d,%v) want (%d,true)", h, ok, initialHostID)
+		}
+	})
+
+	// Completing m=0 unfreezes immediately and flushes old d=I + new a=t + a=p,U=1 in ONE atomic Mode 2026 frame!
+	vt1.Write([]byte("\x1b_Gm=0;AA\x1b\\"))
+	if vt1.IsFrozen() {
+		t.Fatalf("expected direct a=T m=0 to unfreeze immediately")
+	}
+	a.renderNow()
+	atomicOut := sink.String()
+	if !strings.Contains(atomicOut, fmt.Sprintf("a=d,d=I,i=%d,q=2", initialHostID)) || !strings.Contains(atomicOut, "a=p,U=1,i=") {
+		t.Fatalf("expected atomic delete+reupload on unfreeze, got %q", atomicOut)
+	}
+
+	// P4 regression (H1b): 65 uploads inside an open Mode 2026 sync block MUST NOT flush
+	// the LRU eviction delete early while the pane is held; once Mode 2026 closes, all 65
+	// uploads MUST precede the evicted ID's d=I delete.
+	sink.Reset()
+	vt1.Write([]byte("\x1b[?2026h"))
+	for i := 100; i < 100+maxPaneImages+1; i++ {
+		vt1.Write([]byte(fmt.Sprintf("\x1b_Ga=T,U=1,i=%d,f=24,s=1,v=1,c=1,r=1;AAAA\x1b\\", i)))
+	}
+	a.renderNow()
+	if got := sink.String(); got != "" {
+		t.Fatalf("P4 regression: LRU eviction delete leaked while pane was held in Mode 2026: %q", got)
+	}
+	vt1.Write([]byte("\x1b[?2026l"))
+	a.renderNow()
+	p4Out := sink.String()
+	lastUploadIdx := strings.LastIndex(p4Out, "a=t,i=")
+	firstDelIdx := strings.Index(p4Out, "a=d,d=I,i=")
+	if lastUploadIdx < 0 || firstDelIdx < 0 || firstDelIdx < lastUploadIdx {
+		t.Fatalf("P4 regression: evicted d=I must trail all 65 uploads (lastUpload=%d firstDel=%d)", lastUploadIdx, firstDelIdx)
+	}
+
+	// L5 regression: re-transmitting an existing paneID whose primaryHostID was just LRU-evicted
+	// before renderNow cancels the pending delete & eviction so the refreshed image survives renderNow.
+	sink.Reset()
+	vt1.Write([]byte("\x1b_Ga=d,d=A\x1b\\"))
+	vt1.UnfreezeViewport()
+	a.renderNow()
+	sink.Reset()
+
+	// Upload paneID 1..65 (causing paneID 1's hostID to be queued for LRU eviction), then immediately
+	// re-transmit paneID 1 BEFORE renderNow runs!
+	vt1.Write([]byte("\x1b_Ga=T,U=1,i=1,f=24,s=1,v=1,c=1,r=1;AAAA\x1b\\"))
+	var reusedID uint32
+	vt1.WithViewportRead(func(v *vt.ViewportView) {
+		reusedID, _ = v.GraphicsSnapshot.Lookup(1, 0)
+	})
+	for i := 2; i <= maxPaneImages+1; i++ {
+		vt1.Write([]byte(fmt.Sprintf("\x1b_Ga=T,U=1,i=%d,f=24,s=1,v=1,c=1,r=1;AAAA\x1b\\", i)))
+	}
+	// Re-transmit paneID=1 before renderNow applies pendingEvictions -> cancels eviction of reusedID!
+	vt1.Write([]byte("\x1b_Ga=T,U=1,i=1,f=24,s=1,v=1,c=1,r=1;BBBB\x1b\\"))
+	a.renderNow()
+	l5Out := sink.String()
+	if strings.Contains(l5Out, fmt.Sprintf("a=d,d=I,i=%d,q=2", reusedID)) {
+		t.Fatalf("L5 regression: reused hostID %d was deleted after re-transmit", reusedID)
+	}
+	vt1.WithViewportRead(func(v *vt.ViewportView) {
+		if h, ok := v.GraphicsSnapshot.Lookup(1, 0); !ok || h != reusedID {
+			t.Fatalf("L5 regression: reused hostID %d was evicted/unmapped after renderNow (got %d,%v)", reusedID, h, ok)
+		}
+	})
+}
+
+func TestHostGraphicsQueueCoalescingBackpressureAndLRU(t *testing.T) {
+	mgr := newHostGraphicsManager(nil, nil)
+
+	// 1. OpAnimFrame coalesces in place by (HostID, FrameNum) while never dropping OpDelete.
+	hid := mgr.AllocHostID()
+	if !mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: hid, Payload: []byte("T1")}) {
+		t.Fatalf("initial transmit rejected")
+	}
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicAnimFrame, HostID: hid, FrameNum: 2, OpaqueAnim: true, Payload: []byte("OLD_FRAME")})
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicAnimFrame, HostID: hid, FrameNum: 2, OpaqueAnim: true, Payload: []byte("NEW_FRAME")})
+	out := string(mgr.DrainForRender())
+	if strings.Contains(out, "OLD_FRAME") || !strings.Contains(out, "NEW_FRAME") {
+		t.Fatalf("expected OpAnimFrame coalescing, got %q", out)
+	}
+
+	// 2. Per-pane 8 MiB queue cap rejects oversized transmit cleanly without blocking or dropping OpDelete.
+	big4M := bytes.Repeat([]byte("A"), 4<<20)
+	h2 := mgr.AllocHostID()
+	h3 := mgr.AllocHostID()
+	h4 := mgr.AllocHostID()
+	if !mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: h2, Payload: big4M}) {
+		t.Fatalf("first 4 MiB transmit should fit")
+	}
+	if !mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: h3, Payload: big4M}) {
+		t.Fatalf("second 4 MiB transmit should fit (total 8 MiB)")
+	}
+	if mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: h4, Payload: []byte("OVER")}) {
+		t.Fatalf("transmit exceeding 8 MiB per-pane cap should be rejected")
+	}
+	// OpDelete must still succeed even when queue is at cap!
+	if !mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicDelete, HostID: h2, Payload: vt.BuildHostDeleteSeq(h2)}) {
+		t.Fatalf("OpDelete must never be dropped under backpressure")
+	}
+	drained := string(mgr.DrainForRender())
+	if !strings.Contains(drained, fmt.Sprintf("a=d,d=I,i=%d,q=2", h2)) || strings.Contains(drained, "OVER") {
+		t.Fatalf("expected delete emitted and rejected transmit omitted")
+	}
+
+	// 3. Per-pane 64-image LRU eviction.
+	mgr2 := newHostGraphicsManager(nil, nil)
+	var firstID uint32
+	for i := 0; i < maxPaneImages+1; i++ {
+		id := mgr2.AllocHostID()
+		if i == 0 {
+			firstID = id
+		}
+		mgr2.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: id, Payload: []byte("X")})
+	}
+	if mgr2.ResidentCount() != maxPaneImages {
+		t.Fatalf("per-pane resident count = %d, want %d", mgr2.ResidentCount(), maxPaneImages)
+	}
+	evs := mgr2.DrainEvictions()
+	if len(evs) != 1 || evs[0].hostID != firstID {
+		t.Fatalf("expected oldest hostID %d evicted, got %+v", firstID, evs)
+	}
+	if !strings.Contains(string(mgr2.DrainForRender()), fmt.Sprintf("a=d,d=I,i=%d,q=2", firstID)) {
+		t.Fatalf("expected scoped d=I emitted for evicted hostID %d", firstID)
+	}
+
+	// 4. Global 512-image LRU eviction across 5 panes (5 * 120 = 600 > 512).
+	mgr3 := newHostGraphicsManager(nil, nil)
+	for pane := layout.PaneID(1); pane <= 5; pane++ {
+		for i := 0; i < 120; i++ {
+			id := mgr3.AllocHostID()
+			mgr3.Enqueue(pane, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: id, Payload: []byte("Y")})
+		}
+	}
+	if mgr3.ResidentCount() != maxGlobalImages {
+		t.Fatalf("global resident count = %d, want %d", mgr3.ResidentCount(), maxGlobalImages)
+	}
+
+	// P1 regression (H1): a=T,i=5 then a=d,d=I,i=5 in one frame MUST emit upload BEFORE d=I delete.
+	mgrP1 := newHostGraphicsManager(nil, nil)
+	hP1 := mgrP1.AllocHostID()
+	uploadSeq := fmt.Sprintf("\x1b_Ga=t,i=%d,f=24,s=1,v=1,q=2;AAAA\x1b\\", hP1)
+	delSeq := fmt.Sprintf("\x1b_Ga=d,d=I,i=%d,q=2\x1b\\", hP1)
+	mgrP1.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: hP1, Payload: []byte(uploadSeq)})
+	mgrP1.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicDelete, HostID: hP1, Payload: []byte(delSeq)})
+	outP1 := string(mgrP1.DrainForRender())
+	idxUp := strings.Index(outP1, uploadSeq)
+	idxDel := strings.Index(outP1, delSeq)
+	if idxUp < 0 || idxDel < 0 || idxUp >= idxDel {
+		t.Fatalf("P1 regression: upload must precede same-frame d=I delete (idxUp=%d idxDel=%d out=%q)", idxUp, idxDel, outP1)
+	}
+
+	// P2 regression (H1): 65 a=t uploads in one frame MUST emit evicted oldest ID's d=I AFTER its upload.
+	mgrP2 := newHostGraphicsManager(nil, nil)
+	var firstP2 uint32
+	for i := 0; i < maxPaneImages+1; i++ {
+		id := mgrP2.AllocHostID()
+		if i == 0 {
+			firstP2 = id
+		}
+		seq := fmt.Sprintf("\x1b_Ga=t,i=%d,f=24,s=1,v=1,q=2;AAAA\x1b\\", id)
+		mgrP2.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: id, Payload: []byte(seq)})
+	}
+	outP2 := string(mgrP2.DrainForRender())
+	firstUp := fmt.Sprintf("\x1b_Ga=t,i=%d,", firstP2)
+	firstDel := fmt.Sprintf("\x1b_Ga=d,d=I,i=%d,q=2\x1b\\", firstP2)
+	idxFirstUp := strings.Index(outP2, firstUp)
+	idxFirstDel := strings.Index(outP2, firstDel)
+	if idxFirstUp < 0 || idxFirstDel < 0 || idxFirstUp >= idxFirstDel {
+		t.Fatalf("P2 regression: evicted ID upload must precede its d=I delete (idxUp=%d idxDel=%d)", idxFirstUp, idxFirstDel)
+	}
+}
+
+type lowColorScreen struct {
+	tcell.Screen
+}
+
+func (lowColorScreen) Colors() int { return 256 }
+
+func TestGraphicsDisabledWithoutTrueColor(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	a := New(lowColorScreen{Screen: sim}, nil, Options{
+		ConfigPath:        filepath.Join(t.TempDir(), "config.toml"),
+		HostKittyGraphics: true,
+	})
+	if a.graphicsEnabledForAddr("t1") {
+		t.Fatalf("L1 regression: graphics must be disabled when screen.Colors() < 1<<24")
+	}
+}
+
+func TestPaneMouseForwardingPressReleaseShiftBypassAndWheel(t *testing.T) {
+	a, _ := newTestAppForGraphics(t, true)
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+	vt1 := attachTestPaneForGraphics(a, p1.ID, "t1")
+	defer vt1.Close()
+
+	a.renderNow()
+	if len(a.geom.Panes) == 0 {
+		t.Fatalf("expected rendered pane geometry")
+	}
+	inner := a.geom.Panes[0].Inner
+	clickX, clickY := inner.X+3, inner.Y+2
+
+	// 1. Without mouse tracking enabled, clicking starts ship's dragPaneSelect.
+	a.handleMouse(context.Background(), tcell.NewEventMouse(clickX, clickY, tcell.Button1, tcell.ModNone))
+	if a.drag.kind != dragPaneSelect || a.mouseCapBtn != -1 {
+		t.Fatalf("non-tracking pane should start dragPaneSelect, got drag=%v cap=%d", a.drag.kind, a.mouseCapBtn)
+	}
+	a.handleMouse(context.Background(), tcell.NewEventMouse(clickX, clickY, tcell.ButtonNone, tcell.ModNone))
+
+	// 2. Enable 1002 + 1006 + 1016 (like terminal-browser): click is captured for forwarding, NOT dragPaneSelect!
+	vt1.Write([]byte("\x1b[?1002;1006;1016h"))
+	a.handleMouse(context.Background(), tcell.NewEventMouse(clickX, clickY, tcell.Button1, tcell.ModNone))
+	if a.mouseCapBtn != 0 || a.mouseCapPane != p1.ID || a.drag.kind != dragNone {
+		t.Fatalf("mouse-tracking pane should capture click for forwarding, got capBtn=%d capPane=%d drag=%v", a.mouseCapBtn, a.mouseCapPane, a.drag.kind)
+	}
+	// Release clears capture cleanly.
+	a.handleMouse(context.Background(), tcell.NewEventMouse(clickX, clickY, tcell.ButtonNone, tcell.ModNone))
+	if a.mouseCapBtn != -1 || a.mouseCapPane != 0 {
+		t.Fatalf("mouse release should clear mouseCap state, got capBtn=%d capPane=%d", a.mouseCapBtn, a.mouseCapPane)
+	}
+
+	// 3. Holding Shift bypasses pane mouse tracking so user can still select text in ship!
+	a.handleMouse(context.Background(), tcell.NewEventMouse(clickX, clickY, tcell.Button1, tcell.ModShift))
+	if a.drag.kind != dragPaneSelect || a.mouseCapBtn != -1 {
+		t.Fatalf("Shift+Click should bypass pane mouse tracking into dragPaneSelect, got drag=%v capBtn=%d", a.drag.kind, a.mouseCapBtn)
+	}
+	a.handleMouse(context.Background(), tcell.NewEventMouse(clickX, clickY, tcell.ButtonNone, tcell.ModNone))
+
+	// 4. Forwarded hover, already-focused click, drag, and release return false (no wasted TUI redraw)
+	//    and deduplicate same-cell motion.
+	vt1.Write([]byte("\x1b[?1003;1016h"))
+	if dirty := a.handleMouse(context.Background(), tcell.NewEventMouse(clickX, clickY, tcell.ButtonNone, tcell.ModNone)); dirty {
+		t.Fatalf("forwarded hover must return dirty=false")
+	}
+	if a.mouseHoverPane != p1.ID || a.mouseHoverCol != 3 || a.mouseHoverRow != 2 {
+		t.Fatalf("expected hover dedup state tracked, got pane=%d col=%d row=%d", a.mouseHoverPane, a.mouseHoverCol, a.mouseHoverRow)
+	}
+	// Repeat hover at same cell -> still dirty=false and state unchanged.
+	if dirty := a.handleMouse(context.Background(), tcell.NewEventMouse(clickX, clickY, tcell.ButtonNone, tcell.ModNone)); dirty {
+		t.Fatalf("deduplicated hover must return dirty=false")
+	}
+	// Hover outside pane resets hover dedup state.
+	if dirty := a.handleMouse(context.Background(), tcell.NewEventMouse(0, 0, tcell.ButtonNone, tcell.ModNone)); dirty {
+		t.Fatalf("hover outside pane must return dirty=false")
+	}
+	if a.mouseHoverPane != 0 {
+		t.Fatalf("expected hover outside pane to clear mouseHoverPane, got %d", a.mouseHoverPane)
+	}
+	// Press/drag/release on already-focused tracking pane returns dirty=false.
+	if dirty := a.handleMouse(context.Background(), tcell.NewEventMouse(clickX, clickY, tcell.Button1, tcell.ModNone)); dirty {
+		t.Fatalf("forwarded press on already-focused pane must return dirty=false")
+	}
+	if dirty := a.handleMouse(context.Background(), tcell.NewEventMouse(clickX, clickY, tcell.Button1, tcell.ModNone)); dirty {
+		t.Fatalf("same-cell forwarded drag must return dirty=false")
+	}
+	if dirty := a.handleMouse(context.Background(), tcell.NewEventMouse(clickX+1, clickY, tcell.Button1, tcell.ModNone)); dirty {
+		t.Fatalf("moved forwarded drag must return dirty=false")
+	}
+	if a.mouseCapLastCol != 4 || a.mouseCapLastRow != 2 {
+		t.Fatalf("expected drag dedup state updated to (4,2), got (%d,%d)", a.mouseCapLastCol, a.mouseCapLastRow)
+	}
+	if dirty := a.handleMouse(context.Background(), tcell.NewEventMouse(clickX+1, clickY, tcell.ButtonNone, tcell.ModNone)); dirty {
+		t.Fatalf("forwarded release must return dirty=false")
+	}
+}
+
+func TestHostGraphicsTransmitCoalescing(t *testing.T) {
+	mgr := newHostGraphicsManager(nil, nil)
+
+	// 1. a=t (ReplacesImage=true) followed by a=p (ReplacesImage=false) must NOT coalesce.
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: 10, ReplacesImage: true, Payload: []byte("T10")})
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: 10, ReplacesImage: false, Payload: []byte("P10")})
+	if out := string(mgr.DrainForRender()); out != "T10P10" {
+		t.Fatalf("a=t followed by a=p must stay ordered without coalescing, got %q", out)
+	}
+
+	// 2. Full-frame a=T coalesces prior a=T and a=f for the same HostID while preserving other IDs.
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: 10, ReplacesImage: true, Payload: []byte("FRAME1")})
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicAnimFrame, HostID: 10, FrameNum: 1, Payload: []byte("ANIM1")})
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: 11, ReplacesImage: true, Payload: []byte("OTHER11")})
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: 10, ReplacesImage: true, Payload: []byte("FRAME2")})
+	if out := string(mgr.DrainForRender()); out != "OTHER11FRAME2" {
+		t.Fatalf("full-frame transmit coalescing = %q, want %q", out, "OTHER11FRAME2")
+	}
+
+	// 3. Placement delete (d=i) acts as an ordering barrier.
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: 12, ReplacesImage: true, Payload: []byte("OLD12")})
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicPlacementDelete, HostID: 12, Payload: []byte("DEL12")})
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: 12, ReplacesImage: true, Payload: []byte("NEW12")})
+	if out := string(mgr.DrainForRender()); out != "OLD12DEL12NEW12" {
+		t.Fatalf("must not coalesce across placement delete barrier, got %q", out)
+	}
+
+	// 4. Batches carrying SupersededIDs (embedded d=I frees) are never dropped.
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: 13, ReplacesImage: true, SupersededIDs: []uint32{99}, Payload: []byte("WITH_DEL99")})
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicTransmit, HostID: 13, ReplacesImage: true, Payload: []byte("NEXT13")})
+	if out := string(mgr.DrainForRender()); out != "WITH_DEL99NEXT13" {
+		t.Fatalf("must not drop earlier batch carrying SupersededIDs, got %q", out)
+	}
+
+	// 5. F1 regression (M1): distinct dirty-rect a=f patches must not overwrite each other;
+	//    an opaque/replace update (OpaqueAnim=true) to an earlier RectKey drops the old entry
+	//    and appends at the end so overlapping rects paint in arrival order (Q before R).
+	//    Alpha-blended (OpaqueAnim=false) patches never coalesce so composites stay exact.
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicAnimFrame, HostID: 14, FrameNum: 1, RectKey: [4]uint32{0, 0, 400, 200}, OpaqueAnim: true, Payload: []byte("TILE_P")})
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicAnimFrame, HostID: 14, FrameNum: 1, RectKey: [4]uint32{100, 100, 400, 200}, OpaqueAnim: true, Payload: []byte("TILE_Q")})
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicAnimFrame, HostID: 14, FrameNum: 1, RectKey: [4]uint32{0, 0, 400, 200}, OpaqueAnim: true, Payload: []byte("TILE_R")})
+	if out := string(mgr.DrainForRender()); out != "TILE_QTILE_R" {
+		t.Fatalf("F1 dirty-rect opaque a=f coalescing = %q, want %q", out, "TILE_QTILE_R")
+	}
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicAnimFrame, HostID: 15, FrameNum: 1, RectKey: [4]uint32{0, 0, 10, 10}, OpaqueAnim: false, Payload: []byte("ALPHA1")})
+	mgr.Enqueue(1, vt.HostGraphicBatch{Kind: vt.HostGraphicAnimFrame, HostID: 15, FrameNum: 1, RectKey: [4]uint32{0, 0, 10, 10}, OpaqueAnim: false, Payload: []byte("ALPHA2")})
+	if out := string(mgr.DrainForRender()); out != "ALPHA1ALPHA2" {
+		t.Fatalf("alpha-blended a=f must not coalesce, got %q", out)
+	}
+}
+
+func TestDirectHostPlacementTilesSubCellOffsetsZIndexClippingAndModalHiding(t *testing.T) {
+	a, sink := newTestAppForGraphics(t, true)
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+	vt1 := attachTestPaneForGraphics(a, p1.ID, "t1")
+	defer vt1.Close()
+
+	// 1. Render once to establish pane geometry.
+	a.renderNow()
+	if len(a.geom.Panes) == 0 {
+		t.Fatalf("expected rendered pane geometry")
+	}
+	inner := a.geom.Panes[0].Inner
+	sink.Reset()
+
+	// 2. Emit terminal-browser style Patched mode inside Mode 2026:
+	//    base z=0 image + overlapping z=1 tile with X=6, Y=12 sub-cell offsets extending past pane edge.
+	vt1.Write([]byte("\x1b[?2026h"))
+	vt1.Write([]byte("\x1b[1;1H\x1b_Ga=T,f=32,s=400,v=200,i=1,p=1,C=1,z=0,q=2;AAAA\x1b\\"))
+	vt1.Write([]byte(fmt.Sprintf("\x1b[1;%dH\x1b_Ga=T,f=32,s=256,v=256,i=100001,p=1,C=1,z=1,X=6,Y=12,q=2;AAAA\x1b\\", inner.W)))
+	// Held while Mode 2026 is open: neither uploads nor direct placements flush yet!
+	a.renderNow()
+	if got := sink.String(); got != "" {
+		t.Fatalf("held Mode 2026 pane must not flush direct placements early, got %q", got)
+	}
+
+	// Close Mode 2026: uploads + DECSC + z=0 base + pixel-clipped z=1 tile + DECRC flush atomically!
+	vt1.Write([]byte("\x1b[?2026l"))
+	a.renderNow()
+	out := sink.String()
+	// Base z=0 placed at inner.X, inner.Y; tile z=1 placed at last col (availW = 10 - 6 = 4px clipped!).
+	wantBaseCUP := fmt.Sprintf("\x1b[%d;%dH\x1b_Ga=p,i=", inner.Y+1, inner.X+1)
+	if !strings.Contains(out, wantBaseCUP) || !strings.Contains(out, ",p=1,C=1,z=0,q=2\x1b\\") {
+		t.Fatalf("expected z=0 base direct placement at (%d,%d), got %q", inner.X+1, inner.Y+1, out)
+	}
+	wantTileCUP := fmt.Sprintf("\x1b[%d;%dH\x1b_Ga=p,i=", inner.Y+1, inner.X+inner.W)
+	if !strings.Contains(out, wantTileCUP) || !strings.Contains(out, ",p=1,C=1,X=6,Y=12,w=4,z=1,q=2\x1b\\") {
+		t.Fatalf("expected pixel-clipped z=1 tile with X=6,Y=12,w=4, got %q", out)
+	}
+	if strings.Index(out, "z=0,q=2") > strings.Index(out, "z=1,q=2") {
+		t.Fatalf("expected deterministic z-order (z=0 before z=1), got %q", out)
+	}
+
+	// 3. No-op frame emits ZERO bytes (directPlaced diff is empty).
+	sink.Reset()
+	a.renderNow()
+	if got := sink.String(); got != "" {
+		t.Fatalf("unchanged direct placements must emit 0 bytes, got %q", got)
+	}
+
+	// 4. Opening a modal hides direct placements via placement-only d=i (keeps image data in host);
+	//    closing the modal restores them immediately without re-uploading a=t!
+	a.state.Modal = &state.ModalState{Kind: state.ModalHelp}
+	a.renderNow()
+	hideOut := sink.String()
+	if !strings.Contains(hideOut, "a=d,d=i,i=") || strings.Contains(hideOut, "a=d,d=I,i=") {
+		t.Fatalf("opening modal must emit placement-only d=i (never d=I), got %q", hideOut)
+	}
+	sink.Reset()
+	a.state.Modal = nil
+	a.renderNow()
+	restoreOut := sink.String()
+	if !strings.Contains(restoreOut, ",p=1,C=1,z=0,q=2\x1b\\") || strings.Contains(restoreOut, "a=t,") {
+		t.Fatalf("closing modal must re-place without re-uploading, got %q", restoreOut)
+	}
+
+	// 5. Deleting tile 100001 (a=d,d=i,i=100001,p=1) removes ONLY tile 100001 while leaving z=0 base untouched.
+	sink.Reset()
+	vt1.Write([]byte("\x1b_Ga=d,d=i,i=100001,p=1,q=2\x1b\\"))
+	a.renderNow()
+	if len(a.directPlaced) != 1 {
+		t.Fatalf("expected base placement to remain after deleting tile 100001, got %d placed", len(a.directPlaced))
+	}
+
+	// 6. D5 regression (M1): direct placement with NO client p= (p=0) emits SyntheticDefaultHostPlacementID
+	//    so re-placing after a layout/sidebar shift replaces in place with zero ghost copies.
+	sink.Reset()
+	vt1.Write([]byte("\x1b[2;2H\x1b_Ga=T,i=7,f=24,s=20,v=20,C=1;AAAA\x1b\\"))
+	a.renderNow()
+	d5Out := sink.String()
+	wantSynthP := fmt.Sprintf(",p=%d,C=1", vt.SyntheticDefaultHostPlacementID)
+	if !strings.Contains(d5Out, wantSynthP) {
+		t.Fatalf("D5 regression: direct placement with p=0 must emit synthetic non-zero %q, got %q", wantSynthP, d5Out)
+	}
+
+	// 7. R1 regression (M4): scaled c=/r= direct placement that FITS inside pane must NOT be
+	//    cropped in source pixels (no w=170 when s=1000, c=10 fits in remCols>=10); when clamped
+	//    against the pane edge, source crop scales proportionally (effW * remCols / cols).
+	sink.Reset()
+	vt1.Write([]byte("\x1b[1;1H\x1b_Ga=T,i=8,f=24,s=1000,v=100,c=10,r=1,C=1;AAAA\x1b\\"))
+	a.renderNow()
+	r1FitOut := sink.String()
+	if strings.Contains(r1FitOut, ",w=") || !strings.Contains(r1FitOut, ",c=10,r=1,q=2\x1b\\") {
+		t.Fatalf("R1 regression: fitting scaled placement c=10,r=1 must not crop source pixels, got %q", r1FitOut)
+	}
+	sink.Reset()
+	// Place c=10 starting 5 cols from right edge -> remCols=5, so cols clamps to 5 and w scales 1000*5/10 = 500!
+	vt1.Write([]byte(fmt.Sprintf("\x1b[1;%dH\x1b_Ga=T,i=9,f=24,s=1000,v=100,c=10,r=1,C=1;AAAA\x1b\\", inner.W-4)))
+	a.renderNow()
+	r1ClipOut := sink.String()
+	if !strings.Contains(r1ClipOut, ",w=500,c=5,r=1,q=2\x1b\\") {
+		t.Fatalf("R1 regression: clamped scaled placement should emit proportional w=500,c=5,r=1, got %q", r1ClipOut)
+	}
+}
+
+func TestGraphicsSettingsToggleShutdownRemoteAndIdleEviction(t *testing.T) {
+	a, sink := newTestAppForGraphics(t, true)
+	a.state.CoreConnected = true
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	p2 := a.state.SplitFocusedPane(layout.SplitVertical, "remote/t2")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+
+	vt1 := attachTestPaneForGraphics(a, p1.ID, "t1")
+	vt2 := attachTestPaneForGraphics(a, p2.ID, "remote/t2")
+
+	// 1. Remote pane stays disabled even when HostKittyGraphics=true and graphics="auto".
+	var remoteReplies [][]byte
+	vt2.SetGraphicsReplyHandler(func(b []byte) { remoteReplies = append(remoteReplies, b) })
+	vt2.Write([]byte("\x1b_Gi=1,a=q,t=d,f=24,s=1,v=1;AAAA\x1b\\"))
+	if len(remoteReplies) != 0 {
+		t.Fatalf("remote pane must not reply to Kitty graphics query, got %q", remoteReplies)
+	}
+
+	// 2. Local pane uploads image; toggling Settings "graphics" to "off" emits scoped d=I (NEVER d=A/d=a)
+	//    and silences subsequent a=q queries.
+	vt1.Write([]byte("\x1b_Ga=T,U=1,i=1,f=24,s=10,v=20,c=1,r=1;AAAA\x1b\\"))
+	a.renderNow()
+	sink.Reset()
+
+	// Toggle "graphics" via Settings modal adjustSettingRow.
+	m := &state.ModalState{Kind: state.ModalSettings, Query: "graphics", Selected: 0}
+	a.adjustSettingRow(context.Background(), m, 1)
+	if a.cfg.Graphics != "off" {
+		t.Fatalf("cfg.Graphics = %q, want off", a.cfg.Graphics)
+	}
+	a.renderNow()
+	offOut := sink.String()
+	if !strings.Contains(offOut, "a=d,d=I,i=") {
+		t.Fatalf("toggling graphics=off should emit scoped d=I delete, got %q", offOut)
+	}
+	if strings.Contains(offOut, "d=A") || strings.Contains(offOut, "d=a") {
+		t.Fatalf("toggling graphics=off must NEVER emit global d=a/d=A, got %q", offOut)
+	}
+	var localReplies [][]byte
+	vt1.SetGraphicsReplyHandler(func(b []byte) { localReplies = append(localReplies, b) })
+	vt1.Write([]byte("\x1b_Gi=2,a=q,t=d,f=24,s=1,v=1;AAAA\x1b\\"))
+	if len(localReplies) != 0 {
+		t.Fatalf("disabled graphics=off pane must stay silent on a=q, got %q", localReplies)
+	}
+
+	// 3. Re-enable "auto", upload image, and verify App.shutdown() emits scoped d=I directly before Fini.
+	a.adjustSettingRow(context.Background(), m, 1)
+	if a.cfg.Graphics != "auto" {
+		t.Fatalf("cfg.Graphics = %q, want auto", a.cfg.Graphics)
+	}
+	vt1.Write([]byte("\x1b_Ga=T,U=1,i=3,f=24,s=10,v=20,c=1,r=1;AAAA\x1b\\"))
+	a.renderNow()
+	sink.Reset()
+	a.shutdown()
+	shutOut := sink.String()
+	if !strings.Contains(shutOut, "a=d,d=I,i=") || strings.Contains(shutOut, "d=A") {
+		t.Fatalf("App.shutdown() expected scoped d=I delete (no d=A), got %q", shutOut)
+	}
+}
+
+func TestEvictIdleBackgroundRuntimesProtectsGraphicsPanes(t *testing.T) {
+	a, _ := newTestAppForGraphics(t, true)
+	a.state.CoreConnected = true
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t0")
+	a.state.Terminals["t0"] = &hc.Terminal{Address: "t0", State: "live"}
+	_, p0, _ := a.state.FindPaneByTerminal("t0")
+	attachTestPaneForGraphics(a, p0.ID, "t0")
+
+	now := time.Now()
+	stale := now.Add(-10 * time.Minute)
+	// Create 5 idle background panes with active Kitty graphics (oldest = pane 101, newest = pane 105).
+	for i := 1; i <= 5; i++ {
+		pid := layout.PaneID(100 + i)
+		addr := fmt.Sprintf("bg%d", i)
+		a.state.Terminals[addr] = &hc.Terminal{Address: addr, State: "live"}
+		pvt := attachTestPaneForGraphics(a, pid, addr)
+		pvt.Write([]byte("\x1b_Ga=T,U=1,i=1,f=24,s=10,v=20,c=1,r=1;AAAA\x1b\\"))
+		a.runtimesMu.Lock()
+		a.runtimes[pid].lastViewedAt = stale.Add(time.Duration(i) * time.Second)
+		a.runtimesMu.Unlock()
+	}
+
+	a.evictIdleBackgroundRuntimes(now)
+
+	// Newest 4 graphics panes (102..105) must survive; 5th oldest (101) is evicted!
+	a.runtimesMu.RLock()
+	_, hasOldest := a.runtimes[101]
+	kept := 0
+	for i := 2; i <= 5; i++ {
+		if _, ok := a.runtimes[layout.PaneID(100+i)]; ok {
+			kept++
+		}
+	}
+	a.runtimesMu.RUnlock()
+	if hasOldest {
+		t.Errorf("expected 5th oldest graphics pane (101) to be evicted past cap=4")
+	}
+	if kept != maxProtectedGraphicsBgPanes {
+		t.Errorf("kept %d graphics background panes, want %d", kept, maxProtectedGraphicsBgPanes)
+	}
+	a.shutdown()
+}
+
+func TestLiveHCKittyGraphicsQueryRoundTrip(t *testing.T) {
+	hcPath, err := exec.LookPath("hc")
+	if err != nil {
+		t.Skip("hc binary not installed; skipping live Kitty graphics integration test")
+	}
+	tmpDir, err := os.MkdirTemp("/tmp", "sh-gfx-*")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
+
+	session := fmt.Sprintf("gfx-%d", time.Now().UnixNano()%100000)
+	env := []string{
+		"XDG_STATE_HOME=" + filepath.Join(tmpDir, "state"),
+		"XDG_CONFIG_HOME=" + filepath.Join(tmpDir, "config"),
+		"XDG_RUNTIME_DIR=" + filepath.Join(tmpDir, "run"),
+		"HC_SESSION=" + session,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	client, err := hc.Connect(ctx, hc.ConnectOptions{HCBinary: hcPath, Session: session, ExtraEnv: env})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() {
+		_ = client.Close()
+		stopCmd := exec.Command(hcPath, "core", "stop")
+		stopCmd.Env = append(os.Environ(), env...)
+		_ = stopCmd.Run()
+	}()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(100, 30)
+
+	cfgPath := filepath.Join(tmpDir, "ship-config.toml")
+	if err := os.WriteFile(cfgPath, []byte("graphics = \"auto\"\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cell := [2]uint32{10, 20}
+	a := New(sim, client, Options{
+		ConfigPath:        cfgPath,
+		InitialCwd:        tmpDir,
+		HostDisplay:       hc.Display{Cell: &cell},
+		HostKittyGraphics: true,
+	})
+	runCtx, runCancel := context.WithCancel(ctx)
+	doneCh := make(chan error, 1)
+	go func() { doneCh <- a.Run(runCtx) }()
+	defer func() {
+		runCancel()
+		<-doneCh
+	}()
+
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+
+	waitFor("initial workspace", func() bool {
+		okCh := make(chan bool, 1)
+		a.post(func() {
+			ws, tab, p := a.state.FocusedPane()
+			okCh <- ws != nil && tab != nil && p != nil
+		})
+		return <-okCh
+	})
+
+	// Spawn a split pane that sleeps briefly so ship attaches, then sends Kitty a=q + DA1 fence.
+	spawnProbe := func(outFile string, focus bool) {
+		t.Helper()
+		script := fmt.Sprintf(
+			"stty raw -echo; sleep 0.35; printf '\\033_Gi=31,a=q,t=d,f=24,s=1,v=1;AAAA\\033\\\\\\033[c'; sleep 0.4; dd bs=256 count=1 iflag=nonblock > %q 2>/dev/null || true; sleep 1",
+			outFile,
+		)
+		ch := make(chan error, 1)
+		a.post(func() {
+			ws, tab, prevPane := a.state.FocusedPane()
+			term, err := a.spawnTerminalFor(runCtx, tmpDir, "", ws.SourceSpaceID, tab.SourceTabID, []string{"sh", "-c", script}, "", 80, 24)
+			if err != nil {
+				ch <- err
+				return
+			}
+			a.state.SplitFocusedPane(layout.SplitVertical, term.Address)
+			if !focus && prevPane != nil {
+				tab.Layout.SetFocus(prevPane.ID)
+			}
+			a.recomputeAndSync(runCtx)
+			ch <- nil
+		})
+		if err := <-ch; err != nil {
+			t.Fatalf("spawnProbe failed: %v", err)
+		}
+	}
+
+	// 1. Focused split pane receives \x1b_Gi=31;OK\x1b\\ + DA1.
+	focusedFile := filepath.Join(tmpDir, "focused.bin")
+	spawnProbe(focusedFile, true)
+	waitFor("focused Kitty a=q OK + DA1", func() bool {
+		b, _ := os.ReadFile(focusedFile)
+		return bytes.Contains(b, []byte("\x1b_Gi=31;OK\x1b\\")) && bytes.Contains(b, []byte("\x1b[?"))
+	})
+
+	// 2. Unfocused split pane ALSO receives \x1b_Gi=31;OK\x1b\\ + DA1.
+	unfocusedFile := filepath.Join(tmpDir, "unfocused.bin")
+	spawnProbe(unfocusedFile, false)
+	waitFor("unfocused Kitty a=q OK + DA1", func() bool {
+		b, _ := os.ReadFile(unfocusedFile)
+		return bytes.Contains(b, []byte("\x1b_Gi=31;OK\x1b\\")) && bytes.Contains(b, []byte("\x1b[?"))
+	})
+
+	// 3. When graphics="off", pane receives ONLY DA1 and NO Kitty OK reply.
+	offDone := make(chan struct{})
+	a.post(func() {
+		a.cfg.Graphics = "off"
+		a.applyGraphicsConfigChange()
+		close(offDone)
+	})
+	<-offDone
+
+	offFile := filepath.Join(tmpDir, "off.bin")
+	spawnProbe(offFile, true)
+	waitFor("graphics=off DA1 only", func() bool {
+		b, _ := os.ReadFile(offFile)
+		return bytes.Contains(b, []byte("\x1b[?"))
+	})
+	if b, _ := os.ReadFile(offFile); bytes.Contains(b, []byte("_Gi=31;OK")) {
+		t.Fatalf("graphics=off must not reply OK to a=q, got %q", string(b))
+	}
+}

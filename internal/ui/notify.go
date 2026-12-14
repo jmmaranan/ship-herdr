@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -27,6 +28,66 @@ func writeTTYSequence(seq []byte) bool {
 	_, werr := tty.Write(seq)
 	_ = tty.Close()
 	return werr == nil
+}
+
+// FlushScreenWithGraphics atomically flushes pending host-bound Kitty graphics APC G
+// uploads/deletes (preGfxBytes), tcell's cell diff (screen.Show), and direct host
+// placements (postGfxBytes, wrapped in DECSC/DECRC) inside a single Mode 2026
+// synchronized update under ttyWriteMu so background OSC writes never interleave.
+func FlushScreenWithGraphics(screen tcell.Screen, preGfxBytes, postGfxBytes []byte, testSink io.Writer) {
+	if screen == nil {
+		return
+	}
+	if len(preGfxBytes) == 0 && len(postGfxBytes) == 0 {
+		screen.Show()
+		return
+	}
+	ttyWriteMu.Lock()
+	defer ttyWriteMu.Unlock()
+
+	var w io.Writer
+	if testSink != nil {
+		w = testSink
+	} else if tty, ok := screen.Tty(); ok && tty != nil {
+		w = tty
+	}
+	if w != nil {
+		_, _ = w.Write([]byte("\x1b[?2026h"))
+		if len(preGfxBytes) > 0 {
+			_, _ = w.Write(preGfxBytes)
+		}
+	}
+	screen.Show()
+	if w != nil {
+		if len(postGfxBytes) > 0 {
+			_, _ = w.Write([]byte("\x1b7"))
+			_, _ = w.Write(postGfxBytes)
+			_, _ = w.Write([]byte("\x1b8"))
+		}
+		_, _ = w.Write([]byte("\x1b[?2026l"))
+	}
+}
+
+// WriteHostGraphicsDirect writes host-bound Kitty graphics cleanup sequences directly
+// to screen.Tty() (or testSink) under ttyWriteMu (used during App.shutdown before Fini).
+func WriteHostGraphicsDirect(screen tcell.Screen, gfxBytes []byte, testSink io.Writer) {
+	if len(gfxBytes) == 0 {
+		return
+	}
+	ttyWriteMu.Lock()
+	defer ttyWriteMu.Unlock()
+
+	var w io.Writer
+	if testSink != nil {
+		w = testSink
+	} else if screen != nil {
+		if tty, ok := screen.Tty(); ok && tty != nil {
+			w = tty
+		}
+	}
+	if w != nil {
+		_, _ = w.Write(gfxBytes)
+	}
 }
 
 // NotifyBackend identifies the host terminal notification escape sequence dialect.

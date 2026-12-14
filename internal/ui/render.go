@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"time"
 
@@ -1987,7 +1988,19 @@ func Render(
 		positionPaneCursor(screen, geom, vts)
 	}
 
-	screen.Show()
+	var preGfxBytes []byte
+	var postGfxBytes []byte
+	var gfxSink io.Writer
+	if tr, ok := vts.(HostGraphicsTracker); ok {
+		preGfxBytes = tr.DrainHostGraphics()
+		preDel, postPut := tr.ReconcileDirectGraphics(geom)
+		if len(preDel) > 0 {
+			preGfxBytes = append(preGfxBytes, preDel...)
+		}
+		postGfxBytes = postPut
+		gfxSink = tr.HostGraphicsTestSink()
+	}
+	FlushScreenWithGraphics(screen, preGfxBytes, postGfxBytes, gfxSink)
 	return geom
 }
 

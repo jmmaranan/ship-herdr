@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,18 +28,20 @@ import (
 
 // Options configures an App instance.
 type Options struct {
-	Version        string
-	Session        string
-	Socket         string
-	ControlSocket  string
-	Takeover       bool
-	HCBinary       string
-	ExtraEnv       []string
-	ConfigPath     string
-	ThemeOverride  string
-	LayoutOverride string
-	InitialCwd     string
-	HostDisplay    hc.Display
+	Version           string
+	Session           string
+	Socket            string
+	ControlSocket     string
+	Takeover          bool
+	HCBinary          string
+	ExtraEnv          []string
+	ConfigPath        string
+	ThemeOverride     string
+	LayoutOverride    string
+	InitialCwd        string
+	HostDisplay       hc.Display
+	HostKittyGraphics bool
+	HostKittyShm      bool
 }
 
 type sentResizeRecord struct {
@@ -280,39 +283,53 @@ type App struct {
 	postClosed bool
 	postWake   chan struct{}
 
-	renderWake        chan struct{}
-	resizeWake        chan struct{}
-	dirty             atomic.Bool
-	reconnecting      atomic.Bool
-	persistInFlight   bool
-	quit              bool
-	prefixPrevMode    state.InputMode
-	drag              mouseDragState
-	lastClickAt       time.Time
-	lastClickPane     layout.PaneID
-	lastClickRow      int
-	lastClickCol      int
-	lastClickCount    int
-	modalMouseDown    bool
-	modalDragActive   bool
-	modalDragModal    *state.ModalState
-	modalDragLastY    int
-	modalDragMoved    bool
-	modalDragHitIdx   int
-	modalDragHitAddr  string
-	snoozeTimer       *time.Timer
-	snoozeTimerDue    time.Time
-	snoozeTimerGen    uint64
-	pasteBuf          strings.Builder
-	inPaste           bool
-	lastSaveAt        time.Time
-	paneCache         ui.PaneRenderCache
-	failedFirstTasks  map[string]string
-	outputWatches     map[string]outputWatchEntry
-	outputWatchSeq    uint64
-	pendingSquadPanes []state.SquadPaneSpec
-	cliPromptSeq      uint64
-	cliPromptWaiters  map[uint64]chan cliPromptResult
+	renderWake         chan struct{}
+	resizeWake         chan struct{}
+	dirty              atomic.Bool
+	reconnecting       atomic.Bool
+	persistInFlight    bool
+	quit               bool
+	prefixPrevMode     state.InputMode
+	drag               mouseDragState
+	mouseCapPane       layout.PaneID
+	mouseCapBtn        int
+	mouseCapRect       layout.Rect
+	mouseCapLastCol    int
+	mouseCapLastRow    int
+	mouseCapLastMods   tcell.ModMask
+	mouseHoverPane     layout.PaneID
+	mouseHoverCol      int
+	mouseHoverRow      int
+	mouseHoverMods     tcell.ModMask
+	mouseMotionEnabled bool
+	lastClickAt        time.Time
+	lastClickPane      layout.PaneID
+	lastClickRow       int
+	lastClickCol       int
+	lastClickCount     int
+	modalMouseDown     bool
+	modalDragActive    bool
+	modalDragModal     *state.ModalState
+	modalDragLastY     int
+	modalDragMoved     bool
+	modalDragHitIdx    int
+	modalDragHitAddr   string
+	snoozeTimer        *time.Timer
+	snoozeTimerDue     time.Time
+	snoozeTimerGen     uint64
+	pasteBuf           strings.Builder
+	inPaste            bool
+	lastSaveAt         time.Time
+	paneCache          ui.PaneRenderCache
+	gfxMgr             *hostGraphicsManager
+	gfxTestSink        io.Writer
+	directPlaced       map[hostDirectKey]placedDirectState
+	failedFirstTasks   map[string]string
+	outputWatches      map[string]outputWatchEntry
+	outputWatchSeq     uint64
+	pendingSquadPanes  []state.SquadPaneSpec
+	cliPromptSeq       uint64
+	cliPromptWaiters   map[uint64]chan cliPromptResult
 }
 
 type outputWatchEntry struct {
@@ -383,7 +400,7 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 	initOmarchySig := config.OmarchyThemeSignature()
 	initFacts := DisplayFactsForPalette(pal, hostDisp)
 
-	return &App{
+	a := &App{
 		opts:                  opts,
 		screen:                screen,
 		client:                client,
@@ -416,7 +433,10 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		failedFirstTasks:      make(map[string]string),
 		outputWatches:         make(map[string]outputWatchEntry),
 		cliPromptWaiters:      make(map[uint64]chan cliPromptResult),
+		mouseCapBtn:           -1,
 	}
+	a.gfxMgr = newHostGraphicsManager(a.markDirty, a.canFlushPaneGraphics)
+	return a
 }
 
 func (a *App) bgCtx() context.Context {
@@ -957,6 +977,12 @@ func (a *App) shutdown() {
 			_ = rt.vt.Close()
 		}
 	}
+	if a.gfxMgr != nil {
+		clear(a.directPlaced)
+		if deletes := a.gfxMgr.DrainAllShutdownDeletes(); len(deletes) > 0 {
+			ui.WriteHostGraphicsDirect(a.screen, deletes, a.gfxTestSink)
+		}
+	}
 	a.paneCache.Clear()
 	if a.evSub != nil {
 		_ = a.evSub.Close()
@@ -1020,7 +1046,9 @@ func (a *App) scheduleDebouncedResize() {
 
 func (a *App) renderNow() {
 	a.sweepOrphanedCLIPrompts()
+	a.applyPendingGraphicsEvictions()
 	a.geom = ui.Render(a.screen, a.state, a, a.cfg, a.palette, a.keymap, time.Now())
+	a.syncMouseMotionMode()
 	if m := a.state.Modal; m != nil && m.Kind == state.ModalBoard {
 		for ci := 0; ci < 4; ci++ {
 			if m.BoardSelAddr[ci] == "" && a.geom.Modal.BoardShownAddr[ci] != "" {

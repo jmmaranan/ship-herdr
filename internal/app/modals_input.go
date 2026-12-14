@@ -537,6 +537,13 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		a.cfg.AnimateSpinner = !a.cfg.AnimateSpinner
 	case "dim_inactive_panes":
 		a.cfg.DimInactivePanes = !a.cfg.DimInactivePanes
+	case "graphics":
+		if strings.EqualFold(strings.TrimSpace(a.cfg.Graphics), "off") {
+			a.cfg.Graphics = "auto"
+		} else {
+			a.cfg.Graphics = "off"
+		}
+		a.applyGraphicsConfigChange()
 	case "notifications":
 		modes := []string{"auto", "osc", "desktop", "off"}
 		cur := 0
@@ -663,6 +670,9 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		a.recomputeAndSync(ctx)
 	case "mouse":
 		a.cfg.Mouse = !a.cfg.Mouse
+		a.mouseMotionEnabled = false
+		a.mouseCapBtn = -1
+		a.mouseCapPane = 0
 		if a.screen != nil {
 			if a.cfg.Mouse {
 				a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)

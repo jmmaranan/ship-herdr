@@ -56,8 +56,7 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 		flushed := a.flushPendingKeys()
 		a.lastInputAt = time.Now()
 		if a.cfg.Mouse {
-			a.handleMouse(ctx, e)
-			return true
+			return a.handleMouse(ctx, e) || flushed
 		}
 		return flushed
 	case *tcell.EventKey:
