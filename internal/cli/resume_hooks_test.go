@@ -4,13 +4,25 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jmmaranan/ship-herdr/internal/resume"
 )
+
+func isolateResumeEmitEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("HC_TERMINAL_ID", "")
+	t.Setenv("HC_TERMINAL_SOCKET", "")
+	t.Setenv("HC_SOCKET", "")
+	t.Setenv("HC_SESSION", "")
+	t.Setenv("HC_SCOPE", "")
+	t.Setenv("SHIP_CONTROL_SOCKET", "")
+}
 
 func TestHookInstallStatusUninstallClaude(t *testing.T) {
 	dir := t.TempDir()
@@ -100,6 +112,7 @@ func TestHookInstallStatusUninstallClaude(t *testing.T) {
 }
 
 func TestResumeEmitFromClaudeHookWritesOSC7577(t *testing.T) {
+	isolateResumeEmitEnv(t)
 	t.Setenv(resume.TokenEnv, "test-secret-token")
 	ttyFile := filepath.Join(t.TempDir(), "tty.out")
 	if err := os.WriteFile(ttyFile, nil, 0o600); err != nil {
@@ -582,6 +595,7 @@ func TestHookAllTargetSkipsMissingDirs(t *testing.T) {
 }
 
 func TestResumeEmitFromAgyAndCodexHooks(t *testing.T) {
+	isolateResumeEmitEnv(t)
 	t.Setenv(resume.TokenEnv, "test-secret-token")
 
 	t.Run("agy_session_start_and_pre_invocation", func(t *testing.T) {
@@ -777,4 +791,83 @@ func TestResumeEmitFromAgyAndCodexHooks(t *testing.T) {
 			t.Fatalf("expected exit 2 on conflicting --from-*-hook flags, got %d", code)
 		}
 	})
+}
+
+func TestResumeEmitDoesNotConnectOrLabelWithoutCallerTerminal(t *testing.T) {
+	isolateResumeEmitEnv(t)
+	t.Setenv(resume.TokenEnv, "test-secret-token")
+
+	// Allocate a short /tmp dir to stay well under macOS's 104-byte Unix sun_path limit.
+	sockDir, err := os.MkdirTemp("/tmp", "sh-emit-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	sockPath := filepath.Join(sockDir, "hc.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen %s: %v", sockPath, err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var connCount atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			connCount.Add(1)
+			_ = c.Close()
+		}
+	}()
+
+	// Point HC_SOCKET at our fake daemon while HC_TERMINAL_ID is empty:
+	// none of the hook emitters may attempt to dial or label any terminal.
+	t.Setenv("HC_SOCKET", sockPath)
+	ttyFile := filepath.Join(t.TempDir(), "tty.out")
+	if err := os.WriteFile(ttyFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		flag  string
+		input string
+	}{
+		{"--from-claude-hook", `{"session_id":"sess-iso-1","cwd":"/tmp"}`},
+		{"--from-agy-hook", `{"conversationId":"conv-iso-2","workspacePaths":["/tmp"],"hookEventName":"SessionStart"}`},
+		{"--from-codex-hook", `{"hook_event_name":"SessionStart","session_id":"codex-iso-3","cwd":"/tmp"}`},
+	}
+	for _, tc := range cases {
+		var out, errBuf bytes.Buffer
+		code := runResumeEmitWithIO(
+			context.Background(),
+			[]string{tc.flag, "--pid", "8181", "--tty", ttyFile},
+			GlobalOptions{ForceText: true, Socket: sockPath},
+			strings.NewReader(tc.input),
+			&out,
+			&errBuf,
+		)
+		if code != 0 {
+			t.Fatalf("%s failed: code=%d err=%s", tc.flag, code, errBuf.String())
+		}
+	}
+	if got := connCount.Load(); got != 0 {
+		t.Fatalf("resume-emit dialed hc socket %d time(s) without CallerTerminal/HC_TERMINAL_ID; want 0", got)
+	}
+
+	// Sanity check: when CallerTerminal IS explicitly set, Layer 2 does dial the configured socket.
+	var out, errBuf bytes.Buffer
+	_ = runResumeEmitWithIO(
+		context.Background(),
+		[]string{"--from-claude-hook", "--pid", "8181", "--tty", ttyFile},
+		GlobalOptions{ForceText: true, CallerTerminal: "t9z", Socket: sockPath},
+		strings.NewReader(`{"session_id":"sess-iso-4","cwd":"/tmp"}`),
+		&out,
+		&errBuf,
+	)
+	if got := connCount.Load(); got == 0 {
+		t.Fatalf("expected explicit CallerTerminal to dial configured hc socket, got 0 connections")
+	}
 }

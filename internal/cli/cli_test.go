@@ -13,6 +13,23 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/control"
 )
 
+func TestMain(m *testing.M) {
+	// Scrub inherited live herdr-core / ship environment variables so running
+	// `go test ./internal/cli` inside an active ship/hc terminal can never
+	// connect to or mutate the developer's live session (Fixes #36).
+	for _, key := range []string{
+		"HC_TERMINAL_ID",
+		"HC_TERMINAL_SOCKET",
+		"HC_SOCKET",
+		"HC_SESSION",
+		"HC_SCOPE",
+		"SHIP_CONTROL_SOCKET",
+	} {
+		_ = os.Unsetenv(key)
+	}
+	os.Exit(m.Run())
+}
+
 func TestResolveLaunchArgvSmartAgentWrapping(t *testing.T) {
 	// Known coding agent with task prompt -> wrapped cleanly.
 	argv, task, wrap := resolveLaunchArgv([]string{"claude", "fix login race"}, "", false)
