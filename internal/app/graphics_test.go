@@ -479,6 +479,165 @@ func TestPaneMouseForwardingCtrlAltClickLinksBypass(t *testing.T) {
 	a.handleMouse(context.Background(), tcell.NewEventMouse(plainX, plainY, tcell.ButtonNone, tcell.ModCtrl))
 }
 
+func TestPaneMouseForwardingModalReleaseAndShiftWheelBypass(t *testing.T) {
+	a, _ := newTestAppForGraphics(t, true)
+	var sent []string
+	a.mouseSendFn = func(_ layout.PaneID, seq []byte) {
+		sent = append(sent, string(seq))
+	}
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+	vt1 := attachTestPaneForGraphics(a, p1.ID, "t1")
+	defer vt1.Close()
+
+	// Fill scrollback on main screen and enable mouse tracking (1002 + 1006, like fzf/REPL).
+	for i := 0; i < 40; i++ {
+		vt1.Write([]byte(fmt.Sprintf("line %02d\r\n", i)))
+	}
+	vt1.Write([]byte("\x1b[?1002;1006h"))
+	a.renderNow()
+	if len(a.geom.Panes) == 0 {
+		t.Fatalf("expected rendered pane geometry")
+	}
+	inner := a.geom.Panes[0].Inner
+	x, y := inner.X+3, inner.Y+2
+
+	// 1. Press + drag, then press prefix (Ctrl+B) alone mid-drag + held motion (r71 M1):
+	//    must NOT cancel capture, must NOT start ship selection, must NOT re-press, and keeps ModePrefix.
+	a.handleMouse(context.Background(), tcell.NewEventMouse(x, y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(context.Background(), tcell.NewEventMouse(x+2, y+1, tcell.Button1, tcell.ModNone))
+	if a.mouseCapBtn != 0 {
+		t.Fatalf("expected active mouseCapBtn=0 during drag, got %d", a.mouseCapBtn)
+	}
+	sent = nil
+	a.handleTcellEvent(context.Background(), tcell.NewEventKey(tcell.KeyCtrlB, 0, tcell.ModCtrl))
+	if a.state.Mode != state.ModePrefix || a.mouseCapBtn != 0 || len(sent) != 0 {
+		t.Fatalf("prefix alone mid-drag should keep ModePrefix and capture, got mode=%v capBtn=%d sent=%q", a.state.Mode, a.mouseCapBtn, sent)
+	}
+	// Held motion while in ModePrefix continues forwarding drag to the app without starting ship selection.
+	a.handleMouse(context.Background(), tcell.NewEventMouse(x+3, y+1, tcell.Button1, tcell.ModNone))
+	if a.drag.kind != dragNone || a.state.Mode != state.ModePrefix || len(sent) != 1 || sent[0] != "\x1b[<32;7;4M" {
+		t.Fatalf("held motion in ModePrefix: drag=%v mode=%v sent=%q, want dragNone/ModePrefix/\\x1b[<32;7;4M", a.drag.kind, a.state.Mode, sent)
+	}
+
+	// Complete prefix+s to open Settings modal mid-drag: emits synthetic release immediately,
+	// clears capture, and swallows subsequent still-held motion until release.
+	sent = nil
+	a.handleTcellEvent(context.Background(), tcell.NewEventKey(tcell.KeyRune, 's', tcell.ModNone))
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalSettings {
+		t.Fatalf("expected prefix+s to open settings modal, got %+v", a.state.Modal)
+	}
+	if a.mouseCapBtn != -1 || a.mouseCapPane != 0 || !a.mouseCapSwallow {
+		t.Fatalf("expected modal open to clear capture and arm swallow, got capBtn=%d capPane=%d swallow=%v", a.mouseCapBtn, a.mouseCapPane, a.mouseCapSwallow)
+	}
+	if len(sent) != 1 || sent[0] != "\x1b[<0;7;4m" {
+		t.Fatalf("expected synthetic release \\x1b[<0;7;4m on mid-drag modal open, got %q", sent)
+	}
+	// Still-held motion over the modal must be swallowed (must not click/dismiss modal or re-press).
+	sent = nil
+	if dirty := a.handleMouse(context.Background(), tcell.NewEventMouse(0, 0, tcell.Button1, tcell.ModNone)); dirty {
+		t.Fatalf("swallowed still-held motion must return dirty=false")
+	}
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalSettings || len(sent) != 0 {
+		t.Fatalf("swallowed motion must not touch modal or forward press: modal=%+v sent=%q", a.state.Modal, sent)
+	}
+	// Release clears the swallow latch.
+	a.handleMouse(context.Background(), tcell.NewEventMouse(0, 0, tcell.ButtonNone, tcell.ModNone))
+	if a.mouseCapSwallow {
+		t.Fatalf("release must clear mouseCapSwallow")
+	}
+	a.state.Modal = nil
+	a.state.Mode = state.ModeNormal
+
+	// 1b. Mode switch (prefix+a -> ModeNavigate) mid-drag emits synthetic release and swallows
+	//     still-held motion (must NOT reset ModeNavigate back to Normal or send a phantom press).
+	a.handleMouse(context.Background(), tcell.NewEventMouse(x, y, tcell.Button1, tcell.ModNone))
+	sent = nil
+	a.handleTcellEvent(context.Background(), tcell.NewEventKey(tcell.KeyCtrlB, 0, tcell.ModCtrl))
+	a.handleTcellEvent(context.Background(), tcell.NewEventKey(tcell.KeyRune, 'a', tcell.ModNone))
+	if a.state.Mode != state.ModeNavigate || a.mouseCapBtn != -1 || len(sent) != 1 || sent[0] != "\x1b[<0;4;3m" {
+		t.Fatalf("prefix+a mid-drag: mode=%v capBtn=%d sent=%q", a.state.Mode, a.mouseCapBtn, sent)
+	}
+	sent = nil
+	a.handleMouse(context.Background(), tcell.NewEventMouse(x+2, y+1, tcell.Button1, tcell.ModNone))
+	if a.state.Mode != state.ModeNavigate || a.drag.kind != dragNone || a.mouseCapBtn != -1 || len(sent) != 0 {
+		t.Fatalf("held motion after prefix+a must be swallowed, got mode=%v drag=%v capBtn=%d sent=%q", a.state.Mode, a.drag.kind, a.mouseCapBtn, sent)
+	}
+	a.handleMouse(context.Background(), tcell.NewEventMouse(x+2, y+1, tcell.ButtonNone, tcell.ModNone))
+	a.state.Mode = state.ModeNormal
+
+	// 1c. Modal opened externally (e.g. control socket) mid-drag: next held event emits synthetic release
+	//     and is swallowed without clicking modal rows or backdrop.
+	a.handleMouse(context.Background(), tcell.NewEventMouse(x, y, tcell.Button1, tcell.ModNone))
+	sent = nil
+	a.state.Modal = &state.ModalState{Kind: state.ModalHelp}
+	a.handleMouse(context.Background(), tcell.NewEventMouse(0, 0, tcell.Button1, tcell.ModNone))
+	if a.mouseCapBtn != -1 || !a.mouseCapSwallow || a.state.Modal == nil || len(sent) != 1 || sent[0] != "\x1b[<0;4;3m" {
+		t.Fatalf("expected handleMouse modal guard to emit synthetic release and swallow, got capBtn=%d swallow=%v modal=%+v sent=%q", a.mouseCapBtn, a.mouseCapSwallow, a.state.Modal, sent)
+	}
+	a.handleMouse(context.Background(), tcell.NewEventMouse(0, 0, tcell.ButtonNone, tcell.ModNone))
+	a.state.Modal = nil
+
+	// 2. Press, then lose window focus mid-drag: emits synthetic release + arms swallow;
+	//    focus-in clears swallow so a release lost while unfocused cannot eat the next real click.
+	sent = nil
+	a.handleMouse(context.Background(), tcell.NewEventMouse(x, y, tcell.Button1, tcell.ModNone))
+	sent = nil
+	a.handleTcellEvent(context.Background(), tcell.NewEventFocus(false))
+	if a.mouseCapBtn != -1 || !a.mouseCapSwallow {
+		t.Fatalf("expected focus loss to clear capture and arm swallow, got capBtn=%d swallow=%v", a.mouseCapBtn, a.mouseCapSwallow)
+	}
+	if len(sent) != 1 || sent[0] != "\x1b[<0;4;3m" {
+		t.Fatalf("expected synthetic release \\x1b[<0;4;3m on focus loss, got %q", sent)
+	}
+	a.handleTcellEvent(context.Background(), tcell.NewEventFocus(true))
+	if a.mouseCapSwallow {
+		t.Fatalf("focus-in must clear mouseCapSwallow")
+	}
+
+	// 3. Unshifted WheelUp forwards to the mouse-tracking pane (does NOT scroll ship scrollback).
+	sent = nil
+	if dirty := a.handleMouse(context.Background(), tcell.NewEventMouse(x, y, tcell.WheelUp, tcell.ModNone)); dirty {
+		t.Fatalf("forwarded wheel must return dirty=false")
+	}
+	if vt1.IsScrolled() {
+		t.Fatalf("unshifted wheel on tracking pane should forward, not scroll ship scrollback")
+	}
+	if len(sent) != 1 || sent[0] != "\x1b[<64;4;3M" {
+		t.Fatalf("unshifted WheelUp sent = %q, want \\x1b[<64;4;3M", sent)
+	}
+
+	// 4. Shift+WheelUp on non-alt mouse-tracking pane bypasses forwarding and scrolls ship scrollback (#40).
+	sent = nil
+	if dirty := a.handleMouse(context.Background(), tcell.NewEventMouse(x, y, tcell.WheelUp, tcell.ModShift)); !dirty {
+		t.Fatalf("Shift+WheelUp scrolling ship scrollback must return dirty=true")
+	}
+	if len(sent) != 0 {
+		t.Fatalf("Shift+WheelUp must NOT forward wheel to non-alt pane, got %q", sent)
+	}
+	if !vt1.IsScrolled() {
+		t.Fatalf("Shift+WheelUp must scroll ship pane scrollback")
+	}
+
+	// Scroll back to bottom, then verify Shift+WheelLeft also bypasses on non-alt pane.
+	vt1.ScrollToBottom()
+	sent = nil
+	a.handleMouse(context.Background(), tcell.NewEventMouse(x, y, tcell.WheelLeft, tcell.ModShift))
+	if len(sent) != 0 {
+		t.Fatalf("Shift+WheelLeft must NOT forward horizontal wheel to non-alt pane, got %q", sent)
+	}
+
+	// 5. Shift+WheelUp on full-screen (alt-screen) mouse-tracking pane MUST still forward to app (r71 M2).
+	vt1.Write([]byte("\x1b[?1049h\x1b[?1002;1006h"))
+	sent = nil
+	if dirty := a.handleMouse(context.Background(), tcell.NewEventMouse(x, y, tcell.WheelUp, tcell.ModShift)); dirty {
+		t.Fatalf("alt-screen forwarded Shift+WheelUp must return dirty=false")
+	}
+	if len(sent) != 1 || sent[0] != "\x1b[<68;4;3M" {
+		t.Fatalf("alt-screen Shift+WheelUp sent = %q, want \\x1b[<68;4;3M", sent)
+	}
+}
+
 func TestHostGraphicsTransmitCoalescing(t *testing.T) {
 	mgr := newHostGraphicsManager(nil, nil)
 

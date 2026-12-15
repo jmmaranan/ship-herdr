@@ -556,6 +556,83 @@ func TestPaneVTMouseModeTrackingAndEncoding(t *testing.T) {
 	if got := string(p.EncodeMouseEvent(0, false, false, tcell.ModNone, 4, 2, 10, 20)); got != "\x1b[<0;5;3M" {
 		t.Fatalf("post-RIS SGR press = %q, want \\x1b[<0;5;3M", got)
 	}
+
+	// 5. xterm mutual-exclusion & reset semantics (#40):
+	//    Enabling 1002 then 1003 replaces 1002 with 1003; resetting 1003 turns tracking fully OFF.
+	p.Write([]byte("\x1b[?1002h\x1b[?1003h"))
+	if !p.MouseAnyMotionEnabled() {
+		t.Fatalf("expected 1003 hover enabled after ?1002h ?1003h")
+	}
+	p.Write([]byte("\x1b[?1003l"))
+	if p.MouseTrackingEnabled() || p.MouseAnyMotionEnabled() {
+		t.Fatalf("expected ?1003l to disable tracking completely (xterm mutual exclusion), got tracking=%v any=%v", p.MouseTrackingEnabled(), p.MouseAnyMotionEnabled())
+	}
+	// Enabling 1003 then 1000 downgrades from hover/drag to press+release only.
+	p.Write([]byte("\x1b[?1003h\x1b[?1000h"))
+	if !p.MouseTrackingEnabled() || p.MouseAnyMotionEnabled() {
+		t.Fatalf("expected ?1000h to replace ?1003h")
+	}
+	if got := p.EncodeMouseEvent(0, false, true, tcell.ModNone, 2, 2, 10, 20); got != nil {
+		t.Fatalf("expected drag suppressed after ?1000h replaced ?1003h, got %q", got)
+	}
+	// Resetting any tracking mode (e.g. ?1002l while ?1000h active) disables tracking.
+	p.Write([]byte("\x1b[?1002l"))
+	if p.MouseTrackingEnabled() {
+		t.Fatalf("expected ?1002l to disable active ?1000h tracking per xterm")
+	}
+
+	// 6. Mode 9 (X10 press-only, no release/motion/wheel/modifiers).
+	p.Write([]byte("\x1b[?1006l\x1b[?9h"))
+	if !p.MouseTrackingEnabled() {
+		t.Fatalf("expected ?9h to enable mouse tracking")
+	}
+	if got := string(p.EncodeMouseEvent(0, false, false, tcell.ModCtrl|tcell.ModShift, 4, 2, 10, 20)); got != "\x1b[M %#" {
+		t.Fatalf("X10 mode 9 press = %q, want \\x1b[M %%#", got)
+	}
+	if got := p.EncodeMouseEvent(0, true, false, tcell.ModNone, 4, 2, 10, 20); got != nil {
+		t.Fatalf("X10 mode 9 must not report release, got %q", got)
+	}
+	if got := p.EncodeMouseEvent(0, false, true, tcell.ModNone, 4, 2, 10, 20); got != nil {
+		t.Fatalf("X10 mode 9 must not report motion, got %q", got)
+	}
+	if got := p.EncodeMouseEvent(64, false, false, tcell.ModNone, 4, 2, 10, 20); got != nil {
+		t.Fatalf("X10 mode 9 must not report wheel, got %q", got)
+	}
+
+	// 7. URXVT (1015) and UTF-8 (1005) encodings.
+	p.Write([]byte("\x1b[?1000;1015h"))
+	if got := string(p.EncodeMouseEvent(0, false, false, tcell.ModNone, 10, 5, 10, 20)); got != "\x1b[32;11;6M" {
+		t.Fatalf("URXVT 1015 press = %q, want \\x1b[32;11;6M", got)
+	}
+	if got := string(p.EncodeMouseEvent(0, false, false, tcell.ModCtrl, 10, 5, 10, 20)); got != "\x1b[48;11;6M" {
+		t.Fatalf("URXVT 1015 Ctrl+press = %q, want \\x1b[48;11;6M", got)
+	}
+	if got := string(p.EncodeMouseEvent(0, true, false, tcell.ModNone, 10, 5, 10, 20)); got != "\x1b[35;11;6M" {
+		t.Fatalf("URXVT 1015 release = %q, want \\x1b[35;11;6M", got)
+	}
+
+	p.Write([]byte("\x1b[?1005h"))
+	// col=100 -> 33+100=133 (U+0085 -> UTF-8 0xC2 0x85); row=2 -> 33+2=35 ('#').
+	if got := string(p.EncodeMouseEvent(0, false, false, tcell.ModNone, 100, 2, 10, 20)); got != "\x1b[M \xc2\x85#" {
+		t.Fatalf("UTF-8 1005 press = %q, want \\x1b[M \\xc2\\x85#", got)
+	}
+	// L1 boundary: 0-based 2014 -> U+07FF (0xDF 0xBF, max 2-byte UTF-8); 2015 -> U+0800 (invalid).
+	if got := string(p.EncodeMouseEvent(0, false, false, tcell.ModNone, 2014, 2, 10, 20)); got != "\x1b[M \xdf\xbf#" {
+		t.Fatalf("UTF-8 1005 col=2014 = %q, want \\x1b[M \\xdf\\xbf#", got)
+	}
+	if got := p.EncodeMouseEvent(0, false, false, tcell.ModNone, 2015, 2, 10, 20); got != nil {
+		t.Fatalf("UTF-8 1005 col=2015 should return nil, got %q", got)
+	}
+
+	// 8. L2 xterm encoding reset semantics: resetting an unrelated encoding preserves the active one.
+	p.Write([]byte("\x1b[?1000;1006h\x1b[?1015l"))
+	if got := string(p.EncodeMouseEvent(0, false, false, tcell.ModNone, 4, 2, 10, 20)); got != "\x1b[<0;5;3M" {
+		t.Fatalf("unrelated ?1015l must preserve active ?1006h SGR, got %q", got)
+	}
+	p.Write([]byte("\x1b[?1006l"))
+	if got := string(p.EncodeMouseEvent(0, false, false, tcell.ModNone, 4, 2, 10, 20)); got != "\x1b[M %#" {
+		t.Fatalf("matching ?1006l must reset encoding to X10, got %q", got)
+	}
 }
 
 func TestDirectPlacementScrollAltScreenAndED2Lifecycle(t *testing.T) {

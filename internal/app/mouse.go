@@ -25,9 +25,22 @@ func (a *App) resetModalDrag() {
 }
 
 func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) bool {
+	// Swallow remaining held-button motion after a canceled pane mouse capture so the
+	// interrupted drag never triggers ship text selection, a phantom press, or a modal click.
+	if a.mouseCapSwallow {
+		if ev.Buttons()&(tcell.Button1|tcell.Button2|tcell.Button3) == 0 {
+			a.mouseCapSwallow = false
+		}
+		return false
+	}
 	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
-		a.mouseCapBtn = -1
-		a.mouseCapPane = 0
+		if a.mouseCapBtn >= 0 {
+			a.cancelPaneMouseCapture()
+			if ev.Buttons()&(tcell.Button1|tcell.Button2|tcell.Button3) == 0 {
+				a.mouseCapSwallow = false
+			}
+			return false
+		}
 		a.mouseHoverPane = 0
 		a.handleModalMouse(ctx, ev)
 		return true
@@ -191,6 +204,10 @@ func (a *App) sendPaneMouse(paneID layout.PaneID, seq []byte) {
 	if len(seq) == 0 {
 		return
 	}
+	if a.mouseSendFn != nil {
+		a.mouseSendFn(paneID, seq)
+		return
+	}
 	var stream *hc.Stream
 	a.runtimesMu.RLock()
 	if rt := a.runtimes[paneID]; rt != nil {
@@ -200,6 +217,25 @@ func (a *App) sendPaneMouse(paneID layout.PaneID, seq []byte) {
 	if stream != nil {
 		_ = stream.SendInput(seq)
 	}
+}
+
+// cancelPaneMouseCapture sends a synthetic button-release sequence to the currently
+// captured mouse-tracking pane (at its last known col/row/mods) and clears capture state
+// so interrupting an active drag (e.g. opening a modal, switching modes, losing focus,
+// disabling mouse, or suspending for $EDITOR) never leaves the inner app stuck mid-drag.
+func (a *App) cancelPaneMouseCapture() {
+	if a.mouseCapBtn >= 0 {
+		if pvt := a.PaneVT(a.mouseCapPane); pvt != nil {
+			cw, ch := a.hostCellPixels()
+			if seq := pvt.EncodeMouseEvent(a.mouseCapBtn, true, false, a.mouseCapLastMods, a.mouseCapLastCol, a.mouseCapLastRow, cw, ch); len(seq) > 0 {
+				a.sendPaneMouse(a.mouseCapPane, seq)
+			}
+		}
+		a.mouseCapBtn = -1
+		a.mouseCapPane = 0
+		a.mouseCapSwallow = true
+	}
+	a.mouseHoverPane = 0
 }
 
 func (a *App) panesOverlayBlocked() bool {
@@ -317,6 +353,12 @@ func (a *App) tryForwardPaneMouseWheel(x, y int, firstDir, horiz bool, mods tcel
 		}
 		pvt := a.PaneVT(pr.ID)
 		if pvt == nil || pvt.IsScrolled() {
+			return false
+		}
+		// Shift+Wheel on non-fullscreen (main-screen) mouse-tracking panes bypasses
+		// forwarding so users can scroll ship's pane scrollback; alt-screen apps
+		// (nvim, htop, less) still receive Shift+Wheel as expected.
+		if mods&tcell.ModShift != 0 && !pvt.IsAltScreen() {
 			return false
 		}
 		if !pvt.MouseTrackingEnabled() && !(pvt.IsAltScreen() && !horiz) {

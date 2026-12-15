@@ -279,7 +279,7 @@ models = ["fast", "deep"]
 ```
 
 - Full `config.toml` & `[agents.<key>]` reference: [**Configuration**](https://github.com/jmmaranan/ship-herdr/wiki/Configuration)
-- **Mouse forwarding:** When a pane app enables mouse tracking (`?1000`/`?1002`/`?1003` with X10, SGR `?1006`, or SGR-Pixels `?1016`, e.g. `terminal-browser`, `nvim`, `htop`), clicks, drags, wheel, hover, and non-link `Ctrl+Click` are forwarded to the app; `Ctrl+Click` / `Alt+Click` on URLs, OSC 8 links, and `file:line` refs still open in `ship`, and **`Shift+Click` / `Shift+Drag`** bypasses forwarding to select text.
+- **Mouse forwarding:** When a pane app enables mouse tracking (`?9`/`?1000`/`?1002`/`?1003` with X10, UTF-8 `?1005`, SGR `?1006`, URXVT `?1015`, or SGR-Pixels `?1016`, e.g. `terminal-browser`, `nvim`, `htop`), clicks, drags, wheel, hover, and non-link `Ctrl+Click` are forwarded to the app; `Ctrl+Click` / `Alt+Click` on URLs, OSC 8 links, and `file:line` refs still open in `ship`, **`Shift+Click` / `Shift+Drag`** bypasses forwarding to select text, and **`Shift+Wheel`** on non-fullscreen panes scrolls `ship`'s pane scrollback.
 - Multi-pane `[[recipe]]` & Squad templates: [**Squads & Recipes**](https://github.com/jmmaranan/ship-herdr/wiki/Squads-and-Recipes)
 - Per-repository `.ship.toml` worktree hooks (`copy_files`, `setup_cmd`; local `.ship.toml` must live inside the repo — symlinks pointing outside are ignored): [**Remote SSH & Worktrees**](https://github.com/jmmaranan/ship-herdr/wiki/Remote-SSH-and-Worktrees)
 

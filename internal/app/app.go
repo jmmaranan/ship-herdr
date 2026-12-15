@@ -297,11 +297,13 @@ type App struct {
 	mouseCapLastCol    int
 	mouseCapLastRow    int
 	mouseCapLastMods   tcell.ModMask
+	mouseCapSwallow    bool
 	mouseHoverPane     layout.PaneID
 	mouseHoverCol      int
 	mouseHoverRow      int
 	mouseHoverMods     tcell.ModMask
 	mouseMotionEnabled bool
+	mouseSendFn        func(layout.PaneID, []byte) // optional test hook overriding stream.SendInput
 	lastClickAt        time.Time
 	lastClickPane      layout.PaneID
 	lastClickRow       int

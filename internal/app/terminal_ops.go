@@ -1172,6 +1172,7 @@ func (a *App) editScrollback() {
 	}
 	parts := splitEditorCommand(editor)
 
+	a.cancelPaneMouseCapture()
 	if err := a.screen.Suspend(); err != nil {
 		a.state.SetToast("suspend error: "+err.Error(), true, 3*time.Second)
 		return
@@ -1187,6 +1188,7 @@ func (a *App) editScrollback() {
 	a.mouseMotionEnabled = false
 	a.mouseCapBtn = -1
 	a.mouseCapPane = 0
+	a.mouseCapSwallow = false
 	a.mouseHoverPane = 0
 	a.rehydrateGraphicsAfterResume()
 	if a.cfg.Mouse {

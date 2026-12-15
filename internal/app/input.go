@@ -30,6 +30,13 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 	case *tcell.EventFocus:
 		_ = a.flushPendingKeys()
 		a.windowFocused = e.Focused
+		if !e.Focused {
+			a.cancelPaneMouseCapture()
+		} else {
+			// Clear any swallow latch on focus-in so a release lost while unfocused
+			// cannot eat the user's next click.
+			a.mouseCapSwallow = false
+		}
 		if e.Focused {
 			a.checkOmarchyThemeReload()
 			a.syncSeenLabels()
@@ -71,7 +78,17 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 			}
 			return false
 		}
-		return a.handleKey(ctx, e)
+		dirty := a.handleKey(ctx, e)
+		if a.mouseCapBtn >= 0 {
+			modalOpen := a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone
+			modeLeft := a.state.Mode != state.ModeNormal && a.state.Mode != state.ModePrefix
+			if modalOpen || modeLeft || a.panesOverlayBlocked() {
+				a.cancelPaneMouseCapture()
+			} else if tab := a.state.CurrentTab(); tab == nil || tab.Layout == nil || !tab.Layout.Contains(a.mouseCapPane) {
+				a.cancelPaneMouseCapture()
+			}
+		}
+		return dirty
 	}
 	return false
 }

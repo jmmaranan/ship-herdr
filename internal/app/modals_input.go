@@ -675,8 +675,8 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 	case "mouse":
 		a.cfg.Mouse = !a.cfg.Mouse
 		a.mouseMotionEnabled = false
-		a.mouseCapBtn = -1
-		a.mouseCapPane = 0
+		a.cancelPaneMouseCapture()
+		a.mouseCapSwallow = false
 		if a.screen != nil {
 			if a.cfg.Mouse {
 				a.screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseDragEvents)

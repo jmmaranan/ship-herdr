@@ -39,7 +39,7 @@ type PaneVT struct {
 	freezeAtomic        atomic.Bool
 	collapseHoldAtomic  atomic.Bool
 	keyboardAtomic      atomic.Uint32 // packed: low 8 bits = active kittyFlags, bits 8..15 = modifyOtherKeys
-	mouseAtomic         atomic.Uint32 // packed: low 8 bits = mouseTrackFlags (1000/1002/1003), bits 8..15 = mouseEncFlags (1006/1016)
+	mouseAtomic         atomic.Uint32 // packed: low 8 bits = mouseTrackMode (0/9/1000/1002/1003), bits 8..15 = mouseEncMode (0/1005/1006/1015/1016)
 	gfxActiveAtomic     atomic.Bool   // true when this pane owns active Kitty graphics placements
 	gfxUploadDeadlineNs atomic.Int64  // UnixNano deadline while an m=1 upload is in flight (0 when idle)
 	renderGen           atomic.Uint64
@@ -90,8 +90,8 @@ type PaneVT struct {
 	modifyOtherKeys    uint8
 	colorSchemeUpdates bool
 	inBandResize       bool
-	mouseTrackFlags    uint8
-	mouseEncFlags      uint8
+	mouseTrackMode     uint8
+	mouseEncMode       uint8
 	inReplacementPaint bool
 	replPaintStartAlt  bool
 	replPaintBytes     int
@@ -1161,8 +1161,8 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 				p.kittyMain = nil
 				p.kittyAlt = nil
 				p.modifyOtherKeys = 0
-				p.mouseTrackFlags = 0
-				p.mouseEncFlags = 0
+				p.mouseTrackMode = 0
+				p.mouseEncMode = 0
 			}
 			i += 2
 			continue
@@ -1222,35 +1222,53 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 							p.colorSchemeUpdates = on
 						case 2048:
 							p.inBandResize = on
+						case 9:
+							if on {
+								p.mouseTrackMode = mouseTrackX10
+							} else {
+								p.mouseTrackMode = mouseTrackNone
+							}
 						case 1000:
 							if on {
-								p.mouseTrackFlags |= mouseTrackNormal
+								p.mouseTrackMode = mouseTrackNormal
 							} else {
-								p.mouseTrackFlags &^= mouseTrackNormal
+								p.mouseTrackMode = mouseTrackNone
 							}
 						case 1002:
 							if on {
-								p.mouseTrackFlags |= mouseTrackButton
+								p.mouseTrackMode = mouseTrackButton
 							} else {
-								p.mouseTrackFlags &^= mouseTrackButton
+								p.mouseTrackMode = mouseTrackNone
 							}
 						case 1003:
 							if on {
-								p.mouseTrackFlags |= mouseTrackAny
+								p.mouseTrackMode = mouseTrackAny
 							} else {
-								p.mouseTrackFlags &^= mouseTrackAny
+								p.mouseTrackMode = mouseTrackNone
+							}
+						case 1005:
+							if on {
+								p.mouseEncMode = mouseEncUTF8
+							} else if p.mouseEncMode == mouseEncUTF8 {
+								p.mouseEncMode = mouseEncX10
 							}
 						case 1006:
 							if on {
-								p.mouseEncFlags |= mouseEncSGR
-							} else {
-								p.mouseEncFlags &^= mouseEncSGR
+								p.mouseEncMode = mouseEncSGR
+							} else if p.mouseEncMode == mouseEncSGR {
+								p.mouseEncMode = mouseEncX10
+							}
+						case 1015:
+							if on {
+								p.mouseEncMode = mouseEncURXVT
+							} else if p.mouseEncMode == mouseEncURXVT {
+								p.mouseEncMode = mouseEncX10
 							}
 						case 1016:
 							if on {
-								p.mouseEncFlags |= mouseEncSGRPixel
-							} else {
-								p.mouseEncFlags &^= mouseEncSGRPixel
+								p.mouseEncMode = mouseEncSGRPixel
+							} else if p.mouseEncMode == mouseEncSGRPixel {
+								p.mouseEncMode = mouseEncX10
 							}
 						}
 					}
@@ -1265,13 +1283,13 @@ func (p *PaneVT) scanKeyboardModesLocked(data []byte) [][]byte {
 				p.kittyMain = nil
 				p.kittyAlt = nil
 				p.modifyOtherKeys = 0
-				p.mouseTrackFlags = 0
-				p.mouseEncFlags = 0
+				p.mouseTrackMode = 0
+				p.mouseEncMode = 0
 			}
 		}
 	}
 	p.syncKeyboardStateAtomicLocked()
-	p.mouseAtomic.Store(uint32(p.mouseTrackFlags) | (uint32(p.mouseEncFlags) << 8))
+	p.mouseAtomic.Store(uint32(p.mouseTrackMode) | (uint32(p.mouseEncMode) << 8))
 	return replies
 }
 
@@ -2212,43 +2230,54 @@ func smallInt(n int) string {
 }
 
 const (
-	mouseTrackNormal uint8 = 1 << iota // DEC mode 1000
-	mouseTrackButton                   // DEC mode 1002
-	mouseTrackAny                      // DEC mode 1003
+	mouseTrackNone   uint8 = iota
+	mouseTrackX10          // DEC mode 9 (press-only, no release/motion/modifiers)
+	mouseTrackNormal       // DEC mode 1000 (press, release, wheel)
+	mouseTrackButton       // DEC mode 1002 (press, release, wheel, drag motion)
+	mouseTrackAny          // DEC mode 1003 (press, release, wheel, drag & hover motion)
 )
 
 const (
-	mouseEncSGR      uint8 = 1 << iota // DEC mode 1006 (1-based cell coords)
-	mouseEncSGRPixel                   // DEC mode 1016 (pixel coords)
+	mouseEncX10      uint8 = iota // default legacy X10/normal encoding (cells <= 222)
+	mouseEncUTF8                  // DEC mode 1005 (UTF-8 extended coords, cells <= 2015)
+	mouseEncSGR                   // DEC mode 1006 (1-based cell coords)
+	mouseEncURXVT                 // DEC mode 1015 (decimal coords)
+	mouseEncSGRPixel              // DEC mode 1016 (pixel coords)
 )
 
-// MouseTrackingEnabled reports whether the pane app has enabled xterm mouse tracking (1000/1002/1003).
+// MouseTrackingEnabled reports whether the pane app has enabled xterm mouse tracking (9/1000/1002/1003).
 func (p *PaneVT) MouseTrackingEnabled() bool {
-	return uint8(p.mouseAtomic.Load()&0xff) != 0
+	return uint8(p.mouseAtomic.Load()&0xff) != mouseTrackNone
 }
 
 // MouseAnyMotionEnabled reports whether the pane app has enabled DEC mode 1003 hover motion tracking.
 func (p *PaneVT) MouseAnyMotionEnabled() bool {
-	return uint8(p.mouseAtomic.Load()&0xff)&mouseTrackAny != 0
+	return uint8(p.mouseAtomic.Load()&0xff) == mouseTrackAny
 }
 
 // EncodeMouseEvent encodes a pane-local mouse event (0-based col, row) according to the app's
-// active DEC mouse tracking (1000/1002/1003) and encoding (1016 SGR-Pixels, 1006 SGR cells,
-// or legacy X10) modes. Returns nil if the app has not subscribed to this event type.
-// btn uses xterm codes: 0=left, 1=middle, 2=right, 3=none(hover), 64..67=wheel up/down/left/right.
+// active DEC mouse tracking (9/1000/1002/1003) and encoding (1016 SGR-Pixels, 1006 SGR cells,
+// 1015 URXVT, 1005 UTF-8, or legacy X10) modes. Returns nil if the app has not subscribed to
+// this event type. btn uses xterm codes: 0=left, 1=middle, 2=right, 3=none(hover), 64..67=wheel.
 func (p *PaneVT) EncodeMouseEvent(btn int, release, motion bool, mods tcell.ModMask, col, row int, cellPxW, cellPxH uint32) []byte {
 	packed := p.mouseAtomic.Load()
 	track := uint8(packed & 0xff)
 	enc := uint8((packed >> 8) & 0xff)
-	if track == 0 {
+	if track == mouseTrackNone {
 		return nil
+	}
+	if track == mouseTrackX10 {
+		// X10 mode 9 reports primary/middle/right presses only (no release, motion, wheel, or modifiers).
+		if release || motion || btn < 0 || btn > 2 {
+			return nil
+		}
 	}
 	if motion {
 		if btn == 3 {
-			if track&mouseTrackAny == 0 {
+			if track != mouseTrackAny {
 				return nil
 			}
-		} else if track&(mouseTrackButton|mouseTrackAny) == 0 {
+		} else if track != mouseTrackButton && track != mouseTrackAny {
 			return nil
 		}
 	}
@@ -2263,17 +2292,20 @@ func (p *PaneVT) EncodeMouseEvent(btn int, release, motion bool, mods tcell.ModM
 	if motion {
 		cb |= 32
 	}
-	if mods&tcell.ModShift != 0 {
-		cb |= 4
-	}
-	if mods&tcell.ModAlt != 0 {
-		cb |= 8
-	}
-	if mods&tcell.ModCtrl != 0 {
-		cb |= 16
+	if track != mouseTrackX10 {
+		if mods&tcell.ModShift != 0 {
+			cb |= 4
+		}
+		if mods&tcell.ModAlt != 0 {
+			cb |= 8
+		}
+		if mods&tcell.ModCtrl != 0 {
+			cb |= 16
+		}
 	}
 
-	if enc&mouseEncSGRPixel != 0 {
+	switch enc {
+	case mouseEncSGRPixel:
 		if cellPxW == 0 {
 			cellPxW = defaultCellPxW
 		}
@@ -2295,22 +2327,44 @@ func (p *PaneVT) EncodeMouseEvent(btn int, release, motion bool, mods tcell.ModM
 			suffix = 'm'
 		}
 		return []byte(fmt.Sprintf("\x1b[<%d;%d;%d%c", cb, px, py, suffix))
-	}
 
-	if enc&mouseEncSGR != 0 {
+	case mouseEncSGR:
 		suffix := byte('M')
 		if release {
 			suffix = 'm'
 		}
 		return []byte(fmt.Sprintf("\x1b[<%d;%d;%d%c", cb, col+1, row+1, suffix))
-	}
 
-	// Legacy X10/normal encoding (only valid up to cell 222).
-	if col > 222 || row > 222 {
-		return nil
+	case mouseEncURXVT:
+		if release {
+			cb = (cb &^ 3) | 3
+		}
+		return []byte(fmt.Sprintf("\x1b[%d;%d;%dM", 32+cb, col+1, row+1))
+
+	case mouseEncUTF8:
+		// UTF-8 mode 1005 encodes 32+cb, 33+col, 33+row as <=2-byte UTF-8 code points
+		// (max code point U+07FF = 2047 -> 0-based col/row <= 2014).
+		if col > 2014 || row > 2014 {
+			return nil
+		}
+		if release {
+			cb = (cb &^ 3) | 3
+		}
+		buf := make([]byte, 0, 12)
+		buf = append(buf, 0x1b, '[', 'M')
+		buf = utf8.AppendRune(buf, rune(32+(cb&0x7f)))
+		buf = utf8.AppendRune(buf, rune(33+col))
+		buf = utf8.AppendRune(buf, rune(33+row))
+		return buf
+
+	default:
+		// Legacy X10/normal encoding (only valid up to cell 222).
+		if col > 222 || row > 222 {
+			return nil
+		}
+		if release {
+			cb = (cb &^ 3) | 3
+		}
+		return []byte{0x1b, '[', 'M', byte((32 + (cb & 0x7f)) & 0xff), byte((33 + col) & 0xff), byte((33 + row) & 0xff)}
 	}
-	if release {
-		cb = (cb &^ 3) | 3
-	}
-	return []byte{0x1b, '[', 'M', byte((32 + (cb & 0x7f)) & 0xff), byte((33 + col) & 0xff), byte((33 + row) & 0xff)}
 }
