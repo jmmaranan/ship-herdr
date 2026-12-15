@@ -64,6 +64,9 @@ jobs:
             exit 1
           fi
 
+      - name: Check THIRD_PARTY_NOTICES drift
+        run: go run ./tools/gen-notices -check
+
       - name: Security lint (gosec)
         run: go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 -conf=.gosec.json -quiet ./...
 

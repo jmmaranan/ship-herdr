@@ -22,6 +22,7 @@ Guide for coding agents contributing to **ship-herdr** (`ship`) — an unofficia
 - `internal/vt/` — Virtual terminal wrapper over `charm.land/cvt` (`pane.go`) and hyperlink/file:line scanning (`links.go`).
 - `internal/workspace/` — Local & remote (`hc`) file tree/preview (`files.go`), git status/diff (`git.go`), and process execution (`exec_unix.go`, `exec_other.go`).
 - `packaging/` — Arch `PKGBUILD` and Homebrew formula template.
+- `tools/gen-notices/` — Deterministic `THIRD_PARTY_NOTICES` generator and `-check` drift verifier.
 
 ---
 
@@ -35,9 +36,11 @@ go vet ./internal/ui
 go test -race ./internal/ui
 
 # Full pre-PR verification (matches CI)
+gofmt -l .
 go mod verify
 go vet ./...
 go test -race ./...
+go run ./tools/gen-notices -check
 go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 -conf=.gosec.json -quiet ./...
 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
@@ -93,6 +96,8 @@ When changing user-facing features, keep related files in sync in the same PR:
   - `packaging/arch/PKGBUILD`
   - `packaging/homebrew/ship-herdr.rb`
   - Release tags `v*` are immutable once pushed (`protect-release-tags` ruleset); bump to a new patch version rather than re-tagging.
+- **Dependency bumps (`go.mod` / `go.sum`, including Dependabot PRs):**
+  - Run `go run ./tools/gen-notices` and commit the updated `THIRD_PARTY_NOTICES` (`go run ./tools/gen-notices -check` is enforced in CI).
 - **GitHub Wiki (`../ship-herdr.wiki`):** Keep `git@github.com:jmmaranan/ship-herdr.wiki.git` checked out as a sibling directory (`../ship-herdr.wiki`) and update & push the relevant Wiki pages whenever new features, CLI flags, config options, or behavior changes impact user-facing docs.
 
 ---

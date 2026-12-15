@@ -405,7 +405,7 @@ SOFTWARE.
 
 
 ================================================================================
-github.com/charmbracelet/x/termios (v0.1.1)
+github.com/charmbracelet/x/term (v0.2.2)
 ================================================================================
 
 --- LICENSE ---
@@ -433,7 +433,7 @@ SOFTWARE.
 
 
 ================================================================================
-github.com/charmbracelet/x/term (v0.2.2)
+github.com/charmbracelet/x/termios (v0.1.1)
 ================================================================================
 
 --- LICENSE ---
@@ -1322,4 +1322,3 @@ implementation of Go constitutes direct or contributory patent
 infringement, or inducement of patent infringement, then any patent
 rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
-
