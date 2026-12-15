@@ -25,13 +25,19 @@ func (a *App) resetModalDrag() {
 }
 
 func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) bool {
-	// Swallow remaining held-button motion after a canceled pane mouse capture so the
-	// interrupted drag never triggers ship text selection, a phantom press, or a modal click.
+	// Swallow remaining held-button motion after a canceled pane mouse capture or
+	// Ctrl/Alt+Click link open so the still-held gesture never repeats link opens,
+	// triggers ship text selection, forwards a stray press, or clicks a modal.
 	if a.mouseCapSwallow {
-		if ev.Buttons()&(tcell.Button1|tcell.Button2|tcell.Button3) == 0 {
+		btn := ev.Buttons()
+		if btn&(tcell.Button1|tcell.Button2|tcell.Button3) == 0 {
 			a.mouseCapSwallow = false
+			if btn&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) == 0 {
+				return false
+			}
+		} else {
+			return false
 		}
-		return false
 	}
 	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
 		if a.mouseCapBtn >= 0 {
@@ -1005,6 +1011,9 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 					if mods&(tcell.ModCtrl|tcell.ModAlt) != 0 {
 						if link, ok := pvt.LinkAt(absRow, col); ok {
 							a.lastClickCount = 0
+							if !skipTouchDrag {
+								a.mouseCapSwallow = true
+							}
 							a.openDetectedLink(ctx, pr.ID, link, false)
 							return
 						}

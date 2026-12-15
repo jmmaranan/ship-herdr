@@ -479,6 +479,89 @@ func TestPaneMouseForwardingCtrlAltClickLinksBypass(t *testing.T) {
 	a.handleMouse(context.Background(), tcell.NewEventMouse(plainX, plainY, tcell.ButtonNone, tcell.ModCtrl))
 }
 
+func TestPaneMouseLinkClickHeldDragSwallowsRepeatAndStrayPress(t *testing.T) {
+	a, _ := newTestAppForGraphics(t, true)
+	var opened []string
+	a.openURLFn = func(u string) error {
+		opened = append(opened, u)
+		return nil
+	}
+	var sent []string
+	a.mouseSendFn = func(_ layout.PaneID, seq []byte) {
+		sent = append(sent, string(seq))
+	}
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+	vt1 := attachTestPaneForGraphics(a, p1.ID, "t1")
+	defer vt1.Close()
+
+	// 1. Tracking pane (?1002;?1006): Ctrl+Click on URL + 2 held motions along the URL
+	//    + held motion off the link onto plain text must open ONCE and forward ZERO presses (#44).
+	vt1.Write([]byte("\x1b[?1002;1006h"))
+	vt1.Write([]byte("See https://example.com/docs then plain text\r\n"))
+	vt1.Write([]byte("\x1b]8;;https://example.org/osc8\x1b\\ClickHere\x1b]8;;\x1b\\ after\r\n"))
+	a.renderNow()
+	if len(a.geom.Panes) == 0 {
+		t.Fatalf("expected rendered pane geometry")
+	}
+	inner := a.geom.Panes[0].Inner
+
+	urlX, urlY := inner.X+8, inner.Y
+	plainX, plainY := inner.X+35, inner.Y
+	a.handleMouse(context.Background(), tcell.NewEventMouse(urlX, urlY, tcell.Button1, tcell.ModCtrl))
+	a.handleMouse(context.Background(), tcell.NewEventMouse(urlX+1, urlY, tcell.Button1, tcell.ModCtrl))
+	a.handleMouse(context.Background(), tcell.NewEventMouse(urlX+2, urlY, tcell.Button1, tcell.ModCtrl))
+	a.handleMouse(context.Background(), tcell.NewEventMouse(plainX, plainY, tcell.Button1, tcell.ModCtrl))
+	if len(opened) != 1 || opened[0] != "https://example.com/docs" {
+		t.Fatalf("held drag after Ctrl+Click on URL opened = %v, want exactly 1 open", opened)
+	}
+	if len(sent) != 0 || a.mouseCapBtn != -1 || a.drag.kind != dragNone {
+		t.Fatalf("dragging off link while held must not forward press or start drag, got sent=%q capBtn=%d drag=%v", sent, a.mouseCapBtn, a.drag.kind)
+	}
+	// Release clears the swallow latch so the next real Ctrl+Click on plain text forwards normally.
+	a.handleMouse(context.Background(), tcell.NewEventMouse(plainX, plainY, tcell.ButtonNone, tcell.ModCtrl))
+	if a.mouseCapSwallow {
+		t.Fatalf("release must clear mouseCapSwallow after link click")
+	}
+	a.handleMouse(context.Background(), tcell.NewEventMouse(plainX, plainY, tcell.Button1, tcell.ModCtrl))
+	if a.mouseCapBtn != 0 || len(sent) != 1 {
+		t.Fatalf("fresh Ctrl+Click on plain text after release should forward, got capBtn=%d sent=%q", a.mouseCapBtn, sent)
+	}
+	a.handleMouse(context.Background(), tcell.NewEventMouse(plainX, plainY, tcell.ButtonNone, tcell.ModCtrl))
+
+	// 2. Alt+Click on OSC 8 hyperlink + held drag across link and onto plain text: 1 open, 0 forwards.
+	opened = nil
+	sent = nil
+	oscX, oscY := inner.X+2, inner.Y+1
+	oscPlainX := inner.X + 12
+	a.handleMouse(context.Background(), tcell.NewEventMouse(oscX, oscY, tcell.Button1, tcell.ModAlt))
+	a.handleMouse(context.Background(), tcell.NewEventMouse(oscX+1, oscY, tcell.Button1, tcell.ModAlt))
+	a.handleMouse(context.Background(), tcell.NewEventMouse(oscPlainX, oscY, tcell.Button1, tcell.ModAlt))
+	if len(opened) != 1 || opened[0] != "https://example.org/osc8" || len(sent) != 0 {
+		t.Fatalf("Alt+Click held drag on OSC 8: opened=%v sent=%q, want 1 open / 0 sent", opened, sent)
+	}
+	a.handleMouse(context.Background(), tcell.NewEventMouse(oscPlainX, oscY, tcell.ButtonNone, tcell.ModAlt))
+
+	// 3. Non-tracking pane: Ctrl+Click + held drag along URL and onto plain text opens once and never selects.
+	vt1.Write([]byte("\x1b[?1002l"))
+	opened = nil
+	sent = nil
+	a.handleMouse(context.Background(), tcell.NewEventMouse(urlX, urlY, tcell.Button1, tcell.ModCtrl))
+	a.handleMouse(context.Background(), tcell.NewEventMouse(urlX+1, urlY, tcell.Button1, tcell.ModCtrl))
+	a.handleMouse(context.Background(), tcell.NewEventMouse(plainX, plainY, tcell.Button1, tcell.ModCtrl))
+	if len(opened) != 1 || a.drag.kind != dragNone {
+		t.Fatalf("non-tracking pane Ctrl+Click held drag: opened=%v drag=%v, want 1 open / dragNone", opened, a.drag.kind)
+	}
+	a.handleMouse(context.Background(), tcell.NewEventMouse(plainX, plainY, tcell.ButtonNone, tcell.ModCtrl))
+
+	// 4. Mobile tap replay (skipTouchDrag=true) must NOT arm mouseCapSwallow because the tap already released.
+	opened = nil
+	a.handlePrimaryClick(context.Background(), urlX, urlY, tcell.ModCtrl, true)
+	if len(opened) != 1 || a.mouseCapSwallow {
+		t.Fatalf("skipTouchDrag link tap: opened=%v swallow=%v, want 1 open / swallow=false", opened, a.mouseCapSwallow)
+	}
+}
+
 func TestPaneMouseForwardingModalReleaseAndShiftWheelBypass(t *testing.T) {
 	a, _ := newTestAppForGraphics(t, true)
 	var sent []string
