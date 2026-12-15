@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/mattn/go-runewidth"
+	"github.com/rivo/uniseg"
 )
 
 // LinkKind classifies a clickable link detected on a terminal row.
@@ -138,26 +138,30 @@ func stringToSpans(line string) []cellSpan {
 	}
 	spans := make([]cellSpan, 0, len(line))
 	col := 0
-	for i := 0; i < len(line); {
-		r, size := utf8.DecodeRuneInString(line[i:])
-		rw := runewidth.RuneWidth(r)
-		if rw == 0 {
+	rest := line
+	state := -1
+	byteOff := 0
+	for len(rest) > 0 {
+		var g string
+		g, rest, _, state = uniseg.FirstGraphemeClusterInString(rest, state)
+		rw := runewidth.StringWidth(g)
+		if rw <= 0 {
 			if len(spans) > 0 {
-				spans[len(spans)-1].byteEnd = i + size
-				spans[len(spans)-1].content += line[i : i+size]
+				spans[len(spans)-1].byteEnd = byteOff + len(g)
+				spans[len(spans)-1].content += g
 			}
-			i += size
+			byteOff += len(g)
 			continue
 		}
 		spans = append(spans, cellSpan{
-			byteStart: i,
-			byteEnd:   i + size,
+			byteStart: byteOff,
+			byteEnd:   byteOff + len(g),
 			startCol:  col,
 			endCol:    col + rw - 1,
-			content:   line[i : i+size],
+			content:   g,
 		})
 		col += rw
-		i += size
+		byteOff += len(g)
 	}
 	return spans
 }
@@ -256,7 +260,7 @@ func (p *PaneVT) LinkAt(absRow, col int) (DetectedLink, bool) {
 }
 
 // ScanLineLinks scans a plain text line for URLs and file:line[:col] references,
-// returning DetectedLink spans with inclusive cell-column StartCol and EndCol measured via runewidth.
+// returning DetectedLink spans with inclusive cell-column StartCol and EndCol measured via grapheme-aware runewidth.
 func ScanLineLinks(line string) []DetectedLink {
 	if line == "" {
 		return nil

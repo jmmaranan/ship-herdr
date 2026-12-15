@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"unicode/utf8"
+
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
 	"github.com/rivo/uniseg"
@@ -13,6 +15,41 @@ func isASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+// isSimpleASCII reports whether s contains only ASCII bytes without '\r'
+// (since CRLF is the only multi-byte ASCII grapheme cluster in UAX #29).
+func isSimpleASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 || s[i] == '\r' {
+			return false
+		}
+	}
+	return true
+}
+
+// clusterWidth returns the display cell width of a single pre-segmented grapheme cluster g,
+// matching runewidth.StringWidth(g) while avoiding redundant grapheme re-segmentation for
+// single-byte ASCII and single-rune clusters.
+func clusterWidth(g string) int {
+	if len(g) == 1 && g[0] < 0x80 {
+		if g[0] >= 0x20 && g[0] != 0x7f {
+			return 1
+		}
+		return 0
+	}
+	if r, size := utf8.DecodeRuneInString(g); size == len(g) {
+		w := runewidth.RuneWidth(r)
+		if w < 0 {
+			return 0
+		}
+		return w
+	}
+	w := runewidth.StringWidth(g)
+	if w < 0 {
+		return 0
+	}
+	return w
 }
 
 var asciiStrings [128]string
@@ -95,6 +132,31 @@ func (b *lineBuf) setRune(col int, r rune, style tcell.Style) {
 	b.cells[col] = lineCell{str: runeToString(r), style: style}
 	for k := 1; k < rw; k++ {
 		b.cells[col+k] = lineCell{skip: true}
+	}
+}
+
+func (b *lineBuf) setCluster(col int, g string, w int, style tcell.Style) {
+	if col < 0 || col >= len(b.cells) || w <= 0 || g == "" {
+		return
+	}
+	if col+w > len(b.cells) {
+		return
+	}
+	b.cells[col] = lineCell{str: g, style: style}
+	for k := 1; k < w; k++ {
+		b.cells[col+k] = lineCell{skip: true}
+	}
+}
+
+// putCluster writes one grapheme cluster directly to screen and clears any trailing cells
+// when tcell's internal width disagrees with go-runewidth (e.g. keycap sequences).
+func putCluster(screen tcell.Screen, x, y int, g string, rw int, style tcell.Style) {
+	_, putW := screen.Put(x, y, g, style)
+	if putW < 1 {
+		putW = 1
+	}
+	for k := putW; k < rw; k++ {
+		screen.Put(x+k, y, " ", style)
 	}
 }
 

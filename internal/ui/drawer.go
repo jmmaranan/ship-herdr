@@ -6,9 +6,11 @@ import (
 	"path"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
+	"github.com/rivo/uniseg"
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
@@ -1200,8 +1202,8 @@ func gitStatusColor(status string, pal config.Palette) tcell.Color {
 type previewVisualLine struct {
 	lineIdx   int // 0-based index into Preview.Lines
 	segIdx    int // 0 = first row of logical line; >0 = wrapped continuation row
-	startRune int // start rune index in expanded line
-	endRune   int // exclusive end rune index in expanded line
+	startByte int // start byte offset in expanded line (grapheme boundary)
+	endByte   int // exclusive end byte offset in expanded line (grapheme boundary)
 }
 
 type drawerDetailState struct {
@@ -1252,33 +1254,73 @@ func previewTextAvailWidth(detailW, gutterW int, hasVScroll bool) int {
 	return avail
 }
 
-// wrapExpandedRunes splits an already tab-expanded rune slice into visual segments whose
-// display width does not exceed maxW, preferring word boundaries (spaces) when available.
-func wrapExpandedRunes(runes []rune, maxW int) [][2]int {
-	if len(runes) == 0 {
+// wrapExpandedLine splits an already tab-expanded string into visual segments whose
+// display width does not exceed maxW, preferring word boundaries (spaces) when available
+// and never bisecting a grapheme cluster.
+func wrapExpandedLine(expanded string, maxW int) [][2]int {
+	if expanded == "" {
 		return [][2]int{{0, 0}}
 	}
 	if maxW < 1 {
 		maxW = 1
 	}
+	n := len(expanded)
+	if isSimpleASCII(expanded) {
+		segs := make([][2]int, 0, n/maxW+1)
+		start := 0
+		for start < n {
+			w := 0
+			end := start
+			lastSpaceEnd := -1
+			for end < n {
+				b := expanded[end]
+				rw := 0
+				if b >= 0x20 && b != 0x7f {
+					rw = 1
+				}
+				if end > start && w+rw > maxW {
+					break
+				}
+				w += rw
+				end++
+				if b == ' ' && w >= maxW/2 {
+					lastSpaceEnd = end
+				}
+				if w >= maxW {
+					break
+				}
+			}
+			if end == start {
+				end = start + 1
+			}
+			if end < n && expanded[end] != ' ' && lastSpaceEnd > start && lastSpaceEnd < end {
+				end = lastSpaceEnd
+			}
+			segs = append(segs, [2]int{start, end})
+			start = end
+		}
+		return segs
+	}
+
 	var segs [][2]int
-	n := len(runes)
 	start := 0
 	for start < n {
 		w := 0
 		end := start
 		lastSpaceEnd := -1
-		for end < n {
-			rw := runewidth.RuneWidth(runes[end])
-			if rw < 0 {
-				rw = 0
-			}
+		rest := expanded[start:]
+		st := -1
+		for len(rest) > 0 {
+			g, nextRest, _, nextSt := uniseg.FirstGraphemeClusterInString(rest, st)
+			rw := clusterWidth(g)
 			if end > start && w+rw > maxW {
 				break
 			}
 			w += rw
-			end++
-			if runes[end-1] == ' ' && w >= maxW/2 {
+			end += len(g)
+			rest = nextRest
+			st = nextSt
+			if g == " " && w >= maxW/2 {
 				lastSpaceEnd = end
 			}
 			if w >= maxW {
@@ -1286,12 +1328,16 @@ func wrapExpandedRunes(runes []rune, maxW int) [][2]int {
 			}
 		}
 		if end == start {
-			end = start + 1
+			g, _, _, _ := uniseg.FirstGraphemeClusterInString(expanded[start:], -1)
+			end = start + len(g)
 		}
 		// Prefer breaking after a space in the right half of the line when the boundary cuts mid-word
-		// (if runes[end] == ' ', the word already fits flush at maxW).
-		if end < n && runes[end] != ' ' && lastSpaceEnd > start && lastSpaceEnd < end {
-			end = lastSpaceEnd
+		// (if the next grapheme is ' ', the word already fits flush at maxW).
+		if end < n && lastSpaceEnd > start && lastSpaceEnd < end {
+			nextG, _, _, _ := uniseg.FirstGraphemeClusterInString(expanded[end:], -1)
+			if nextG != " " {
+				end = lastSpaceEnd
+			}
 		}
 		segs = append(segs, [2]int{start, end})
 		start = end
@@ -1306,14 +1352,13 @@ func buildPreviewVisualLines(lines []string, maxW int) []previewVisualLine {
 	vis := make([]previewVisualLine, 0, len(lines))
 	for i, raw := range lines {
 		expanded := expandTabs(raw, 4)
-		runes := []rune(expanded)
-		segs := wrapExpandedRunes(runes, maxW)
+		segs := wrapExpandedLine(expanded, maxW)
 		for si, seg := range segs {
 			vis = append(vis, previewVisualLine{
 				lineIdx:   i,
 				segIdx:    si,
-				startRune: seg[0],
-				endRune:   seg[1],
+				startByte: seg[0],
+				endByte:   seg[1],
 			})
 		}
 	}
@@ -1440,14 +1485,14 @@ func buildDiffVisualLines(lines []workspace.DiffLine, codeAvail, hdrAvail int) [
 		if dl.Kind == workspace.DiffMeta || dl.Kind == workspace.DiffHunkHeader {
 			avail = hdrAvail
 		}
-		runes := []rune(expandTabs(dl.Text, 4))
-		segs := wrapExpandedRunes(runes, avail)
+		expanded := expandTabs(dl.Text, 4)
+		segs := wrapExpandedLine(expanded, avail)
 		for si, seg := range segs {
 			vis = append(vis, previewVisualLine{
 				lineIdx:   i,
 				segIdx:    si,
-				startRune: seg[0],
-				endRune:   seg[1],
+				startByte: seg[0],
+				endByte:   seg[1],
 			})
 		}
 	}
@@ -2309,7 +2354,7 @@ func drawPreviewBodyRowInto(
 
 	var lineIdx int
 	var segIdx int
-	var startRune, endRune int
+	var startByte, endByte int
 	if ds.wrap {
 		visIdx := ds.scroll + bodyRow
 		if visIdx < 0 || visIdx >= len(ds.visLines) {
@@ -2318,8 +2363,8 @@ func drawPreviewBodyRowInto(
 		vl := ds.visLines[visIdx]
 		lineIdx = vl.lineIdx
 		segIdx = vl.segIdx
-		startRune = vl.startRune
-		endRune = vl.endRune
+		startByte = vl.startByte
+		endByte = vl.endByte
 	} else {
 		lineIdx = ds.scroll + bodyRow
 		if lineIdx < 0 || lineIdx >= len(vm.Preview.Lines) {
@@ -2382,7 +2427,7 @@ func drawPreviewBodyRowInto(
 		ext := strings.ToLower(path.Ext(vm.Preview.RelPath))
 		expanded := expandTabs(vm.Preview.Lines[lineIdx], 4)
 		if ds.wrap {
-			drawSyntaxTintedRange(lb, col, textAvail, expanded, startRune, endRune, ext, rowBg, pal)
+			drawSyntaxTintedRange(lb, col, textAvail, expanded, startByte, endByte, ext, rowBg, pal)
 		} else {
 			drawSyntaxTintedScrolled(lb, col, textAvail, expanded, ds.hScrollOff, ds.hasHScroll, ext, rowBg, pal)
 		}
@@ -2480,13 +2525,13 @@ func drawDiffBodyRowInto(
 	}
 
 	visIdx := ds.scroll + bodyRow
-	var lineIdx, segIdx, startRune, endRune int
+	var lineIdx, segIdx, startByte, endByte int
 	if ds.wrap {
 		if visIdx < 0 || visIdx >= len(ds.visLines) {
 			return
 		}
 		vl := ds.visLines[visIdx]
-		lineIdx, segIdx, startRune, endRune = vl.lineIdx, vl.segIdx, vl.startRune, vl.endRune
+		lineIdx, segIdx, startByte, endByte = vl.lineIdx, vl.segIdx, vl.startByte, vl.endByte
 	} else {
 		lineIdx = visIdx
 	}
@@ -2539,12 +2584,11 @@ func drawDiffBodyRowInto(
 		avail := colStart + contentW - col
 		if avail > 0 {
 			if ds.wrap {
-				runes := []rune(expanded)
-				if startRune < len(runes) {
-					if endRune > len(runes) {
-						endRune = len(runes)
+				if startByte < len(expanded) {
+					if endByte > len(expanded) {
+						endByte = len(expanded)
 					}
-					lb.drawText(col, avail, string(runes[startRune:endRune]), st)
+					lb.drawText(col, avail, expanded[startByte:endByte], st)
 				}
 			} else {
 				drawPlainTextScrolled(lb, col, avail, expanded, ds.hScrollOff, ds.hasHScroll, st, rowBg, pal)
@@ -2618,12 +2662,11 @@ func drawDiffBodyRowInto(
 	textAvail := colStart + contentW - col
 	if textAvail > 0 {
 		if ds.wrap {
-			runes := []rune(expanded)
-			if startRune < len(runes) {
-				if endRune > len(runes) {
-					endRune = len(runes)
+			if startByte < len(expanded) {
+				if endByte > len(expanded) {
+					endByte = len(expanded)
 				}
-				lb.drawText(col, textAvail, string(runes[startRune:endRune]), textStyle)
+				lb.drawText(col, textAvail, expanded[startByte:endByte], textStyle)
 			}
 		} else {
 			drawPlainTextScrolled(lb, col, textAvail, expanded, ds.hScrollOff, ds.hasHScroll, textStyle, rowBg, pal)
@@ -2689,13 +2732,43 @@ var commonKeywords = map[string]struct{}{
 	"async": {}, "await": {}, "function": {},
 }
 
-type styledRune struct {
-	r     rune
-	w     int
-	style tcell.Style
+type styledCluster struct {
+	str       string
+	byteStart int
+	w         int
+	style     tcell.Style
 }
 
-func syntaxTintRunes(line, ext string, rowBg tcell.Color, pal config.Palette) []styledRune {
+func isASCIIIdentStart(b byte) bool {
+	return b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isASCIIIdentPart(b byte) bool {
+	return isASCIIIdentStart(b) || (b >= '0' && b <= '9')
+}
+
+func isASCIISpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r'
+}
+
+func clusterASCIIByte(s string) byte {
+	if len(s) == 1 && s[0] < 0x80 {
+		return s[0]
+	}
+	return 0
+}
+
+func clusterFirstRune(s string) rune {
+	r, _ := utf8.DecodeRuneInString(s)
+	return r
+}
+
+func isClusterSpace(s string) bool {
+	r, size := utf8.DecodeRuneInString(s)
+	return size == len(s) && unicode.IsSpace(r)
+}
+
+func syntaxTintClusters(line, ext string, rowBg tcell.Color, pal config.Palette) []styledCluster {
 	if line == "" {
 		return nil
 	}
@@ -2706,55 +2779,150 @@ func syntaxTintRunes(line, ext string, rowBg tcell.Color, pal config.Palette) []
 	numberStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Peach)
 	headingStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(true)
 
-	runes := []rune(line)
-	n := len(runes)
-	out := make([]styledRune, 0, n)
-
-	emit := func(r rune, st tcell.Style) {
-		rw := runewidth.RuneWidth(r)
-		if rw < 0 {
-			rw = 0
-		}
-		out = append(out, styledRune{r: r, w: rw, style: st})
-	}
-
 	trimmed := strings.TrimLeft(line, " ")
 	isMarkdown := ext == ".md" || ext == ".markdown"
-	if isMarkdown && strings.HasPrefix(trimmed, "#") {
-		for _, r := range runes {
-			emit(r, headingStyle)
+
+	// Fast single-pass byte path for pure ASCII lines (no '\r'): zero uniseg/runewidth calls.
+	if isSimpleASCII(line) {
+		n := len(line)
+		out := make([]styledCluster, n)
+		if isMarkdown && strings.HasPrefix(trimmed, "#") {
+			for i := 0; i < n; i++ {
+				b := line[i]
+				rw := 0
+				if b >= 0x20 && b != 0x7f {
+					rw = 1
+				}
+				out[i] = styledCluster{str: asciiStrings[b], byteStart: i, w: rw, style: headingStyle}
+			}
+			return out
+		}
+		emitRange := func(lo, hi int, st tcell.Style) {
+			for k := lo; k < hi; k++ {
+				b := line[k]
+				rw := 0
+				if b >= 0x20 && b != 0x7f {
+					rw = 1
+				}
+				out[k] = styledCluster{str: asciiStrings[b], byteStart: k, w: rw, style: st}
+			}
+		}
+		for i := 0; i < n; {
+			b := line[i]
+			if (b == '/' && i+1 < n && line[i+1] == '/') ||
+				(!isMarkdown && b == '#' && (i == 0 || isASCIISpace(line[i-1]))) ||
+				(b == '-' && i+1 < n && line[i+1] == '-' && (i == 0 || isASCIISpace(line[i-1]))) {
+				emitRange(i, n, commentStyle)
+				return out
+			}
+			if b == '"' || b == '\'' || b == '`' {
+				quote := b
+				start := i
+				i++
+				for i < n {
+					cur := line[i]
+					i++
+					if cur == '\\' && quote != '`' && i < n {
+						i++
+						continue
+					}
+					if cur == quote {
+						break
+					}
+				}
+				emitRange(start, i, stringStyle)
+				continue
+			}
+			if isASCIIIdentStart(b) {
+				j := i + 1
+				for j < n && isASCIIIdentPart(line[j]) {
+					j++
+				}
+				st := baseStyle
+				if _, ok := commonKeywords[line[i:j]]; ok {
+					st = keywordStyle
+				}
+				emitRange(i, j, st)
+				i = j
+				continue
+			}
+			if b >= '0' && b <= '9' && (i == 0 || !isASCIIIdentPart(line[i-1])) {
+				j := i + 1
+				for j < n {
+					nb := line[j]
+					if (nb >= '0' && nb <= '9') || nb == '.' || nb == '_' || nb == 'x' || nb == 'X' || (nb >= 'a' && nb <= 'f') || (nb >= 'A' && nb <= 'F') {
+						j++
+						continue
+					}
+					break
+				}
+				emitRange(i, j, numberStyle)
+				i = j
+				continue
+			}
+			rw := 0
+			if b >= 0x20 && b != 0x7f {
+				rw = 1
+			}
+			out[i] = styledCluster{str: asciiStrings[b], byteStart: i, w: rw, style: baseStyle}
+			i++
 		}
 		return out
 	}
 
+	// Non-ASCII path: segment directly into []styledCluster (single slice allocation) and tint in-place.
+	defaultStyle := baseStyle
+	if isMarkdown && strings.HasPrefix(trimmed, "#") {
+		defaultStyle = headingStyle
+	}
+	out := make([]styledCluster, 0, len(line))
+	rest := line
+	gState := -1
+	off := 0
+	for len(rest) > 0 {
+		var g string
+		g, rest, _, gState = uniseg.FirstGraphemeClusterInString(rest, gState)
+		out = append(out, styledCluster{
+			str:       g,
+			byteStart: off,
+			w:         clusterWidth(g),
+			style:     defaultStyle,
+		})
+		off += len(g)
+	}
+	if isMarkdown && strings.HasPrefix(trimmed, "#") {
+		return out
+	}
+
+	n := len(out)
 	for i := 0; i < n; {
-		r := runes[i]
+		b := clusterASCIIByte(out[i].str)
 
 		// Line comment: // or # (non-markdown) or -- (SQL/Lua/Haskell).
-		if (r == '/' && i+1 < n && runes[i+1] == '/') ||
-			(!isMarkdown && r == '#' && (i == 0 || unicode.IsSpace(runes[i-1]))) ||
-			(r == '-' && i+1 < n && runes[i+1] == '-' && (i == 0 || unicode.IsSpace(runes[i-1]))) {
+		if (b == '/' && i+1 < n && clusterASCIIByte(out[i+1].str) == '/') ||
+			(!isMarkdown && b == '#' && (i == 0 || isClusterSpace(out[i-1].str))) ||
+			(b == '-' && i+1 < n && clusterASCIIByte(out[i+1].str) == '-' && (i == 0 || isClusterSpace(out[i-1].str))) {
 			for ; i < n; i++ {
-				emit(runes[i], commentStyle)
+				out[i].style = commentStyle
 			}
 			return out
 		}
 
 		// Quoted strings: "...", '...', `...`.
-		if r == '"' || r == '\'' || r == '`' {
-			quote := r
-			emit(r, stringStyle)
+		if b == '"' || b == '\'' || b == '`' {
+			quote := b
+			out[i].style = stringStyle
 			i++
 			for i < n {
-				cur := runes[i]
-				emit(cur, stringStyle)
+				cb := clusterASCIIByte(out[i].str)
+				out[i].style = stringStyle
 				i++
-				if cur == '\\' && quote != '`' && i < n {
-					emit(runes[i], stringStyle)
+				if cb == '\\' && quote != '`' && i < n {
+					out[i].style = stringStyle
 					i++
 					continue
 				}
-				if cur == quote {
+				if cb == quote {
 					break
 				}
 			}
@@ -2762,67 +2930,74 @@ func syntaxTintRunes(line, ext string, rowBg tcell.Color, pal config.Palette) []
 		}
 
 		// Identifiers / keywords.
-		if isIdentStart(r) {
+		if isIdentStart(clusterFirstRune(out[i].str)) {
 			j := i + 1
-			for j < n && isIdentPart(runes[j]) {
+			for j < n && isIdentPart(clusterFirstRune(out[j].str)) {
 				j++
 			}
-			word := string(runes[i:j])
-			st := baseStyle
+			word := line[out[i].byteStart : out[j-1].byteStart+len(out[j-1].str)]
 			if _, ok := commonKeywords[word]; ok {
-				st = keywordStyle
-			}
-			for k := i; k < j; k++ {
-				emit(runes[k], st)
+				for k := i; k < j; k++ {
+					out[k].style = keywordStyle
+				}
 			}
 			i = j
 			continue
 		}
 
-		// Numeric literals.
-		if r >= '0' && r <= '9' && (i == 0 || !isIdentPart(runes[i-1])) {
+		// Numeric literals (only plain single-byte ASCII digits so keycaps like 1️⃣ stay intact).
+		if b >= '0' && b <= '9' && (i == 0 || !isIdentPart(clusterFirstRune(out[i-1].str))) {
 			j := i + 1
-			for j < n && ((runes[j] >= '0' && runes[j] <= '9') || runes[j] == '.' || runes[j] == '_' || runes[j] == 'x' || runes[j] == 'X' || (runes[j] >= 'a' && runes[j] <= 'f') || (runes[j] >= 'A' && runes[j] <= 'F')) {
-				j++
+			for j < n {
+				nb := clusterASCIIByte(out[j].str)
+				if (nb >= '0' && nb <= '9') || nb == '.' || nb == '_' || nb == 'x' || nb == 'X' || (nb >= 'a' && nb <= 'f') || (nb >= 'A' && nb <= 'F') {
+					j++
+					continue
+				}
+				break
 			}
 			for k := i; k < j; k++ {
-				emit(runes[k], numberStyle)
+				out[k].style = numberStyle
 			}
 			i = j
 			continue
 		}
 
-		emit(r, baseStyle)
 		i++
 	}
 	return out
 }
 
-func drawSyntaxTintedRange(lb *lineBuf, colStart, maxW int, line string, startRune, endRune int, ext string, rowBg tcell.Color, pal config.Palette) {
+func drawSyntaxTintedRange(lb *lineBuf, colStart, maxW int, line string, startByte, endByte int, ext string, rowBg tcell.Color, pal config.Palette) {
 	if maxW <= 0 || line == "" {
 		return
 	}
-	styled := syntaxTintRunes(line, ext, rowBg, pal)
-	if startRune < 0 {
-		startRune = 0
+	if startByte < 0 {
+		startByte = 0
 	}
-	if endRune > len(styled) {
-		endRune = len(styled)
+	if endByte > len(line) {
+		endByte = len(line)
 	}
-	if startRune >= endRune {
+	if startByte >= endByte {
 		return
 	}
+	styled := syntaxTintClusters(line, ext, rowBg, pal)
 	off := 0
-	for i := startRune; i < endRune; i++ {
-		sr := styled[i]
-		if sr.w == 0 {
+	for _, sc := range styled {
+		if sc.byteStart < startByte {
 			continue
 		}
-		if off+sr.w > maxW {
+		if sc.byteStart >= endByte {
 			break
 		}
-		lb.setRune(colStart+off, sr.r, sr.style)
-		off += sr.w
+		if sc.w == 0 {
+			continue
+		}
+		if off+sc.w > maxW {
+			break
+		}
+		lb.setCluster(colStart+off, sc.str, sc.w, sc.style)
+		off += sc.w
 	}
 }
 
@@ -2830,7 +3005,7 @@ func drawSyntaxTintedScrolled(lb *lineBuf, colStart, maxW int, line string, colS
 	if maxW <= 0 || line == "" {
 		return
 	}
-	styled := syntaxTintRunes(line, ext, rowBg, pal)
+	styled := syntaxTintClusters(line, ext, rowBg, pal)
 	if colScroll < 0 {
 		colScroll = 0
 	}
@@ -2839,20 +3014,20 @@ func drawSyntaxTintedScrolled(lb *lineBuf, colStart, maxW int, line string, colS
 	lastW := 0
 	lastStartOff := 0
 	clippedRight := false
-	for _, sr := range styled {
-		if sr.w == 0 {
+	for _, sc := range styled {
+		if sc.w == 0 {
 			continue
 		}
-		nextCol := curCol + sr.w
+		nextCol := curCol + sc.w
 		if nextCol <= colScroll {
 			curCol = nextCol
 			continue
 		}
-		// Wide rune straddling the left scroll edge: pad the visible trailing half cleanly.
+		// Wide grapheme straddling the left scroll edge: pad the visible trailing half cleanly.
 		if curCol < colScroll {
 			pad := nextCol - colScroll
 			for p := 0; p < pad && off < maxW; p++ {
-				lb.setRune(colStart+off, ' ', sr.style)
+				lb.setRune(colStart+off, ' ', sc.style)
 				lastStartOff = off
 				lastW = 1
 				off++
@@ -2860,19 +3035,19 @@ func drawSyntaxTintedScrolled(lb *lineBuf, colStart, maxW int, line string, colS
 			curCol = nextCol
 			continue
 		}
-		if off+sr.w > maxW {
+		if off+sc.w > maxW {
 			clippedRight = true
 			break
 		}
-		lb.setRune(colStart+off, sr.r, sr.style)
+		lb.setCluster(colStart+off, sc.str, sc.w, sc.style)
 		lastStartOff = off
-		lastW = sr.w
-		off += sr.w
+		lastW = sc.w
+		off += sc.w
 		curCol = nextCol
 	}
 	if clippedRight && !hasHScroll && maxW >= 1 {
 		ellStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1)
-		// If a wide rune ended flush at maxW, clear its leading cell(s) before placing '…'
+		// If a wide grapheme ended flush at maxW, clear its leading cell(s) before placing '…'
 		// so we never leave a half-overwritten wide glyph in the line buffer.
 		if off == maxW && lastW > 1 {
 			for c := lastStartOff; c < maxW-1; c++ {
@@ -2899,36 +3074,62 @@ func drawPlainTextScrolled(lb *lineBuf, colStart, maxW int, line string, colScro
 	lastW := 0
 	lastStartOff := 0
 	clippedRight := false
-	for _, r := range line {
-		rw := runewidth.RuneWidth(r)
-		if rw == 0 {
-			continue
-		}
-		nextCol := curCol + rw
-		if nextCol <= colScroll {
-			curCol = nextCol
-			continue
-		}
-		if curCol < colScroll {
-			pad := nextCol - colScroll
-			for p := 0; p < pad && off < maxW; p++ {
-				lb.setRune(colStart+off, ' ', style)
-				lastStartOff = off
-				lastW = 1
-				off++
+	if isSimpleASCII(line) {
+		for i := 0; i < len(line); i++ {
+			b := line[i]
+			if b < 0x20 || b == 0x7f {
+				continue
 			}
+			if curCol < colScroll {
+				curCol++
+				continue
+			}
+			if off+1 > maxW {
+				clippedRight = true
+				break
+			}
+			lb.setCluster(colStart+off, asciiStrings[b], 1, style)
+			lastStartOff = off
+			lastW = 1
+			off++
+			curCol++
+		}
+	} else {
+		rest := line
+		st := -1
+		for len(rest) > 0 {
+			var g string
+			g, rest, _, st = uniseg.FirstGraphemeClusterInString(rest, st)
+			rw := clusterWidth(g)
+			if rw <= 0 {
+				continue
+			}
+			nextCol := curCol + rw
+			if nextCol <= colScroll {
+				curCol = nextCol
+				continue
+			}
+			if curCol < colScroll {
+				pad := nextCol - colScroll
+				for p := 0; p < pad && off < maxW; p++ {
+					lb.setRune(colStart+off, ' ', style)
+					lastStartOff = off
+					lastW = 1
+					off++
+				}
+				curCol = nextCol
+				continue
+			}
+			if off+rw > maxW {
+				clippedRight = true
+				break
+			}
+			lb.setCluster(colStart+off, g, rw, style)
+			lastStartOff = off
+			lastW = rw
+			off += rw
 			curCol = nextCol
-			continue
 		}
-		if off+rw > maxW {
-			clippedRight = true
-			break
-		}
-		lb.setRune(colStart+off, r, style)
-		lastStartOff = off
-		lastW = rw
-		off += rw
-		curCol = nextCol
 	}
 	if clippedRight && !hasHScroll && maxW >= 1 {
 		ellStyle := tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1)
@@ -2959,8 +3160,30 @@ func expandTabs(s string, tabWidth int) string {
 	var sb strings.Builder
 	sb.Grow(len(s) + 8)
 	col := 0
-	for _, r := range s {
-		if r == '\t' {
+	if isSimpleASCII(s) {
+		for i := 0; i < len(s); i++ {
+			b := s[i]
+			if b == '\t' {
+				spaces := tabWidth - (col % tabWidth)
+				for k := 0; k < spaces; k++ {
+					sb.WriteByte(' ')
+				}
+				col += spaces
+				continue
+			}
+			sb.WriteByte(b)
+			if b >= 0x20 && b != 0x7f {
+				col++
+			}
+		}
+		return sb.String()
+	}
+	rest := s
+	st := -1
+	for len(rest) > 0 {
+		var g string
+		g, rest, _, st = uniseg.FirstGraphemeClusterInString(rest, st)
+		if g == "\t" {
 			spaces := tabWidth - (col % tabWidth)
 			for i := 0; i < spaces; i++ {
 				sb.WriteByte(' ')
@@ -2968,8 +3191,8 @@ func expandTabs(s string, tabWidth int) string {
 			col += spaces
 			continue
 		}
-		sb.WriteRune(r)
-		w := runewidth.RuneWidth(r)
+		sb.WriteString(g)
+		w := clusterWidth(g)
 		if w > 0 {
 			col += w
 		}
@@ -2978,19 +3201,51 @@ func expandTabs(s string, tabWidth int) string {
 }
 
 func tailToWidth(s string, maxW int) string {
+	if maxW <= 0 {
+		return ""
+	}
+	if isSimpleASCII(s) {
+		w := 0
+		start := len(s)
+		for i := len(s) - 1; i >= 0; i-- {
+			b := s[i]
+			rw := 0
+			if b >= 0x20 && b != 0x7f {
+				rw = 1
+			}
+			if w+rw > maxW {
+				break
+			}
+			w += rw
+			start = i
+		}
+		return s[start:]
+	}
 	if runewidth.StringWidth(s) <= maxW {
 		return s
 	}
-	runes := []rune(s)
+	type clusterSpan struct {
+		byteStart int
+		w         int
+	}
+	spans := make([]clusterSpan, 0, len(s))
+	rest := s
+	st := -1
+	off := 0
+	for len(rest) > 0 {
+		var g string
+		g, rest, _, st = uniseg.FirstGraphemeClusterInString(rest, st)
+		spans = append(spans, clusterSpan{byteStart: off, w: clusterWidth(g)})
+		off += len(g)
+	}
 	w := 0
-	start := len(runes)
-	for i := len(runes) - 1; i >= 0; i-- {
-		rw := runewidth.RuneWidth(runes[i])
-		if w+rw > maxW {
+	startByte := len(s)
+	for i := len(spans) - 1; i >= 0; i-- {
+		if w+spans[i].w > maxW {
 			break
 		}
-		w += rw
-		start = i
+		w += spans[i].w
+		startByte = spans[i].byteStart
 	}
-	return string(runes[start:])
+	return s[startByte:]
 }

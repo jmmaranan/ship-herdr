@@ -8,6 +8,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
+	"github.com/rivo/uniseg"
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
@@ -180,37 +181,79 @@ func wrapPlainText(s string, maxW int) []string {
 	}
 	var lines []string
 	rem := s
+	if isSimpleASCII(s) {
+		for len(rem) > 0 {
+			cut := 0
+			lastSpace := -1
+			lastSpaceW := 0
+			w := 0
+			fitsAll := true
+			for i := 0; i < len(rem); i++ {
+				b := rem[i]
+				rw := 0
+				if b >= 0x20 && b != 0x7f {
+					rw = 1
+				}
+				if w+rw > maxW {
+					fitsAll = false
+					break
+				}
+				w += rw
+				cut = i + 1
+				if b == ' ' {
+					lastSpace = cut
+					lastSpaceW = w
+				}
+			}
+			if fitsAll {
+				lines = append(lines, rem)
+				break
+			}
+			if cut == 0 {
+				cut = 1
+			} else if lastSpace > 0 && lastSpaceW > w/2 {
+				cut = lastSpace
+			}
+			lines = append(lines, strings.TrimRight(rem[:cut], " "))
+			rem = strings.TrimLeft(rem[cut:], " ")
+		}
+		return lines
+	}
 	for len(rem) > 0 {
 		if runewidth.StringWidth(rem) <= maxW {
 			lines = append(lines, rem)
 			break
 		}
-		// Find last rune boundary within maxW (preferring whitespace if nearby).
+		// Find last grapheme boundary within maxW (preferring whitespace in the right half).
 		cut := 0
 		lastSpace := -1
+		lastSpaceW := 0
 		w := 0
-		for i, r := range rem {
-			rw := runewidth.RuneWidth(r)
+		rest := rem
+		st := -1
+		byteOff := 0
+		for len(rest) > 0 {
+			var g string
+			g, rest, _, st = uniseg.FirstGraphemeClusterInString(rest, st)
+			rw := clusterWidth(g)
 			if w+rw > maxW {
 				break
 			}
 			w += rw
-			cut = i + len(string(r))
-			if r == ' ' {
+			byteOff += len(g)
+			cut = byteOff
+			if g == " " {
 				lastSpace = cut
+				lastSpaceW = w
 			}
 		}
 		if cut == 0 {
-			for i := range rem {
-				if i > 0 {
-					cut = i
-					break
-				}
-			}
+			g, _, _, _ := uniseg.FirstGraphemeClusterInString(rem, -1)
+			cut = len(g)
 			if cut == 0 {
 				cut = len(rem)
 			}
-		} else if lastSpace > cut/2 {
+		} else if lastSpace > 0 && lastSpaceW > w/2 {
 			cut = lastSpace
 		}
 		lines = append(lines, strings.TrimRight(rem[:cut], " "))

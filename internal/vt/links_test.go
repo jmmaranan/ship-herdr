@@ -302,3 +302,43 @@ func TestFindRowMatchesAndCountMatches(t *testing.T) {
 		t.Fatalf("Search backward on same row = (%d,%d,%v), want (0,5,true)", rb, colb, ok)
 	}
 }
+
+func TestScanLineLinksGraphemeClusters(t *testing.T) {
+	cases := []struct {
+		name   string
+		prefix string
+		wantW  int
+	}{
+		{"vs16", "\u26a0\ufe0f ", 3},
+		{"zwj", "\U0001f468\u200d\U0001f469\u200d\U0001f467\u200d\U0001f466 ", 3},
+		{"flag", "\U0001f1f5\U0001f1ed ", 3},
+		{"keycap", "1\ufe0f\u20e3 ", 3},
+		{"mixed", "\u2764\ufe0f\U0001f468\u200d\U0001f469\u200d\U0001f467\u200d\U0001f466\U0001f1f5\U0001f1ed1\ufe0f\u20e3 ", 9},
+	}
+
+	const url = "https://example.com/path"
+	const ref = "internal/vt/links.go:143"
+
+	for _, tc := range cases {
+		t.Run(tc.name+"_url", func(t *testing.T) {
+			links := ScanLineLinks(tc.prefix + url)
+			if len(links) != 1 {
+				t.Fatalf("ScanLineLinks(%q) returned %d links: %+v", tc.prefix+url, len(links), links)
+			}
+			wantEnd := tc.wantW + len(url) - 1
+			if links[0].Kind != LinkURL || links[0].StartCol != tc.wantW || links[0].EndCol != wantEnd {
+				t.Errorf("URL link = %+v, want StartCol=%d EndCol=%d", links[0], tc.wantW, wantEnd)
+			}
+		})
+		t.Run(tc.name+"_fileline", func(t *testing.T) {
+			links := ScanLineLinks(tc.prefix + ref)
+			if len(links) != 1 {
+				t.Fatalf("ScanLineLinks(%q) returned %d links: %+v", tc.prefix+ref, len(links), links)
+			}
+			wantEnd := tc.wantW + len(ref) - 1
+			if links[0].Kind != LinkFileLine || links[0].StartCol != tc.wantW || links[0].EndCol != wantEnd {
+				t.Errorf("FileLine link = %+v, want StartCol=%d EndCol=%d", links[0], tc.wantW, wantEnd)
+			}
+		})
+	}
+}

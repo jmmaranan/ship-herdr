@@ -3,6 +3,7 @@ package ui
 import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
+	"github.com/rivo/uniseg"
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
@@ -32,10 +33,10 @@ const (
 // HotkeyChip describes a bracket-free soft chip control with either:
 //   - KeyHint: an explicit leading key mnemonic rendered beside Label on desktop dialogs
 //     (e.g. "↵ Focus", "r Reply", "^r Reset", "esc Close"), automatically hidden on mobile; or
-//   - HotkeyIdx: a btop-style highlighted hotkey rune inside Label (0-based rune index, -1 = none).
+//   - HotkeyIdx: a btop-style highlighted hotkey grapheme inside Label (0-based grapheme index, -1 = none).
 //
 // When KeyHint is empty and CtrlPrefix is true with HotkeyIdx >= 0, a '^' Ctrl prefix is rendered
-// right before the hotkey rune.
+// right before the hotkey grapheme.
 type HotkeyChip struct {
 	Label      string
 	KeyHint    string
@@ -244,40 +245,52 @@ func drawHotkeyChipInto(lb *lineBuf, colStart int, c HotkeyChip, pal config.Pale
 		endCol--
 	}
 	if c.KeyHint != "" {
-		for _, r := range c.KeyHint {
-			rw := runewidth.RuneWidth(r)
-			if rw == 0 {
+		rest := c.KeyHint
+		st := -1
+		for len(rest) > 0 {
+			var g string
+			g, rest, _, st = uniseg.FirstGraphemeClusterInString(rest, st)
+			rw := runewidth.StringWidth(g)
+			if rw <= 0 {
 				continue
 			}
 			if col+rw > endCol {
 				break
 			}
-			lb.setRune(col, r, keyStyle)
+			lb.setCluster(col, g, rw, keyStyle)
 			col += rw
 		}
 		if c.Label != "" && col < endCol {
 			col++
 		}
-		for _, r := range c.Label {
-			rw := runewidth.RuneWidth(r)
-			if rw == 0 {
+		rest = c.Label
+		st = -1
+		for len(rest) > 0 {
+			var g string
+			g, rest, _, st = uniseg.FirstGraphemeClusterInString(rest, st)
+			rw := runewidth.StringWidth(g)
+			if rw <= 0 {
 				continue
 			}
 			if col+rw > endCol {
 				break
 			}
-			lb.setRune(col, r, baseStyle)
+			lb.setCluster(col, g, rw, baseStyle)
 			col += rw
 		}
 		return w
 	}
-	rIdx := 0
-	for _, r := range c.Label {
-		rw := runewidth.RuneWidth(r)
-		if rw == 0 {
+	gIdx := 0
+	rest := c.Label
+	state := -1
+	for len(rest) > 0 {
+		var g string
+		g, rest, _, state = uniseg.FirstGraphemeClusterInString(rest, state)
+		rw := runewidth.StringWidth(g)
+		if rw <= 0 {
 			continue
 		}
-		if c.CtrlPrefix && rIdx == c.HotkeyIdx {
+		if c.CtrlPrefix && gIdx == c.HotkeyIdx {
 			if col+1 > endCol {
 				break
 			}
@@ -288,12 +301,12 @@ func drawHotkeyChipInto(lb *lineBuf, colStart int, c HotkeyChip, pal config.Pale
 			break
 		}
 		st := baseStyle
-		if rIdx == c.HotkeyIdx {
+		if gIdx == c.HotkeyIdx {
 			st = keyStyle
 		}
-		lb.setRune(col, r, st)
+		lb.setCluster(col, g, rw, st)
 		col += rw
-		rIdx++
+		gIdx++
 	}
 	return w
 }
@@ -327,55 +340,67 @@ func drawModalHotkeyChip(
 		endCol--
 	}
 	if c.KeyHint != "" {
-		for _, r := range c.KeyHint {
-			rw := runewidth.RuneWidth(r)
-			if rw == 0 {
+		rest := c.KeyHint
+		st := -1
+		for len(rest) > 0 {
+			var g string
+			g, rest, _, st = uniseg.FirstGraphemeClusterInString(rest, st)
+			rw := runewidth.StringWidth(g)
+			if rw <= 0 {
 				continue
 			}
 			if col+rw > endCol {
 				break
 			}
-			screen.SetContent(col, y, r, nil, keyStyle)
+			putCluster(screen, col, y, g, rw, keyStyle)
 			col += rw
 		}
 		if c.Label != "" && col < endCol {
 			col++
 		}
-		for _, r := range c.Label {
-			rw := runewidth.RuneWidth(r)
-			if rw == 0 {
+		rest = c.Label
+		st = -1
+		for len(rest) > 0 {
+			var g string
+			g, rest, _, st = uniseg.FirstGraphemeClusterInString(rest, st)
+			rw := runewidth.StringWidth(g)
+			if rw <= 0 {
 				continue
 			}
 			if col+rw > endCol {
 				break
 			}
-			screen.SetContent(col, y, r, nil, baseStyle)
+			putCluster(screen, col, y, g, rw, baseStyle)
 			col += rw
 		}
 	} else {
-		rIdx := 0
-		for _, r := range c.Label {
-			rw := runewidth.RuneWidth(r)
-			if rw == 0 {
+		gIdx := 0
+		rest := c.Label
+		state := -1
+		for len(rest) > 0 {
+			var g string
+			g, rest, _, state = uniseg.FirstGraphemeClusterInString(rest, state)
+			rw := runewidth.StringWidth(g)
+			if rw <= 0 {
 				continue
 			}
-			if c.CtrlPrefix && rIdx == c.HotkeyIdx {
+			if c.CtrlPrefix && gIdx == c.HotkeyIdx {
 				if col+1 > endCol {
 					break
 				}
-				screen.SetContent(col, y, '^', nil, keyStyle)
+				screen.Put(col, y, "^", keyStyle)
 				col++
 			}
 			if col+rw > endCol {
 				break
 			}
 			st := baseStyle
-			if rIdx == c.HotkeyIdx {
+			if gIdx == c.HotkeyIdx {
 				st = keyStyle
 			}
-			screen.SetContent(col, y, r, nil, st)
+			putCluster(screen, col, y, g, rw, st)
 			col += rw
-			rIdx++
+			gIdx++
 		}
 	}
 	if mg != nil && id != "" {

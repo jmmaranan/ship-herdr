@@ -655,8 +655,9 @@ func TestDrawerPreviewSoftWrapAndHorizontalScrollbar(t *testing.T) {
 	}
 
 	// 5. Round 1 Low #4 regression: flush word boundary followed by space does not wrap early.
-	segs := wrapExpandedRunes([]rune("hello world next"), 11)
-	if len(segs) < 2 || string([]rune("hello world next")[segs[0][0]:segs[0][1]]) != "hello world" {
+	line := "hello world next"
+	segs := wrapExpandedLine(line, 11)
+	if len(segs) < 2 || line[segs[0][0]:segs[0][1]] != "hello world" {
 		t.Errorf("expected first wrapped segment %q at maxW=11, got segs=%+v", "hello world", segs)
 	}
 }
