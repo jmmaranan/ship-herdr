@@ -333,14 +333,21 @@ func startIsolatedHC(t *testing.T, prefix string) (hcPath, tmpDir, session, sock
 
 	session = filepath.Base(tmpDir)
 	sockPath = filepath.Join(tmpDir, "s.sock")
+	homeDir := filepath.Join(tmpDir, "home")
 	env = []string{
 		"HC_SESSION=" + session,
 		"HC_SOCKET=" + sockPath,
+		"HOME=" + homeDir,
+		"SHELL=/bin/sh",
+		"ZDOTDIR=" + homeDir,
+		"ENV=",
+		"BASH_ENV=",
 		"XDG_STATE_HOME=" + filepath.Join(tmpDir, "state"),
 		"XDG_CONFIG_HOME=" + filepath.Join(tmpDir, "config"),
 		"XDG_RUNTIME_DIR=" + filepath.Join(tmpDir, "run"),
+		"XDG_CACHE_HOME=" + filepath.Join(tmpDir, "cache"),
 	}
-	for _, d := range []string{"state", "config", "run"} {
+	for _, d := range []string{"home", "state", "config", "run", "cache"} {
 		_ = os.MkdirAll(filepath.Join(tmpDir, d), 0o700)
 	}
 	t.Cleanup(func() {
@@ -353,6 +360,77 @@ func startIsolatedHC(t *testing.T, prefix string) (hcPath, tmpDir, session, sock
 		}
 	})
 	return
+}
+
+func TestStartIsolatedHCShellIsolation(t *testing.T) {
+	if _, err := exec.LookPath("hc"); err != nil {
+		t.Skip("hc binary not on PATH; skipping live shell isolation test")
+	}
+
+	var createdDir string
+	t.Run("isolated_default_shell", func(t *testing.T) {
+		hcPath, tmpDir, session, _, env := startIsolatedHC(t, "sh-iso-")
+		createdDir = tmpDir
+
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		client, err := hc.Connect(ctx, hc.ConnectOptions{
+			Session:  session,
+			HCBinary: hcPath,
+			ExtraEnv: env,
+		})
+		if err != nil {
+			t.Fatalf("hc.Connect: %v", err)
+		}
+		defer client.Close()
+
+		// Spawn a default shell (empty Argv) and verify it inherits isolated HOME/SHELL/rc vars
+		// rather than sourcing the developer's ~/.bashrc or ~/.zshrc (Fixes #46).
+		term, err := client.RunTerminal(ctx, hc.RunParams{Cwd: tmpDir})
+		if err != nil {
+			t.Fatalf("RunTerminal default shell: %v", err)
+		}
+		outFile := filepath.Join(tmpDir, "shell-env.txt")
+		cmdLine := fmt.Sprintf("printf 'HOME=%%s\\nSHELL=%%s\\nZDOTDIR=%%s\\nENV=%%s\\nBASH_ENV=%%s\\n' \"$HOME\" \"$SHELL\" \"$ZDOTDIR\" \"$ENV\" \"$BASH_ENV\" > %q", outFile)
+		if err := client.SendTerminal(ctx, term.Address, cmdLine, true); err != nil {
+			t.Fatalf("SendTerminal: %v", err)
+		}
+
+		var got string
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if raw, err := os.ReadFile(outFile); err == nil && strings.Contains(string(raw), "BASH_ENV=") {
+				got = string(raw)
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		wantHome := filepath.Join(tmpDir, "home")
+		for _, want := range []string{
+			"HOME=" + wantHome + "\n",
+			"SHELL=/bin/sh\n",
+			"ENV=\n",
+			"BASH_ENV=\n",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("isolated shell env missing %q; got:\n%s", want, got)
+			}
+		}
+		// herdr-core may either strip ZDOTDIR (empty, falling back to isolated HOME) or forward it.
+		if !strings.Contains(got, "ZDOTDIR=\n") && !strings.Contains(got, "ZDOTDIR="+wantHome+"\n") {
+			t.Fatalf("isolated shell env has unexpected ZDOTDIR; got:\n%s", got)
+		}
+	})
+
+	if createdDir == "" {
+		t.Fatal("expected isolated_default_shell subtest to create tmpDir")
+	}
+	// Verify no asynchronous user shell hook recreates tmpDir (e.g. XDG_STATE_HOME) after cleanup.
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(createdDir); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to stay removed after cleanup, stat err=%v", createdDir, err)
+	}
 }
 
 func TestAppInteropLabelsLiveAdoptionSubAgentsAndReconnect(t *testing.T) {

@@ -772,16 +772,23 @@ func TestLiveHerdrCoreIntegration(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
 
-	session := fmt.Sprintf("sh%d", os.Getpid())
+	session := filepath.Base(tmpDir)
 	sockPath := filepath.Join(tmpDir, "s.sock")
+	homeDir := filepath.Join(tmpDir, "home")
 	env := []string{
 		"HC_SESSION=" + session,
 		"HC_SOCKET=" + sockPath,
+		"HOME=" + homeDir,
+		"SHELL=/bin/sh",
+		"ZDOTDIR=" + homeDir,
+		"ENV=",
+		"BASH_ENV=",
 		"XDG_STATE_HOME=" + filepath.Join(tmpDir, "state"),
 		"XDG_CONFIG_HOME=" + filepath.Join(tmpDir, "config"),
 		"XDG_RUNTIME_DIR=" + filepath.Join(tmpDir, "run"),
+		"XDG_CACHE_HOME=" + filepath.Join(tmpDir, "cache"),
 	}
-	for _, d := range []string{"state", "config", "run"} {
+	for _, d := range []string{"home", "state", "config", "run", "cache"} {
 		_ = os.MkdirAll(filepath.Join(tmpDir, d), 0o700)
 	}
 
