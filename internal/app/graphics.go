@@ -888,6 +888,106 @@ func (a *App) DrainHostGraphics() []byte {
 	return a.gfxMgr.DrainForRender()
 }
 
+func rectsIntersect(a, b layout.Rect) bool {
+	if a.Empty() || b.Empty() {
+		return false
+	}
+	return a.X < b.X+b.W && a.X+a.W > b.X && a.Y < b.Y+b.H && a.Y+a.H > b.Y
+}
+
+func ceilDivCells(px uint64, cellPx uint32, maxCells int) int {
+	if cellPx == 0 || maxCells <= 0 {
+		return maxCells
+	}
+	if maxCells > math.MaxInt32 {
+		maxCells = math.MaxInt32
+	}
+	c := (px + uint64(cellPx) - 1) / uint64(cellPx)
+	if c < 1 {
+		return 1
+	}
+	if c >= uint64(maxCells) || c > math.MaxInt32 {
+		return maxCells
+	}
+	return int(c)
+}
+
+// directPlacementCellSize estimates the rendered cell footprint (cols, rows) of a
+// pane-clamped direct placement, bounded to [1..remCols] x [1..remRows].
+func directPlacementCellSize(
+	dp vt.DirectPlacement,
+	cols, rows uint32,
+	effW, effH uint64,
+	clipW, clipH uint32,
+	offX, offY uint32,
+	cw, ch uint32,
+	remCols, remRows int,
+) (int, int) {
+	visW := effW
+	if clipW > 0 && (visW == 0 || uint64(clipW) < visW) {
+		visW = uint64(clipW)
+	}
+	visH := effH
+	if clipH > 0 && (visH == 0 || uint64(clipH) < visH) {
+		visH = uint64(clipH)
+	}
+	if remCols > math.MaxInt32 {
+		remCols = math.MaxInt32
+	}
+	if remRows > math.MaxInt32 {
+		remRows = math.MaxInt32
+	}
+	maxColsU := uint32(remCols)
+	maxRowsU := uint32(remRows)
+
+	var placeCols, placeRows int
+	switch {
+	case dp.HasCols && cols > 0 && dp.HasRows && rows > 0:
+		placeCols = int(min(cols, maxColsU))
+		placeRows = int(min(rows, maxRowsU))
+	case dp.HasCols && cols > 0:
+		c := min(cols, maxColsU)
+		placeCols = int(c)
+		if visW > 0 && visH > 0 && cw > 0 && ch > 0 {
+			scaledPxH := (visH*uint64(c)*uint64(cw) + visW - 1) / visW
+			placeRows = ceilDivCells(scaledPxH+uint64(offY), ch, remRows)
+		} else {
+			placeRows = remRows
+		}
+	case dp.HasRows && rows > 0:
+		r := min(rows, maxRowsU)
+		placeRows = int(r)
+		if visW > 0 && visH > 0 && cw > 0 && ch > 0 {
+			scaledPxW := (visW*uint64(r)*uint64(ch) + visH - 1) / visH
+			placeCols = ceilDivCells(scaledPxW+uint64(offX), cw, remCols)
+		} else {
+			placeCols = remCols
+		}
+	default:
+		if visW > 0 && cw > 0 {
+			placeCols = ceilDivCells(visW+uint64(offX), cw, remCols)
+		} else {
+			placeCols = remCols
+		}
+		if visH > 0 && ch > 0 {
+			placeRows = ceilDivCells(visH+uint64(offY), ch, remRows)
+		} else {
+			placeRows = remRows
+		}
+	}
+	if placeCols < 1 {
+		placeCols = 1
+	} else if placeCols > remCols {
+		placeCols = remCols
+	}
+	if placeRows < 1 {
+		placeRows = 1
+	} else if placeRows > remRows {
+		placeRows = remRows
+	}
+	return placeCols, placeRows
+}
+
 // ReconcileDirectGraphics implements ui.HostGraphicsTracker. It diffs currently visible,
 // uncovered direct Kitty placements (C=1, X/Y sub-cell offsets, z-index tiles) against
 // what is currently placed on the outer host, emitting placement-only deletes (preDeletes)
@@ -1018,6 +1118,70 @@ func (a *App) ReconcileDirectGraphics(geom ui.ViewGeometry) (preDeletes []byte, 
 						clipH = math.MaxUint32
 					} else {
 						clipH = uint32(availH)
+					}
+				}
+
+				// Prevent direct placements that render above non-default cell backgrounds
+				// (per Kitty spec: z >= INT32_MIN/2 = -1073741824) from painting over
+				// floating toast or config-diagnostic banners. Only z < -1073741824 draws
+				// underneath non-default cell backgrounds. When an overlay sits strictly
+				// below the image's top row and exact vertical cropping is supported, crop
+				// above the overlay; otherwise hide the placement while the overlay is up.
+				const kittyZBelowNonDefaultBg int32 = math.MinInt32 / 2
+				if dp.Z >= kittyZBelowNonDefaultBg && (!geom.ToastRect.Empty() || !geom.DiagnosticRect.Empty()) {
+					screenX := pr.Inner.X + dp.PaneCol
+					screenY := pr.Inner.Y + dp.PaneRow
+					placeCols, placeRows := directPlacementCellSize(
+						dp, cols, rows, effW, effH, clipW, clipH, offX, offY, cw, ch, remCols, remRows,
+					)
+					placeRect := layout.Rect{X: screenX, Y: screenY, W: placeCols, H: placeRows}
+					cropRows := remRows
+					hide := false
+					for _, ov := range [2]layout.Rect{geom.ToastRect, geom.DiagnosticRect} {
+						if !rectsIntersect(placeRect, ov) {
+							continue
+						}
+						maxRows := ov.Y - screenY
+						canCropVert := maxRows > 0 && maxRows <= remRows &&
+							(!dp.HasCols || dp.HasRows) &&
+							effH > 0 &&
+							uint64(offY) < uint64(maxRows)*uint64(ch)
+						if !canCropVert {
+							hide = true
+							break
+						}
+						if maxRows < cropRows {
+							cropRows = maxRows
+						}
+					}
+					if hide {
+						continue
+					}
+					if cropRows < remRows {
+						remRows = cropRows
+						availH = uint64(uint32(remRows))*uint64(ch) - uint64(offY)
+						clipH = dp.SrcH
+						rows = dp.Rows
+						if dp.HasRows && rows > 0 {
+							if rows > uint32(remRows) {
+								scaled := effH * uint64(uint32(remRows)) / uint64(rows)
+								if scaled < 1 {
+									scaled = 1
+								}
+								if scaled > math.MaxUint32 {
+									clipH = math.MaxUint32
+								} else {
+									clipH = uint32(scaled)
+								}
+								rows = uint32(remRows)
+							}
+						} else if effH > availH {
+							if availH > math.MaxUint32 {
+								clipH = math.MaxUint32
+							} else {
+								clipH = uint32(availH)
+							}
+						}
 					}
 				}
 

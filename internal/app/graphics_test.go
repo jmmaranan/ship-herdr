@@ -1208,3 +1208,204 @@ func TestRehydrateGraphicsAfterResume(t *testing.T) {
 		t.Fatalf("ResidentCount after rehydration = %d, want 1", got)
 	}
 }
+
+func TestReconcileDirectGraphicsToastAndDiagnosticOverlayClipping(t *testing.T) {
+	a, sink := newTestAppForGraphics(t, true)
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+	pvt := attachTestPaneForGraphics(a, p1.ID, "t1")
+	defer pvt.Close()
+
+	// Layout: screen is 80x24; hide sidebar so TerminalArea is predictable.
+	a.state.SidebarVisible = false
+	a.renderNow()
+	if len(a.geom.Panes) != 1 {
+		t.Fatalf("expected 1 pane, got %d", len(a.geom.Panes))
+	}
+	inner := a.geom.Panes[0].Inner
+	// Resize VT to match pane inner dimensions (cw=10, ch=20 from newTestAppForGraphics).
+	pvt.Resize(inner.W, inner.H)
+	fullH := inner.H * 20
+
+	// 1. Unscaled full-pane z=0 direct placement (terminal-browser style):
+	//    When a toast appears near the bottom, crop vertically above ToastRect.Y instead of blanking.
+	pvt.Write([]byte(fmt.Sprintf("\x1b[1;1H\x1b_Ga=T,i=1,f=24,s=%d,v=%d,C=1,z=0;AAAA\x1b\\", inner.W*10, fullH)))
+	a.renderNow()
+	sink.Reset()
+
+	a.state.SetToast("Copied!", false, 5*time.Second)
+	a.renderNow()
+	if a.geom.ToastRect.Empty() {
+		t.Fatal("expected geom.ToastRect to be populated while toast is active")
+	}
+	wantCropH := (a.geom.ToastRect.Y - inner.Y) * 20
+	if wantCropH <= 0 || wantCropH >= fullH {
+		t.Fatalf("unexpected toast geometry: inner=%+v toast=%+v", inner, a.geom.ToastRect)
+	}
+	wire := sink.String()
+	if !strings.Contains(wire, fmt.Sprintf(",h=%d,", wantCropH)) {
+		t.Fatalf("expected full-pane z=0 image to crop above toast (h=%d), got %q", wantCropH, wire)
+	}
+	if len(a.directPlaced) != 1 {
+		t.Fatalf("cropped image should stay placed, directPlaced=%d", len(a.directPlaced))
+	}
+
+	// Clearing toast restores full uncropped height.
+	sink.Reset()
+	a.state.Toast = nil
+	a.renderNow()
+	if !a.geom.ToastRect.Empty() {
+		t.Fatalf("expected empty ToastRect after clear, got %+v", a.geom.ToastRect)
+	}
+	wire = sink.String()
+	if strings.Contains(wire, fmt.Sprintf(",h=%d,", wantCropH)) || !strings.Contains(wire, "a=p,i=") {
+		t.Fatalf("expected uncropped re-place after toast clear, got %q", wire)
+	}
+
+	// 2. Scaled c=/r= z=0 image overlapping toast: proportionally cropped (r= and h=).
+	//    Deep background z=-1073741825 (< INT32_MIN/2, below non-default cell bg): stays placed.
+	//    Mid-background z=-1 (between INT32_MIN/2 and -1, draws ABOVE toast bg): hidden.
+	//    Small z=0 image starting AT ToastRect.Y overlapping horizontally: hidden (d=i).
+	//    Small z=0 image starting AT ToastRect.Y to the LEFT of toast: stays placed.
+	//    Aspect-only c= (no r=) z=0 image overlapping toast: hidden cleanly.
+	pvt.Write([]byte("\x1b_Ga=d,d=I,i=1\x1b\\"))
+	a.renderNow()
+
+	// Probe toast geometry once to place images accurately around it.
+	a.state.SetToast("Toast overlap test", false, 5*time.Second)
+	a.renderNow()
+	tr := a.geom.ToastRect
+	a.state.Toast = nil
+	a.renderNow()
+	toastPaneRow := tr.Y - inner.Y
+	toastPaneCol := tr.X - inner.X
+	if toastPaneCol < 4 || toastPaneRow < 6 {
+		t.Fatalf("unexpected toast pane offset col=%d row=%d (inner=%+v tr=%+v)", toastPaneCol, toastPaneRow, inner, tr)
+	}
+
+	scaledStartRow := toastPaneRow - 4 // 4 rows above toast, height 8 -> overlaps toast!
+	pvt.Write([]byte(fmt.Sprintf("\x1b[%d;%dH\x1b_Ga=T,i=2,f=24,s=200,v=160,c=20,r=8,C=1,z=0;AAAA\x1b\\", scaledStartRow+1, toastPaneCol+1)))
+	pvt.Write([]byte(fmt.Sprintf("\x1b[%d;%dH\x1b_Ga=T,i=3,f=24,s=100,v=40,C=1,z=-1073741825;AAAA\x1b\\", toastPaneRow+1, toastPaneCol+1)))
+	pvt.Write([]byte(fmt.Sprintf("\x1b[%d;%dH\x1b_Ga=T,i=4,f=24,s=50,v=20,C=1,z=0;AAAA\x1b\\", toastPaneRow+1, toastPaneCol+1)))
+	pvt.Write([]byte(fmt.Sprintf("\x1b[%d;1H\x1b_Ga=T,i=5,f=24,s=20,v=20,C=1,z=0;AAAA\x1b\\", toastPaneRow+1)))
+	pvt.Write([]byte(fmt.Sprintf("\x1b[%d;%dH\x1b_Ga=T,i=6,f=24,s=200,v=200,c=20,C=1,z=0;AAAA\x1b\\", scaledStartRow+1, toastPaneCol+1)))
+	pvt.Write([]byte(fmt.Sprintf("\x1b[%d;%dH\x1b_Ga=T,i=7,f=24,s=50,v=20,C=1,z=-1;AAAA\x1b\\", toastPaneRow+1, toastPaneCol+1)))
+	a.renderNow()
+	if len(a.directPlaced) != 6 {
+		t.Fatalf("expected 6 direct placements before toast, got %d", len(a.directPlaced))
+	}
+	// Resolve host IDs per pane image ID.
+	hostByPaneID := make(map[uint32]uint32)
+	for _, dp := range pvt.DirectPlacementsSnapshot() {
+		hostByPaneID[dp.PaneID] = dp.HostID
+	}
+
+	sink.Reset()
+	a.state.SetToast("Toast overlap test", false, 5*time.Second)
+	a.renderNow()
+	wire = sink.String()
+
+	isPlaced := func(paneID uint32) (placedDirectState, bool) {
+		hid := hostByPaneID[paneID]
+		for k, st := range a.directPlaced {
+			if k.hostID == hid {
+				return st, true
+			}
+		}
+		return placedDirectState{}, false
+	}
+
+	if st2, ok := isPlaced(2); !ok || st2.rows != 4 || st2.srcH != 80 {
+		t.Fatalf("scaled i=2 should crop to rows=4 srcH=80 above toast, got ok=%v st=%+v", ok, st2)
+	}
+	if _, ok := isPlaced(3); !ok {
+		t.Fatal("deep-background z=-1073741825 image i=3 must remain placed behind toast background")
+	}
+	if _, ok := isPlaced(7); ok {
+		t.Fatal("z=-1 image i=7 draws above non-default toast background and must be hidden while toast is active")
+	}
+	if _, ok := isPlaced(4); ok {
+		t.Fatal("z=0 image i=4 starting on toast row must be hidden while toast is active")
+	}
+	if !strings.Contains(wire, fmt.Sprintf("a=d,d=i,i=%d", hostByPaneID[4])) {
+		t.Fatalf("expected placement-only d=i delete for hidden i=4, got %q", wire)
+	}
+	if _, ok := isPlaced(5); !ok {
+		t.Fatal("z=0 image i=5 horizontally left of toast must remain placed")
+	}
+	if _, ok := isPlaced(6); ok {
+		t.Fatal("aspect-only c= z=0 image i=6 overlapping toast must be hidden cleanly")
+	}
+
+	// Clearing toast restores all 6 placements back to their pre-toast pane-clamped state.
+	a.state.Toast = nil
+	a.renderNow()
+	if len(a.directPlaced) != 6 {
+		t.Fatalf("expected all 6 placements restored after toast clears, got %d", len(a.directPlaced))
+	}
+	wantRows := uint32(min(8, inner.H-scaledStartRow))
+	wantSrcH := uint32(0)
+	if wantRows < 8 {
+		wantSrcH = uint32(160 * uint64(wantRows) / 8)
+	}
+	if st2, ok := isPlaced(2); !ok || st2.rows != wantRows || st2.srcH != wantSrcH {
+		t.Fatalf("scaled i=2 should restore to rows=%d srcH=%d, got ok=%v st=%+v", wantRows, wantSrcH, ok, st2)
+	}
+
+	// 3. ConfigDiagnostic top-right banner populates geom.DiagnosticRect, and any
+	//    DiagnosticRect overlapping a pane's inner area hides only the overlapping
+	//    right-pane z=0 image while leaving the non-overlapping left-pane image visible.
+	pvt.Write([]byte("\x1b[2J"))
+	a.state.SplitFocusedPane(layout.SplitVertical, "t2")
+	_, p2, _ := a.state.FindPaneByTerminal("t2")
+	pvt2 := attachTestPaneForGraphics(a, p2.ID, "t2")
+	defer pvt2.Close()
+	a.renderNow()
+	if len(a.geom.Panes) != 2 {
+		t.Fatalf("expected 2 split panes, got %d", len(a.geom.Panes))
+	}
+	pvt.Write([]byte("\x1b[1;1H\x1b_Ga=T,i=10,f=24,s=100,v=40,C=1,z=0;AAAA\x1b\\"))
+	pvt2.Write([]byte("\x1b[1;1H\x1b_Ga=T,i=11,f=24,s=400,v=40,C=1,z=0;AAAA\x1b\\"))
+	a.renderNow()
+	if len(a.directPlaced) != 2 {
+		t.Fatalf("expected 2 split-pane placements before diagnostic, got %d", len(a.directPlaced))
+	}
+
+	a.state.ConfigDiagnostic = "bad key"
+	a.renderNow()
+	if a.geom.DiagnosticRect.Empty() {
+		t.Fatal("expected geom.DiagnosticRect to be populated")
+	}
+
+	// Simulate a DiagnosticRect overlapping the top-right of the right pane's inner rect
+	// (e.g. borderless/headerless layout) and verify only the overlapping pane hides.
+	geomWithInnerDiag := a.geom
+	p2Inner := a.geom.Panes[1].Inner
+	geomWithInnerDiag.DiagnosticRect = layout.Rect{X: p2Inner.X + p2Inner.W - 17, Y: p2Inner.Y, W: 17, H: 1}
+	preDel, _ := a.ReconcileDirectGraphics(geomWithInnerDiag)
+	if !strings.Contains(string(preDel), "a=d,d=i,i=") {
+		t.Fatalf("expected placement-only d=i delete for right-pane image under DiagnosticRect, got %q", string(preDel))
+	}
+	var leftPlaced, rightPlaced bool
+	for k := range a.directPlaced {
+		if k.paneID == p1.ID {
+			leftPlaced = true
+		}
+		if k.paneID == p2.ID {
+			rightPlaced = true
+		}
+	}
+	if !leftPlaced || rightPlaced {
+		t.Fatalf("expected leftPlaced=true rightPlaced=false under inner DiagnosticRect, got left=%v right=%v (diag=%+v panes=%+v)", leftPlaced, rightPlaced, geomWithInnerDiag.DiagnosticRect, geomWithInnerDiag.Panes)
+	}
+
+	// Clearing diagnostic restores right-pane placement.
+	a.state.ConfigDiagnostic = ""
+	a.renderNow()
+	if !a.geom.DiagnosticRect.Empty() {
+		t.Fatalf("expected empty DiagnosticRect after clear, got %+v", a.geom.DiagnosticRect)
+	}
+	if len(a.directPlaced) != 2 {
+		t.Fatalf("expected both split-pane placements restored after diagnostic clears, got %d", len(a.directPlaced))
+	}
+}

@@ -139,6 +139,8 @@ func NewPaneVT(cols, rows, scrollback int) *PaneVT {
 		p.clearDirectPlacementsForScreenLocked(true)
 	}, func() {
 		p.clearDirectPlacementsForScreenLocked(emu.Emulator.IsAltScreen())
+	}, func(top, bot, left, right, delta int, alt bool) {
+		p.shiftDirectPlacementsInRegionLocked(top, bot, left, right, delta, alt)
 	})
 	emu.Emulator.RegisterApcHandler(p.handleApcLocked)
 	emu.Emulator.RegisterEscHandler('c', p.handleRisLocked)
@@ -657,6 +659,11 @@ func trailingWin32PrefixLen(b []byte) int {
 }
 
 func (p *PaneVT) endReplacementPaintLocked() {
+	if p.wt != nil {
+		// Absorb any scrollback lines pushed during the replacement paint while
+		// inReplacementPaint is still true so subsequent app output does not inherit them.
+		p.wt.syncScrollback()
+	}
 	p.inReplacementPaint = false
 	p.replPaintBytes = 0
 	p.replEndCarry = p.replEndCarry[:0]
@@ -664,6 +671,84 @@ func (p *PaneVT) endReplacementPaintLocked() {
 		p.clearDirectPlacementsForScreenLocked(true)
 	}
 	p.replPaintStartAlt = false
+}
+
+// nextLineFeedIndex returns the index of the next C0 vertical linefeed byte (\n, \v, \f)
+// in b that is not inside an OSC/DCS/APC/PM/SOS string sequence, or -1 if none exists.
+func nextLineFeedIndex(b []byte) int {
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case '\n', '\v', '\f':
+			return i
+		case 0x1b:
+			if i+1 < len(b) {
+				switch b[i+1] {
+				case ']', 'P', '_', '^', 'X':
+					isOSC := b[i+1] == ']'
+					i += 2
+					for i < len(b) {
+						if isOSC && b[i] == 0x07 {
+							break
+						}
+						if b[i] == 0x1b && i+1 < len(b) && b[i+1] == '\\' {
+							i++
+							break
+						}
+						i++
+					}
+				}
+			}
+		}
+	}
+	return -1
+}
+
+// writeChunkToEmuLocked feeds chunk into emu, tracking C0 linefeed scrolls (LF/VT/FF) at the
+// bottom of the active scroll region when charm.land/cvt does not push to scrollback (alt screen
+// or narrow DECSLRM margins) and direct placements are active.
+func (p *PaneVT) writeChunkToEmuLocked(emu *xvt.Emulator, chunk []byte, wasInAPCG bool) {
+	if wasInAPCG || p.inReplacementPaint || p.gfx == nil || !p.gfx.enabled || len(p.gfx.directPlacements) == 0 {
+		_, _ = emu.Write(chunk)
+		return
+	}
+	// Fast path: full-width main screen pushes LF/VT/FF scrolls to scrollback (tracked in-order
+	// by wrapTracker.syncScrollback). Only inspect chunks when on alt screen, narrow DECSLRM,
+	// or when the chunk contains a DEC private mode sequence that might toggle them.
+	if !emu.IsAltScreen() && (p.wt == nil || !p.wt.isNarrowMargin()) && !bytes.Contains(chunk, decPrivPrefix) {
+		_, _ = emu.Write(chunk)
+		return
+	}
+	// SIMD fast path: skip parser walk when chunk contains no LF/VT/FF bytes (e.g. Kitty
+	// graphics payloads or cursor-positioned alt-screen frames).
+	if bytes.IndexByte(chunk, '\n') < 0 && bytes.IndexByte(chunk, '\v') < 0 && bytes.IndexByte(chunk, '\f') < 0 {
+		_, _ = emu.Write(chunk)
+		return
+	}
+	rem := chunk
+	for len(rem) > 0 {
+		lfIdx := nextLineFeedIndex(rem)
+		if lfIdx < 0 {
+			_, _ = emu.Write(rem)
+			return
+		}
+		if lfIdx > 0 {
+			_, _ = emu.Write(rem[:lfIdx])
+		}
+		alt := emu.IsAltScreen()
+		w, h := emu.Width(), emu.Height()
+		top, bot, left, right := 0, h, 0, w
+		if p.wt != nil {
+			top, bot, left, right = p.wt.effectiveScrollBounds(w, h)
+		}
+		pos := emu.CursorPosition()
+		fullWidth := left == 0 && right == w
+		willScrollNoSB := (alt || !fullWidth) && pos.Y == bot-1 && pos.X >= left && pos.X < right
+		_, _ = emu.Write(rem[lfIdx : lfIdx+1])
+		if willScrollNoSB {
+			p.shiftDirectPlacementsInRegionLocked(top, bot, left, right, 1, alt)
+		}
+		rem = rem[lfIdx+1:]
+	}
 }
 
 func (p *PaneVT) applyToEmuLocked(data []byte) {
@@ -680,6 +765,9 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 	pushed := 0
 	for len(data) > 0 {
 		nChunk := chooseSafeWriteChunk(data, writeChunkSize)
+		wasInAPCG := p.gfx != nil && (p.gfx.inAPCG ||
+			(p.gfx.apcStartPos == 2 && nChunk > 0 && data[0] == 'G') ||
+			(p.gfx.apcStartPos == 1 && nChunk >= 2 && data[0] == '_' && data[1] == 'G'))
 		if p.gfx != nil && p.gfx.enabled {
 			if apcEnd := p.gfx.nextAPCGChunkEnd(data[:nChunk]); apcEnd < nChunk {
 				nChunk = apcEnd
@@ -687,7 +775,7 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 		}
 		chunk := data[:nChunk]
 		data = data[nChunk:]
-		_, _ = emu.Write(chunk)
+		p.writeChunkToEmuLocked(emu, chunk, wasInAPCG)
 		if p.gfx != nil && len(p.gfx.pendingDirect) > 0 {
 			if p.wt != nil {
 				p.wt.syncScrollback()
@@ -698,7 +786,6 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 				if p.wt != nil {
 					p.wt.resetSeenSBLen()
 				}
-				p.shiftDirectPlacementsOnScrollLocked(n, emu.IsAltScreen(), nil)
 				pushed += n
 			}
 			pushed += p.flushPendingDirectPlacementsLocked(emu)
@@ -717,7 +804,6 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 			if p.wt != nil {
 				p.wt.resetSeenSBLen()
 			}
-			p.shiftDirectPlacementsOnScrollLocked(n, emu.IsAltScreen(), nil)
 			pushed += n
 		}
 	}

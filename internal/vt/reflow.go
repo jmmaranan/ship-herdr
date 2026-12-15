@@ -18,38 +18,54 @@ var reflowCellSlabPool = sync.Pool{
 	},
 }
 
+type scrollMargins struct {
+	top   int
+	bot   int // exclusive
+	left  int
+	right int // exclusive
+}
+
 // wrapTracker maintains per-row soft-wrap flags in lockstep with charm.land/cvt's
 // primary screen and scrollback buffer so PaneVT.Resize can reflow wrapped lines and
 // pull/push scrollback lines just like libghostty-vt — in pure Go with zero CGO.
 type wrapTracker struct {
-	emu           *xvt.Emulator
-	sb            *compactScrollback
-	maxSB         int
-	inAlt         bool
-	reflowing     bool
-	sbCleared     bool
-	onAltScreen   func(bool)
-	onClearScreen func()
-	scrWrapped    []bool // len == emu.Height(); scrWrapped[y] == true iff row y soft-wrapped onto y+1
-	sbWrapped     []bool // parallel to emu.Scrollback().Lines()
+	emu            *xvt.Emulator
+	sb             *compactScrollback
+	maxSB          int
+	inAlt          bool
+	reflowing      bool
+	sbCleared      bool
+	onAltScreen    func(bool)
+	onClearScreen  func()
+	onScrollRegion func(top, bot, left, right, delta int, alt bool)
+	scrWrapped     []bool // len == emu.Height(); scrWrapped[y] == true iff row y soft-wrapped onto y+1
+	sbWrapped      []bool // parallel to emu.Scrollback().Lines()
 
-	// Active scroll region margins mirrored from DECSTBM (CSI r) / DECSLRM (CSI s) + modes.
-	scrollTop     int
-	scrollBot     int // exclusive
-	scrollLeft    int
-	scrollRight   int // exclusive
-	leftRightMode bool
-	originMode    bool
+	// Active scroll region margins and saved cursor mirrored per screen (0 = main, 1 = alt)
+	// from DECSTBM (CSI r) / DECSLRM (CSI s) / DECSC (ESC 7) + modes.
+	margins         [2]scrollMargins
+	savedCursor     [2]uv.Position
+	leftRightMode   bool
+	originMode      bool
+	altDirectActive bool
 
 	// Small state machine driven by Callbacks.CursorPosition and emu.ScrollbackLen() deltas
 	// to detect soft-wraps and ScrollUp shifts with 100% fidelity against charm.land/cvt.
-	seenSBLen    int
-	wrapPending  bool
-	wrapPendingY int
-	wrapPendingX int
+	seenSBLen       int
+	wrapPending     bool
+	wrapPendingY    int
+	wrapPendingX    int
+	suppressAltWrap bool
 }
 
-func newWrapTracker(emu *xvt.Emulator, sb *compactScrollback, height, maxSB int, onAltScreen func(bool), onClearScreen func()) *wrapTracker {
+func newWrapTracker(
+	emu *xvt.Emulator,
+	sb *compactScrollback,
+	height, maxSB int,
+	onAltScreen func(bool),
+	onClearScreen func(),
+	onScrollRegion func(top, bot, left, right, delta int, alt bool),
+) *wrapTracker {
 	if height < 1 {
 		height = 1
 	}
@@ -60,20 +76,45 @@ func newWrapTracker(emu *xvt.Emulator, sb *compactScrollback, height, maxSB int,
 	if w < 1 {
 		w = 1
 	}
+	full := scrollMargins{top: 0, bot: height, left: 0, right: w}
 	wt := &wrapTracker{
-		emu:           emu,
-		sb:            sb,
-		maxSB:         maxSB,
-		onAltScreen:   onAltScreen,
-		onClearScreen: onClearScreen,
-		scrWrapped:    make([]bool, height),
-		scrollTop:     0,
-		scrollBot:     height,
-		scrollLeft:    0,
-		scrollRight:   w,
+		emu:            emu,
+		sb:             sb,
+		maxSB:          maxSB,
+		onAltScreen:    onAltScreen,
+		onClearScreen:  onClearScreen,
+		onScrollRegion: onScrollRegion,
+		scrWrapped:     make([]bool, height),
+		margins:        [2]scrollMargins{full, full},
 	}
 	wt.installHooks()
 	return wt
+}
+
+func (wt *wrapTracker) activeMargins() *scrollMargins {
+	if wt.inAlt {
+		return &wt.margins[1]
+	}
+	return &wt.margins[0]
+}
+
+func (wt *wrapTracker) setAltDirectActive(active bool) {
+	if wt == nil {
+		return
+	}
+	wt.altDirectActive = active
+	if !active {
+		wt.suppressAltWrap = false
+	}
+}
+
+func (wt *wrapTracker) isNarrowMargin() bool {
+	if wt == nil {
+		return false
+	}
+	w := wt.emu.Width()
+	m := wt.activeMargins()
+	return m.left > 0 || (w > 0 && m.right < w)
 }
 
 func (wt *wrapTracker) resetScrollRegion(w, h int) {
@@ -83,15 +124,15 @@ func (wt *wrapTracker) resetScrollRegion(w, h int) {
 	if h < 1 {
 		h = 1
 	}
-	wt.scrollTop = 0
-	wt.scrollBot = h
-	wt.scrollLeft = 0
-	wt.scrollRight = w
+	full := scrollMargins{top: 0, bot: h, left: 0, right: w}
+	wt.margins[0] = full
+	wt.margins[1] = full
 }
 
 func (wt *wrapTracker) effectiveScrollBounds(w, h int) (top, bot, left, right int) {
-	top = wt.scrollTop
-	bot = wt.scrollBot
+	m := wt.activeMargins()
+	top = m.top
+	bot = m.bot
 	if top < 0 {
 		top = 0
 	}
@@ -103,8 +144,8 @@ func (wt *wrapTracker) effectiveScrollBounds(w, h int) (top, bot, left, right in
 			top, bot = 0, h
 		}
 	}
-	left = wt.scrollLeft
-	right = wt.scrollRight
+	left = m.left
+	right = m.right
 	if left < 0 {
 		left = 0
 	}
@@ -117,6 +158,13 @@ func (wt *wrapTracker) effectiveScrollBounds(w, h int) (top, bot, left, right in
 		}
 	}
 	return top, bot, left, right
+}
+
+func (wt *wrapTracker) notifyScrollRegion(top, bot, left, right, delta int) {
+	if wt.reflowing || delta == 0 || top >= bot || wt.onScrollRegion == nil {
+		return
+	}
+	wt.onScrollRegion(top, bot, left, right, delta, wt.inAlt)
 }
 
 func clampInt(v, lo, hi int) int {
@@ -139,12 +187,19 @@ func (wt *wrapTracker) installHooks() {
 			}
 			wt.inAlt = on
 			wt.wrapPending = false
+			wt.suppressAltWrap = false
 			if wt.onAltScreen != nil {
 				wt.onAltScreen(on)
 			}
 		},
 		CursorPosition: func(oldPos, newPos uv.Position) {
-			if wt.reflowing || wt.inAlt {
+			if wt.reflowing {
+				return
+			}
+			if wt.inAlt {
+				if wt.altDirectActive {
+					wt.onAltCursorMove(oldPos, newPos)
+				}
 				return
 			}
 			wt.onCursorMove(oldPos, newPos)
@@ -169,8 +224,25 @@ func (wt *wrapTracker) installHooks() {
 				case 69: // DECLRMM (Left/Right Margin Mode)
 					wt.leftRightMode = set
 					if !set {
-						wt.scrollLeft = 0
-						wt.scrollRight = emu.Width()
+						w := emu.Width()
+						wt.margins[0].left = 0
+						wt.margins[0].right = w
+						wt.margins[1].left = 0
+						wt.margins[1].right = w
+					}
+				case 1048: // DECSC / DECRC
+					if set {
+						idx := 0
+						if wt.inAlt {
+							idx = 1
+						}
+						wt.savedCursor[idx] = emu.CursorPosition()
+					} else if wt.inAlt && wt.altDirectActive && wt.savedCursor[1] != emu.CursorPosition() {
+						wt.suppressAltWrap = true
+					}
+				case 1049: // AltScreen + save main cursor
+					if set && !wt.inAlt {
+						wt.savedCursor[0] = emu.CursorPosition()
 					}
 				}
 			}
@@ -180,12 +252,11 @@ func (wt *wrapTracker) installHooks() {
 	emu.RegisterCsiHandler(ansi.Command('?', 0, 'h'), handleDecMode(true))
 	emu.RegisterCsiHandler(ansi.Command('?', 0, 'l'), handleDecMode(false))
 
-	// DECSTBM (CSI top;bot r): update tracked vertical scroll margins.
+	// DECSTBM (CSI top;bot r): update tracked vertical scroll margins on active screen.
 	emu.RegisterCsiHandler('r', func(params ansi.Params) bool {
-		if wt.inAlt {
-			return false
+		if !wt.inAlt {
+			wt.syncScrollback()
 		}
-		wt.syncScrollback()
 		wt.wrapPending = false
 		h := emu.Height()
 		top, _, _ := params.Param(0, 1)
@@ -193,22 +264,23 @@ func (wt *wrapTracker) installHooks() {
 			top = 1
 		}
 		bottom, _, _ := params.Param(1, h)
-		if bottom < 1 {
+		if bottom < 1 || bottom > h {
 			bottom = h
 		}
 		if top < bottom {
-			wt.scrollTop = top - 1
-			wt.scrollBot = bottom
+			m := wt.activeMargins()
+			m.top = top - 1
+			m.bot = bottom
 		}
 		return false
 	})
 
-	// DECSLRM / SCOSC (CSI s): update horizontal scroll margins when DECLRMM is set.
+	// DECSLRM / SCOSC (CSI s): update horizontal scroll margins when DECLRMM is set,
+	// or record saved cursor position otherwise.
 	emu.RegisterCsiHandler('s', func(params ansi.Params) bool {
-		if wt.inAlt {
-			return false
+		if !wt.inAlt {
+			wt.syncScrollback()
 		}
-		wt.syncScrollback()
 		wt.wrapPending = false
 		if wt.leftRightMode {
 			w := emu.Width()
@@ -217,34 +289,103 @@ func (wt *wrapTracker) installHooks() {
 				left = 1
 			}
 			right, _, _ := params.Param(1, w)
-			if right < 1 {
+			if right < 1 || right > w {
 				right = w
 			}
 			if left < right {
-				wt.scrollLeft = left - 1
-				wt.scrollRight = right
+				m := wt.activeMargins()
+				m.left = left - 1
+				m.right = right
 			}
+		} else {
+			idx := 0
+			if wt.inAlt {
+				idx = 1
+			}
+			wt.savedCursor[idx] = emu.CursorPosition()
 		}
 		return false
 	})
 
 	// Explicit cursor-positioning / movement CSI sequences reconcile any preceding scrollback
 	// pushes and clear pending wrap state so explicit jumps are never mistaken for soft-wraps.
-	clearCursorMoveState := func(params ansi.Params) bool {
-		if wt.inAlt {
+	// On alt screen (only when alt direct placements are active), explicit jumps that actually
+	// move the cursor suppress bottom-row auto-wrap detection in onAltCursorMove.
+	clearCursorMoveState := func(cmd int) func(params ansi.Params) bool {
+		return func(params ansi.Params) bool {
+			if wt.inAlt {
+				if !wt.altDirectActive {
+					return false
+				}
+				pos := emu.CursorPosition()
+				w, h := emu.Width(), emu.Height()
+				switch cmd {
+				case 'D':
+					if pos.X > 0 {
+						wt.suppressAltWrap = true
+					}
+				case 'G', '`':
+					col, _, _ := params.Param(0, 1)
+					if col < 1 {
+						col = 1
+					}
+					targetX := clampInt(col-1, 0, max(0, w-1))
+					if targetX != pos.X {
+						wt.suppressAltWrap = true
+					}
+				case 'H', 'f':
+					row, _, _ := params.Param(0, 1)
+					col, _, _ := params.Param(1, 1)
+					if row < 1 {
+						row = 1
+					}
+					if col < 1 {
+						col = 1
+					}
+					top, bot, left, right := wt.effectiveScrollBounds(w, h)
+					var targetX, targetY int
+					if wt.originMode {
+						targetY = clampInt(top+row-1, top, max(top, bot-1))
+						targetX = clampInt(left+col-1, left, max(left, right-1))
+					} else {
+						targetY = clampInt(row-1, 0, max(0, h-1))
+						targetX = clampInt(col-1, 0, max(0, w-1))
+					}
+					if targetX != pos.X || targetY != pos.Y {
+						wt.suppressAltWrap = true
+					}
+				case 'u':
+					if wt.savedCursor[1] != pos {
+						wt.suppressAltWrap = true
+					}
+				}
+				return false
+			}
+			wt.syncScrollback()
+			wt.wrapPending = false
 			return false
 		}
-		wt.syncScrollback()
-		wt.wrapPending = false
-		return false
 	}
 	for _, cmd := range []int{'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'Z', '`', 'a', 'd', 'e', 'f', 'u'} {
-		emu.RegisterCsiHandler(cmd, clearCursorMoveState)
+		emu.RegisterCsiHandler(cmd, clearCursorMoveState(cmd))
 	}
+
+	// DECSC (ESC 7): record saved cursor position per screen.
+	emu.RegisterEscHandler('7', func() bool {
+		idx := 0
+		if wt.inAlt {
+			idx = 1
+		}
+		wt.savedCursor[idx] = emu.CursorPosition()
+		return false
+	})
 
 	// DECRC (ESC 8): restore saved cursor reconciles scrollback and clears pending wrap state.
 	emu.RegisterEscHandler('8', func() bool {
 		if wt.inAlt {
+			if wt.altDirectActive && wt.savedCursor[1] != emu.CursorPosition() {
+				wt.suppressAltWrap = true
+			}
 			return false
 		}
 		wt.syncScrollback()
@@ -252,22 +393,53 @@ func (wt *wrapTracker) installHooks() {
 		return false
 	})
 
+	// IND (ESC D): Index scrolls up 1 line if cursor is at bottom of scroll region.
+	emu.RegisterEscHandler('D', func() bool {
+		if wt.inAlt {
+			if !wt.altDirectActive {
+				return false
+			}
+		} else {
+			wt.syncScrollback()
+		}
+		wt.wrapPending = false
+		w, h := emu.Width(), emu.Height()
+		top, bot, left, right := wt.effectiveScrollBounds(w, h)
+		pos := emu.CursorPosition()
+		if pos.Y == bot-1 && pos.X >= left && pos.X < right {
+			if !wt.inAlt {
+				wt.scrollUpRows(1, true)
+				if left == 0 && right == w {
+					wt.seenSBLen++
+				}
+			}
+			wt.notifyScrollRegion(top, bot, left, right, 1)
+		}
+		return false
+	})
+
 	// RI (ESC M): Reverse Index scrolls down 1 line if cursor is at top of scroll region.
 	emu.RegisterEscHandler('M', func() bool {
 		if wt.inAlt {
-			return false
+			if !wt.altDirectActive {
+				return false
+			}
+		} else {
+			wt.syncScrollback()
 		}
-		wt.syncScrollback()
 		wt.wrapPending = false
 		w, h := emu.Width(), emu.Height()
-		wt.ensureScrLen(h)
 		top, bot, left, right := wt.effectiveScrollBounds(w, h)
 		pos := emu.CursorPosition()
 		if pos.Y == top && pos.X >= left && pos.X < right {
-			if bot-top > 1 {
-				copy(wt.scrWrapped[top+1:bot], wt.scrWrapped[top:bot-1])
+			if !wt.inAlt {
+				wt.ensureScrLen(h)
+				if bot-top > 1 {
+					copy(wt.scrWrapped[top+1:bot], wt.scrWrapped[top:bot-1])
+				}
+				wt.scrWrapped[top] = false
 			}
-			wt.scrWrapped[top] = false
+			wt.notifyScrollRegion(top, bot, left, right, -1)
 		}
 		return false
 	})
@@ -281,6 +453,8 @@ func (wt *wrapTracker) installHooks() {
 		wt.inAlt = false
 		wt.leftRightMode = false
 		wt.originMode = false
+		wt.suppressAltWrap = false
+		wt.savedCursor = [2]uv.Position{}
 		wt.resetScrollRegion(w, h)
 		wt.ensureScrLen(h)
 		for i := range wt.scrWrapped {
@@ -298,6 +472,9 @@ func (wt *wrapTracker) installHooks() {
 	// in sync across ED 0/1/2/3.
 	emu.RegisterCsiHandler('J', func(params ansi.Params) bool {
 		n, _, _ := params.Param(0, 0)
+		if !wt.inAlt {
+			wt.syncScrollback()
+		}
 		if n == 2 && wt.onClearScreen != nil {
 			wt.onClearScreen()
 		}
@@ -312,7 +489,6 @@ func (wt *wrapTracker) installHooks() {
 			}
 			return false
 		}
-		wt.syncScrollback()
 		wt.wrapPending = false
 		h := emu.Height()
 		wt.ensureScrLen(h)
@@ -382,26 +558,32 @@ func (wt *wrapTracker) installHooks() {
 	// IL (CSI L): insert n blank lines at cursor row within active scroll region.
 	emu.RegisterCsiHandler('L', func(params ansi.Params) bool {
 		if wt.inAlt {
-			return false
+			if !wt.altDirectActive {
+				return false
+			}
+		} else {
+			wt.syncScrollback()
 		}
-		wt.syncScrollback()
 		wt.wrapPending = false
 		n, _, _ := params.Param(0, 1)
 		if n < 1 {
 			n = 1
 		}
 		w, h := emu.Width(), emu.Height()
-		wt.ensureScrLen(h)
 		top, bot, left, right := wt.effectiveScrollBounds(w, h)
 		pos := emu.CursorPosition()
 		if pos.Y >= top && pos.Y < bot && pos.X >= left && pos.X < right {
 			lines := min(n, bot-pos.Y)
-			if lines < bot-pos.Y {
-				copy(wt.scrWrapped[pos.Y+lines:bot], wt.scrWrapped[pos.Y:bot-lines])
+			if !wt.inAlt {
+				wt.ensureScrLen(h)
+				if lines < bot-pos.Y {
+					copy(wt.scrWrapped[pos.Y+lines:bot], wt.scrWrapped[pos.Y:bot-lines])
+				}
+				for y := pos.Y; y < pos.Y+lines; y++ {
+					wt.scrWrapped[y] = false
+				}
 			}
-			for y := pos.Y; y < pos.Y+lines; y++ {
-				wt.scrWrapped[y] = false
-			}
+			wt.notifyScrollRegion(pos.Y, bot, left, right, -lines)
 		}
 		return false
 	})
@@ -410,32 +592,38 @@ func (wt *wrapTracker) installHooks() {
 	// if at top of a full-width scroll region).
 	emu.RegisterCsiHandler('M', func(params ansi.Params) bool {
 		if wt.inAlt {
-			return false
+			if !wt.altDirectActive {
+				return false
+			}
+		} else {
+			wt.syncScrollback()
 		}
-		wt.syncScrollback()
 		wt.wrapPending = false
 		n, _, _ := params.Param(0, 1)
 		if n < 1 {
 			n = 1
 		}
 		w, h := emu.Width(), emu.Height()
-		wt.ensureScrLen(h)
 		top, bot, left, right := wt.effectiveScrollBounds(w, h)
 		pos := emu.CursorPosition()
 		if pos.Y >= top && pos.Y < bot && pos.X >= left && pos.X < right {
 			lines := min(n, bot-pos.Y)
-			if pos.Y == top && left == 0 && right == w {
-				for i := 0; i < lines; i++ {
-					wt.pushSBWrap(wt.scrWrapped[top+i])
+			if !wt.inAlt {
+				wt.ensureScrLen(h)
+				if pos.Y == top && left == 0 && right == w {
+					for i := 0; i < lines; i++ {
+						wt.pushSBWrap(wt.scrWrapped[top+i])
+					}
+					wt.seenSBLen += lines
 				}
-				wt.seenSBLen += lines
+				if lines < bot-pos.Y {
+					copy(wt.scrWrapped[pos.Y:bot-lines], wt.scrWrapped[pos.Y+lines:bot])
+				}
+				for y := bot - lines; y < bot; y++ {
+					wt.scrWrapped[y] = false
+				}
 			}
-			if lines < bot-pos.Y {
-				copy(wt.scrWrapped[pos.Y:bot-lines], wt.scrWrapped[pos.Y+lines:bot])
-			}
-			for y := bot - lines; y < bot; y++ {
-				wt.scrWrapped[y] = false
-			}
+			wt.notifyScrollRegion(pos.Y, bot, left, right, lines)
 		}
 		return false
 	})
@@ -444,9 +632,12 @@ func (wt *wrapTracker) installHooks() {
 	// when scroll region is full width).
 	emu.RegisterCsiHandler('S', func(params ansi.Params) bool {
 		if wt.inAlt {
-			return false
+			if !wt.altDirectActive {
+				return false
+			}
+		} else {
+			wt.syncScrollback()
 		}
-		wt.syncScrollback()
 		wt.wrapPending = false
 		n, _, _ := params.Param(0, 1)
 		if n < 1 {
@@ -455,34 +646,43 @@ func (wt *wrapTracker) installHooks() {
 		w, h := emu.Width(), emu.Height()
 		top, bot, left, right := wt.effectiveScrollBounds(w, h)
 		lines := min(n, bot-top)
-		wt.scrollUpRows(lines, true)
-		if left == 0 && right == w {
-			wt.seenSBLen += lines
+		if !wt.inAlt {
+			wt.scrollUpRows(lines, true)
+			if left == 0 && right == w {
+				wt.seenSBLen += lines
+			}
 		}
+		wt.notifyScrollRegion(top, bot, left, right, lines)
 		return false
 	})
 
 	// SD (CSI T): scroll down n lines within active scroll region (does NOT touch scrollback).
 	emu.RegisterCsiHandler('T', func(params ansi.Params) bool {
 		if wt.inAlt {
-			return false
+			if !wt.altDirectActive {
+				return false
+			}
+		} else {
+			wt.syncScrollback()
 		}
-		wt.syncScrollback()
 		wt.wrapPending = false
 		n, _, _ := params.Param(0, 1)
 		if n < 1 {
 			n = 1
 		}
 		w, h := emu.Width(), emu.Height()
-		wt.ensureScrLen(h)
-		top, bot, _, _ := wt.effectiveScrollBounds(w, h)
+		top, bot, left, right := wt.effectiveScrollBounds(w, h)
 		lines := min(n, bot-top)
-		if lines < bot-top {
-			copy(wt.scrWrapped[top+lines:bot], wt.scrWrapped[top:bot-lines])
+		if !wt.inAlt {
+			wt.ensureScrLen(h)
+			if lines < bot-top {
+				copy(wt.scrWrapped[top+lines:bot], wt.scrWrapped[top:bot-lines])
+			}
+			for y := top; y < top+lines; y++ {
+				wt.scrWrapped[y] = false
+			}
 		}
-		for y := top; y < top+lines; y++ {
-			wt.scrWrapped[y] = false
-		}
+		wt.notifyScrollRegion(top, bot, left, right, -lines)
 		return false
 	})
 }
@@ -572,7 +772,10 @@ func (wt *wrapTracker) syncScrollback() int {
 	}
 	delta := cur - wt.seenSBLen
 	wt.seenSBLen = cur
+	w, h := wt.emu.Width(), wt.emu.Height()
+	top, bot, left, right := wt.effectiveScrollBounds(w, h)
 	wt.scrollUpRows(delta, true)
+	wt.notifyScrollRegion(top, bot, left, right, delta)
 	return delta
 }
 
@@ -604,6 +807,28 @@ func (wt *wrapTracker) isRightMarginPos(x, row, w int) bool {
 		}
 	}
 	return false
+}
+
+// onAltCursorMove detects auto-wrap scrolling at the bottom row of an alt-screen scroll region
+// (where charm.land/cvt scrolls up without pushing to scrollback and moves directly from the
+// right margin to col 1 or 2 on the same bottom row).
+func (wt *wrapTracker) onAltCursorMove(oldPos, newPos uv.Position) {
+	suppress := wt.suppressAltWrap
+	wt.suppressAltWrap = false
+	if suppress {
+		return
+	}
+	w, h := wt.emu.Width(), wt.emu.Height()
+	if w < 3 || h < 1 {
+		return
+	}
+	top, bot, left, right := wt.effectiveScrollBounds(w, h)
+	fullWidth := left == 0 && right == w
+	if fullWidth && bot-top >= 2 && oldPos.Y == bot-1 && newPos.Y == bot-1 &&
+		wt.isRightMarginPos(oldPos.X, bot-2, w) &&
+		(newPos.X == 1 || newPos.X == 2) {
+		wt.notifyScrollRegion(top, bot, left, right, 1)
+	}
 }
 
 // onCursorMove observes charm.land/cvt's CursorPosition callback + ScrollbackLen deltas to detect:

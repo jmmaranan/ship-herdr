@@ -669,10 +669,11 @@ func renderDesktopCodeRail(screen tcell.Screen, st *state.AppState, geom *ViewGe
 	}
 }
 
-// RenderToast draws a Material 3 bottom-centered Inverse-Surface Snackbar over area.
-func RenderToast(screen tcell.Screen, area layout.Rect, toast *state.Toast, pal config.Palette) {
+// RenderToast draws a Material 3 bottom-centered Inverse-Surface Snackbar over area
+// and returns its rendered screen bounding rectangle (empty when nothing was drawn).
+func RenderToast(screen tcell.Screen, area layout.Rect, toast *state.Toast, pal config.Palette) layout.Rect {
 	if toast == nil || area.Empty() {
-		return
+		return layout.Rect{}
 	}
 	invBg := m3SurfaceBg(pal, pal.Text, pal.InverseSurface)
 	invFg := pal.InverseOnSurface
@@ -689,7 +690,7 @@ func RenderToast(screen tcell.Screen, area layout.Rect, toast *state.Toast, pal 
 	suffix := " "
 	maxBody := area.W - runewidth.StringWidth(prefix) - runewidth.StringWidth(suffix) - 2
 	if maxBody < 4 || area.H < 2 {
-		return
+		return layout.Rect{}
 	}
 	if runewidth.StringWidth(body) > maxBody {
 		body = truncateRunewidth(body, maxBody)
@@ -711,6 +712,7 @@ func RenderToast(screen tcell.Screen, area layout.Rect, toast *state.Toast, pal 
 	lb.drawText(1, 1, "●", dotStyle)
 	lb.drawText(3, totalW-4, body, baseStyle)
 	lb.flush(screen, x, y)
+	return layout.Rect{X: x, Y: y, W: totalW, H: 1}
 }
 
 // renderRowActionsModal renders the per-row contextual popup on mobile and desktop using the

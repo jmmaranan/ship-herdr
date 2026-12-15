@@ -156,6 +156,8 @@ type ViewGeometry struct {
 	DrawerDock              PanelDockEdge
 	DrawerRect              layout.Rect
 	Drawer                  DrawerGeometry
+	ToastRect               layout.Rect
+	DiagnosticRect          layout.Rect
 	Modal                   ModalGeometry
 }
 
@@ -1955,14 +1957,14 @@ func Render(
 	renderStatusBar(screen, st, &geom, pal, km)
 
 	if st.ConfigDiagnostic != "" {
-		renderDiagnostic(screen, geom.TerminalArea, st.ConfigDiagnostic, pal)
+		geom.DiagnosticRect = renderDiagnostic(screen, geom.TerminalArea, st.ConfigDiagnostic, pal)
 	}
 	if toast := st.ActiveToast(now); toast != nil {
 		toastArea := geom.TerminalArea
 		if overlayDrawer {
 			toastArea = geom.DrawerRect
 		}
-		RenderToast(screen, toastArea, toast, pal)
+		geom.ToastRect = RenderToast(screen, toastArea, toast, pal)
 	}
 
 	// Render modal overlay on top if active.
@@ -2784,16 +2786,21 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	lb.flush(screen, area.X, area.Y)
 }
 
-func renderDiagnostic(screen tcell.Screen, area layout.Rect, msg string, pal config.Palette) {
+func renderDiagnostic(screen tcell.Screen, area layout.Rect, msg string, pal config.Palette) layout.Rect {
 	if area.Empty() {
-		return
+		return layout.Rect{}
 	}
 	text := " config: " + msg + " "
 	w := runewidth.StringWidth(text)
 	if w > area.W {
 		w = area.W
 	}
-	drawText(screen, area.X+area.W-w, area.Y, w, text, tcell.StyleDefault.Background(pal.Yellow).Foreground(pal.AccentFg).Bold(true))
+	if w <= 0 {
+		return layout.Rect{}
+	}
+	x := area.X + area.W - w
+	drawText(screen, x, area.Y, w, text, tcell.StyleDefault.Background(pal.Yellow).Foreground(pal.AccentFg).Bold(true))
+	return layout.Rect{X: x, Y: area.Y, W: w, H: 1}
 }
 
 // Drawing helpers

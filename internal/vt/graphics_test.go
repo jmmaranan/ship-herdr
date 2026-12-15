@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -501,6 +502,28 @@ func BenchmarkPaneVTWriteNonGraphics(b *testing.B) {
 	}
 }
 
+func BenchmarkPaneVTWriteAltScreenRedraw(b *testing.B) {
+	p := NewPaneVT(160, 50, 2000)
+	defer p.Close()
+	sink := &testGraphicsSink{}
+	p.SetGraphicsConfig(true, 10, 20, sink)
+	p.Write([]byte("\x1b[?1049h"))
+
+	var frame bytes.Buffer
+	line := strings.Repeat("abcdefghij", 14) // 140 cols
+	for row := 1; row <= 50; row++ {
+		fmt.Fprintf(&frame, "\x1b[%d;1H\x1b[38;2;192;202;245m%s\x1b[0m", row, line)
+	}
+	payload := frame.Bytes()
+
+	b.ReportAllocs()
+	b.SetBytes(int64(len(payload)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		p.Write(payload)
+	}
+}
+
 func TestPaneVTMouseModeTrackingAndEncoding(t *testing.T) {
 	p := NewPaneVT(80, 24, 100)
 	defer p.Close()
@@ -835,6 +858,212 @@ func TestKittyRehydrateHostGraphicsStaticAndEvictsNonRetained(t *testing.T) {
 	p.Write([]byte("\x1b_Ga=p,i=4,p=1,U=1,c=1,r=1\x1b\\"))
 	if len(replies) != 2 || replies[0] != "\x1b_Gi=1,p=9;OK\x1b\\" || !strings.Contains(replies[1], "ENOENT") {
 		t.Fatalf("post-rehydrate a=p replies = %v, want [OK, ENOENT]", replies)
+	}
+}
+
+func directPlacementRowByID(dps []DirectPlacement) map[uint32]int {
+	m := make(map[uint32]int, len(dps))
+	for _, dp := range dps {
+		m[dp.PaneID] = dp.PaneRow
+	}
+	return m
+}
+
+func TestKittyDirectPlacementDECSTBMScrollRegions(t *testing.T) {
+	// Part 1: Alt-screen DECSTBM [2, 10) (CSI 3;10r) across LF, IND, SD, RI, IL, DL, SU, and auto-wrap.
+	p := NewPaneVT(80, 24, 100)
+	defer p.Close()
+	sink := &testGraphicsSink{}
+	p.SetGraphicsConfig(true, 10, 20, sink)
+
+	p.Write([]byte("\x1b[?1049h\x1b[3;10r"))
+	// Place header (row 0), body (rows 3 and 7), footer (row 12), plus anonymous at row 2.
+	p.Write([]byte("\x1b[1;1H\x1b_Ga=T,i=1,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p.Write([]byte("\x1b[4;1H\x1b_Ga=T,i=2,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p.Write([]byte("\x1b[8;1H\x1b_Ga=T,i=3,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p.Write([]byte("\x1b[13;1H\x1b_Ga=T,i=4,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p.Write([]byte("\x1b[3;5H\x1b_Ga=T,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	_ = sink.drain()
+
+	// LF at bottom margin (row 9 = 1-based 10): anonymous at row 2 drops (d=I emitted),
+	// i=2 shifts 3->2, i=3 shifts 7->6, header i=1 (0) and footer i=4 (12) stay untouched.
+	p.Write([]byte("\x1b[10;1H\n"))
+	rows := directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if len(rows) != 4 || rows[1] != 0 || rows[2] != 2 || rows[3] != 6 || rows[4] != 12 {
+		t.Fatalf("after alt DECSTBM LF: rows = %v, want {1:0 2:2 3:6 4:12}", rows)
+	}
+	var sawAnonDel bool
+	for _, b := range sink.drain() {
+		if b.Kind == HostGraphicDelete {
+			sawAnonDel = true
+		}
+	}
+	if !sawAnonDel {
+		t.Fatalf("expected anonymous direct placement dropped by DECSTBM LF to enqueue HostGraphicDelete")
+	}
+
+	// IND (ESC D) at bottom margin: i=2 (2->1 < 2) drops, i=3 shifts 6->5, header/footer untouched.
+	p.Write([]byte("\x1b[10;1H\x1bD"))
+	rows = directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if len(rows) != 3 || rows[1] != 0 || rows[3] != 5 || rows[4] != 12 {
+		t.Fatalf("after alt DECSTBM IND: rows = %v, want {1:0 3:5 4:12}", rows)
+	}
+
+	// SD 2 (CSI 2 T): i=3 shifts 5->7, header/footer untouched.
+	p.Write([]byte("\x1b[2T"))
+	rows = directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if len(rows) != 3 || rows[1] != 0 || rows[3] != 7 || rows[4] != 12 {
+		t.Fatalf("after alt DECSTBM SD 2: rows = %v, want {1:0 3:7 4:12}", rows)
+	}
+
+	// RI (ESC M) at top margin (row 2 = 1-based 3): i=3 shifts 7->8.
+	p.Write([]byte("\x1b[3;1H\x1bM"))
+	rows = directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if len(rows) != 3 || rows[1] != 0 || rows[3] != 8 || rows[4] != 12 {
+		t.Fatalf("after alt DECSTBM RI: rows = %v, want {1:0 3:8 4:12}", rows)
+	}
+
+	// IL (CSI L) at row 6 (1-based 7): i=5 at row 4 stays untouched, i=3 shifts 8->9, then next IL drops i=3.
+	p.Write([]byte("\x1b[5;1H\x1b_Ga=T,i=5,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p.Write([]byte("\x1b[7;1H\x1b[1L"))
+	rows = directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if len(rows) != 4 || rows[1] != 0 || rows[5] != 4 || rows[3] != 9 || rows[4] != 12 {
+		t.Fatalf("after alt DECSTBM IL 1: rows = %v, want {1:0 3:9 4:12 5:4}", rows)
+	}
+	p.Write([]byte("\x1b[7;1H\x1b[1L"))
+	rows = directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if len(rows) != 3 || rows[1] != 0 || rows[5] != 4 || rows[4] != 12 {
+		t.Fatalf("after second alt DECSTBM IL 1: rows = %v, want {1:0 4:12 5:4}", rows)
+	}
+
+	// DL 2 (CSI 2 M) at row 3 (1-based 4): i=6 at row 2 stays untouched, i=5 at row 4 drops (4-2=2<3), i=8 at row 7 shifts 7->5.
+	p.Write([]byte("\x1b[3;1H\x1b_Ga=T,i=6,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p.Write([]byte("\x1b[8;1H\x1b_Ga=T,i=8,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p.Write([]byte("\x1b[4;1H\x1b[2M"))
+	rows = directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if len(rows) != 4 || rows[1] != 0 || rows[6] != 2 || rows[8] != 5 || rows[4] != 12 {
+		t.Fatalf("after alt DECSTBM DL 2: rows = %v, want {1:0 4:12 6:2 8:5}", rows)
+	}
+
+	// SU 2 (CSI 2 S): i=6 drops (2-2=0<2), i=8 shifts 5->3.
+	p.Write([]byte("\x1b[2S"))
+	rows = directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if len(rows) != 3 || rows[1] != 0 || rows[8] != 3 || rows[4] != 12 {
+		t.Fatalf("after alt DECSTBM SU 2: rows = %v, want {1:0 4:12 8:3}", rows)
+	}
+
+	// Auto-wrap at bottom-right of alt-screen DECSTBM (row 9, col 79 + 2 chars): i=8 shifts 3->2.
+	p.Write([]byte("\x1b[10;80HXY"))
+	rows = directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if len(rows) != 3 || rows[1] != 0 || rows[8] != 2 || rows[4] != 12 {
+		t.Fatalf("after alt DECSTBM bottom-right auto-wrap: rows = %v, want {1:0 4:12 8:2}", rows)
+	}
+
+	// Regression E1: no-op DECSC/DECRC (ESC 7 / ESC 8) or SCOSC/SCORC (CSI s / CSI u) at
+	// bottom-right must NOT leave suppressAltWrap stale and swallow the next auto-wrap scroll.
+	pE1 := NewPaneVT(20, 10, 100)
+	defer pE1.Close()
+	pE1.SetGraphicsConfig(true, 10, 20, &testGraphicsSink{})
+	pE1.Write([]byte("\x1b[?1049h\x1b[5;1H\x1b_Ga=T,i=9,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	pE1.Write([]byte("\x1b[10;20Hx\x1b7\x1b8z"))
+	rows = directPlacementRowByID(pE1.DirectPlacementsSnapshot())
+	if rows[9] != 3 {
+		t.Fatalf("E1 regression: no-op ESC7/ESC8 before wrap swallowed scroll, rows = %v, want {9:3}", rows)
+	}
+	pE1.Write([]byte("\x1b[10;20Hx\x1b[s\x1b[uz"))
+	rows = directPlacementRowByID(pE1.DirectPlacementsSnapshot())
+	if rows[9] != 2 {
+		t.Fatalf("E1 regression: no-op CSI s/u before wrap swallowed scroll, rows = %v, want {9:2}", rows)
+	}
+
+	// Part 2: Main-screen DECSTBM [2, 10) must NOT double-shift with scrollback pushes.
+	p2 := NewPaneVT(80, 24, 100)
+	defer p2.Close()
+	p2.SetGraphicsConfig(true, 10, 20, &testGraphicsSink{})
+	p2.Write([]byte("\x1b[3;10r"))
+	p2.Write([]byte("\x1b[1;1H\x1b_Ga=T,i=10,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p2.Write([]byte("\x1b[6;1H\x1b_Ga=T,i=11,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+	p2.Write([]byte("\x1b[13;1H\x1b_Ga=T,i=12,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))
+
+	// Single write: 2 LFs at bottom margin + SU 1 (3 total scroll-up lines, all push scrollback).
+	p2.Write([]byte("\x1b[10;1H\n\n\x1b[1S"))
+	rows = directPlacementRowByID(p2.DirectPlacementsSnapshot())
+	if len(rows) != 3 || rows[10] != 0 || rows[11] != 2 || rows[12] != 12 {
+		t.Fatalf("main DECSTBM 2xLF+SU1 (must not double-shift): rows = %v, want {10:0 11:2 12:12}", rows)
+	}
+
+	// SD 2 (2->4), RI at top (4->5), IL 1 at row 5 (5->6), DL 1 at row 4 (6->5).
+	p2.Write([]byte("\x1b[2T\x1b[3;1H\x1bM\x1b[6;1H\x1b[1L\x1b[5;1H\x1b[1M"))
+	rows = directPlacementRowByID(p2.DirectPlacementsSnapshot())
+	if len(rows) != 3 || rows[10] != 0 || rows[11] != 5 || rows[12] != 12 {
+		t.Fatalf("main DECSTBM SD+RI+IL+DL: rows = %v, want {10:0 11:5 12:12}", rows)
+	}
+
+	// Part 3: Narrow DECSLRM (?69h + CSI 10;30s): placement outside [9, 30) stays untouched.
+	p3 := NewPaneVT(80, 24, 100)
+	defer p3.Close()
+	p3.SetGraphicsConfig(true, 10, 20, &testGraphicsSink{})
+	p3.Write([]byte("\x1b[?69h\x1b[3;10r\x1b[10;30s"))
+	p3.Write([]byte("\x1b[6;3H\x1b_Ga=T,i=20,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))  // col 2 (outside)
+	p3.Write([]byte("\x1b[6;16H\x1b_Ga=T,i=21,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\")) // col 15 (inside)
+	p3.Write([]byte("\x1b[10;16H\n\x1b[1S"))
+	rows = directPlacementRowByID(p3.DirectPlacementsSnapshot())
+	if len(rows) != 2 || rows[20] != 5 || rows[21] != 3 {
+		t.Fatalf("DECSLRM narrow scroll: rows = %v, want {20:5 21:3}", rows)
+	}
+}
+
+func TestKittyFlushPendingDirectPlacementsRespectsDECSTBM(t *testing.T) {
+	p := NewPaneVT(80, 24, 100)
+	defer p.Close()
+	p.SetGraphicsConfig(true, 10, 20, &testGraphicsSink{})
+
+	// Alt screen with DECSTBM [2, 10) (1-based 3..10).
+	p.Write([]byte("\x1b[?1049h\x1b[3;10r"))
+	p.Write([]byte("\x1b[1;1H\x1b_Ga=T,i=1,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))  // header row 0
+	p.Write([]byte("\x1b[6;1H\x1b_Ga=T,i=2,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))  // body row 5
+	p.Write([]byte("\x1b[13;1H\x1b_Ga=T,i=3,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\")) // footer row 12
+
+	// Place a 3-row C=0 direct image at bottom of scroll region (row 9 = 1-based 10).
+	// Must scroll [2, 10) up by 2 (NOT full screen), moving i=2 (5->3) and i=4 (9->7),
+	// leaving header i=1 (0) and footer i=3 (12) untouched, and placing cursor at (10, 9).
+	p.Write([]byte("\x1b[10;1H\x1b_Ga=T,i=4,f=24,s=100,v=60,c=10,r=3,z=0;AAAA\x1b\\"))
+	rows := directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if len(rows) != 4 || rows[1] != 0 || rows[2] != 3 || rows[4] != 7 || rows[3] != 12 {
+		t.Fatalf("after C=0 3-row at DECSTBM bottom: rows = %v, want {1:0 2:3 3:12 4:7}", rows)
+	}
+	cx, cy, _, _ := p.Cursor()
+	if cx != 10 || cy != 9 {
+		t.Fatalf("cursor after C=0 3-row at DECSTBM bottom = (%d,%d), want (10,9)", cx, cy)
+	}
+
+	// Full-width C=0 1-row placement at bottom margin wraps endCol>=80 -> scrolls [2, 10) by 1.
+	p.Write([]byte("\x1b[10;1H\x1b_Ga=T,i=5,f=24,s=800,v=20,c=80,r=1,z=0;AAAA\x1b\\"))
+	rows = directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if len(rows) != 5 || rows[1] != 0 || rows[2] != 2 || rows[4] != 6 || rows[5] != 8 || rows[3] != 12 {
+		t.Fatalf("after full-width C=0 wrap at DECSTBM bottom: rows = %v, want {1:0 2:2 3:12 4:6 5:8}", rows)
+	}
+	cx, cy, _, _ = p.Cursor()
+	if cx != 0 || cy != 9 {
+		t.Fatalf("cursor after full-width C=0 wrap at DECSTBM bottom = (%d,%d), want (0,9)", cx, cy)
+	}
+
+	// DECOM (?6h) origin mode: CUP emitted by flushPendingDirectPlacementsLocked must be margin-relative.
+	p.Write([]byte("\x1b[?6h\x1b[2;1H\x1b_Ga=T,i=6,f=24,s=50,v=40,c=5,r=2,z=0;AAAA\x1b\\"))
+	cx, cy, _, _ = p.Cursor()
+	if cx != 5 || cy != 4 {
+		t.Fatalf("cursor under DECOM after C=0 placement = (%d,%d), want (5,4)", cx, cy)
+	}
+
+	// Cursor outside scroll region (footer row 14) with tall C=0 placement must NOT scroll [2, 10).
+	p.Write([]byte("\x1b[?6l\x1b[15;1H\x1b_Ga=T,i=7,f=24,s=50,v=240,c=5,r=12,z=0;AAAA\x1b\\"))
+	rows = directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if rows[4] != 6 || rows[5] != 8 || rows[7] != 14 {
+		t.Fatalf("C=0 placement outside DECSTBM must not scroll [2,10): rows = %v", rows)
+	}
+	cx, cy, _, _ = p.Cursor()
+	if cx != 5 || cy != 23 {
+		t.Fatalf("cursor after tall C=0 placement in footer = (%d,%d), want (5,23)", cx, cy)
 	}
 }
 

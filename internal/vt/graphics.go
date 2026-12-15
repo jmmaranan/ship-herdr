@@ -130,7 +130,6 @@ type DirectPlacement struct {
 	HasRows     bool
 	Z           int32
 	HasZ        bool
-	sbMark      int // emu.ScrollbackLen() already accumulated before this placement was created
 }
 
 func useDirectHostPlacement(cmd kittyCmd) bool {
@@ -515,6 +514,25 @@ func (p *PaneVT) DirectPlacementsSnapshot() []DirectPlacement {
 	return out
 }
 
+// syncAltDirectActiveLocked updates wrapTracker.altDirectActive so alt-screen
+// hot paths (CursorPosition, CSI cursor moves, scroll handlers) pay zero overhead
+// when no alt-screen direct placements exist.
+func (p *PaneVT) syncAltDirectActiveLocked() {
+	if p.wt == nil {
+		return
+	}
+	active := false
+	if p.gfx != nil && p.gfx.enabled {
+		for _, dp := range p.gfx.directPlacements {
+			if dp.AltScreen {
+				active = true
+				break
+			}
+		}
+	}
+	p.wt.setAltDirectActive(active)
+}
+
 // clearDirectPlacementsForScreenLocked clears direct placements belonging to the given
 // screen (main or alt) — called on alt-screen enter/exit (?1049/?1047/?47) and ED 2 (CSI 2 J).
 func (p *PaneVT) clearDirectPlacementsForScreenLocked(alt bool) {
@@ -557,41 +575,36 @@ func (p *PaneVT) clearDirectPlacementsForScreenLocked(alt bool) {
 		}
 	}
 	p.gfxActiveAtomic.Store(len(g.placements) > 0 || len(g.directPlacements) > 0)
+	p.syncAltDirectActiveLocked()
 }
 
-// shiftDirectPlacementsOnScrollLocked shifts direct placements on the given screen up by
-// delta rows when text scrolls, dropping any placement that scrolls past the top of the viewport.
-// Each placement's sbMark subtracts scrollback lines already accumulated before it was placed
-// in the same chunk (fixes M1). Non-scrollback margin scrolls (alt-screen DECSTBM, RI/IL/DL/SD)
-// are currently deferred.
-func (p *PaneVT) shiftDirectPlacementsOnScrollLocked(delta int, alt bool, skipKey *GraphicsKey) {
+// shiftDirectPlacementsInRegionLocked shifts direct placements on the given screen inside
+// the active scroll region [top, bot) (and [left, right) when narrow DECSLRM margins are set)
+// by -delta rows (delta > 0 scrolls up, delta < 0 scrolls down), dropping any placement that
+// leaves [top, bot).
+func (p *PaneVT) shiftDirectPlacementsInRegionLocked(top, bot, left, right, delta int, alt bool) {
 	if p.inReplacementPaint {
 		return
 	}
 	g := p.gfx
-	if g == nil || delta <= 0 || len(g.directPlacements) == 0 {
+	if g == nil || delta == 0 || top >= bot || len(g.directPlacements) == 0 {
 		return
 	}
+	w := p.emu.Emulator.Width()
+	narrow := left > 0 || (w > 0 && right < w)
 	var freeHostIDs []uint32
 	for k, dp := range g.directPlacements {
 		if dp.AltScreen != alt {
 			continue
 		}
-		if skipKey != nil && k == *skipKey {
-			if dp.sbMark != 0 {
-				dp.sbMark = 0
-				g.directPlacements[k] = dp
-			}
+		if dp.PaneRow < top || dp.PaneRow >= bot {
 			continue
 		}
-		effDelta := delta - dp.sbMark
-		dp.sbMark = 0
-		if effDelta <= 0 {
-			g.directPlacements[k] = dp
+		if narrow && (dp.PaneCol < left || dp.PaneCol >= right) {
 			continue
 		}
-		dp.PaneRow -= effDelta
-		if dp.PaneRow < 0 {
+		dp.PaneRow -= delta
+		if dp.PaneRow < top || dp.PaneRow >= bot {
 			delete(g.directPlacements, k)
 			if k.PlacementID == SyntheticAnonymousPlacementID {
 				if dp.HostID != 0 {
@@ -619,6 +632,7 @@ func (p *PaneVT) shiftDirectPlacementsOnScrollLocked(delta int, alt bool, skipKe
 		}
 	}
 	p.gfxActiveAtomic.Store(len(g.placements) > 0 || len(g.directPlacements) > 0)
+	p.syncAltDirectActiveLocked()
 }
 
 // EvictHostGraphicsID removes any pane placement/image referencing hostID (called on LRU eviction)
@@ -678,6 +692,7 @@ func (p *PaneVT) EvictHostGraphicsID(hostID uint32) bool {
 }
 
 func (p *PaneVT) rebuildGraphicsSnapshotLocked() {
+	p.syncAltDirectActiveLocked()
 	g := p.gfx
 	if g == nil {
 		p.gfxActiveAtomic.Store(false)
@@ -868,6 +883,7 @@ func (p *PaneVT) clearAllGraphicsLocked() {
 	hadAny := len(hostIDs) > 0 || g.cachedSnap != nil
 	g.cachedSnap = nil
 	p.gfxActiveAtomic.Store(false)
+	p.syncAltDirectActiveLocked()
 
 	if len(hostIDs) > 0 && g.sink != nil {
 		for _, hid := range hostIDs {
@@ -936,6 +952,10 @@ func (p *PaneVT) handleApcLocked(data []byte) bool {
 	if g == nil || !g.enabled {
 		// Consume silently when disabled so herdr-core's DA1 fence signals unsupported.
 		return true
+	}
+	// Reconcile any preceding scrollback pushes in-order before recording/mutating placements.
+	if p.wt != nil {
+		p.wt.syncScrollback()
 	}
 
 	// C4 guard: charm.land/cvt caps APC data at 4 MiB and silently drops overflow bytes.
@@ -1670,9 +1690,9 @@ func (p *PaneVT) commitTransmitLocked(cmd kittyCmd, b64 []byte) {
 				HasRows:     cmd.hasR,
 				Z:           cmd.z,
 				HasZ:        cmd.hasZ,
-				sbMark:      p.emu.Emulator.ScrollbackLen(),
 			}
 			p.gfxActiveAtomic.Store(true)
+			p.syncAltDirectActiveLocked()
 			mappingChanged = false
 		} else {
 			g.placements[GraphicsKey{ImageID: paneID, PlacementID: SyntheticAnonymousPlacementID}] = hostID
@@ -1755,9 +1775,9 @@ func (p *PaneVT) commitTransmitLocked(cmd kittyCmd, b64 []byte) {
 					HasRows:     cmd.hasR,
 					Z:           cmd.z,
 					HasZ:        cmd.hasZ,
-					sbMark:      p.emu.Emulator.ScrollbackLen(),
 				}
 				p.gfxActiveAtomic.Store(true)
+				p.syncAltDirectActiveLocked()
 				if prev == nil && len(g.placements) == 0 {
 					mappingChanged = false
 				}
@@ -1835,7 +1855,6 @@ func (p *PaneVT) handleGfxPutLocked(cmd kittyCmd) {
 			HasRows:     cmd.hasR,
 			Z:           cmd.z,
 			HasZ:        cmd.hasZ,
-			sbMark:      p.emu.Emulator.ScrollbackLen(),
 		}
 		if !rec.placedOnHost {
 			rec.placedOnHost = true
@@ -1844,6 +1863,7 @@ func (p *PaneVT) handleGfxPutLocked(cmd kittyCmd) {
 		rec.placements[placementID] = hostID
 		delete(rec.virtualPuts, placementID)
 		p.gfxActiveAtomic.Store(true)
+		p.syncAltDirectActiveLocked()
 		if cmd.C != 1 {
 			cols, rows := computePlacementCells(cmd, pxW, pxH, g.cellPxW, g.cellPxH)
 			g.pendingDirect = append(g.pendingDirect, pendingDirectPlacement{
@@ -2673,7 +2693,7 @@ func (p *PaneVT) flushPendingDirectPlacementsLocked(emu *xvt.Emulator) int {
 		return 0
 	}
 	pushed := 0
-	drainScroll := func(skipKey *GraphicsKey) int {
+	drainScroll := func() int {
 		if p.wt != nil {
 			p.wt.syncScrollback()
 		}
@@ -2683,11 +2703,16 @@ func (p *PaneVT) flushPendingDirectPlacementsLocked(emu *xvt.Emulator) int {
 			if p.wt != nil {
 				p.wt.resetSeenSBLen()
 			}
-			p.shiftDirectPlacementsOnScrollLocked(n, emu.IsAltScreen(), skipKey)
 			pushed += n
 			return n
 		}
 		return 0
+	}
+	top, bot, left, _ := 0, H, 0, W
+	originMode := false
+	if p.wt != nil {
+		top, bot, left, _ = p.wt.effectiveScrollBounds(W, H)
+		originMode = p.wt.originMode
 	}
 	for _, dp := range g.pendingDirect {
 		pos := emu.CursorPosition()
@@ -2698,22 +2723,22 @@ func (p *PaneVT) flushPendingDirectPlacementsLocked(emu *xvt.Emulator) int {
 		if startY < 0 {
 			startY = 0
 		}
-		var skipKey *GraphicsKey
-		if dp.cursorOnly {
-			k := dp.directKey
-			skipKey = &k
+		inRegion := startY >= top && startY < bot
+		regionTop, regionBot := 0, H
+		if inRegion {
+			regionTop, regionBot = top, bot
 		}
-		if !dp.noCursorMove && startY+dp.rows > H {
-			scroll := startY + dp.rows - H
-			if scroll > startY {
-				scroll = startY
+		if !dp.noCursorMove && inRegion && startY+dp.rows > bot {
+			scroll := startY + dp.rows - bot
+			if maxScroll := startY - top; scroll > maxScroll {
+				scroll = maxScroll
 			}
 			if scroll > 0 {
+				// SU shifts both text and all tracked direct placements in [top, bot)
+				// via wrapTracker's 'S' handler (including dp itself, which stays >= top).
 				_, _ = emu.Write([]byte(fmt.Sprintf("\x1b[%dS", scroll)))
 				startY -= scroll
-				if drained := drainScroll(skipKey); drained == 0 && emu.IsAltScreen() {
-					p.shiftDirectPlacementsOnScrollLocked(scroll, true, skipKey)
-				}
+				drainScroll()
 			}
 		}
 		if dp.cursorOnly {
@@ -2756,7 +2781,7 @@ func (p *PaneVT) flushPendingDirectPlacementsLocked(emu *xvt.Emulator) int {
 
 			for r := 0; r < dp.rows; r++ {
 				ty := startY + r
-				if ty < 0 || ty >= H {
+				if ty < regionTop || ty >= regionBot {
 					continue
 				}
 				for c := 0; c < dp.cols; c++ {
@@ -2796,19 +2821,17 @@ func (p *PaneVT) flushPendingDirectPlacementsLocked(emu *xvt.Emulator) int {
 			if endCol >= W {
 				endCol = 0
 				endRow++
-				if endRow >= H {
+				if inRegion && endRow >= bot {
 					_, _ = emu.Write([]byte("\x1b[1S"))
-					endRow = H - 1
-					if drained := drainScroll(nil); drained == 0 && emu.IsAltScreen() {
-						p.shiftDirectPlacementsOnScrollLocked(1, true, nil)
-					}
+					endRow = bot - 1
+					drainScroll()
 				}
 			}
-			if endRow < 0 {
-				endRow = 0
+			if endRow < regionTop {
+				endRow = regionTop
 			}
-			if endRow >= H {
-				endRow = H - 1
+			if endRow >= regionBot {
+				endRow = regionBot - 1
 			}
 			if endCol < 0 {
 				endCol = 0
@@ -2816,7 +2839,12 @@ func (p *PaneVT) flushPendingDirectPlacementsLocked(emu *xvt.Emulator) int {
 			if endCol >= W {
 				endCol = W - 1
 			}
-			_, _ = emu.Write([]byte(fmt.Sprintf("\x1b[%d;%dH", endRow+1, endCol+1)))
+			cupRow, cupCol := endRow+1, endCol+1
+			if originMode {
+				cupRow = max(1, endRow-top+1)
+				cupCol = max(1, endCol-left+1)
+			}
+			_, _ = emu.Write([]byte(fmt.Sprintf("\x1b[%d;%dH", cupRow, cupCol)))
 		}
 	}
 	g.pendingDirect = g.pendingDirect[:0]
