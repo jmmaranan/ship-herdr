@@ -8,7 +8,7 @@ require (
 	github.com/charmbracelet/ultraviolet v0.0.0-20261125122737-8ed499892fb4
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/gdamore/tcell/v2 v2.13.10
-	github.com/mattn/go-runewidth v0.0.32
+	github.com/mattn/go-runewidth v0.0.33
 	github.com/rivo/uniseg v0.4.7
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.48.0
