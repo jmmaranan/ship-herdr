@@ -713,8 +713,10 @@ func (p *PaneVT) writeChunkToEmuLocked(emu *xvt.Emulator, chunk []byte, wasInAPC
 	}
 	// Fast path: full-width main screen pushes LF/VT/FF scrolls to scrollback (tracked in-order
 	// by wrapTracker.syncScrollback). Only inspect chunks when on alt screen, narrow DECSLRM,
+	// when DECLRMM is active and the chunk contains 's' (possible mid-chunk DECSLRM narrowing),
 	// or when the chunk contains a DEC private mode sequence that might toggle them.
-	if !emu.IsAltScreen() && (p.wt == nil || !p.wt.isNarrowMargin()) && !bytes.Contains(chunk, decPrivPrefix) {
+	mayNarrowLRM := p.wt != nil && (p.wt.isNarrowMargin() || (p.wt.leftRightMode && bytes.IndexByte(chunk, 's') >= 0))
+	if !emu.IsAltScreen() && !mayNarrowLRM && !bytes.Contains(chunk, decPrivPrefix) {
 		_, _ = emu.Write(chunk)
 		return
 	}
@@ -883,6 +885,11 @@ func (p *PaneVT) WriteSyncStatus(data []byte) (syncCompleted bool) {
 	rem := data
 	for len(rem) > 0 {
 		if !p.inReplacementPaint {
+			if len(p.replEndCarry) > 0 {
+				tail := append([]byte(nil), p.replEndCarry...)
+				p.replEndCarry = p.replEndCarry[:0]
+				feed(tail)
+			}
 			splitIdx, nextMatch, found := findCanDecstrStart(p.replStartMatch, rem)
 			if !found {
 				p.replStartMatch = nextMatch
@@ -922,9 +929,17 @@ func (p *PaneVT) WriteSyncStatus(data []byte) (syncCompleted bool) {
 		}
 		if len(buf) > 0 {
 			feed(buf)
-			p.replPaintBytes += len(buf)
+			if p.inReplacementPaint {
+				p.replPaintBytes += len(buf)
+			}
 		}
-		if p.replPaintBytes >= maxReplacementPaintBytes {
+		if !p.inReplacementPaint {
+			if len(p.replEndCarry) > 0 {
+				tail := append([]byte(nil), p.replEndCarry...)
+				p.replEndCarry = p.replEndCarry[:0]
+				feed(tail)
+			}
+		} else if p.replPaintBytes >= maxReplacementPaintBytes {
 			if len(p.replEndCarry) > 0 {
 				tail := append([]byte(nil), p.replEndCarry...)
 				p.replEndCarry = p.replEndCarry[:0]

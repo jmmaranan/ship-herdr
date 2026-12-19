@@ -931,12 +931,14 @@ func collectUniqueHostIDs(g *paneGraphics) []uint32 {
 
 // handleRisLocked is registered on ESC c (RIS) and clears all pane graphics via scoped d=I deletes.
 // Returns false so charm.land/cvt still performs its built-in fullReset().
+// Note: replEndCarry is intentionally preserved here because WriteSyncStatus splits off trailing
+// win32-toggle prefix bytes before calling feed(); WriteSyncStatus flushes replEndCarry once
+// inReplacementPaint drops to false.
 func (p *PaneVT) handleRisLocked() bool {
 	p.inReplacementPaint = false
 	p.replPaintStartAlt = false
 	p.replPaintBytes = 0
 	p.replStartMatch = 0
-	p.replEndCarry = p.replEndCarry[:0]
 	if p.gfx != nil && p.gfx.enabled {
 		p.clearAllGraphicsLocked()
 	}

@@ -1013,6 +1013,92 @@ func TestKittyDirectPlacementDECSTBMScrollRegions(t *testing.T) {
 	}
 }
 
+func TestReplacementPaintRISPreservesCarriedBytes(t *testing.T) {
+	// gh#51 (a): RIS (ESC c) inside a CAN+header paint envelope must not drop
+	// carried trailing win32-prefix bytes across split writes.
+	header := "\x18\x1b[!p\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2J"
+	part1 := header + "x\x1bcABC\x1b[?"
+	part2 := "25lDEF\x1b[?9001l"
+
+	run := func(chunks ...string) (line string, cx, cy int, vis bool, carryLen int, inPaint bool) {
+		p := NewPaneVT(80, 24, 100)
+		defer p.Close()
+		p.SetGraphicsConfig(true, 10, 20, &testGraphicsSink{})
+		for _, c := range chunks {
+			p.Write([]byte(c))
+		}
+		cx, cy, vis, _ = p.Cursor()
+		p.mu.Lock()
+		carryLen = len(p.replEndCarry)
+		inPaint = p.inReplacementPaint
+		p.mu.Unlock()
+		return strings.TrimRight(p.LineText(0), " "), cx, cy, vis, carryLen, inPaint
+	}
+
+	wantLine, wantX, wantY, wantVis, _, _ := run(part1 + part2)
+	if wantLine != "ABCDEF" || wantX != 6 || wantY != 0 || wantVis {
+		t.Fatalf("unsplit baseline = (%q, %d,%d, vis=%v), want (ABCDEF, 6,0, vis=false)", wantLine, wantX, wantY, wantVis)
+	}
+
+	gotLine, gotX, gotY, gotVis, carryLen, inPaint := run(part1, part2)
+	if gotLine != wantLine || gotX != wantX || gotY != wantY || gotVis != wantVis || carryLen != 0 || inPaint {
+		t.Fatalf("split RIS paint = (%q, %d,%d, vis=%v, carry=%d, inPaint=%v), want (%q, %d,%d, vis=%v, carry=0, inPaint=false)",
+			gotLine, gotX, gotY, gotVis, carryLen, inPaint, wantLine, wantX, wantY, wantVis)
+	}
+
+	// Exhaustive 2-way split check across the compact envelope as well.
+	compact := "\x18\x1b[!px\x1bcABC\x1b[?25lDEF\x1b[?9001l"
+	for split := 1; split < len(compact); split++ {
+		l, x, y, v, cl, ip := run(compact[:split], compact[split:])
+		if l != wantLine || x != wantX || y != wantY || v != wantVis || cl != 0 || ip {
+			t.Fatalf("split=%d (%q | %q): got (%q, %d,%d, vis=%v, carry=%d, inPaint=%v), want (%q, %d,%d, vis=%v, carry=0, inPaint=false)",
+				split, compact[:split], compact[split:], l, x, y, v, cl, ip, wantLine, wantX, wantY, wantVis)
+		}
+	}
+
+	// Carried ESC[? after RIS must also reach keyboard/mouse mode scanning on the next write.
+	pMouse := NewPaneVT(80, 24, 100)
+	defer pMouse.Close()
+	pMouse.Write([]byte(header + "x\x1bcABC\x1b[?"))
+	pMouse.Write([]byte("1000h\x1b[?1006hDEF\x1b[?9001l"))
+	if got := strings.TrimRight(pMouse.LineText(0), " "); got != "ABCDEF" {
+		t.Fatalf("split RIS + mouse mode line = %q, want ABCDEF", got)
+	}
+	if !pMouse.MouseTrackingEnabled() {
+		t.Fatal("expected split ESC[? + 1000h after RIS inside paint to enable mouse tracking")
+	}
+}
+
+func TestKittyDirectPlacementMidChunkDECSLRM(t *testing.T) {
+	// gh#51 (b): When DECLRMM (?69h) was enabled in an earlier chunk (full-width margins),
+	// a later chunk setting narrow DECSLRM (CSI Pl;Pr s — no ESC[?) and line-feeding at the
+	// bottom margin must not stay on the full-width fast path.
+	p := NewPaneVT(80, 24, 100)
+	defer p.Close()
+	p.SetGraphicsConfig(true, 10, 20, &testGraphicsSink{})
+
+	// Chunk 1: enable DECLRMM (margins remain full-width 0..80) and place images.
+	p.Write([]byte("\x1b[?69h"))
+	p.Write([]byte("\x1b[6;3H\x1b_Ga=T,i=30,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\"))  // col 2 (outside [9, 30))
+	p.Write([]byte("\x1b[6;16H\x1b_Ga=T,i=31,f=24,s=10,v=20,C=1,z=0;AAAA\x1b\\")) // col 15 (inside [9, 30))
+
+	// Chunk 2 (no ESC[?): narrow DECSLRM to cols 10..30 and emit 2 LFs at bottom row 24 inside margin.
+	p.Write([]byte("\x1b[10;30s\x1b[24;16H\n\n"))
+	rows := directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if len(rows) != 2 || rows[30] != 5 || rows[31] != 3 {
+		t.Fatalf("mid-chunk narrow DECSLRM 2xLF: rows = %v, want {30:5 31:3}", rows)
+	}
+
+	// Chunk 3 (no ESC[?): reset to full-width, re-narrow + 1 LF, then widen + 1 full-width LF.
+	// Narrow LF shifts only i=31 (3->2); full-width LF shifts both via scrollback (30: 5->4, 31: 2->1) without double-shift.
+	p.Write([]byte("\x1b[1;80s"))
+	p.Write([]byte("\x1b[10;30s\x1b[24;16H\n\x1b[1;80s\x1b[24;1H\n"))
+	rows = directPlacementRowByID(p.DirectPlacementsSnapshot())
+	if len(rows) != 2 || rows[30] != 4 || rows[31] != 1 {
+		t.Fatalf("mid-chunk narrow+widen DECSLRM (no double-shift): rows = %v, want {30:4 31:1}", rows)
+	}
+}
+
 func TestKittyFlushPendingDirectPlacementsRespectsDECSTBM(t *testing.T) {
 	p := NewPaneVT(80, 24, 100)
 	defer p.Close()
