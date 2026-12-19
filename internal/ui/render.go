@@ -2455,6 +2455,7 @@ func buildDrawerViewModel(st *state.AppState, cfg config.Config, mobile bool, do
 	if ws := st.CurrentWorkspace(); ws != nil {
 		wsName = ws.Name
 	}
+	cache := DrawerDetailCacheFor(&st.Drawer)
 	d := st.Drawer
 	panelMode := EffectiveDrawerPanelMode(st, mobile)
 	splitRatio := d.SplitRatio
@@ -2483,6 +2484,7 @@ func buildDrawerViewModel(st *state.AppState, cfg config.Config, mobile bool, do
 		FileSelected:     d.FileSelected,
 		FileScroll:       d.FileScroll,
 		Preview:          d.Preview,
+		PreviewRev:       d.PreviewGen,
 		PreviewScroll:    d.PreviewScroll,
 		PreviewCursor:    d.PreviewCursor,
 		PreviewWrap:      d.EffectivePreviewWrap(mobile),
@@ -2492,9 +2494,11 @@ func buildDrawerViewModel(st *state.AppState, cfg config.Config, mobile bool, do
 		ChangeScroll:     d.ChangeScroll,
 		ShowStaged:       d.ShowStaged,
 		Diff:             d.Diff,
+		DiffRev:          d.DiffGen,
 		DiffScroll:       d.DiffScroll,
 		DiffColScroll:    d.DiffColScroll,
 		DiffCursor:       d.DiffCursor,
+		DetailCache:      cache,
 	}
 }
 

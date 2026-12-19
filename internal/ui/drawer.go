@@ -59,6 +59,7 @@ type DrawerViewModel struct {
 	FileSelected     int
 	FileScroll       int
 	Preview          *workspace.FilePreview
+	PreviewRev       uint64
 	PreviewScroll    int
 	PreviewCursor    int // 1-based line, 0=none
 	PreviewWrap      bool
@@ -68,9 +69,11 @@ type DrawerViewModel struct {
 	ChangeScroll     int
 	ShowStaged       bool
 	Diff             *workspace.FileDiff
+	DiffRev          uint64
 	DiffScroll       int
 	DiffColScroll    int
 	DiffCursor       int // 0-based index into Diff.Lines, -1=none
+	DetailCache      *DrawerDetailCache
 }
 
 // DrawerGeometry holds the computed regions and hit-test targets for a rendered drawer frame.
@@ -1368,61 +1371,7 @@ func buildPreviewVisualLines(lines []string, maxW int) []previewVisualLine {
 // PreviewCursorMetrics computes the visual row index for cursorLine (1-based), total visual rows,
 // usable body rows (excluding any bottom horizontal scrollbar), and max horizontal scroll offset.
 func PreviewCursorMetrics(lines []string, totalLines, detailW, bodyH, cursorLine int, wrap bool) (cursorVisRow, totalRows, bodyRows, maxColScroll int) {
-	if bodyH <= 0 || len(lines) == 0 {
-		return 0, 0, maxInt(0, bodyH), 0
-	}
-	gutterW := previewGutterWidth(len(lines), totalLines)
-	if wrap {
-		textAvail := previewTextAvailWidth(detailW, gutterW, false)
-		vis := buildPreviewVisualLines(lines, textAvail)
-		if len(vis) > bodyH && detailW >= 4 {
-			textAvail = previewTextAvailWidth(detailW, gutterW, true)
-			vis = buildPreviewVisualLines(lines, textAvail)
-		}
-		totalRows = len(vis)
-		bodyRows = bodyH
-		targetIdx := cursorLine - 1
-		if targetIdx < 0 {
-			targetIdx = 0
-		}
-		if targetIdx >= len(lines) {
-			targetIdx = len(lines) - 1
-		}
-		for idx, vl := range vis {
-			if vl.lineIdx == targetIdx {
-				cursorVisRow = idx
-				break
-			}
-		}
-		return cursorVisRow, totalRows, bodyRows, 0
-	}
-
-	maxLineW := 0
-	for _, raw := range lines {
-		if w := runewidth.StringWidth(expandTabs(raw, 4)); w > maxLineW {
-			maxLineW = w
-		}
-	}
-	hasV := len(lines) > bodyH
-	textAvail := previewTextAvailWidth(detailW, gutterW, hasV)
-	bodyRows = bodyH
-	if maxLineW > textAvail && bodyH >= 2 {
-		bodyRows = bodyH - 1
-		hasV = len(lines) > bodyRows
-		textAvail = previewTextAvailWidth(detailW, gutterW, hasV)
-		if maxLineW > textAvail {
-			maxColScroll = maxLineW - textAvail
-		}
-	}
-	totalRows = len(lines)
-	cursorVisRow = cursorLine - 1
-	if cursorVisRow < 0 {
-		cursorVisRow = 0
-	}
-	if cursorVisRow >= totalRows {
-		cursorVisRow = totalRows - 1
-	}
-	return cursorVisRow, totalRows, bodyRows, maxColScroll
+	return previewCursorMetricsWithCache(nil, nil, lines, totalLines, 0, detailW, bodyH, cursorLine, wrap)
 }
 
 func diffGutterWidth(lines []workspace.DiffLine) int {
@@ -1499,68 +1448,10 @@ func buildDiffVisualLines(lines []workspace.DiffLine, codeAvail, hdrAvail int) [
 	return vis
 }
 
-func diffMaxOverflow(lines []workspace.DiffLine, detailW, gutterW int, hasVScroll bool) (maxOverflow, codeAvail int) {
-	codeAvail = diffTextAvailWidth(detailW, gutterW, hasVScroll, false)
-	hdrAvail := diffTextAvailWidth(detailW, gutterW, hasVScroll, true)
-	for _, dl := range lines {
-		avail := codeAvail
-		if dl.Kind == workspace.DiffMeta || dl.Kind == workspace.DiffHunkHeader {
-			avail = hdrAvail
-		}
-		if ov := runewidth.StringWidth(expandTabs(dl.Text, 4)) - avail; ov > maxOverflow {
-			maxOverflow = ov
-		}
-	}
-	return maxOverflow, codeAvail
-}
-
 // DiffCursorMetrics computes the visual row index for cursorIdx (0-based), total visual rows,
 // usable body rows (excluding any bottom horizontal scrollbar), and max horizontal scroll offset.
 func DiffCursorMetrics(lines []workspace.DiffLine, detailW, bodyH, cursorIdx int, wrap bool) (cursorVisRow, totalRows, bodyRows, maxColScroll int) {
-	if bodyH <= 0 || len(lines) == 0 {
-		return 0, 0, maxInt(0, bodyH), 0
-	}
-	gutterW := diffGutterWidth(lines)
-	targetIdx := cursorIdx
-	if targetIdx < 0 {
-		targetIdx = 0
-	}
-	if targetIdx >= len(lines) {
-		targetIdx = len(lines) - 1
-	}
-	if wrap {
-		codeAvail := diffTextAvailWidth(detailW, gutterW, false, false)
-		hdrAvail := diffTextAvailWidth(detailW, gutterW, false, true)
-		vis := buildDiffVisualLines(lines, codeAvail, hdrAvail)
-		if len(vis) > bodyH && detailW >= 4 {
-			codeAvail = diffTextAvailWidth(detailW, gutterW, true, false)
-			hdrAvail = diffTextAvailWidth(detailW, gutterW, true, true)
-			vis = buildDiffVisualLines(lines, codeAvail, hdrAvail)
-		}
-		totalRows = len(vis)
-		bodyRows = bodyH
-		for idx, vl := range vis {
-			if vl.lineIdx == targetIdx {
-				cursorVisRow = idx
-				break
-			}
-		}
-		return cursorVisRow, totalRows, bodyRows, 0
-	}
-
-	count := len(lines)
-	hasV := count > bodyH
-	maxOv, _ := diffMaxOverflow(lines, detailW, gutterW, hasV)
-	bodyRows = bodyH
-	if maxOv > 0 && bodyH >= 2 {
-		bodyRows = bodyH - 1
-		hasV = count > bodyRows
-		maxOv, _ = diffMaxOverflow(lines, detailW, gutterW, hasV)
-		if maxOv > 0 {
-			maxColScroll = maxOv
-		}
-	}
-	return targetIdx, count, bodyRows, maxColScroll
+	return diffCursorMetricsWithCache(nil, nil, lines, 0, detailW, bodyH, cursorIdx, wrap)
 }
 
 func prepareDetailState(vm DrawerViewModel, detailW, bodyH int) drawerDetailState {
@@ -1569,17 +1460,12 @@ func prepareDetailState(vm DrawerViewModel, detailW, bodyH int) drawerDetailStat
 	}
 	if vm.Tab == DrawerTabFiles {
 		if vm.Preview == nil || vm.Preview.Binary || vm.Preview.Image != nil {
+			vm.DetailCache.InvalidatePreview()
 			return drawerDetailState{bodyH: bodyH, bodyRows: bodyH}
 		}
 		lines := vm.Preview.Lines
-		digits := previewGutterWidth(len(lines), vm.Preview.TotalLines)
 		if vm.PreviewWrap {
-			textAvail := previewTextAvailWidth(detailW, digits, false)
-			vis := buildPreviewVisualLines(lines, textAvail)
-			if len(vis) > bodyH && detailW >= 4 {
-				textAvail = previewTextAvailWidth(detailW, digits, true)
-				vis = buildPreviewVisualLines(lines, textAvail)
-			}
+			vis, textAvail, digits := vm.DetailCache.previewWrapLayout(vm.Preview, lines, vm.Preview.TotalLines, vm.PreviewRev, detailW, bodyH)
 			count := len(vis)
 			scroll := clampScroll(vm.PreviewScroll, count, bodyH)
 			return drawerDetailState{
@@ -1596,12 +1482,7 @@ func prepareDetailState(vm DrawerViewModel, detailW, bodyH int) drawerDetailStat
 			}
 		}
 
-		maxLineW := 0
-		for _, raw := range lines {
-			if w := runewidth.StringWidth(expandTabs(raw, 4)); w > maxLineW {
-				maxLineW = w
-			}
-		}
+		maxLineW, digits := vm.DetailCache.previewNoWrapMaxWidth(vm.Preview, lines, vm.Preview.TotalLines, vm.PreviewRev)
 		count := len(lines)
 		hasV := count > bodyH
 		textAvail := previewTextAvailWidth(detailW, digits, hasV)
@@ -1642,19 +1523,12 @@ func prepareDetailState(vm DrawerViewModel, detailW, bodyH int) drawerDetailStat
 	}
 
 	if vm.Diff == nil || vm.Diff.Binary {
+		vm.DetailCache.InvalidateDiff()
 		return drawerDetailState{bodyH: bodyH, bodyRows: bodyH}
 	}
 	lines := vm.Diff.Lines
-	digits := diffGutterWidth(lines)
 	if vm.PreviewWrap {
-		codeAvail := diffTextAvailWidth(detailW, digits, false, false)
-		hdrAvail := diffTextAvailWidth(detailW, digits, false, true)
-		vis := buildDiffVisualLines(lines, codeAvail, hdrAvail)
-		if len(vis) > bodyH && detailW >= 4 {
-			codeAvail = diffTextAvailWidth(detailW, digits, true, false)
-			hdrAvail = diffTextAvailWidth(detailW, digits, true, true)
-			vis = buildDiffVisualLines(lines, codeAvail, hdrAvail)
-		}
+		vis, codeAvail, digits := vm.DetailCache.diffWrapLayout(vm.Diff, lines, vm.DiffRev, detailW, bodyH)
 		count := len(vis)
 		scroll := clampScroll(vm.DiffScroll, count, bodyH)
 		return drawerDetailState{
@@ -1671,16 +1545,17 @@ func prepareDetailState(vm DrawerViewModel, detailW, bodyH int) drawerDetailStat
 		}
 	}
 
+	digits, maxCodeLineW, maxHdrLineW := vm.DetailCache.diffNoWrapMetrics(vm.Diff, lines, vm.DiffRev)
 	count := len(lines)
 	hasV := count > bodyH
-	maxOv, codeAvail := diffMaxOverflow(lines, detailW, digits, hasV)
+	maxOv, codeAvail := diffMaxOverflowFromMaxWidths(maxCodeLineW, maxHdrLineW, detailW, digits, hasV)
 	bodyRows := bodyH
 	hasHScroll := false
 	hScrollMax := 0
 	if maxOv > 0 && bodyH >= 2 {
 		bodyRows = bodyH - 1
 		hasV = count > bodyRows
-		maxOv, codeAvail = diffMaxOverflow(lines, detailW, digits, hasV)
+		maxOv, codeAvail = diffMaxOverflowFromMaxWidths(maxCodeLineW, maxHdrLineW, detailW, digits, hasV)
 		if maxOv > 0 {
 			hasHScroll = true
 			hScrollMax = maxOv

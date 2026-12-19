@@ -514,6 +514,7 @@ type DrawerState struct {
 	Generation        uint64
 	PreviewGen        uint64
 	DiffGen           uint64
+	DetailCache       any // event-loop-owned *ui.DrawerDetailCache (not serialized)
 
 	// Files tab state
 	Filter           string

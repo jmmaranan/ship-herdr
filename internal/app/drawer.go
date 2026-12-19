@@ -312,6 +312,7 @@ func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
 		d.DiffColScroll = 0
 		d.DiffCursor = -1
 		d.ShowDetail = false
+		a.drawerDetailCache().InvalidateAll()
 	} else {
 		if d.FileSelected >= 0 && d.FileSelected < len(d.TreeEntries) {
 			prevFilePath = d.TreeEntries[d.FileSelected].RelPath
@@ -442,6 +443,7 @@ func (a *App) clampDrawerSelections() {
 		d.Diff = nil
 		d.DiffPath = ""
 		d.DiffCursor = -1
+		a.drawerDetailCache().InvalidateDiff()
 	} else {
 		if d.ChangeSelected < 0 {
 			d.ChangeSelected = 0
@@ -528,6 +530,7 @@ func (a *App) ensureSelectedDrawerDetail(ctx context.Context) {
 			d.Diff = nil
 			d.DiffPath = ""
 			d.DiffCursor = -1
+			a.drawerDetailCache().InvalidateDiff()
 		}
 		return
 	}
@@ -579,6 +582,7 @@ func (a *App) loadDrawerPreviewAtLine(ctx context.Context, relPath string, openD
 			cur.Error = ""
 			cp := prev
 			cur.Preview = &cp
+			a.drawerDetailCache().InvalidatePreview()
 			cur.PreviewPath = relPath
 			cur.PreviewScroll = 0
 			cur.PreviewColScroll = 0
@@ -593,7 +597,7 @@ func (a *App) loadDrawerPreviewAtLine(ctx context.Context, relPath string, openD
 				cur.PreviewCursor = cursorLine
 				if targetLine > 0 {
 					detailW, viewH := a.drawerDetailBodySize()
-					visRow, _, bodyRows, _ := ui.PreviewCursorMetrics(prev.Lines, prev.TotalLines, detailW, viewH, cursorLine, cur.EffectivePreviewWrap(a.geom.IsMobile))
+					visRow, _, bodyRows, _ := a.drawerDetailCache().PreviewCursorMetrics(cur.Preview, cur.PreviewGen, detailW, viewH, cursorLine, cur.EffectivePreviewWrap(a.geom.IsMobile))
 					cur.PreviewScroll = visRow - bodyRows/3
 					a.clampDrawerDetailScroll()
 				}
@@ -750,6 +754,7 @@ func (a *App) loadDrawerDiff(ctx context.Context, cf workspace.ChangedFile, stag
 			cur.Error = ""
 			cp := diff
 			cur.Diff = &cp
+			a.drawerDetailCache().InvalidateDiff()
 			cur.DiffPath = cf.Path
 			cur.DiffStaged = staged
 			cur.DiffScroll = 0
@@ -844,9 +849,13 @@ func (a *App) jumpDrawerHunk(delta int) {
 	}
 	d.DiffCursor = targetIdx
 	detailW, viewH := a.drawerDetailBodySize()
-	visRow, _, _, _ := ui.DiffCursorMetrics(d.Diff.Lines, detailW, viewH, targetIdx, d.EffectivePreviewWrap(a.geom.IsMobile))
+	visRow, _, _, _ := a.drawerDetailCache().DiffCursorMetrics(d.Diff, d.DiffGen, detailW, viewH, targetIdx, d.EffectivePreviewWrap(a.geom.IsMobile))
 	d.DiffScroll = visRow
 	a.clampDrawerDetailScroll()
+}
+
+func (a *App) drawerDetailCache() *ui.DrawerDetailCache {
+	return ui.DrawerDetailCacheFor(&a.state.Drawer)
 }
 
 func (a *App) drawerDetailBodySize() (detailW, bodyH int) {
@@ -873,6 +882,7 @@ func (a *App) toggleDrawerPreviewWrap() {
 	d.PreviewWrapSet = true
 	d.PreviewColScroll = 0
 	d.DiffColScroll = 0
+	a.drawerDetailCache().InvalidateAll()
 	a.ensureDrawerDetailCursorVisible()
 	if next {
 		a.state.SetToast("Soft wrap: on", false, 1500*time.Millisecond)
@@ -891,7 +901,7 @@ func (a *App) scrollDrawerPreviewHorizontal(delta int) {
 		if d.Preview == nil || d.Preview.Binary || d.Preview.Image != nil {
 			return
 		}
-		_, _, _, maxCol := ui.PreviewCursorMetrics(d.Preview.Lines, d.Preview.TotalLines, detailW, bodyH, d.PreviewCursor, false)
+		_, _, _, maxCol := a.drawerDetailCache().PreviewCursorMetrics(d.Preview, d.PreviewGen, detailW, bodyH, d.PreviewCursor, false)
 		if maxCol <= 0 {
 			d.PreviewColScroll = 0
 			return
@@ -908,7 +918,7 @@ func (a *App) scrollDrawerPreviewHorizontal(delta int) {
 	if d.Diff == nil || d.Diff.Binary {
 		return
 	}
-	_, _, _, maxCol := ui.DiffCursorMetrics(d.Diff.Lines, detailW, bodyH, d.DiffCursor, false)
+	_, _, _, maxCol := a.drawerDetailCache().DiffCursorMetrics(d.Diff, d.DiffGen, detailW, bodyH, d.DiffCursor, false)
 	if maxCol <= 0 {
 		d.DiffColScroll = 0
 		return
@@ -982,7 +992,7 @@ func (a *App) clampDrawerDetailScroll() {
 			d.PreviewCursor = n
 		}
 		wrap := d.EffectivePreviewWrap(a.geom.IsMobile)
-		_, totalRows, bodyRows, maxCol := ui.PreviewCursorMetrics(d.Preview.Lines, d.Preview.TotalLines, detailW, viewH, d.PreviewCursor, wrap)
+		_, totalRows, bodyRows, maxCol := a.drawerDetailCache().PreviewCursorMetrics(d.Preview, d.PreviewGen, detailW, viewH, d.PreviewCursor, wrap)
 		maxScroll := totalRows - bodyRows
 		if maxScroll < 0 {
 			maxScroll = 0
@@ -1024,7 +1034,7 @@ func (a *App) clampDrawerDetailScroll() {
 			d.DiffCursor = n - 1
 		}
 		wrap := d.EffectivePreviewWrap(a.geom.IsMobile)
-		_, totalRows, bodyRows, maxCol := ui.DiffCursorMetrics(d.Diff.Lines, detailW, viewH, d.DiffCursor, wrap)
+		_, totalRows, bodyRows, maxCol := a.drawerDetailCache().DiffCursorMetrics(d.Diff, d.DiffGen, detailW, viewH, d.DiffCursor, wrap)
 		maxScroll := totalRows - bodyRows
 		if maxScroll < 0 {
 			maxScroll = 0
@@ -1053,7 +1063,7 @@ func (a *App) ensureDrawerDetailCursorVisible() {
 	detailW, viewH := a.drawerDetailBodySize()
 	if d.Tab == int(ui.DrawerTabFiles) && d.Preview != nil && d.PreviewCursor > 0 {
 		wrap := d.EffectivePreviewWrap(a.geom.IsMobile)
-		row, _, bodyRows, _ := ui.PreviewCursorMetrics(d.Preview.Lines, d.Preview.TotalLines, detailW, viewH, d.PreviewCursor, wrap)
+		row, _, bodyRows, _ := a.drawerDetailCache().PreviewCursorMetrics(d.Preview, d.PreviewGen, detailW, viewH, d.PreviewCursor, wrap)
 		if row < d.PreviewScroll {
 			d.PreviewScroll = row
 		}
@@ -1062,7 +1072,7 @@ func (a *App) ensureDrawerDetailCursorVisible() {
 		}
 	} else if d.Tab == int(ui.DrawerTabChanges) && d.Diff != nil && d.DiffCursor >= 0 {
 		wrap := d.EffectivePreviewWrap(a.geom.IsMobile)
-		row, _, bodyRows, _ := ui.DiffCursorMetrics(d.Diff.Lines, detailW, viewH, d.DiffCursor, wrap)
+		row, _, bodyRows, _ := a.drawerDetailCache().DiffCursorMetrics(d.Diff, d.DiffGen, detailW, viewH, d.DiffCursor, wrap)
 		if row < d.DiffScroll {
 			d.DiffScroll = row
 		}
