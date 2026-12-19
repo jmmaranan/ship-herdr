@@ -246,55 +246,160 @@ func filterEnv(env []string, dropKeys ...string) []string {
 	return out
 }
 
-func isAllowedNoticeExt(ext string) bool {
+func isDocNoticeExt(ext string) bool {
 	switch ext {
-	case "", ".TXT", ".MD", ".RST", ".ADOC", ".HTML",
-		".MIT", ".APACHE", ".APACHE2", ".BSD", ".ISC", ".GPL", ".LGPL", ".MPL", ".MPL2", ".CC0", ".0BSD", ".UNLICENSE":
+	case ".TXT", ".MD", ".RST", ".ADOC", ".HTML":
 		return true
-	}
-	if len(ext) > 1 && ext[0] == '.' {
-		allDigits := true
-		for i := 1; i < len(ext); i++ {
-			if ext[i] < '0' || ext[i] > '9' {
-				allDigits = false
-				break
-			}
-		}
-		return allDigits
 	}
 	return false
 }
 
-func noticePriority(name string) (int, bool) {
-	upper := strings.ToUpper(name)
-	ext := filepath.Ext(upper)
-	if !isAllowedNoticeExt(ext) {
-		return 0, false
+func isLicenseQualifierExt(ext string) bool {
+	switch ext {
+	case ".MIT", ".APACHE", ".APACHE2", ".BSD", ".ISC", ".GPL", ".LGPL", ".MPL", ".MPL2",
+		".CC0", ".0BSD", ".UNLICENSE", ".LESSER", ".LIB":
+		return true
 	}
-	base := strings.TrimSuffix(upper, ext)
-	// Reject multi-dot names such as LICENSE.foo.txt or license.gen.go.
-	if strings.ContainsRune(base, '.') {
-		return 0, false
-	}
-	matchStem := func(stem string) bool {
-		if base == stem {
-			return true
-		}
-		if strings.HasPrefix(base, stem) {
-			next := base[len(stem)]
-			return next == '-' || next == '_'
-		}
+	if len(ext) <= 1 || ext[0] != '.' {
 		return false
 	}
-	switch {
-	case matchStem("NOTICE"):
-		return 0, true
-	case matchStem("LICENSE"), matchStem("LICENCE"):
-		return 1, true
-	case matchStem("COPYING"):
-		return 2, true
-	case matchStem("PATENTS"):
-		return 3, true
+	v := ext[1:]
+	if isAllDigits(v) {
+		return true
+	}
+	return len(v) > 1 && v[0] == 'V' && isAllDigits(v[1:])
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// isVersionedQualifier reports whether s (uppercase qualifier after stripping the
+// notice stem/separator and any trailing doc ext) ends in a dotted numeric version
+// such as "2.0", "2.0.1", "V2.0", "APACHE-2.0", "GPL-V3.0", or "CC-BY-4.0".
+// It splits on '.', requires all segments after the first dot to be digits (rejecting
+// code extensions like "2.0.GO"), peels the major-version digits off parts[0], and
+// checks that any remaining prefix is empty, "V", or "<[A-Z0-9_-]+>[-_][V]".
+func isVersionedQualifier(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	for _, p := range parts[1:] {
+		if !isAllDigits(p) {
+			return false
+		}
+	}
+	head := parts[0]
+	if head == "" || head[len(head)-1] < '0' || head[len(head)-1] > '9' {
+		return false
+	}
+	i := len(head) - 1
+	for i >= 0 && head[i] >= '0' && head[i] <= '9' {
+		i--
+	}
+	prefix := head[:i+1]
+	if prefix == "" || prefix == "V" {
+		return true
+	}
+	if prefix[len(prefix)-1] == 'V' && len(prefix) >= 2 && (prefix[len(prefix)-2] == '-' || prefix[len(prefix)-2] == '_') {
+		prefix = prefix[:len(prefix)-1]
+	}
+	if len(prefix) < 2 {
+		return false
+	}
+	if prefix[len(prefix)-1] != '-' && prefix[len(prefix)-1] != '_' {
+		return false
+	}
+	if prefix[0] == '-' || prefix[0] == '_' {
+		return false
+	}
+	for j := 0; j < len(prefix)-1; j++ {
+		c := prefix[j]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func matchNoticeStem(upper string) (rest string, prio int, ok bool) {
+	stems := []struct {
+		name string
+		prio int
+	}{
+		{"NOTICES", 0},
+		{"NOTICE", 0},
+		{"UNLICENSE", 1},
+		{"LICENSE", 1},
+		{"LICENCE", 1},
+		{"COPYING", 2},
+		{"PATENTS", 3},
+	}
+	for _, st := range stems {
+		if upper == st.name {
+			return "", st.prio, true
+		}
+		if strings.HasPrefix(upper, st.name) {
+			sep := upper[len(st.name)]
+			if sep == '.' || sep == '-' || sep == '_' {
+				return upper[len(st.name):], st.prio, true
+			}
+		}
+	}
+	return "", 0, false
+}
+
+func noticePriority(name string) (int, bool) {
+	upper := strings.ToUpper(name)
+	rest, prio, ok := matchNoticeStem(upper)
+	if !ok {
+		return 0, false
+	}
+	if rest == "" {
+		return prio, true
+	}
+
+	// Strip one optional trailing documentation extension (e.g. .TXT, .MD).
+	rem := rest
+	if ext := filepath.Ext(rem); isDocNoticeExt(ext) {
+		rem = strings.TrimSuffix(rem, ext)
+	}
+	if rem == "" {
+		return prio, true
+	}
+	if len(rem) < 2 {
+		return 0, false
+	}
+
+	switch rem[0] {
+	case '-', '_':
+		if !strings.ContainsRune(rem, '.') {
+			return prio, true
+		}
+		if isVersionedQualifier(rem[1:]) {
+			return prio, true
+		}
+		return 0, false
+	case '.':
+		if !strings.ContainsRune(rem[1:], '.') {
+			if isLicenseQualifierExt(rem) {
+				return prio, true
+			}
+			return 0, false
+		}
+		if isVersionedQualifier(rem[1:]) {
+			return prio, true
+		}
+		return 0, false
 	default:
 		return 0, false
 	}
