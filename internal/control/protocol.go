@@ -428,6 +428,14 @@ func BuiltinCommands() []CommandSpec {
 			},
 		},
 		{
+			Name:        "agent.resume_clear",
+			Description: "Clear saved agent resume metadata (LastAgent, PendingResume, and hc ship.resume_* labels)",
+			Args: []CommandArg{
+				{Name: "terminal", Type: "string", Description: "Terminal address to clear (required unless all is true)"},
+				{Name: "all", Type: "bool", Description: "Clear resume metadata across all panes (required when terminal is omitted)"},
+			},
+		},
+		{
 			Name:        "ui.sidebar",
 			Description: "Show, hide, toggle, or configure sidebar (or mobile Inbox) grouping, sorting, and filtering",
 			Args: []CommandArg{

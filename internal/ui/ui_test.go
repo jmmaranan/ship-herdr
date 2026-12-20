@@ -4584,6 +4584,9 @@ func TestBoardAndPaneMenuResumeActions(t *testing.T) {
 		if !hasBtn(g1.Modal.Buttons, "pane:resume") {
 			t.Errorf("PaneList %dx%d on interrupted pane t1: missing pane:resume in %+v", sz[0], sz[1], g1.Modal.Buttons)
 		}
+		if !hasBtn(g1.Modal.Buttons, "pane:clear_resume") {
+			t.Errorf("PaneList %dx%d on interrupted pane t1: missing pane:clear_resume in %+v", sz[0], sz[1], g1.Modal.Buttons)
+		}
 		if !strings.Contains(screenText(sim), "↻") {
 			t.Errorf("PaneList %dx%d on interrupted pane t1: missing '↻' badge", sz[0], sz[1])
 		}
@@ -4593,6 +4596,22 @@ func TestBoardAndPaneMenuResumeActions(t *testing.T) {
 		if hasBtn(g2.Modal.Buttons, "pane:resume") {
 			t.Errorf("PaneList %dx%d on normal pane t2: unexpected pane:resume in %+v", sz[0], sz[1], g2.Modal.Buttons)
 		}
+		if hasBtn(g2.Modal.Buttons, "pane:clear_resume") {
+			t.Errorf("PaneList %dx%d on normal pane t2: unexpected pane:clear_resume in %+v", sz[0], sz[1], g2.Modal.Buttons)
+		}
+	}
+
+	// 2b. LabelOnly PendingResume summary shows the exact command.
+	lblSummary := formatPendingResumeSummary(&state.PendingAgentResume{
+		AgentKey:  "antigravity",
+		AgentName: "Antigravity",
+		SessionID: "conv-label-99",
+		Argv:      []string{"agy", "--conversation", "conv-label-99"},
+		ExactID:   true,
+		LabelOnly: true,
+	})
+	if !strings.Contains(lblSummary, "agy --conversation conv-label-99") {
+		t.Errorf("LabelOnly summary = %q, want exact command", lblSummary)
 	}
 
 	// 3. Sidebar Agent Row Actions: row:agent_resume present iff RowActionPendingResume != nil.

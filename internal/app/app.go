@@ -283,55 +283,59 @@ type App struct {
 	postClosed bool
 	postWake   chan struct{}
 
-	renderWake         chan struct{}
-	resizeWake         chan struct{}
-	dirty              atomic.Bool
-	reconnecting       atomic.Bool
-	persistInFlight    bool
-	quit               bool
-	prefixPrevMode     state.InputMode
-	drag               mouseDragState
-	mouseCapPane       layout.PaneID
-	mouseCapBtn        int
-	mouseCapRect       layout.Rect
-	mouseCapLastCol    int
-	mouseCapLastRow    int
-	mouseCapLastMods   tcell.ModMask
-	mouseCapSwallow    bool
-	mouseHoverPane     layout.PaneID
-	mouseHoverCol      int
-	mouseHoverRow      int
-	mouseHoverMods     tcell.ModMask
-	mouseMotionEnabled bool
-	mouseSendFn        func(layout.PaneID, []byte) // optional test hook overriding stream.SendInput
-	lastClickAt        time.Time
-	lastClickPane      layout.PaneID
-	lastClickRow       int
-	lastClickCol       int
-	lastClickCount     int
-	modalMouseDown     bool
-	modalDragActive    bool
-	modalDragModal     *state.ModalState
-	modalDragLastY     int
-	modalDragMoved     bool
-	modalDragHitIdx    int
-	modalDragHitAddr   string
-	snoozeTimer        *time.Timer
-	snoozeTimerDue     time.Time
-	snoozeTimerGen     uint64
-	pasteBuf           strings.Builder
-	inPaste            bool
-	lastSaveAt         time.Time
-	paneCache          ui.PaneRenderCache
-	gfxMgr             *hostGraphicsManager
-	gfxTestSink        io.Writer
-	directPlaced       map[hostDirectKey]placedDirectState
-	failedFirstTasks   map[string]string
-	outputWatches      map[string]outputWatchEntry
-	outputWatchSeq     uint64
-	pendingSquadPanes  []state.SquadPaneSpec
-	cliPromptSeq       uint64
-	cliPromptWaiters   map[uint64]chan cliPromptResult
+	renderWake          chan struct{}
+	resizeWake          chan struct{}
+	dirty               atomic.Bool
+	reconnecting        atomic.Bool
+	persistInFlight     bool
+	quit                bool
+	prefixPrevMode      state.InputMode
+	drag                mouseDragState
+	mouseCapPane        layout.PaneID
+	mouseCapBtn         int
+	mouseCapRect        layout.Rect
+	mouseCapLastCol     int
+	mouseCapLastRow     int
+	mouseCapLastMods    tcell.ModMask
+	mouseCapSwallow     bool
+	mouseHoverPane      layout.PaneID
+	mouseHoverCol       int
+	mouseHoverRow       int
+	mouseHoverMods      tcell.ModMask
+	mouseMotionEnabled  bool
+	mouseSendFn         func(layout.PaneID, []byte) // optional test hook overriding stream.SendInput
+	lastClickAt         time.Time
+	lastClickPane       layout.PaneID
+	lastClickRow        int
+	lastClickCol        int
+	lastClickCount      int
+	modalMouseDown      bool
+	modalDragActive     bool
+	modalDragModal      *state.ModalState
+	modalDragLastY      int
+	modalDragMoved      bool
+	modalDragHitIdx     int
+	modalDragHitAddr    string
+	snoozeTimer         *time.Timer
+	snoozeTimerDue      time.Time
+	snoozeTimerGen      uint64
+	pasteBuf            strings.Builder
+	inPaste             bool
+	lastSaveAt          time.Time
+	paneCache           ui.PaneRenderCache
+	gfxMgr              *hostGraphicsManager
+	gfxTestSink         io.Writer
+	directPlaced        map[hostDirectKey]placedDirectState
+	failedFirstTasks    map[string]string
+	outputWatches       map[string]outputWatchEntry
+	outputWatchSeq      uint64
+	pendingSquadPanes   []state.SquadPaneSpec
+	cliPromptSeq        uint64
+	cliPromptWaiters    map[uint64]chan cliPromptResult
+	procInspectFn       func(uint32) (uint32, []string, bool) // optional test hook overriding inspectLocalProcess
+	clearResumeLabelsFn func(string)                          // optional test hook overriding clearResumeLabelsAsync
+	staggerResumeFn     func([]string)                        // optional test hook observing auto-resume dispatches
+	resumeOwnerCache    map[string]resumeOwnerVerdict
 }
 
 type outputWatchEntry struct {

@@ -82,6 +82,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		{ID: "cmd:drawer_refresh", Category: "Drawer", Label: "Refresh Files & Changes drawer"},
 		{ID: "cmd:squad", Category: "Agent", Label: "Launch Multi-Agent Squad Tab (pick models & splits)"},
 		{ID: "cmd:resume_agents", Category: "Agent", Label: "Resume interrupted agents"},
+		{ID: "cmd:clear_resume", Category: "Agent", Label: "Clear resume metadata"},
 		{ID: "cmd:save_recipe", Category: "Recipe", Label: "Save current workspace as recipe"},
 		{ID: "cmd:watch_output", Category: "Pane", Label: "Watch pane output for text (notify on match)"},
 		{ID: "cmd:put_file", Category: "Pane", Label: "Send local file to focused pane (hc put)"},
@@ -279,6 +280,13 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		a.state.SetToast("Pick agents: ^l model · ^a add to squad · ^k task · Enter launch", false, 3500*time.Millisecond)
 	case it.ID == "cmd:resume_agents":
 		a.resumeAllPendingAgents(ctx)
+	case it.ID == "cmd:clear_resume":
+		addr, err := a.clearPaneResumeMetadata("")
+		if err != nil {
+			a.state.SetToast("Clear resume metadata: "+err.Error(), true, 3*time.Second)
+		} else {
+			a.state.SetToast("Cleared resume metadata for "+addr, false, 2500*time.Millisecond)
+		}
 	case it.ID == "cmd:save_recipe":
 		defName := ""
 		if ws := a.state.CurrentWorkspace(); ws != nil {

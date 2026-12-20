@@ -1072,6 +1072,35 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		}
 		return control.Response{OK: true, Data: map[string]any{"resumed": resumed, "skipped": skipped}}
 
+	case "agent.resume_clear":
+		target := strings.TrimSpace(argString(args, "terminal"))
+		if target == "" {
+			target = strings.TrimSpace(argString(args, "id"))
+		}
+		clearAll := argBool(args, "all", false)
+		if target != "" && clearAll {
+			return control.Response{OK: false, Error: "agent.resume_clear: cannot combine terminal with all=true"}
+		}
+		if target == "" && !clearAll {
+			return control.Response{OK: false, Error: "agent.resume_clear: specify terminal or all=true"}
+		}
+		if target != "" {
+			addr, err := a.clearPaneResumeMetadata(target)
+			if err != nil {
+				return control.Response{OK: false, Error: err.Error()}
+			}
+			a.state.SetToast("Cleared resume metadata for "+addr, false, 2500*time.Millisecond)
+			return control.Response{OK: true, Data: map[string]any{"cleared": []string{addr}}}
+		}
+		cleared := a.clearAllResumeMetadata()
+		if cleared == nil {
+			cleared = []string{}
+		}
+		if len(cleared) > 0 {
+			a.state.SetToast(fmt.Sprintf("Cleared resume metadata for %d pane(s)", len(cleared)), false, 2500*time.Millisecond)
+		}
+		return control.Response{OK: true, Data: map[string]any{"cleared": cleared}}
+
 	case "ui.sidebar":
 		mode := strings.ToLower(strings.TrimSpace(argString(args, "mode")))
 		_, hasGroup := args["group"]

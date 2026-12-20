@@ -11,6 +11,7 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/programs"
+	"github.com/jmmaranan/ship-herdr/internal/resume"
 	"github.com/jmmaranan/ship-herdr/internal/state"
 )
 
@@ -1204,6 +1205,7 @@ func renderPaneListModal(
 			selPane = tab.Panes[paneIDs[m.Selected]]
 		}
 		hasPendingResume := selPane != nil && selPane.PendingResume != nil
+		hasResumeMeta := selPane != nil && (selPane.PendingResume != nil || selPane.LastAgent != nil || hasTerminalResumeLabels(st.Terminals[selPane.TerminalAddr]))
 		resumeTone := ChipSuccess
 		if hasPendingResume && selPane.PendingResume.NeedsPick {
 			resumeTone = ChipIdle
@@ -1220,6 +1222,9 @@ func renderPaneListModal(
 			}
 			if hasPendingResume {
 				btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Resume", HotkeyIdx: -1, Tone: resumeTone}})
+			}
+			if hasResumeMeta {
+				btns = append(btns, modalActionBtn{"pane:clear_resume", HotkeyChip{KeyHint: "C", Label: "Clear Resume", HotkeyIdx: -1, Tone: ChipIdle}})
 			}
 			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "V-Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			btns = append(btns, modalActionBtn{"pane:split_h", HotkeyChip{KeyHint: "-", Label: "H-Split", HotkeyIdx: -1, Tone: ChipIdle}})
@@ -1240,6 +1245,9 @@ func renderPaneListModal(
 			if hasPendingResume {
 				btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Resume", HotkeyIdx: -1, Tone: resumeTone}})
 			}
+			if hasResumeMeta {
+				btns = append(btns, modalActionBtn{"pane:clear_resume", HotkeyChip{KeyHint: "C", Label: "Clr Res", HotkeyIdx: -1, Tone: ChipIdle}})
+			}
 			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "V-Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			btns = append(btns, modalActionBtn{"pane:split_h", HotkeyChip{KeyHint: "-", Label: "H-Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			if multiOrZoomed {
@@ -1256,6 +1264,9 @@ func renderPaneListModal(
 			if hasPendingResume {
 				btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Resume", HotkeyIdx: -1, Tone: resumeTone}})
 			}
+			if hasResumeMeta {
+				btns = append(btns, modalActionBtn{"pane:clear_resume", HotkeyChip{KeyHint: "C", Label: "Clr", HotkeyIdx: -1, Tone: ChipIdle}})
+			}
 			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Ren", HotkeyIdx: -1, Tone: ChipIdle}})
@@ -1268,6 +1279,9 @@ func renderPaneListModal(
 			if hasPendingResume {
 				btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Res", HotkeyIdx: -1, Tone: resumeTone}})
 			}
+			if hasResumeMeta {
+				btns = append(btns, modalActionBtn{"pane:clear_resume", HotkeyChip{KeyHint: "C", Label: "Clr", HotkeyIdx: -1, Tone: ChipIdle}})
+			}
 			btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Spl", HotkeyIdx: -1, Tone: ChipIdle}})
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Ren", HotkeyIdx: -1, Tone: ChipIdle}})
@@ -1278,4 +1292,11 @@ func renderPaneListModal(
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 	return mg
+}
+
+func hasTerminalResumeLabels(t *hc.Terminal) bool {
+	if t == nil {
+		return false
+	}
+	return resume.HasAnyLabel(t.Labels)
 }

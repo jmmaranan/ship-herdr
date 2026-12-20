@@ -435,7 +435,7 @@ _ship_completions() {
       ;;
     resume)
       if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "--json --text --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "--clear --all --json --text --help" -- "$cur") )
       else
         COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
       fi
@@ -895,6 +895,8 @@ _ship() {
           ;;
         resume)
           _arguments \
+            '--clear[Clear saved resume metadata and hc ship.resume_* labels]' \
+            '--all[With --clear, clear resume metadata across all panes]' \
             '--json[Force JSON output]' \
             '--text[Force human-readable output]' \
             '(-h --help)'{-h,--help}'[Show help]' \
@@ -1144,7 +1146,9 @@ complete -c ship -n '__fish_seen_subcommand_from hook; and not __fish_seen_subco
 complete -c ship -n '__fish_seen_subcommand_from hook; and __fish_seen_subcommand_from install uninstall status' -a 'claude antigravity agy codex all' -d 'Target agent'
 complete -c ship -n '__fish_seen_subcommand_from hook' -l dry-run -d 'Preview hook changes without writing'
 complete -c ship -n '__fish_seen_subcommand_from hook' -l settings -r -F -d 'Override hook config file path (single agent)'
-complete -c ship -n '__fish_seen_subcommand_from resume' -a '(__ship_targets)' -d 'Target terminal to resume'
+complete -c ship -n '__fish_seen_subcommand_from resume' -l clear -d 'Clear saved resume metadata and hc ship.resume_* labels'
+complete -c ship -n '__fish_seen_subcommand_from resume' -l all -d 'With --clear, clear resume metadata across all panes'
+complete -c ship -n '__fish_seen_subcommand_from resume' -a '(__ship_targets)' -d 'Target terminal to resume or clear'
 complete -c ship -n '__fish_seen_subcommand_from resume-emit' -l pid -r -d 'Owner process PID'
 complete -c ship -n '__fish_seen_subcommand_from resume-emit' -l cwd -r -a '(__fish_complete_directories)' -d 'Working directory'
 complete -c ship -n '__fish_seen_subcommand_from resume-emit' -l agent -r -a 'claude antigravity agy codex gemini' -d 'Canonical agent key'

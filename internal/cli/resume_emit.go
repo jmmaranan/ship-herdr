@@ -37,9 +37,12 @@ Flags:
   --tty <path>         Override TTY device path for OSC 7577 output (default: /dev/tty)`
 
 const resumeUsage = `usage: ship resume [terminal]
+       ship resume --clear (<terminal> | --all)
 
-Resume interrupted coding agent(s) in a running ship session (Layer 2 fallback).
-Without arguments, resumes all safely resumable interrupted panes.`
+Resume interrupted coding agent(s) in a running ship session (Layer 2 fallback),
+or clear saved resume metadata and hc ship.resume_* labels with --clear.
+Without a terminal argument, resume operates on all safely resumable panes;
+--clear requires either a target terminal or --all.`
 
 func runResume(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
@@ -47,21 +50,53 @@ func runResume(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 		fmt.Fprintln(stdout, resumeUsage)
 		return 0
 	}
-	cmdArgs := map[string]any{}
-	if len(args) > 1 {
-		fmt.Fprintf(stderr, "ship resume: unexpected argument %q\n", args[1])
-		return 2
-	}
-	if len(args) == 1 {
-		if strings.HasPrefix(args[0], "-") {
-			fmt.Fprintf(stderr, "ship resume: unknown flag %q\n", args[0])
+	clearMode := false
+	allMode := false
+	target := ""
+	for _, a := range args {
+		switch {
+		case a == "--clear":
+			clearMode = true
+		case a == "--all":
+			allMode = true
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(stderr, "ship resume: unknown flag %q\n", a)
+			return 2
+		case target == "":
+			target = a
+		default:
+			fmt.Fprintf(stderr, "ship resume: unexpected argument %q\n", a)
 			return 2
 		}
-		cmdArgs["terminal"] = args[0]
+	}
+	if allMode && !clearMode {
+		fmt.Fprintln(stderr, "ship resume: --all is only valid with --clear")
+		return 2
+	}
+	if clearMode {
+		if target != "" && allMode {
+			fmt.Fprintln(stderr, "ship resume --clear: cannot combine --all with a terminal argument")
+			return 2
+		}
+		if target == "" && !allMode {
+			fmt.Fprintln(stderr, "ship resume --clear: specify a terminal address or pass --all to clear every pane")
+			return 2
+		}
+	}
+	cmdArgs := map[string]any{}
+	if target != "" {
+		cmdArgs["terminal"] = target
+	}
+	if allMode {
+		cmdArgs["all"] = true
+	}
+	command := "agent.resume"
+	if clearMode {
+		command = "agent.resume_clear"
 	}
 	rep, err := sendControl(ctx, opts, control.Request{
 		Op:      "do",
-		Command: "agent.resume",
+		Command: command,
 		Args:    cmdArgs,
 	})
 	if err != nil {
@@ -74,6 +109,18 @@ func runResume(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 	}
 	if opts.wantJSON() {
 		return writePrettyJSON(stdout, rep.Data)
+	}
+	if clearMode {
+		var out struct {
+			Cleared []string `json:"cleared"`
+		}
+		_ = json.Unmarshal(rep.Data, &out)
+		if len(out.Cleared) == 0 {
+			fmt.Fprintln(stdout, "no resume metadata to clear")
+			return 0
+		}
+		fmt.Fprintf(stdout, "cleared resume metadata for %s\n", strings.Join(out.Cleared, ", "))
+		return 0
 	}
 	var out struct {
 		Resumed []string `json:"resumed"`
@@ -378,19 +425,21 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 	if addr := opts.callerTerminal(); addr != "" {
 		labels := map[string]string{}
 		if clearMode {
-			labels["ship.resume_agent"] = ""
-			labels["ship.resume_id"] = ""
-			labels["ship.resume_argv"] = ""
-			labels["ship.resume_shell_pid"] = ""
+			for _, k := range resume.AllLabelKeys {
+				labels[k] = ""
+			}
 		} else {
 			if agentKey != "" {
-				labels["ship.resume_agent"] = agentKey
+				labels[resume.LabelAgent] = agentKey
 			}
 			if resume.ValidSessionID(sessionID) {
-				labels["ship.resume_id"] = sessionID
+				labels[resume.LabelID] = sessionID
 			}
 			if rawArgv, err := json.Marshal(argv); err == nil {
-				labels["ship.resume_argv"] = string(rawArgv)
+				labels[resume.LabelArgv] = string(rawArgv)
+			}
+			if pid > 0 {
+				labels[resume.LabelOwnerPID] = strconv.Itoa(pid)
 			}
 		}
 		if len(labels) > 0 {
@@ -403,7 +452,7 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 			if err == nil {
 				if !clearMode {
 					if term, gerr := client.GetTerminal(lctx, addr); gerr == nil && term.PID != nil && *term.PID > 0 {
-						labels["ship.resume_shell_pid"] = strconv.FormatUint(uint64(*term.PID), 10)
+						labels[resume.LabelShellPID] = strconv.FormatUint(uint64(*term.PID), 10)
 					}
 				}
 				if err := client.LabelTerminal(lctx, addr, labels); err == nil {

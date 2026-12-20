@@ -3,12 +3,16 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gdamore/tcell/v2"
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
+	"github.com/jmmaranan/ship-herdr/internal/control"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/state"
@@ -567,5 +571,468 @@ func TestEvaluatePendingResumesLabelFallbackAndNeedsPickSafety(t *testing.T) {
 	a.updatePaneAgentSession("t2")
 	if p2.PendingResume == nil || p2.PendingResume.NeedsPick || !p2.PendingResume.ExactID || !slices.Equal(p2.PendingResume.Argv, []string{"agy", "--conversation", "conv-t2-exact"}) {
 		t.Fatalf("expected t2 to upgrade on its own exact labels, got %+v", p2.PendingResume)
+	}
+}
+
+func TestStaleForeignLabelsSelfHealOnLiveAgent(t *testing.T) {
+	// gh#48 (a): live agent observing foreign labels from an earlier shell PID must clear all
+	// ship.resume_* labels (including ship.resume_owner_pid), while foreign labels carrying the
+	// current shell PID are ignored without issuing a racy async clear.
+	a := newTestAppForResume(t)
+	var cleared []string
+	a.clearResumeLabelsFn = func(addr string) { cleared = append(cleared, addr) }
+
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	curShell := uint32(2000)
+	a.state.Terminals["t1"] = &hc.Terminal{
+		Address: "t1",
+		State:   "live",
+		Cwd:     "/srv/repo",
+		PID:     &curShell,
+		Labels: map[string]string{
+			labelResumeAgent:    "codex",
+			labelResumeID:       "codex-sess-42",
+			labelResumeArgv:     `["codex","resume","codex-sess-42"]`,
+			labelResumeShellPID: "1001", // stale earlier shell
+			labelResumeOwnerPID: "1050",
+		},
+		Foreground: &hc.Foreground{
+			PID:  2050,
+			Name: "agy",
+			Argv: []string{"agy"},
+			Cwd:  "/srv/repo",
+		},
+	}
+
+	a.updatePaneAgentSession("t1")
+	if !slices.Equal(cleared, []string{"t1"}) {
+		t.Fatalf("expected stale foreign labels to trigger self-heal clear for t1, got %v", cleared)
+	}
+	if hasAnyResumeLabel(a.state.Terminals["t1"]) {
+		t.Fatalf("expected local stale ship.resume_* labels cleared, got %+v", a.state.Terminals["t1"].Labels)
+	}
+	_, pane, _ := a.state.FindPaneByTerminal("t1")
+	if pane.LastAgent == nil || pane.LastAgent.AgentKey != "antigravity" || pane.LastAgent.SessionID != "" {
+		t.Fatalf("unexpected LastAgent after self-heal: %+v", pane.LastAgent)
+	}
+
+	// Foreign labels from the SAME shell PID must be ignored WITHOUT triggering async clear.
+	cleared = nil
+	a.state.Terminals["t1"].Labels = map[string]string{
+		labelResumeAgent:    "codex",
+		labelResumeID:       "codex-same-shell",
+		labelResumeShellPID: "2000",
+		labelResumeOwnerPID: "2099",
+	}
+	a.updatePaneAgentSession("t1")
+	if len(cleared) != 0 {
+		t.Fatalf("expected same-shell foreign labels not to trigger async clear, got %v", cleared)
+	}
+	if pane.LastAgent.SessionID != "" {
+		t.Fatalf("foreign labels must not attach SessionID, got %+v", pane.LastAgent)
+	}
+}
+
+func TestLabelDerivedSessionIDProvenanceDropsWhenStaleOrCleared(t *testing.T) {
+	// gh#48 (b): label-derived SessionID is dropped when labels are cleared/mismatched/rejected,
+	// whereas argv-derived SessionID persists while the foreground argv still carries it.
+	a := newTestAppForResume(t)
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	p2 := a.state.SplitFocusedPane(layout.SplitVertical, "t2")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+
+	shell1, shell2 := uint32(1000), uint32(2000)
+	a.state.Terminals["t1"] = &hc.Terminal{
+		Address: "t1",
+		State:   "live",
+		Cwd:     "/srv/repo",
+		PID:     &shell1,
+		Labels: map[string]string{
+			labelResumeAgent:    "antigravity",
+			labelResumeID:       "conv-live-1",
+			labelResumeArgv:     `["agy","--conversation","conv-live-1"]`,
+			labelResumeShellPID: "1000",
+			labelResumeOwnerPID: "1050",
+		},
+		Foreground: &hc.Foreground{PID: 1050, Name: "agy", Argv: []string{"agy"}, Cwd: "/srv/repo"},
+	}
+	a.state.Terminals["t2"] = &hc.Terminal{
+		Address: "t2",
+		State:   "live",
+		Cwd:     "/srv/repo",
+		PID:     &shell2,
+		Labels: map[string]string{
+			labelResumeAgent:    "claude",
+			labelResumeID:       "sess-argv-2",
+			labelResumeArgv:     `["claude","--resume","sess-argv-2"]`,
+			labelResumeShellPID: "2000",
+			labelResumeOwnerPID: "2050",
+		},
+		Foreground: &hc.Foreground{PID: 2050, Name: "claude", Argv: []string{"claude", "--resume", "sess-argv-2"}, Cwd: "/srv/repo"},
+	}
+
+	a.updatePaneAgentSession("t1")
+	a.updatePaneAgentSession("t2")
+	if p1.LastAgent.SessionID != "conv-live-1" || p1.LastAgent.SessionSource != state.SessionSourceLabel {
+		t.Fatalf("t1 expected label-derived SessionID, got %+v", p1.LastAgent)
+	}
+
+	// Clearing labels on t1 drops its label-derived SessionID and ResumeArgv.
+	a.state.Terminals["t1"].Labels = map[string]string{}
+	a.state.StateDirty = false
+	a.updatePaneAgentSession("t1")
+	if p1.LastAgent.SessionID != "" || p1.LastAgent.SessionSource != "" || len(p1.LastAgent.ResumeArgv) != 0 || !a.state.StateDirty {
+		t.Fatalf("t1 label-derived SessionID/ResumeArgv must drop when labels cleared: last=%+v dirty=%v", p1.LastAgent, a.state.StateDirty)
+	}
+
+	// Re-adopt valid label, then overwrite with a rejected owner PID (e.g. nested claude -p or
+	// fake --pid 5151 from same shell): M1 rule refuses the new ID AND preserves the prior verified ID.
+	a.state.Terminals["t1"].Labels = map[string]string{
+		labelResumeAgent:    "antigravity",
+		labelResumeID:       "conv-live-2",
+		labelResumeArgv:     `["agy","--conversation","conv-live-2"]`,
+		labelResumeShellPID: "1000",
+		labelResumeOwnerPID: "1050",
+	}
+	a.updatePaneAgentSession("t1")
+	if p1.LastAgent.SessionID != "conv-live-2" {
+		t.Fatalf("t1 expected re-adopted SessionID, got %+v", p1.LastAgent)
+	}
+	a.procInspectFn = func(uint32) (uint32, []string, bool) { return 0, nil, false }
+	a.state.Terminals["t1"].Labels[labelResumeID] = "conv-nested-bad"
+	a.state.Terminals["t1"].Labels[labelResumeOwnerPID] = "5151"
+	a.updatePaneAgentSession("t1")
+	if p1.LastAgent.SessionID != "conv-live-2" || p1.LastAgent.SessionSource != state.SessionSourceLabel {
+		t.Fatalf("M1(b): rejected owner PID must neither adopt new ID nor drop prior verified SessionID, got %+v", p1.LastAgent)
+	}
+
+	// M1(a) upgrade transition: pre-upgrade labels from same shell lacking ship.resume_owner_pid
+	// must NOT wipe an already-saved SessionID for a running agent without argv ID.
+	delete(a.state.Terminals["t1"].Labels, labelResumeOwnerPID)
+	a.state.Terminals["t1"].Labels[labelResumeID] = "conv-live-2"
+	a.updatePaneAgentSession("t1")
+	if p1.LastAgent.SessionID != "conv-live-2" {
+		t.Fatalf("M1(a): upgrade-transition labels without owner_pid must preserve saved SessionID, got %+v", p1.LastAgent)
+	}
+
+	// Mismatched shell PID (stale earlier shell) DOES drop the label-derived SessionID.
+	a.state.Terminals["t1"].Labels[labelResumeShellPID] = "999"
+	a.updatePaneAgentSession("t1")
+	if p1.LastAgent.SessionID != "" || p1.LastAgent.SessionSource != "" || len(p1.LastAgent.ResumeArgv) != 0 {
+		t.Fatalf("stale shell_pid label must drop prior label-derived SessionID, got %+v", p1.LastAgent)
+	}
+
+	// Foreign agent label also drops a prior label-derived SessionID.
+	a.state.Terminals["t1"].Labels = map[string]string{
+		labelResumeAgent:    "antigravity",
+		labelResumeID:       "conv-live-3",
+		labelResumeShellPID: "1000",
+		labelResumeOwnerPID: "1050",
+	}
+	a.updatePaneAgentSession("t1")
+	if p1.LastAgent.SessionID != "conv-live-3" {
+		t.Fatalf("t1 expected conv-live-3, got %+v", p1.LastAgent)
+	}
+	a.state.Terminals["t1"].Labels = map[string]string{
+		labelResumeAgent:    "codex",
+		labelResumeID:       "codex-foreign",
+		labelResumeShellPID: "1000",
+		labelResumeOwnerPID: "1050",
+	}
+	a.updatePaneAgentSession("t1")
+	if p1.LastAgent.SessionID != "" || p1.LastAgent.SessionSource != "" {
+		t.Fatalf("foreign agent label must drop prior label-derived SessionID, got %+v", p1.LastAgent)
+	}
+
+	// On t2, clearing labels falls back to argv-derived SessionID with SessionSourceArgv while clearing ResumeArgv.
+	a.state.Terminals["t2"].Labels = map[string]string{}
+	a.updatePaneAgentSession("t2")
+	if p2.LastAgent.SessionID != "sess-argv-2" || p2.LastAgent.SessionSource != state.SessionSourceArgv || len(p2.LastAgent.ResumeArgv) != 0 {
+		t.Fatalf("t2 should retain argv SessionID with SessionSourceArgv and drop ResumeArgv, got %+v", p2.LastAgent)
+	}
+}
+
+func TestOwnerPIDLineageValidation(t *testing.T) {
+	// gh#48 (c): verify owner_pid lineage checks (exact match, runtime child, wrapper ancestor
+	// below shell, fake PID rejection, nested sub-agent rejection, sibling pane rejection, remote bypass).
+	type proc struct {
+		ppid uint32
+		argv []string
+	}
+	procs := map[uint32]proc{
+		400:  {ppid: 1, argv: []string{"herdr-core"}},
+		500:  {ppid: 400, argv: []string{"/usr/bin/bash"}},
+		900:  {ppid: 500, argv: []string{"/usr/bin/env", "claude-wrapper"}},
+		1000: {ppid: 900, argv: []string{"claude"}},
+		1005: {ppid: 1000, argv: []string{"node", "/opt/claude/runtime.js"}},
+		1499: {ppid: 1000, argv: []string{"/bin/bash", "-c", "claude -p review"}},
+		1500: {ppid: 1499, argv: []string{"claude", "-p", "review"}},
+		1501: {ppid: 1000, argv: []string{"claude", "-p", "direct-subagent"}},
+		1502: {ppid: 1499, argv: []string{"claude"}}, // interactive claude nested inside bash tool
+		1503: {ppid: 1000, argv: []string{"codex", "exec", "check"}},
+		1504: {ppid: 1000, argv: []string{"/usr/local/bin/claude", "--print", "direct"}},
+		1505: {ppid: 1000, argv: []string{"/home/u/.local/share/mise/installs/claude/2.1.0/claude", "-p", "direct"}},
+		1506: {ppid: 1000, argv: []string{"/opt/homebrew/bin/codex", "exec", "check"}},
+		1507: {ppid: 1000, argv: []string{"node", "/usr/lib/node_modules/@openai/codex/bin/codex.js", "exec", "check"}},
+		1508: {ppid: 1000, argv: []string{"/usr/bin/gemini", "-p", "one-shot"}},
+		1509: {ppid: 1000, argv: []string{"/usr/bin/env", "node", "/opt/claude/cli.mjs", "--print"}},
+		2000: {ppid: 400, argv: []string{"/usr/bin/bash"}}, // sibling pane shell
+		2100: {ppid: 2000, argv: []string{"claude"}},       // sibling pane agent
+	}
+	inspectCalls := 0
+	inspect := func(pid uint32) (uint32, []string, bool) {
+		inspectCalls++
+		p, ok := procs[pid]
+		return p.ppid, p.argv, ok
+	}
+
+	cases := []struct {
+		name     string
+		ownerPID uint32
+		want     bool
+	}{
+		{name: "exact_fg_match", ownerPID: 1000, want: true},
+		{name: "non_shell_runtime_descendant", ownerPID: 1005, want: true},
+		{name: "wrapper_ancestor_below_shell", ownerPID: 900, want: true},
+		{name: "shell_pid_itself_rejected", ownerPID: 500, want: false},
+		{name: "daemon_above_shell_rejected", ownerPID: 400, want: false},
+		{name: "sibling_pane_rejected", ownerPID: 2100, want: false},
+		{name: "fake_test_pid_rejected", ownerPID: 5151, want: false},
+		{name: "nested_claude_dash_p_via_bash_rejected", ownerPID: 1500, want: false},
+		{name: "nested_claude_dash_p_direct_rejected", ownerPID: 1501, want: false},
+		{name: "nested_claude_via_bash_tool_rejected", ownerPID: 1502, want: false},
+		{name: "nested_codex_exec_rejected", ownerPID: 1503, want: false},
+		{name: "fullpath_claude_print_direct_rejected", ownerPID: 1504, want: false},
+		{name: "mise_claude_dash_p_direct_rejected", ownerPID: 1505, want: false},
+		{name: "homebrew_codex_exec_direct_rejected", ownerPID: 1506, want: false},
+		{name: "node_codex_js_exec_direct_rejected", ownerPID: 1507, want: false},
+		{name: "fullpath_gemini_dash_p_direct_rejected", ownerPID: 1508, want: false},
+		{name: "env_node_claude_cli_mjs_print_rejected", ownerPID: 1509, want: false},
+	}
+	for _, tc := range cases {
+		if got := ownerPIDMatchesForeground(tc.ownerPID, 1000, 500, inspect); got != tc.want {
+			t.Errorf("%s (owner=%d): got %v, want %v", tc.name, tc.ownerPID, got, tc.want)
+		}
+	}
+
+	// Missing ship.resume_owner_pid on a local pane with live fgPID > 0 is rejected;
+	// remote panes (<machine>/<id>) skip local process-tree walks; L1 caches repeated walks.
+	a := newTestAppForResume(t)
+	a.procInspectFn = inspect
+	shellPID := uint32(500)
+	localTerm := &hc.Terminal{
+		Address:    "t1",
+		State:      "live",
+		PID:        &shellPID,
+		Foreground: &hc.Foreground{PID: 1000, Name: "claude", Argv: []string{"claude"}},
+	}
+	if a.validateResumeLabelsForLivePane("t1", localTerm, 500, 0) {
+		t.Fatal("expected missing owner_pid on local pane with fgPID>0 to be rejected")
+	}
+	inspectCalls = 0
+	if !a.validateResumeLabelsForLivePane("t1", localTerm, 500, 1005) {
+		t.Fatal("expected runtime child 1005 to validate")
+	}
+	firstCalls := inspectCalls
+	if firstCalls == 0 {
+		t.Fatal("expected first non-equal owner check to inspect process tree")
+	}
+	if !a.validateResumeLabelsForLivePane("t1", localTerm, 500, 1005) {
+		t.Fatal("expected cached verdict for 1005 to stay true")
+	}
+	if inspectCalls != firstCalls {
+		t.Fatalf("L1 cache miss on repeated (owner,fg,shell): inspectCalls=%d, want %d", inspectCalls, firstCalls)
+	}
+	// Changing ownerPID invalidates the cached verdict and re-inspects.
+	if a.validateResumeLabelsForLivePane("t1", localTerm, 500, 1505) {
+		t.Fatal("expected full-path mise claude -p (1505) to be rejected")
+	}
+	if inspectCalls <= firstCalls {
+		t.Fatalf("expected changed ownerPID to re-inspect process tree")
+	}
+	if !a.validateResumeLabelsForLivePane("box/t1", localTerm, 500, 99999) {
+		t.Fatal("expected remote pane to skip local owner_pid process-tree walk when shell_pid matches")
+	}
+	if a.validateResumeLabelsForLivePane("box/t1", localTerm, 999, 99999) {
+		t.Fatal("expected remote pane with mismatched shell_pid to still be rejected")
+	}
+
+	// Live OS smoke check on Unix: inspectLocalProcess on our own PID returns our real PPID.
+	if runtime.GOOS != "windows" {
+		myPID := uint32(os.Getpid())
+		myPPID := uint32(os.Getppid())
+		gotPPID, _, ok := inspectLocalProcess(myPID)
+		if !ok || gotPPID != myPPID {
+			t.Fatalf("inspectLocalProcess(%d) = (ppid=%d, ok=%v), want ppid=%d ok=true", myPID, gotPPID, ok, myPPID)
+		}
+	}
+}
+
+func TestAutoModeLabelOnlyFallsBackToPrompt(t *testing.T) {
+	// gh#48 (d): with resume_agents = "auto", a pane backed by saved LastAgent auto-dispatches,
+	// while a label-only pane (no LastAgent) MUST NOT auto-launch and must prompt with the exact command.
+	a := newTestAppForResume(t)
+	a.cfg.ResumeAgents = "auto"
+	var autoDispatched []string
+	a.staggerResumeFn = func(addrs []string) { autoDispatched = append(autoDispatched, addrs...) }
+
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	p2 := a.state.SplitFocusedPane(layout.SplitVertical, "t2")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+
+	p1.LastAgent = &state.PersistedAgentSession{
+		AgentKey:   "claude",
+		SessionID:  "saved-sess-1",
+		Cwd:        "/srv/repo",
+		ShellPID:   100,
+		WasRunning: true,
+	}
+	p2.LastAgent = nil // label-only evidence
+
+	newPID1, newPID2 := uint32(201), uint32(202)
+	a.state.Terminals["t1"] = &hc.Terminal{
+		Address:    "t1",
+		State:      "live",
+		Cwd:        "/srv/repo",
+		PID:        &newPID1,
+		Foreground: &hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/repo"},
+	}
+	a.state.Terminals["t2"] = &hc.Terminal{
+		Address:    "t2",
+		State:      "live",
+		Cwd:        "/srv/repo",
+		PID:        &newPID2,
+		Foreground: &hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/repo"},
+		Labels: map[string]string{
+			labelResumeAgent:    "antigravity",
+			labelResumeID:       "conv-label-only-99",
+			labelResumeArgv:     `["agy","--conversation","conv-label-only-99"]`,
+			labelResumeShellPID: "100",
+		},
+	}
+
+	a.evaluatePendingResumes(context.Background(), nil)
+
+	if !slices.Equal(autoDispatched, []string{"t1"}) {
+		t.Fatalf("auto mode dispatched %v, want only [t1] (never label-only t2)", autoDispatched)
+	}
+	if p2.PendingResume == nil || !p2.PendingResume.LabelOnly || !p2.PendingResume.ExactID ||
+		!slices.Equal(p2.PendingResume.Argv, []string{"agy", "--conversation", "conv-label-only-99"}) {
+		t.Fatalf("expected label-only PendingResume on t2, got %+v", p2.PendingResume)
+	}
+	if p2.LastAgent != nil {
+		t.Fatalf("unconfirmed label-only candidate must not be persisted into LastAgent, got %+v", p2.LastAgent)
+	}
+	if a.state.Toast == nil || !strings.Contains(a.state.Toast.Message, "agy --conversation conv-label-only-99") {
+		t.Fatalf("expected auto-mode label-only prompt toast containing exact command, got %+v", a.state.Toast)
+	}
+}
+
+func TestClearResumeMetadataPalettePaneMenuAndControl(t *testing.T) {
+	// gh#48 (e): Clear resume metadata across Command Palette, Pane Menu, and control socket
+	// (agent.resume_clear with and without terminal).
+	a := newTestAppForResume(t)
+	var clearedAddrs []string
+	a.clearResumeLabelsFn = func(addr string) { clearedAddrs = append(clearedAddrs, addr) }
+
+	a.state.AddWorkspace("repo", "/srv/repo", "", "t1")
+	p2 := a.state.SplitFocusedPane(layout.SplitVertical, "t2")
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+
+	seed := func(p *state.Pane, addr string) {
+		p.LastAgent = &state.PersistedAgentSession{AgentKey: "claude", SessionID: "s-" + addr, WasRunning: true}
+		p.PendingResume = &state.PendingAgentResume{AgentKey: "claude", AgentName: "Claude Code", SessionID: "s-" + addr, Argv: []string{"claude", "--resume", "s-" + addr}, ExactID: true}
+		a.state.Terminals[addr] = &hc.Terminal{
+			Address: addr,
+			State:   "live",
+			Labels: map[string]string{
+				labelResumeAgent:    "claude",
+				labelResumeID:       "s-" + addr,
+				labelResumeArgv:     `["claude","--resume","s-` + addr + `"]`,
+				labelResumeShellPID: "100",
+				labelResumeOwnerPID: "150",
+			},
+		}
+	}
+
+	// 1. Command Palette ("cmd:clear_resume") clears focused pane (t2) only.
+	seed(p1, "t1")
+	seed(p2, "t2")
+	items := a.buildPaletteItems("clear resume")
+	foundPalette := false
+	for _, it := range items {
+		if it.ID == "cmd:clear_resume" {
+			foundPalette = true
+			a.executePaletteItem(context.Background(), it)
+			break
+		}
+	}
+	if !foundPalette {
+		t.Fatal("expected cmd:clear_resume in Command Palette")
+	}
+	if p2.LastAgent != nil || p2.PendingResume != nil || hasAnyResumeLabel(a.state.Terminals["t2"]) {
+		t.Fatalf("Palette clear left metadata on t2: last=%+v pending=%+v labels=%+v", p2.LastAgent, p2.PendingResume, a.state.Terminals["t2"].Labels)
+	}
+	if p1.LastAgent == nil || !slices.Equal(clearedAddrs, []string{"t2"}) {
+		t.Fatalf("Palette clear should only clear focused t2: p1=%+v cleared=%v", p1.LastAgent, clearedAddrs)
+	}
+
+	// 2. Pane Menu ("pane:clear_resume") clears selected pane (t1, idx 0).
+	clearedAddrs = nil
+	mPane := &state.ModalState{Kind: state.ModalPaneList, Title: "Panes", Selected: 0}
+	a.state.Modal = mPane
+	a.handlePaneListModalAction(context.Background(), mPane, "pane:clear_resume")
+	if p1.LastAgent != nil || p1.PendingResume != nil || hasAnyResumeLabel(a.state.Terminals["t1"]) || a.state.Modal != nil {
+		t.Fatalf("Pane Menu clear failed on t1: last=%+v pending=%+v modal=%+v", p1.LastAgent, p1.PendingResume, a.state.Modal)
+	}
+	if !slices.Equal(clearedAddrs, []string{"t1"}) {
+		t.Fatalf("Pane Menu clear expected [t1], got %v", clearedAddrs)
+	}
+
+	// 3. Control socket agent.resume_clear requires terminal or all=true, rejects neither and both.
+	seed(p1, "t1")
+	seed(p2, "t2")
+	clearedAddrs = nil
+	repNeither := a.handleControlDo(context.Background(), control.Request{
+		Op:      "do",
+		Command: "agent.resume_clear",
+	})
+	if repNeither.OK || p1.LastAgent == nil || p2.LastAgent == nil || len(clearedAddrs) != 0 {
+		t.Fatalf("bare agent.resume_clear must fail and leave panes untouched: rep=%+v cleared=%v", repNeither, clearedAddrs)
+	}
+	repBoth := a.handleControlDo(context.Background(), control.Request{
+		Op:      "do",
+		Command: "agent.resume_clear",
+		Args:    map[string]any{"terminal": "t1", "all": true},
+	})
+	if repBoth.OK || p1.LastAgent == nil || p2.LastAgent == nil || len(clearedAddrs) != 0 {
+		t.Fatalf("agent.resume_clear with terminal+all must fail: rep=%+v cleared=%v", repBoth, clearedAddrs)
+	}
+
+	rep := a.handleControlDo(context.Background(), control.Request{
+		Op:      "do",
+		Command: "agent.resume_clear",
+		Args:    map[string]any{"terminal": "t1"},
+	})
+	if !rep.OK {
+		t.Fatalf("agent.resume_clear t1 failed: %+v", rep)
+	}
+	if p1.LastAgent != nil || p2.LastAgent == nil || !slices.Equal(clearedAddrs, []string{"t1"}) {
+		t.Fatalf("agent.resume_clear t1 mismatch: p1=%+v p2=%+v cleared=%v", p1.LastAgent, p2.LastAgent, clearedAddrs)
+	}
+
+	// all=true -> clears remaining pane t2 (plus label-only t1 if seeded).
+	a.state.Terminals["t1"].Labels = map[string]string{labelResumeOwnerPID: "999"}
+	clearedAddrs = nil
+	repAll := a.handleControlDo(context.Background(), control.Request{
+		Op:      "do",
+		Command: "agent.resume_clear",
+		Args:    map[string]any{"all": true},
+	})
+	if !repAll.OK {
+		t.Fatalf("agent.resume_clear all=true failed: %+v", repAll)
+	}
+	if p2.LastAgent != nil || p2.PendingResume != nil || hasAnyResumeLabel(a.state.Terminals["t1"]) || len(clearedAddrs) != 2 {
+		t.Fatalf("agent.resume_clear all=true mismatch: p2=%+v t1Labels=%+v cleared=%v", p2.LastAgent, a.state.Terminals["t1"].Labels, clearedAddrs)
 	}
 }

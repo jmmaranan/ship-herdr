@@ -41,17 +41,25 @@ func (m InputMode) String() string {
 	}
 }
 
+const (
+	// SessionSourceArgv indicates PersistedAgentSession.SessionID was extracted from live process argv.
+	SessionSourceArgv = "argv"
+	// SessionSourceLabel indicates PersistedAgentSession.SessionID came from hc ship.resume_* labels.
+	SessionSourceLabel = "label"
+)
+
 // PersistedAgentSession records the last-seen coding agent and native session reference
 // for a pane so ship-herdr can offer or automate Layer 2 recovery after a reboot/restart
 // when herdr-core did not already resume the process via OSC 7577.
 type PersistedAgentSession struct {
-	AgentKey   string   `json:"agent_key,omitempty"`
-	SessionID  string   `json:"session_id,omitempty"`
-	ResumeArgv []string `json:"resume_argv,omitempty"`
-	Cwd        string   `json:"cwd,omitempty"`
-	ShellPID   uint32   `json:"shell_pid,omitempty"`
-	WasRunning bool     `json:"was_running,omitempty"`
-	UpdatedMs  uint64   `json:"updated_ms,omitempty"`
+	AgentKey      string   `json:"agent_key,omitempty"`
+	SessionID     string   `json:"session_id,omitempty"`
+	SessionSource string   `json:"session_source,omitempty"` // "argv" or "label"
+	ResumeArgv    []string `json:"resume_argv,omitempty"`
+	Cwd           string   `json:"cwd,omitempty"`
+	ShellPID      uint32   `json:"shell_pid,omitempty"`
+	WasRunning    bool     `json:"was_running,omitempty"`
+	UpdatedMs     uint64   `json:"updated_ms,omitempty"`
 }
 
 // Clone returns a deep copy of s.
@@ -76,6 +84,7 @@ type PendingAgentResume struct {
 	Cwd       string
 	ExactID   bool // true when resuming a specific session ID or explicit argv
 	NeedsPick bool // true when multiple interrupted panes share cwd with no session ID
+	LabelOnly bool // true when synthesized solely from hc labels without saved LastAgent
 }
 
 // Pane binds a BSP layout leaf to a herdr-core terminal address.

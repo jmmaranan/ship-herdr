@@ -475,6 +475,8 @@ func (a *App) handlePaneListModalKey(ctx context.Context, m *state.ModalState, e
 			a.handlePaneListModalAction(ctx, m, "pane:rename")
 		case 'R':
 			a.handlePaneListModalAction(ctx, m, "pane:resume")
+		case 'C':
+			a.handlePaneListModalAction(ctx, m, "pane:clear_resume")
 		case '!':
 			a.handlePaneListModalAction(ctx, m, "pane:break")
 		case 'd', 'x':
@@ -532,6 +534,15 @@ func (a *App) handlePaneListModalAction(ctx context.Context, m *state.ModalState
 			if _, err := a.resumePaneAgent(ctx, pane.TerminalAddr); err != nil {
 				a.state.SetToast(err.Error(), isErr, 4*time.Second)
 			} else {
+				a.state.Modal = nil
+			}
+		}
+	case "pane:clear_resume":
+		if pane := selectedPane(); pane != nil && pane.TerminalAddr != "" {
+			if addr, err := a.clearPaneResumeMetadata(pane.TerminalAddr); err != nil {
+				a.state.SetToast("Clear resume metadata: "+err.Error(), true, 3*time.Second)
+			} else {
+				a.state.SetToast("Cleared resume metadata for "+addr, false, 2500*time.Millisecond)
 				a.state.Modal = nil
 			}
 		}

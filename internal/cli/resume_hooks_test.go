@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,9 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/jmmaranan/ship-herdr/internal/control"
+	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/resume"
 )
 
@@ -869,5 +873,191 @@ func TestResumeEmitDoesNotConnectOrLabelWithoutCallerTerminal(t *testing.T) {
 	)
 	if got := connCount.Load(); got == 0 {
 		t.Fatalf("expected explicit CallerTerminal to dial configured hc socket, got 0 connections")
+	}
+}
+
+func TestResumeEmitStampsAndClearsOwnerPIDLabel(t *testing.T) {
+	isolateResumeEmitEnv(t)
+
+	sockDir, err := os.MkdirTemp("/tmp", "sh-own-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	sockPath := filepath.Join(sockDir, "hc.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen %s: %v", sockPath, err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var mu sync.Mutex
+	var captured []map[string]string
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				br := bufio.NewReader(c)
+				if _, err := br.ReadBytes('\n'); err != nil {
+					return
+				}
+				_, _ = c.Write([]byte(`{"jsonrpc":"2.0","id":0,"result":{"version":"0.1.23","framed":true}}` + "\n"))
+				for {
+					f, err := hc.ReadFrame(br)
+					if err != nil {
+						return
+					}
+					var req struct {
+						ID     uint64          `json:"id"`
+						Method string          `json:"method"`
+						Params json.RawMessage `json:"params"`
+					}
+					if err := json.Unmarshal(f.Payload, &req); err != nil {
+						return
+					}
+					var result any
+					switch req.Method {
+					case "terminal.get":
+						result = map[string]any{"address": "t9a", "state": "live", "pid": 4242}
+					case "terminal.label":
+						var p struct {
+							Labels map[string]string `json:"labels"`
+						}
+						if json.Unmarshal(req.Params, &p) == nil {
+							mu.Lock()
+							captured = append(captured, p.Labels)
+							mu.Unlock()
+						}
+						result = map[string]any{}
+					}
+					respRaw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+					_, _ = c.Write(hc.EncodeFrame(0, hc.FrameData, respRaw))
+				}
+			}(conn)
+		}
+	}()
+
+	var out, errBuf bytes.Buffer
+	code := runResumeEmitWithIO(
+		context.Background(),
+		[]string{"--from-claude-hook", "--pid", "7777"},
+		GlobalOptions{ForceText: true, CallerTerminal: "t9a", Socket: sockPath},
+		strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"sess-own-1","cwd":"/tmp"}`),
+		&out,
+		&errBuf,
+	)
+	if code != 0 {
+		t.Fatalf("resume-emit emit failed: code=%d err=%s", code, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = runResumeEmitWithIO(
+		context.Background(),
+		[]string{"--clear"},
+		GlobalOptions{ForceText: true, CallerTerminal: "t9a", Socket: sockPath},
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	)
+	if code != 0 {
+		t.Fatalf("resume-emit --clear failed: code=%d err=%s", code, errBuf.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(captured) != 2 {
+		t.Fatalf("expected 2 terminal.label calls, got %d (%+v)", len(captured), captured)
+	}
+	emitLabels := captured[0]
+	if emitLabels["ship.resume_agent"] != "claude" ||
+		emitLabels["ship.resume_id"] != "sess-own-1" ||
+		emitLabels["ship.resume_shell_pid"] != "4242" ||
+		emitLabels["ship.resume_owner_pid"] != "7777" {
+		t.Fatalf("unexpected emit labels: %+v", emitLabels)
+	}
+	clearLabels := captured[1]
+	for _, k := range []string{"ship.resume_agent", "ship.resume_id", "ship.resume_argv", "ship.resume_shell_pid", "ship.resume_owner_pid"} {
+		v, ok := clearLabels[k]
+		if !ok || v != "" {
+			t.Fatalf("--clear missing empty key %q: %+v", k, clearLabels)
+		}
+	}
+}
+
+func TestResumeClearCLIAndCompletions(t *testing.T) {
+	isolateResumeEmitEnv(t)
+
+	sockDir, err := os.MkdirTemp("/tmp", "sh-rc-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "ctrl.sock")
+
+	var gotReqs []control.Request
+	srv, err := control.Listen(sockPath, func(_ context.Context, req control.Request) control.Response {
+		gotReqs = append(gotReqs, req)
+		term, _ := req.Args["terminal"].(string)
+		cleared := []string{"t1", "t2"}
+		if term != "" {
+			cleared = []string{term}
+		}
+		return control.Response{OK: true, Data: map[string]any{"cleared": cleared}}
+	})
+	if err != nil {
+		t.Fatalf("control.Listen: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	var out, errBuf bytes.Buffer
+	// Bare `ship resume --clear`, `--all` without `--clear`, and `--clear --all t7p` must all fail with exit 2 without dialing.
+	for _, badArgs := range [][]string{{"--clear"}, {"--all"}, {"--clear", "--all", "t7p"}} {
+		out.Reset()
+		errBuf.Reset()
+		if code := runResume(context.Background(), badArgs, GlobalOptions{ControlSocket: sockPath, ForceText: true}, &out, &errBuf); code != 2 {
+			t.Fatalf("ship resume %v: code=%d want 2 (err=%q)", badArgs, code, errBuf.String())
+		}
+	}
+	if len(gotReqs) != 0 {
+		t.Fatalf("invalid resume --clear flags should not dial control socket, got %+v", gotReqs)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code := runResume(context.Background(), []string{"--clear", "t7p"}, GlobalOptions{ControlSocket: sockPath, ForceText: true}, &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "cleared resume metadata for t7p") {
+		t.Fatalf("ship resume --clear t7p: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = runResume(context.Background(), []string{"--clear", "--all", "--json"}, GlobalOptions{ControlSocket: sockPath}, &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), `"t1"`) || !strings.Contains(out.String(), `"t2"`) {
+		t.Fatalf("ship resume --clear --all --json: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if len(gotReqs) != 2 || gotReqs[0].Command != "agent.resume_clear" || gotReqs[0].Args["terminal"] != "t7p" ||
+		gotReqs[1].Command != "agent.resume_clear" || gotReqs[1].Args["terminal"] != nil || gotReqs[1].Args["all"] != true {
+		t.Fatalf("unexpected control requests: %+v", gotReqs)
+	}
+
+	// Verify bash, zsh, and fish completions advertise --clear and --all for `ship resume`.
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		var compOut, compErr bytes.Buffer
+		if rc := runCompletion([]string{shell}, GlobalOptions{}, &compOut, &compErr); rc != 0 {
+			t.Fatalf("runCompletion(%s): rc=%d err=%s", shell, rc, compErr.String())
+		}
+		script := compOut.String()
+		if !strings.Contains(script, "--clear") && !strings.Contains(script, "-l clear") {
+			t.Errorf("%s completion script missing --clear for resume", shell)
+		}
+		if !strings.Contains(script, "--all") && !strings.Contains(script, "-l all") {
+			t.Errorf("%s completion script missing --all for resume", shell)
+		}
 	}
 }

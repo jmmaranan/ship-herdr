@@ -2240,7 +2240,7 @@ Usage:
   ship pick [--title T] [choice1 choice2 ...]  Present a filterable picker modal (or read choices from stdin)
   ship skill install [--target T] [--dir DIR]  Install/update the ship runtime agent skill (SKILL.md)
   ship hook <install|uninstall|status> [agent] Manage agent session-resume hooks (OSC 7577 + fallback)
-  ship resume [terminal]                       Resume interrupted coding agent(s) after a restart
+  ship resume [terminal] / --clear (<t>|--all) Resume interrupted coding agent(s) or clear resume metadata
   ship resume-emit [flags] [-- <argv...>]      Emit OSC 7577 resume report + ship.resume_* labels
   ship update [--check|--dry-run|--version vX] Check for or install ship updates
   ship --skill                                 Print the agent skill guide (ship + hc)

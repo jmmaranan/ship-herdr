@@ -798,6 +798,9 @@ func formatPendingResumeSummary(pr *state.PendingAgentResume) string {
 	if pr.NeedsPick {
 		return "↻ Resume " + name + " (manual)"
 	}
+	if pr.LabelOnly && len(pr.Argv) > 0 {
+		return "↻ Confirm: " + strings.Join(pr.Argv, " ")
+	}
 	if pr.SessionID != "" {
 		sid := pr.SessionID
 		if len(sid) > 12 {
