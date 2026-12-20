@@ -113,7 +113,7 @@ _ship_completions() {
   fi
 
   local global_flags="--session --socket --control-socket --hc --config --theme --layout --json --text --nested --takeover --skill --version --help"
-  local subcommands="ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff history drawer panels recipe pane toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor report update help"
+  local subcommands="ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff history drawer panels recipe pane send toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor report update help"
   local agents="claude codex gemini opencode pi agy cursor copilot amp aider"
   local themes="%s"
 
@@ -382,6 +382,13 @@ _ship_completions() {
         esac
       fi
       ;;
+    send)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--force -f --immediate --list -l --admit --discard --id --all --json --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
+      fi
+      ;;
     toast)
       COMPREPLY=( $(compgen -W "--error -e --ms --json --help" -- "$cur") )
       ;;
@@ -559,6 +566,7 @@ _ship() {
     'wt:Manage git worktrees'
     'worktree:Manage git worktrees'
     'pane:Break, move, join panes or apply BSP layout presets'
+    'send:Send a message through ship managed FIFO queue and human shield'
     'toast:Show a floating toast banner in the TUI'
     'pin:Pin or unpin an agent (herdr.pinned)'
     'unread:Mark or toggle an agent unread state'
@@ -843,6 +851,19 @@ _ship() {
             esac
           fi
           ;;
+        send)
+          _arguments \
+            '(-f --force)'{-f,--force}'[Bypass blocked/working guard and human shield]' \
+            '--immediate[Bypass focused-pane human shield]' \
+            '(-l --list)'{-l,--list}'[List queued messages]' \
+            '--admit[Manually admit and deliver queued messages]' \
+            '--discard[Discard a queued message by ID or --all]:id:' \
+            '--id[Target queued message ID for --admit]:id:' \
+            '--all[Apply --admit or --discard to all queued messages]' \
+            '--json[Force JSON output]' \
+            '(-h --help)'{-h,--help}'[Show help]' \
+            '1:terminal:_ship_targets' '*:text:'
+          ;;
         toast)
           _arguments \
             '(-e --error)'{-e,--error}'[Render with error highlight]' \
@@ -1004,7 +1025,7 @@ function __ship_targets
   '
 end
 
-set -l __ship_subcmds ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff history drawer panels recipe pane toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor report update help
+set -l __ship_subcmds ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff history drawer panels recipe pane send toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor report update help
 set -l __ship_agents claude codex gemini opencode pi agy cursor copilot amp aider
 
 complete -c ship -f
@@ -1048,6 +1069,7 @@ complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a recipe 
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a wt -d 'Manage git worktrees'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a worktree -d 'Manage git worktrees'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a pane -d 'Break, move, join panes or apply BSP layout presets'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a send -d 'Send a message through ship FIFO queue & human shield'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a toast -d 'Show floating toast banner'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a pin -d 'Pin or unpin an agent'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a unread -d 'Mark or toggle an agent unread'
@@ -1163,7 +1185,15 @@ complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcomman
 complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move join' -s h -l horizontal -d 'Split horizontally'
 complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from break move join' -a '(__ship_targets)' -d 'Target pane or terminal'
 
-# toast / pin / unread / do / completion
+# send / toast / pin / unread / do / completion
+complete -c ship -n '__fish_seen_subcommand_from send' -s f -l force -d 'Bypass blocked/working guard and human shield'
+complete -c ship -n '__fish_seen_subcommand_from send' -l immediate -d 'Bypass focused-pane human shield'
+complete -c ship -n '__fish_seen_subcommand_from send' -s l -l list -d 'List queued messages'
+complete -c ship -n '__fish_seen_subcommand_from send' -l admit -d 'Deliver queued messages for target'
+complete -c ship -n '__fish_seen_subcommand_from send' -l discard -r -d 'Discard queued message ID (or --all)'
+complete -c ship -n '__fish_seen_subcommand_from send' -l id -r -d 'Queued message ID for --admit'
+complete -c ship -n '__fish_seen_subcommand_from send' -l all -d 'Apply --admit or --discard to all queued messages'
+complete -c ship -n '__fish_seen_subcommand_from send' -a '(__ship_targets)'
 complete -c ship -n '__fish_seen_subcommand_from toast' -s e -l error -d 'Error highlight'
 complete -c ship -n '__fish_seen_subcommand_from toast' -l ms -r -d 'Duration in milliseconds'
 complete -c ship -n '__fish_seen_subcommand_from pin' -l off -d 'Unpin agent'

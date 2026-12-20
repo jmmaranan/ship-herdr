@@ -217,6 +217,26 @@ func TestPaneVTTailLines(t *testing.T) {
 	}
 }
 
+func TestPaneVTLiveScreenSnapshotIgnoresScrollOffset(t *testing.T) {
+	p := NewPaneVT(40, 4, 100)
+	p.Write([]byte("hist-1\r\nhist-2\r\nhist-3\r\nhist-4\r\n> /model"))
+	p.ScrollBy(3)
+	if !p.IsScrolled() {
+		t.Fatalf("expected pane to be scrolled up")
+	}
+	lines, cx, cy, vis, alt := p.LiveScreenSnapshot()
+	if len(lines) != 4 || alt || !vis {
+		t.Fatalf("unexpected snapshot meta: len=%d cx=%d cy=%d vis=%v alt=%v", len(lines), cx, cy, vis, alt)
+	}
+	if cy < 0 || cy >= len(lines) || lines[cy] != "> /model" || cx != len("> /model") {
+		t.Fatalf("expected live prompt row '> /model' at cursor (%d,%d), got lines=%q", cx, cy, lines)
+	}
+	_ = p.Close()
+	if closedLines, _, _, _, _ := p.LiveScreenSnapshot(); closedLines != nil {
+		t.Fatalf("expected nil snapshot after Close, got %q", closedLines)
+	}
+}
+
 func TestPaneVTDrainRepliesCloseNoGoroutineLeak(t *testing.T) {
 	runtime.GC()
 	time.Sleep(20 * time.Millisecond)

@@ -305,6 +305,11 @@ func (a *App) tryForwardPaneMousePress(ctx context.Context, x, y int, btn tcell.
 			return false, uiChanged
 		}
 		a.sendPaneMouse(pr.ID, seq)
+		if tab := a.state.CurrentTab(); tab != nil {
+			if pane := tab.Panes[pr.ID]; pane != nil && pane.TerminalAddr != "" {
+				a.recordHumanPaneMouse(pane.TerminalAddr)
+			}
+		}
 		a.mouseCapPane = pr.ID
 		a.mouseCapBtn = xtermBtn
 		a.mouseCapRect = pr.Inner

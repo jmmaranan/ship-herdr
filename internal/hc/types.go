@@ -2,6 +2,7 @@ package hc
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -25,6 +26,18 @@ func (e *RPCError) Error() string {
 		return fmt.Sprintf("%s (%s)", e.Message, e.Data.Kind)
 	}
 	return e.Message
+}
+
+// IsRPCErrorKind reports whether err is (or wraps) a herdr-core RPCError with Data.Kind == kind.
+func IsRPCErrorKind(err error, kind string) bool {
+	if err == nil || kind == "" {
+		return false
+	}
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) {
+		return rpcErr.Data.Kind == kind
+	}
+	return false
 }
 
 type CoreInfo struct {
@@ -271,6 +284,8 @@ type SendParams struct {
 	Terminal string `json:"terminal"`
 	Text     string `json:"text"`
 	Force    bool   `json:"force,omitempty"`
+	Caller   string `json:"caller,omitempty"`
+	If       string `json:"if,omitempty"`
 }
 
 type SendResult struct {

@@ -914,3 +914,73 @@ func TestLiveHerdrCoreIntegration(t *testing.T) {
 		t.Fatalf("KillTerminal: %v", err)
 	}
 }
+
+func TestSendTerminalWithParamsAndIsRPCErrorKind(t *testing.T) {
+	var gotParams SendParams
+	c := newPipeClient(t, func(conn net.Conn) {
+		for i := 0; i < 2; i++ {
+			f, err := ReadFrame(conn)
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     uint64     `json:"id"`
+				Method string     `json:"method"`
+				Params SendParams `json:"params"`
+			}
+			_ = json.Unmarshal(f.Payload, &req)
+			if i == 0 {
+				gotParams = req.Params
+				started := false
+				reply, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{"turn": 4, "started": started, "status": "idle"},
+				})
+				_, _ = conn.Write(EncodeFrame(0, FrameData, reply))
+			} else {
+				reply, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"error": map[string]any{
+						"code":    -32000,
+						"message": "terminal is blocked",
+						"data":    map[string]any{"kind": "blocked", "hint": "pass force=true"},
+					},
+				})
+				_, _ = conn.Write(EncodeFrame(0, FrameData, reply))
+			}
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	res, err := c.SendTerminalWithParams(ctx, SendParams{
+		Terminal: "t85",
+		Text:     "hello",
+		Caller:   "t7p",
+		If:       "idle",
+	})
+	if err != nil {
+		t.Fatalf("SendTerminalWithParams: %v", err)
+	}
+	if gotParams.Terminal != "t85" || gotParams.Text != "hello" || gotParams.Caller != "t7p" || gotParams.If != "idle" || gotParams.Force {
+		t.Fatalf("unexpected wire SendParams: %+v", gotParams)
+	}
+	if res.Turn != 4 || res.Started == nil || *res.Started {
+		t.Fatalf("unexpected SendResult: %+v", res)
+	}
+
+	_, err = c.SendTerminalWithParams(ctx, SendParams{Terminal: "t85", Text: "second"})
+	if !IsRPCErrorKind(err, "blocked") {
+		t.Fatalf("expected IsRPCErrorKind(err, blocked) == true, got err=%v", err)
+	}
+	wrapped := fmt.Errorf("wrap: %w", err)
+	if !IsRPCErrorKind(wrapped, "blocked") {
+		t.Fatalf("expected wrapped RPCError to match blocked")
+	}
+	if IsRPCErrorKind(wrapped, "status_mismatch") || IsRPCErrorKind(nil, "blocked") {
+		t.Fatalf("unexpected IsRPCErrorKind false positive")
+	}
+}

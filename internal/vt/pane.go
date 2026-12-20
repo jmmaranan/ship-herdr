@@ -1917,6 +1917,46 @@ func (p *PaneVT) LineText(absRow int) string {
 	return p.lineTextLocked(absRow)
 }
 
+// LiveScreenSnapshot returns the live emulator screen lines (trailing spaces trimmed),
+// cursor coordinates, cursor visibility, and alt-screen flag, unaffected by scrollOffset.
+func (p *PaneVT) LiveScreenSnapshot() (lines []string, cursorX, cursorY int, cursorVisible, altScreen bool) {
+	if p == nil {
+		return nil, 0, 0, false, false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.closed || p.emu == nil || p.emu.Emulator == nil {
+		return nil, 0, 0, false, false
+	}
+	emu := p.emu.Emulator
+	w, h := emu.Width(), emu.Height()
+	if w <= 0 || h <= 0 {
+		return nil, 0, 0, false, emu.IsAltScreen()
+	}
+	pos := emu.CursorPosition()
+	lines = make([]string, h)
+	var sb strings.Builder
+	for y := 0; y < h; y++ {
+		sb.Reset()
+		for x := 0; x < w; x++ {
+			c := emu.CellAt(x, y)
+			if c == nil || c.Width == 0 {
+				if c == nil {
+					sb.WriteByte(' ')
+				}
+				continue
+			}
+			if c.Content == "" || IsKittyPlaceholder(c.Content) {
+				sb.WriteByte(' ')
+			} else {
+				sb.WriteString(c.Content)
+			}
+		}
+		lines[y] = strings.TrimRight(sb.String(), " ")
+	}
+	return lines, pos.X, pos.Y, !emu.CursorHidden(), emu.IsAltScreen()
+}
+
 // TailLines returns up to maxLines most recent non-empty trimmed lines from the live screen
 // (and recent scrollback if needed) in chronological order, for zero-latency Agent Peek previews.
 func (p *PaneVT) TailLines(maxLines int) []string {

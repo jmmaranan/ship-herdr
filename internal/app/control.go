@@ -269,6 +269,9 @@ func (a *App) handleControlRequest(appCtx, reqCtx context.Context, path string, 
 	if req.Op == "do" && (req.Command == "ui.prompt" || req.Command == "ui.pick") {
 		return a.handleInteractivePromptControlRequest(appCtx, reqCtx, req)
 	}
+	if req.Op == "do" && (req.Command == "agent.send" || req.Command == "agent.inbox") {
+		return a.handleSendControlRequest(appCtx, reqCtx, req)
+	}
 	resCh := make(chan control.Response, 1)
 	a.post(func() {
 		if a.quit {
@@ -283,7 +286,7 @@ func (a *App) handleControlRequest(appCtx, reqCtx context.Context, path string, 
 			resp = a.handleControlPing(req)
 			go a.releaseControlServer(appCtx, path, handler)
 		case "ls":
-			resp = control.Response{OK: true, Data: a.state.BuildLSSnapshot(true)}
+			resp = control.Response{OK: true, Data: a.buildLSSnapshot()}
 		case "status":
 			resp = control.Response{OK: true, Data: a.buildStatusSnapshot()}
 		case "do":
@@ -357,6 +360,7 @@ func (a *App) buildStatusSnapshot() control.StatusSnapshot {
 		WorkspaceCount:   len(a.state.Workspaces),
 		Notifications:    len(a.state.Notifications),
 		UnreadAlerts:     a.state.UnreadNotificationCount(),
+		QueuedMessages:   a.totalSendQueueCount(),
 	}
 	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
 		snap.Modal = modalString(a.state.Modal.Kind)
@@ -1142,6 +1146,14 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			a.state.SetToast(fmt.Sprintf("Cleared resume metadata for %d pane(s)", len(cleared)), false, 2500*time.Millisecond)
 		}
 		return control.Response{OK: true, Data: map[string]any{"cleared": cleared}}
+
+	case "agent.send":
+		out, _ := a.handleAgentSendSync(ctx, req)
+		return outcomeToControlResponse(out)
+
+	case "agent.inbox":
+		resp, _ := a.handleAgentInboxSync(ctx, req)
+		return resp
 
 	case "app.report_issue":
 		crashOnly := argBool(args, "crash", false)

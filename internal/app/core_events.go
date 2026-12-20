@@ -249,6 +249,7 @@ func (a *App) onReconnected(
 	}
 
 	a.safeGoFatal("core-events", func() { a.watchCoreEvents(ctx, newSub) })
+	a.pruneDeadSendQueues()
 	a.recomputeAndSync(ctx)
 	a.syncWhereLabels()
 	a.evaluatePendingResumes(ctx, nil)
@@ -269,6 +270,7 @@ func (a *App) applyCoreEvent(ctx context.Context, n hc.EventNotification) {
 			a.state.Terminals[t.Address] = &t
 			a.tryAdoptTerminal(ctx, &t)
 		}
+		a.pruneDeadSendQueues()
 		a.recomputeAndSync(ctx)
 		a.syncWhereLabels()
 		a.refreshHerdrAppDocs()
@@ -359,6 +361,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			t.FinishedMs = d.FinishedMs
 			t.Foreground = nil
 		}
+		a.onTerminalGone(n.Terminal)
 		a.state.SyncTerminalNotificationState(n.Terminal)
 		// Auto-close pane when killed/closed externally (e.g. tab closed in herdr-app), exited cleanly
 		// (code 0), or when an interactive shell exits via `exit`/Ctrl+D (which may carry non-zero `$?`).
@@ -377,6 +380,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		delete(a.closingAddrs, n.Terminal)
 		delete(a.lastAlertAt, n.Terminal)
 		a.cancelOutputWatch(n.Terminal)
+		a.onTerminalGone(n.Terminal)
 		delete(a.failedFirstTasks, n.Terminal)
 		a.state.SyncTerminalNotificationState(n.Terminal)
 		a.autoCloseTerminalPanes(ctx, n.Terminal)
@@ -459,6 +463,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		}
 		a.state.SyncTerminalNotificationState(n.Terminal)
 		a.syncSeenLabels()
+		a.onTerminalStatusChanged(ctx, n.Terminal, prevState, newState)
 		if prevState == "working" && newState != "working" {
 			a.scheduleEventGitRefresh(ctx, a.workspaceForTerminal(n.Terminal), true)
 		}
@@ -480,6 +485,7 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		a.state.TouchTerminalActivity(n.Terminal, uint64(time.Now().UnixMilli()))
 		if d.Turn > prevTurn {
 			a.scheduleEventGitRefresh(ctx, a.workspaceForTerminal(n.Terminal), true)
+			a.onTerminalTurnAdvanced(ctx, n.Terminal, d.Turn)
 		}
 		visible := a.isTerminalVisible(n.Terminal)
 		if a.windowFocused && visible {

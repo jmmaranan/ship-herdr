@@ -244,6 +244,7 @@ ship files [open|close|toggle] [--refresh]
 ship changes [open|close|toggle] [--history] [--refresh]
 ship history [open|close|toggle] [--refresh]
 ship panels [rotate|swap|--sidebar-mode ...]
+ship send t85 "Review ready"   # managed FIFO queue + human shield (--list, --admit, --discard, --force, --immediate)
 ship toast "Build passed"      # --error, --ms N
 ship pin t7 [--off]
 ship unread t7 [--off|--toggle]

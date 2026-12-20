@@ -163,6 +163,7 @@ func TestAllSubcommandsHelpConsistency(t *testing.T) {
 		{"recipe", "--help"},
 		{"recipe", "run", "--help"},
 		{"recipe", "save", "--help"},
+		{"send", "--help"},
 		{"toast", "--help"},
 		{"pin", "--help"},
 		{"unread", "--help"},
@@ -194,6 +195,9 @@ func TestAllSubcommandsHelpConsistency(t *testing.T) {
 		}
 		if !strings.Contains(out.String(), "pane sidebar drawer") {
 			t.Errorf("%s completion missing zoom target choices (pane sidebar drawer)", sh)
+		}
+		if !strings.Contains(out.String(), "--admit") || !strings.Contains(out.String(), "--discard") {
+			t.Errorf("%s completion missing send flags (--admit / --discard)", sh)
 		}
 	}
 }

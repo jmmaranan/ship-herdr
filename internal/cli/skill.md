@@ -77,6 +77,7 @@ ship changes [open|close|toggle] [--history] [--refresh]  # focus Changes or Git
 ship history [open|close|toggle] [--refresh]  # open/focus Git History inside Changes
 ship panels [rotate|swap|--sidebar-mode split|tabbed|--drawer-mode split|tabbed]
 ship toast "Build passed"    # floating toast banner (--error, --ms 4000)
+ship send t85 "Review ready" # managed FIFO queue + human shield (--list, --admit, --discard, --immediate, --force; use -- before flag-like text)
 ship pin t7                  # pin agent (--off to unpin)
 ship unread t7               # mark agent unread (--off / --read to mark read, --toggle to toggle)
 ship close pane --keep       # close pane/tab/ws (--keep leaves terminal alive in hc)
@@ -92,11 +93,15 @@ To delegate a task or code review to a peer agent that stays visible in the TUI:
 # 1. Spawn a peer agent tab without stealing the human's focus (JSON returns its terminal address):
 ship tab --no-focus --name review --json agy "Review git diff for races and edge cases"
 
-# 2. Check progress, read output, and iterate across rounds via hc:
+# 2. Check progress, read output, and iterate across rounds (prefer `ship send` over raw `hc send`
+#    so inbound peer messages never clobber an open human /model picker or unsent draft):
 hc ls
 hc read t3n --lines 200
-hc send t3n "Round 2 ready — fixed both blockers, please re-verify."
+ship send t3n "Round 2 ready — fixed both blockers, please re-verify."
+ship send --list             # inspect any held/queued messages across panes
 ```
+
+**Safety rule for `ship send`:** Peer agents must NEVER use `--admit`, `--force`, or `--immediate` (or `ship do agent.inbox --action deliver` / `ship do agent.send --force true --immediate true`) to bypass a human hold or open slash picker. If `ship send` reports `queued`/`held` (including `manual admit required`), report that status to the human and move on; `--admit` is for humans (or only after the human explicitly asks you to admit it).
 
 Use `ship wt new <branch> --no-focus --json [agent "prompt"]` (or `--layout sibling|dedicated`)
 when running parallel agents in isolated worktrees on the same repository, and `ship wt rm <branch>` when done.

@@ -972,8 +972,12 @@ func (c *Client) SendTerminal(ctx context.Context, addr, text string, force bool
 }
 
 func (c *Client) SendTerminalResult(ctx context.Context, addr, text string, force bool) (SendResult, error) {
+	return c.SendTerminalWithParams(ctx, SendParams{Terminal: addr, Text: text, Force: force})
+}
+
+func (c *Client) SendTerminalWithParams(ctx context.Context, params SendParams) (SendResult, error) {
 	var res SendResult
-	err := c.Call(ctx, "terminal.send", SendParams{Terminal: addr, Text: text, Force: force}, &res)
+	err := c.Call(ctx, "terminal.send", params, &res)
 	return res, err
 }
 

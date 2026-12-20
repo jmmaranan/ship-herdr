@@ -100,22 +100,23 @@ type TabView struct {
 }
 
 type PaneView struct {
-	PaneID        string             `json:"pane_id"`
-	Terminal      string             `json:"terminal"`
-	Name          string             `json:"name,omitempty"`
-	TermName      string             `json:"term_name,omitempty"`
-	Program       string             `json:"program,omitempty"`
-	ProgramKey    string             `json:"program_key,omitempty"`
-	IsAgent       bool               `json:"is_agent,omitempty"`
-	Status        string             `json:"status,omitempty"`
-	StatusMsg     string             `json:"status_msg,omitempty"`
-	Progress      *uint8             `json:"progress,omitempty"`
-	Pinned        bool               `json:"pinned,omitempty"`
-	Unseen        bool               `json:"unseen,omitempty"`
-	Focused       bool               `json:"focused,omitempty"`
-	Cwd           string             `json:"cwd,omitempty"`
-	PendingResume *PendingResumeView `json:"pending_resume,omitempty"`
-	SubAgents     []SubAgentView     `json:"sub_agents,omitempty"`
+	PaneID         string             `json:"pane_id"`
+	Terminal       string             `json:"terminal"`
+	Name           string             `json:"name,omitempty"`
+	TermName       string             `json:"term_name,omitempty"`
+	Program        string             `json:"program,omitempty"`
+	ProgramKey     string             `json:"program_key,omitempty"`
+	IsAgent        bool               `json:"is_agent,omitempty"`
+	Status         string             `json:"status,omitempty"`
+	StatusMsg      string             `json:"status_msg,omitempty"`
+	Progress       *uint8             `json:"progress,omitempty"`
+	Pinned         bool               `json:"pinned,omitempty"`
+	Unseen         bool               `json:"unseen,omitempty"`
+	Focused        bool               `json:"focused,omitempty"`
+	Cwd            string             `json:"cwd,omitempty"`
+	QueuedMessages int                `json:"queued_messages,omitempty"`
+	PendingResume  *PendingResumeView `json:"pending_resume,omitempty"`
+	SubAgents      []SubAgentView     `json:"sub_agents,omitempty"`
 }
 
 // PendingResumeView describes an interrupted agent waiting for Layer 2 resume in a pane.
@@ -179,6 +180,7 @@ type StatusSnapshot struct {
 	FocusedStatus        string `json:"focused_status,omitempty"`
 	Notifications        int    `json:"notifications"`
 	UnreadAlerts         int    `json:"unread_alerts,omitempty"`
+	QueuedMessages       int    `json:"queued_messages,omitempty"`
 }
 
 // CommandArg documents one argument accepted by a `ship do` command.
@@ -437,6 +439,27 @@ func BuiltinCommands() []CommandSpec {
 			Args: []CommandArg{
 				{Name: "terminal", Type: "string", Description: "Terminal address to clear (required unless all is true)"},
 				{Name: "all", Type: "bool", Description: "Clear resume metadata across all panes (required when terminal is omitted)"},
+			},
+		},
+		{
+			Name:        "agent.send",
+			Description: "Send a message to a terminal through ship's managed FIFO queue and focused-pane human shield",
+			Args: []CommandArg{
+				{Name: "terminal", Type: "string", Required: true, Description: "Target terminal address or name (e.g. t85, ship-captain)"},
+				{Name: "text", Type: "string", Required: true, Description: "Message text to paste and submit"},
+				{Name: "caller", Type: "string", Description: "Sender terminal address (default: $HC_TERMINAL_ID)"},
+				{Name: "force", Type: "bool", Description: "Bypass blocked/working guard and human shield"},
+				{Name: "immediate", Type: "bool", Description: "Bypass focused-pane human shield while still respecting blocked/working status"},
+			},
+		},
+		{
+			Name:        "agent.inbox",
+			Description: "Inspect, deliver, discard, or clear queued peer messages in ship's per-terminal send inbox",
+			Args: []CommandArg{
+				{Name: "action", Type: "string", Description: "list (default), deliver, deliver_all, discard, or clear"},
+				{Name: "terminal", Type: "string", Description: "Target terminal address or name"},
+				{Name: "id", Type: "string", Description: "Queued message ID (e.g. q1) for deliver or discard"},
+				{Name: "all", Type: "bool", Description: "Clear queues across all terminals when action=clear"},
 			},
 		},
 		{
@@ -895,6 +918,8 @@ func (s *Server) serveConn(conn net.Conn) {
 			switch {
 			case strings.HasPrefix(req.Command, "worktree."):
 				handlerTimeout = 90 * time.Second
+			case req.Command == "agent.send" || req.Command == "agent.inbox":
+				handlerTimeout = 80 * time.Second
 			case req.Command == "ui.prompt" || req.Command == "ui.pick":
 				isInteractivePrompt = true
 				handlerTimeout = 5 * time.Minute

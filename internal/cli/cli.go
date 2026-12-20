@@ -57,6 +57,7 @@ type GlobalOptions struct {
 	TroubleshootBaseDir string
 	DetectAgentsFn      func() []programs.Info
 	RunTroubleshootCmd  func(ctx context.Context, dir string, argv []string) error
+	HeadlessSendFn      func(ctx context.Context, params hc.SendParams) (hc.SendResult, error)
 }
 
 // IsSubcommand reports whether arg is a recognized ship CLI subcommand.
@@ -65,7 +66,7 @@ func IsSubcommand(arg string) bool {
 	case "ls", "status", "tab", "split", "pane", "ws", "workspace", "wt", "worktree",
 		"focus", "rename", "close", "zoom", "broadcast", "sidebar", "layout",
 		"files", "changes", "diff", "history", "drawer", "panels", "recipe",
-		"toast", "pin", "unread", "prompt", "pick", "skill", "hook", "resume", "resume-emit", "do", "commands", "completion", "doctor", "report", "update", "help":
+		"send", "toast", "pin", "unread", "prompt", "pick", "skill", "hook", "resume", "resume-emit", "do", "commands", "completion", "doctor", "report", "update", "help":
 		return true
 	default:
 		return false
@@ -201,6 +202,8 @@ func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr 
 		return runPanels(ctx, rest, opts, stdout, stderr)
 	case "recipe":
 		return runRecipe(ctx, rest, opts, stdout, stderr)
+	case "send":
+		return runSend(ctx, rest, opts, stdout, stderr)
 	case "toast":
 		return runToast(ctx, rest, opts, stdout, stderr)
 	case "pin":
@@ -1752,6 +1755,10 @@ func execDo(ctx context.Context, command string, args map[string]any, opts Globa
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout+2*time.Second)
 		defer cancel()
+	} else if command == "agent.send" || command == "agent.inbox" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 85*time.Second)
+		defer cancel()
 	}
 	rep, err := sendControl(ctx, opts, control.Request{
 		Op:             "do",
@@ -1995,6 +2002,14 @@ func formatLS(w io.Writer, snap control.LSSnapshot) {
 						status = rTag
 					}
 				}
+				if p.QueuedMessages > 0 {
+					qTag := fmt.Sprintf("✉ %d queued", p.QueuedMessages)
+					if status != "" {
+						status += " · " + qTag
+					} else {
+						status = qTag
+					}
+				}
 				pin := ""
 				if p.Pinned {
 					pin = " ★"
@@ -2093,8 +2108,12 @@ func formatStatus(w io.Writer, st control.StatusSnapshot) {
 	if st.PanelZoom != "" {
 		panelZoomDesc = " panel_zoom=" + st.PanelZoom
 	}
-	fmt.Fprintf(w, "  ui:        mode=%s layout=%s(mobile=%v) sidebar=%v(%d) drawer=%v(%s)%s window_focused=%v alerts=%d\n",
-		st.Mode, st.LayoutMode, st.MobileActive, st.SidebarVisible, st.SidebarWidth, st.DrawerOpen, st.DrawerTab, panelZoomDesc, st.WindowFocused, st.Notifications)
+	queuedDesc := ""
+	if st.QueuedMessages > 0 {
+		queuedDesc = fmt.Sprintf(" queued=%d", st.QueuedMessages)
+	}
+	fmt.Fprintf(w, "  ui:        mode=%s layout=%s(mobile=%v) sidebar=%v(%d) drawer=%v(%s)%s window_focused=%v alerts=%d%s\n",
+		st.Mode, st.LayoutMode, st.MobileActive, st.SidebarVisible, st.SidebarWidth, st.DrawerOpen, st.DrawerTab, panelZoomDesc, st.WindowFocused, st.Notifications, queuedDesc)
 	if st.Modal != "" {
 		fmt.Fprintf(w, "  modal:     %s\n", st.Modal)
 	}
@@ -2165,6 +2184,10 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 		formatWorktreeRemoveResult(w, raw)
 	case "worktree.prune":
 		formatWorktreePruneResult(w, raw)
+	case "agent.send":
+		formatSendResult(w, raw)
+	case "agent.inbox":
+		formatInboxResult(w, raw)
 	case "ui.toast":
 		fmt.Fprintf(w, "toast: %v\n", m["message"])
 	case "agent.pin":
@@ -2292,6 +2315,7 @@ Usage:
   ship history [open|close|toggle] [--refresh] Open/focus Git History in the panel
   ship panels [rotate|swap|--orientation ...]  Rotate (horiz/vert), swap sides, or split/tab panels
   ship recipe [list|run|save] [args...]        List, launch, or capture workspace layout recipes
+  ship send [flags] <terminal> [text]          Send via managed FIFO queue & human shield (--list, --admit, --discard, --force, --immediate)
   ship toast <message> [--error] [--ms N]      Show a floating toast banner in the TUI
   ship pin [target] [--off]                    Pin or unpin an agent (herdr.pinned)
   ship unread [target] [--off|--read|--toggle] Mark an agent unread, read, or toggle (herdr.seen)

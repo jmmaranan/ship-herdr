@@ -338,6 +338,7 @@ type App struct {
 	snoozeTimer         *time.Timer
 	snoozeTimerDue      time.Time
 	snoozeTimerGen      uint64
+	sendQ               *sendQueueManager
 	pasteBuf            strings.Builder
 	inPaste             bool
 	lastSaveAt          time.Time
@@ -788,6 +789,7 @@ func (a *App) Run(ctx context.Context) error {
 
 	// Cancel Run-scoped background goroutines before final synchronous detach save.
 	a.stopSnoozeTimer()
+	a.stopSendQueueTimer()
 	runCancel()
 
 	// Final best-effort layout save before detaching (synchronous — main loop has exited).
@@ -1144,6 +1146,7 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 		prevVisible[pr.ID] = struct{}{}
 	}
 	a.recomputeLayoutGeometry()
+	a.tryDrainAllSendQueues(ctx)
 	a.syncDrawerWorkspace(ctx)
 	a.maybeRefreshActiveGitContext(false)
 	tab := a.state.CurrentTab()
@@ -1241,6 +1244,7 @@ func (a *App) sendToVisibleTabPanes(data []byte) bool {
 		_ = tgt.stream.SendInput(data)
 		if tab != nil {
 			if p := tab.Panes[tgt.paneID]; p != nil && p.TerminalAddr != "" {
+				a.recordHumanPaneInput(p.TerminalAddr, data)
 				a.state.MarkTerminalNotificationsRead(p.TerminalAddr)
 			}
 		}
@@ -1272,6 +1276,9 @@ func (a *App) sendToFocused(data []byte) bool {
 	}
 	if tab != nil && tab.Broadcast && !tab.Zoomed && len(a.geom.Panes) > 1 {
 		return a.sendToVisibleTabPanes(data)
+	}
+	if pane.TerminalAddr != "" {
+		a.recordHumanPaneInput(pane.TerminalAddr, data)
 	}
 	var stream *hc.Stream
 	var pvt *vt.PaneVT
