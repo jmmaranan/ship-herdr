@@ -95,7 +95,7 @@ When changing user-facing features, keep related files in sync in the same PR:
   - `cmd/ship/main.go`
   - `packaging/arch/PKGBUILD`
   - `packaging/homebrew/ship-herdr.rb`
-  - Release tags `v*` are immutable once pushed (`protect-release-tags` ruleset); bump to a new patch version rather than re-tagging.
+  - Release tags `v*` and published releases are immutable once published (`protect-release-tags` ruleset + GitHub immutable releases). The Release workflow uses draft-then-publish: GoReleaser uploads signed assets to a draft (`draft: true`, `replace_existing_draft: true`, `prerelease: auto`), SLSA provenance attests `dist/*` while still a draft, and `gh release edit --draft=false` publishes and locks the release. Always bump to a new patch version rather than re-tagging or modifying published assets.
 - **Dependency bumps (`go.mod` / `go.sum`, including Dependabot PRs):**
   - Run `go run ./tools/gen-notices` and commit the updated `THIRD_PARTY_NOTICES` (`go run ./tools/gen-notices -check` is enforced in CI).
 - **GitHub Wiki (`../ship-herdr.wiki`):** Keep `git@github.com:jmmaranan/ship-herdr.wiki.git` checked out as a sibling directory (`../ship-herdr.wiki`) and update & push the relevant Wiki pages whenever new features, CLI flags, config options, or behavior changes impact user-facing docs.

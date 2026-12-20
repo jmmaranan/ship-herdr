@@ -113,5 +113,6 @@ release:
   github:
     owner: jmmaranan
     name: ship-herdr
-  draft: false
+  draft: true
+  replace_existing_draft: true
   prerelease: auto
