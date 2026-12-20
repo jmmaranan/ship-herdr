@@ -86,10 +86,12 @@ type ViewGeometry struct {
 	SidebarResizeY         int
 	SidebarCloseRect       layout.Rect
 	SidebarModeRect        layout.Rect
+	SidebarZoomRect        layout.Rect
 	SidebarMenuRect        layout.Rect
 	SidebarTabSpacesRect   layout.Rect
 	SidebarTabHerdRect     layout.Rect
 	NewWSRect              layout.Rect
+	PanelZoom              string // "", "sidebar", or "drawer" when desktop panel group zoom is active
 
 	MainRect            layout.Rect
 	TabBarRect          layout.Rect
@@ -131,6 +133,7 @@ type ViewGeometry struct {
 	SidebarSortRect         layout.Rect
 	SidebarFilterRect       layout.Rect
 	StatusModeRect          layout.Rect
+	StatusShipRect          layout.Rect
 	StatusKeysRect          layout.Rect
 	StatusNotifRect         layout.Rect
 	StatusUpdateRect        layout.Rect
@@ -287,6 +290,47 @@ func ComputeGeometryWithConfigAt(w, h int, st *state.AppState, cfg config.Config
 
 	if !g.IsMobile {
 		g.PanelVertical = IsVerticalPanelOrientation(w, bodyH, orientation)
+	}
+
+	// Desktop full-width panel group zoom ("sidebar" for SPACES/HERD or "drawer" for FILES/CHANGES).
+	// Leaves MainRect, TabBarRect, TerminalArea, and Panes empty so terminal panes and the other panel hide cleanly.
+	if !g.IsMobile && ((st.PanelZoom == "sidebar" && st.SidebarVisible) || (st.PanelZoom == "drawer" && st.Drawer.Open)) {
+		g.PanelZoom = st.PanelZoom
+		topPad := 0
+		if !g.PanelVertical && bodyH >= 8 {
+			topPad = 1
+		}
+		fullArea := layout.Rect{X: 0, Y: topPad, W: w, H: bodyH - topPad}
+		if g.PanelZoom == "sidebar" {
+			dock := DockLeft
+			if g.PanelVertical {
+				if g.PanelSwapped {
+					dock = DockBottom
+				} else {
+					dock = DockTop
+				}
+			} else if g.PanelSwapped {
+				dock = DockRight
+			}
+			g.computeSidebarLayout(st, cfg, fullArea, dock)
+			g.SidebarResizeX = -1
+			g.SidebarResizeY = -1
+		} else {
+			dock := DockRight
+			if g.PanelVertical {
+				if g.PanelSwapped {
+					dock = DockTop
+				} else {
+					dock = DockBottom
+				}
+			} else if g.PanelSwapped {
+				dock = DockLeft
+			}
+			g.DrawerOpen = true
+			g.DrawerDock = dock
+			g.DrawerRect = fullArea
+		}
+		return g
 	}
 
 	mainX, mainY, mainW, mainH := 0, 0, w, bodyH
@@ -1072,6 +1116,14 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 			rx -= menuW
 			g.SidebarMenuRect = layout.Rect{X: rx, Y: rowY, W: menuW, H: 1}
 			rx--
+		}
+		if !g.IsMobile {
+			zoomW := 3 // " ⤢ " / " ⤡ "
+			if rx-zoomW >= rowX+10 {
+				rx -= zoomW
+				g.SidebarZoomRect = layout.Rect{X: rx, Y: rowY, W: zoomW, H: 1}
+				rx--
+			}
 		}
 		return rx
 	}
@@ -1909,9 +1961,15 @@ func Render(
 	clearTabBarGap := func() {
 		gapBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLowest)
 		var lb lineBuf
-		if !geom.IsMobile && !geom.PanelVertical && geom.MainRect.Y > 0 && w > 0 {
+		topPadY := geom.MainRect.Y
+		if topPadY == 0 && geom.PanelZoom == "sidebar" {
+			topPadY = geom.SidebarRect.Y
+		} else if topPadY == 0 && geom.PanelZoom == "drawer" {
+			topPadY = geom.DrawerRect.Y
+		}
+		if !geom.IsMobile && !geom.PanelVertical && topPadY > 0 && w > 0 {
 			lb.reset(w, " ", tcell.StyleDefault.Background(gapBg).Foreground(pal.Text))
-			for y := 0; y < geom.MainRect.Y; y++ {
+			for y := 0; y < topPadY; y++ {
 				lb.flush(screen, 0, y)
 			}
 		}
@@ -1942,7 +2000,7 @@ func Render(
 		}
 		renderTabBar(screen, st, geom, cfg, pal, now)
 		clearTabBarGap()
-		if !overlayDrawer {
+		if !overlayDrawer && !geom.TerminalArea.Empty() {
 			RenderPanesAt(screen, st, vts, geom, cfg, pal, now)
 		}
 		if geom.DrawerOpen && !geom.DrawerRect.Empty() {
@@ -1956,12 +2014,23 @@ func Render(
 	renderMobileNavBar(screen, st, &geom, cfg, pal)
 	renderStatusBar(screen, st, &geom, pal, km)
 
+	overlayArea := geom.TerminalArea
+	if overlayArea.Empty() {
+		switch {
+		case geom.PanelZoom == "sidebar" && !geom.SidebarRect.Empty():
+			overlayArea = geom.SidebarRect
+		case !geom.DrawerRect.Empty():
+			overlayArea = geom.DrawerRect
+		default:
+			overlayArea = geom.Full
+		}
+	}
 	if st.ConfigDiagnostic != "" {
-		geom.DiagnosticRect = renderDiagnostic(screen, geom.TerminalArea, st.ConfigDiagnostic, pal)
+		geom.DiagnosticRect = renderDiagnostic(screen, overlayArea, st.ConfigDiagnostic, pal)
 	}
 	if toast := st.ActiveToast(now); toast != nil {
-		toastArea := geom.TerminalArea
-		if overlayDrawer {
+		toastArea := overlayArea
+		if overlayDrawer && !geom.DrawerRect.Empty() {
 			toastArea = geom.DrawerRect
 		}
 		geom.ToastRect = RenderToast(screen, toastArea, toast, pal)
@@ -1984,7 +2053,7 @@ func Render(
 		} else {
 			screen.HideCursor()
 		}
-	} else if geom.MobileInboxOpen || (geom.DrawerOpen && geom.DrawerRect == geom.TerminalArea) || st.Mode == state.ModeCopy || st.Mode == state.ModeNavigate || st.Mode == state.ModeResize {
+	} else if geom.MobileInboxOpen || geom.PanelZoom != "" || (geom.DrawerOpen && geom.DrawerRect == geom.TerminalArea) || st.Mode == state.ModeCopy || st.Mode == state.ModeNavigate || st.Mode == state.ModeResize {
 		screen.HideCursor()
 	} else {
 		positionPaneCursor(screen, geom, vts)
@@ -2465,6 +2534,7 @@ func buildDrawerViewModel(st *state.AppState, cfg config.Config, mobile bool, do
 	return DrawerViewModel{
 		PanelMode:           panelMode,
 		PanelFocused:        st.Mode == state.ModeDrawer,
+		PanelZoomed:         !mobile && st.PanelZoom == "drawer",
 		SplitRatio:          splitRatio,
 		Dock:                dock,
 		RowStep:             rowStep,
@@ -2523,6 +2593,7 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 		return
 	}
 	geom.StatusModeRect = layout.Rect{}
+	geom.StatusShipRect = layout.Rect{}
 	geom.StatusKeysRect = layout.Rect{}
 	geom.StatusNotifRect = layout.Rect{}
 	geom.StatusUpdateRect = layout.Rect{}
@@ -2533,7 +2604,7 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	narrow := geom.IsMobile || area.W < 80
 	hasVisibleUpdate := st.Update != nil && st.Update.HasUpdate && !st.Update.Skipped
 	col := 0
-	// Active mode badge only (no desktop SHIP pill — KEYS sits cleanly on the left in normal mode).
+	// Active mode badge (desktop also renders clickable SHIP and KEYS pills right beside it).
 	modeBg := pal.Accent
 	modeFg := pal.AccentFg
 	if modeBg == tcell.ColorDefault {
@@ -2551,9 +2622,17 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 		modeBg = pal.Focus
 		modeFg = pal.FocusFg
 		if st.NavigateSection == 1 {
-			modeText = " HERD "
+			if geom.PanelZoom == "sidebar" {
+				modeText = " HERD ZOOM "
+			} else {
+				modeText = " HERD "
+			}
 		} else {
-			modeText = " SPACES "
+			if geom.PanelZoom == "sidebar" {
+				modeText = " SPACES ZOOM "
+			} else {
+				modeText = " SPACES "
+			}
 		}
 	case state.ModeResize:
 		modeBg = pal.Peach
@@ -2567,9 +2646,17 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 		modeBg = pal.Focus
 		modeFg = pal.FocusFg
 		if st.Drawer.Tab == int(DrawerTabChanges) {
-			modeText = " CHANGES "
+			if geom.PanelZoom == "drawer" {
+				modeText = " CHANGES ZOOM "
+			} else {
+				modeText = " CHANGES "
+			}
 		} else {
-			modeText = " FILES "
+			if geom.PanelZoom == "drawer" {
+				modeText = " FILES ZOOM "
+			} else {
+				modeText = " FILES "
+			}
 		}
 	default:
 		if geom.MobileInboxOpen {
@@ -2579,6 +2666,14 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 				modeText = " HERD "
 			} else {
 				modeText = " SPACES "
+			}
+		} else if geom.PanelZoom != "" {
+			modeBg = pal.Focus
+			modeFg = pal.FocusFg
+			if geom.PanelZoom == "sidebar" {
+				modeText = " SPACES ZOOM "
+			} else {
+				modeText = " CODE ZOOM "
 			}
 		} else if st.ZenMode {
 			modeBg = pal.Focus
@@ -2608,6 +2703,23 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 			mw += uw
 		}
 		col += mw + 1
+	}
+
+	// Dedicated clickable [ SHIP ] quick-menu pill beside [ KEYS ] on desktop.
+	if !geom.IsMobile {
+		shipLabel := " SHIP "
+		sw := runewidth.StringWidth(shipLabel)
+		if col+sw < area.W-12 {
+			shipBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceHigh)
+			shipFg := pal.Text
+			if st.Modal != nil && st.Modal.Kind == state.ModalShipMenu {
+				shipBg = pal.Focus
+				shipFg = pal.FocusFg
+			}
+			lb.drawText(col, sw, shipLabel, tcell.StyleDefault.Background(shipBg).Foreground(shipFg).Bold(true))
+			geom.StatusShipRect = layout.Rect{X: area.X + col, Y: area.Y, W: sw, H: 1}
+			col += sw + 1
+		}
 	}
 
 	// Dedicated clickable [ KEYS ] chip on the left of the status bar (replaces inline prefix/keybind hints).

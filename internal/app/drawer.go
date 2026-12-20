@@ -214,6 +214,9 @@ func (a *App) openDrawerTab(ctx context.Context, tab ui.DrawerTab, toggleIfSame 
 			d.Height = 14
 		}
 	}
+	if a.state.PanelZoom == "sidebar" {
+		a.clearPanelZoom()
+	}
 	wasOpen := d.Open
 	tabChanged := d.Tab != int(tab)
 	if !wasOpen {
@@ -246,6 +249,9 @@ func (a *App) openDrawerTab(ctx context.Context, tab ui.DrawerTab, toggleIfSame 
 }
 
 func (a *App) closeDrawer(ctx context.Context) {
+	if a.state.PanelZoom == "drawer" {
+		a.clearPanelZoom()
+	}
 	if a.state.Drawer.Open {
 		a.state.StateDirty = true
 	}
@@ -1886,6 +1892,9 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 		if d.ShowDetail {
 			d.ShowDetail = false
 			d.Focus = int(ui.DrawerFocusList)
+		} else if a.state.PanelZoom == "drawer" {
+			a.clearPanelZoom()
+			a.recomputeAndSync(ctx)
 		} else if a.geom.IsMobile {
 			a.closeDrawer(ctx)
 		} else {
@@ -2136,6 +2145,10 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 		a.openDrawerInEditor(ctx)
 	case 'O':
 		a.openDrawerInSystemApp()
+	case 'z':
+		if !a.geom.IsMobile {
+			a.setPanelZoom(ctx, "drawer", "toggle")
+		}
 	}
 }
 
@@ -2225,11 +2238,19 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) b
 			resizeMinY = dg.Rect.Y
 		}
 		if dg.ResizeX >= 0 && x == dg.ResizeX && y >= resizeMinY && y < dg.Rect.Y+dg.Rect.H && y != dg.SplitHeaderY {
-			a.drag = mouseDragState{kind: dragDrawerWidth}
+			prevW := a.state.Drawer.Width
+			if prevW < drawerMinWidth {
+				prevW = 44
+			}
+			a.drag = mouseDragState{kind: dragDrawerWidth, preCollapseSize: prevW}
 			return true
 		}
 		if dg.ResizeY >= 0 && y == dg.ResizeY && x >= dg.Rect.X && x < dg.Rect.X+dg.Rect.W {
-			a.drag = mouseDragState{kind: dragDrawerHeight}
+			prevH := a.state.Drawer.Height
+			if prevH < drawerMinHeight {
+				prevH = 14
+			}
+			a.drag = mouseDragState{kind: dragDrawerHeight, preCollapseSize: prevH}
 			return true
 		}
 	}
@@ -2265,6 +2286,10 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) b
 			a.modalMouseDown = true
 		case "close":
 			a.closeDrawer(ctx)
+		case "zoom":
+			if !a.geom.IsMobile {
+				a.setPanelZoom(ctx, "drawer", "toggle")
+			}
 		case "refresh":
 			a.refreshDrawer(ctx, false)
 		case "filter":

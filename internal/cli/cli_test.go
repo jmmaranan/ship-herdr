@@ -238,6 +238,33 @@ func TestCLISubcommandDispatchAgainstMockControlServer(t *testing.T) {
 		lastReq.Args["swap"] != "toggle" || lastReq.Args["sidebar_mode"] != "tabbed" || lastReq.Args["drawer_mode"] != "split" {
 		t.Fatalf("unexpected panels request: %+v", lastReq)
 	}
+
+	// `ship zoom --target sidebar on` and `--target=drawer off` dispatch pane.zoom with target + mode.
+	out.Reset()
+	if code := Run(context.Background(), []string{"zoom", "--target", "sidebar", "on"}, baseOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("zoom --target sidebar on failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "pane.zoom" || lastReq.Args["target"] != "sidebar" || lastReq.Args["mode"] != "on" {
+		t.Fatalf("unexpected zoom sidebar request: %+v", lastReq)
+	}
+
+	out.Reset()
+	if code := Run(context.Background(), []string{"zoom", "--target=drawer", "off"}, baseOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("zoom --target=drawer off failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "pane.zoom" || lastReq.Args["target"] != "drawer" || lastReq.Args["mode"] != "off" {
+		t.Fatalf("unexpected zoom drawer request: %+v", lastReq)
+	}
+
+	// Missing --target value or unknown flag exits 2 before dialing.
+	errBuf.Reset()
+	if code := Run(context.Background(), []string{"zoom", "--target"}, baseOpts, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 for missing --target value, got %d", code)
+	}
+	errBuf.Reset()
+	if code := Run(context.Background(), []string{"zoom", "--bogus"}, baseOpts, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 for unknown zoom flag, got %d", code)
+	}
 }
 
 func TestCLIRecipeSubcommandsLiveAndOffline(t *testing.T) {

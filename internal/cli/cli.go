@@ -895,14 +895,39 @@ func runClose(ctx context.Context, args []string, opts GlobalOptions, stdout, st
 func runZoom(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
 	if hasHelpFlag(args) {
-		fmt.Fprintln(stdout, "usage: ship zoom [on|off|toggle]")
+		fmt.Fprintln(stdout, "usage: ship zoom [--target pane|sidebar|drawer] [on|off|toggle]")
 		return 0
 	}
+	target := ""
 	mode := "toggle"
-	if len(args) > 0 {
-		mode = args[0]
+	hasMode := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--target" && i+1 < len(args):
+			i++
+			target = args[i]
+		case strings.HasPrefix(a, "--target="):
+			target = strings.TrimPrefix(a, "--target=")
+		case a == "--target":
+			fmt.Fprintln(stderr, "ship zoom: --target requires a value (pane|sidebar|drawer)")
+			return 2
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(stderr, "ship zoom: unknown flag %q\n", a)
+			return 2
+		case !hasMode:
+			mode = a
+			hasMode = true
+		default:
+			fmt.Fprintf(stderr, "ship zoom: unexpected argument %q\n", a)
+			return 2
+		}
 	}
-	return execDo(ctx, "pane.zoom", map[string]any{"mode": mode}, opts, stdout, stderr)
+	cmdArgs := map[string]any{"mode": mode}
+	if target != "" {
+		cmdArgs["target"] = target
+	}
+	return execDo(ctx, "pane.zoom", cmdArgs, opts, stdout, stderr)
 }
 
 func runBroadcast(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
@@ -2064,8 +2089,12 @@ func formatStatus(w io.Writer, st control.StatusSnapshot) {
 		focusDesc += " [" + st.FocusedStatus + "]"
 	}
 	fmt.Fprintf(w, "  pane:      %s\n", focusDesc)
-	fmt.Fprintf(w, "  ui:        mode=%s layout=%s(mobile=%v) sidebar=%v(%d) drawer=%v(%s) window_focused=%v alerts=%d\n",
-		st.Mode, st.LayoutMode, st.MobileActive, st.SidebarVisible, st.SidebarWidth, st.DrawerOpen, st.DrawerTab, st.WindowFocused, st.Notifications)
+	panelZoomDesc := ""
+	if st.PanelZoom != "" {
+		panelZoomDesc = " panel_zoom=" + st.PanelZoom
+	}
+	fmt.Fprintf(w, "  ui:        mode=%s layout=%s(mobile=%v) sidebar=%v(%d) drawer=%v(%s)%s window_focused=%v alerts=%d\n",
+		st.Mode, st.LayoutMode, st.MobileActive, st.SidebarVisible, st.SidebarWidth, st.DrawerOpen, st.DrawerTab, panelZoomDesc, st.WindowFocused, st.Notifications)
 	if st.Modal != "" {
 		fmt.Fprintf(w, "  modal:     %s\n", st.Modal)
 	}
@@ -2103,7 +2132,11 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 	case "pane.focus", "agent.focus", "agent.next", "agent.prev", "agent.alert", "pane.go", "pane.swap", "tab.next", "tab.prev":
 		fmt.Fprintf(w, "focused %v (%v · %v / %v)\n", m["focused_terminal"], m["focused_pane"], m["active_workspace"], m["active_tab"])
 	case "pane.zoom":
-		fmt.Fprintf(w, "zoomed: %v\n", m["zoomed"])
+		if pz, _ := m["panel_zoom"].(string); pz != "" {
+			fmt.Fprintf(w, "zoomed: %v (panel_zoom=%s)\n", m["zoomed"], pz)
+		} else {
+			fmt.Fprintf(w, "zoomed: %v\n", m["zoomed"])
+		}
 	case "pane.break":
 		fmt.Fprintf(w, "broke %v (%v) -> %v / %v\n", m["pane"], m["terminal"], m["workspace"], m["tab"])
 	case "pane.move":
@@ -2250,7 +2283,7 @@ Usage:
   ship focus <target>                          Focus addr, name, p<id>, ws:<x>, tab:<x>, next, prev, or alert
   ship rename <ws|tab|pane|agent> [target] <name> Rename workspace, tab, pane, or agent
   ship close [pane|tab|ws] [target] [--keep]   Close pane, tab, or workspace
-  ship zoom [on|off|toggle]                    Zoom or unzoom the active pane
+  ship zoom [--target pane|sidebar|drawer] [on|off|toggle] Zoom active pane or panel group
   ship broadcast [on|off|toggle]               Sync keystrokes across visible splits in active tab
   ship sidebar [show|hide|toggle] [flags]      Control sidebar visibility, grouping, sorting & filter
   ship layout [auto|desktop|mobile]            Set or cycle responsive layout mode

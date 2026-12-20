@@ -158,6 +158,7 @@ type KeysConfig struct {
 	Prefix                 []string              `toml:"prefix"`
 	Help                   []string              `toml:"help"`
 	CommandPalette         []string              `toml:"command_palette"`
+	ShipMenu               []string              `toml:"ship_menu"`
 	Settings               []string              `toml:"settings"`
 	Detach                 []string              `toml:"detach"`
 	ReloadConfig           []string              `toml:"reload_config"`
@@ -385,6 +386,45 @@ func Load(path string) (Config, *Keymap, []string) {
 			}
 		}
 		cfg.Keys.OpenTemplates = nil
+
+		if !md.IsDefined("keys", "ship_menu") {
+			// Migrate pre-v0.3.17 auto-saved default command_palette = ["prefix+ctrl+p", "prefix+space"]
+			// when ship_menu is unset so prefix+space cleanly opens the Ship menu without colliding.
+			if md.IsDefined("keys", "command_palette") && len(cfg.Keys.CommandPalette) == 2 {
+				hasCtrlP, hasSpace := false, false
+				for _, s := range cfg.Keys.CommandPalette {
+					switch strings.ToLower(strings.TrimSpace(s)) {
+					case "prefix+ctrl+p":
+						hasCtrlP = true
+					case "prefix+space":
+						hasSpace = true
+					}
+				}
+				if hasCtrlP && hasSpace {
+					cfg.Keys.CommandPalette = []string{"prefix+ctrl+p"}
+				}
+			}
+			// Never let the new default ship_menu=["prefix+space"] silently steal an explicit user
+			// binding of prefix+space on another action or custom command (desktop SHIP pill stays clickable).
+			customClaimsSpace := false
+			if spaceBindings, err := parseBindingSpec("prefix+space", ActionNone, false, nil); err == nil && len(spaceBindings) == 1 {
+				want := spaceBindings[0]
+				for _, cc := range cfg.Keys.Commands {
+					for _, raw := range cc.Key {
+						if parsed, err := parseBindingSpec(strings.TrimSpace(raw), ActionNone, false, nil); err == nil {
+							for _, pb := range parsed {
+								if pb.Prefix == want.Prefix && pb.Combo == want.Combo {
+									customClaimsSpace = true
+								}
+							}
+						}
+					}
+				}
+			}
+			if customClaimsSpace || len(FindKeyConflicts(cfg.Keys, "ship_menu", "prefix+space")) > 0 {
+				cfg.Keys.ShipMenu = nil
+			}
+		}
 	}
 
 	cfg.FocusColor = NormalizeFocusColor(cfg.FocusColor)

@@ -15,6 +15,7 @@ const (
 	ActionNone Action = iota
 	ActionHelp
 	ActionCommandPalette
+	ActionShipMenu
 	ActionSettings
 	ActionDetach
 	ActionReloadConfig
@@ -155,7 +156,8 @@ func DefaultKeyBindings() KeysConfig {
 	return KeysConfig{
 		Prefix:                 []string{"ctrl+b"},
 		Help:                   []string{"prefix+?"},
-		CommandPalette:         []string{"prefix+ctrl+p", "prefix+space"},
+		CommandPalette:         []string{"prefix+ctrl+p"},
+		ShipMenu:               []string{"prefix+space"},
 		Settings:               []string{"prefix+s"},
 		Detach:                 []string{"prefix+q"},
 		ReloadConfig:           []string{"prefix+shift+r"},
@@ -268,6 +270,7 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 
 	addList("help", ActionHelp, cfg.Help, false)
 	addList("command_palette", ActionCommandPalette, cfg.CommandPalette, false)
+	addList("ship_menu", ActionShipMenu, cfg.ShipMenu, false)
 	addList("settings", ActionSettings, cfg.Settings, false)
 	addList("detach", ActionDetach, cfg.Detach, false)
 	addList("reload_config", ActionReloadConfig, cfg.ReloadConfig, false)
@@ -612,6 +615,7 @@ func ActionCatalog() []ActionMeta {
 		// Global
 		{Field: "prefix", Group: "global", Label: "prefix key", IsPrefix: true},
 		{Action: ActionCommandPalette, Field: "command_palette", Group: "global", Label: "command palette"},
+		{Action: ActionShipMenu, Field: "ship_menu", Group: "global", Label: "ship quick menu"},
 		{Action: ActionHelp, Field: "help", Group: "global", Label: "keybindings & editor"},
 		{Action: ActionSettings, Field: "settings", Group: "global", Label: "settings"},
 		{Action: ActionDetach, Field: "detach", Group: "global", Label: "detach (terminals keep running)"},
@@ -660,7 +664,7 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionCyclePaneNext, Field: "cycle_pane_next", Group: "panes & sidebar", Label: "cycle pane next"},
 		{Action: ActionCyclePanePrevious, Field: "cycle_pane_previous", Group: "panes & sidebar", Label: "cycle pane previous"},
 		{Action: ActionLastPane, Field: "last_pane", Group: "panes & sidebar", Label: "jump to last pane"},
-		{Action: ActionZoom, Field: "zoom", Group: "panes & sidebar", Label: "zoom / unzoom pane"},
+		{Action: ActionZoom, Field: "zoom", Group: "panes & sidebar", Label: "zoom / unzoom pane or focused panel"},
 		{Action: ActionZenMode, Field: "zen_mode", Group: "panes & sidebar", Label: "zen mode (focus terminal only)"},
 		{Action: ActionToggleBroadcast, Field: "toggle_broadcast", Group: "panes & sidebar", Label: "toggle broadcast / sync tab panes"},
 		{Action: ActionEnterResizeMode, Field: "resize_mode", Group: "panes & sidebar", Label: "interactive resize mode"},
@@ -696,6 +700,8 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.Help
 	case "command_palette":
 		return &keys.CommandPalette
+	case "ship_menu":
+		return &keys.ShipMenu
 	case "settings":
 		return &keys.Settings
 	case "detach":

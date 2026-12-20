@@ -1012,7 +1012,7 @@ func (a *App) ReconcileDirectGraphics(geom ui.ViewGeometry) (preDeletes []byte, 
 	}
 
 	modalActive := a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone
-	overlayBlocked := modalActive || geom.MobileInboxOpen || (geom.DrawerOpen && geom.DrawerDock == ui.DockNone)
+	overlayBlocked := modalActive || geom.MobileInboxOpen || geom.PanelZoom != "" || (geom.DrawerOpen && geom.DrawerDock == ui.DockNone)
 	graphicsEnabled := a.opts.HostKittyGraphics && a.hostSupportsTrueColor() && !strings.EqualFold(strings.TrimSpace(a.cfg.Graphics), "off")
 
 	cw, ch := a.hostCellPixels()

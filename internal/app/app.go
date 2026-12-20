@@ -204,24 +204,25 @@ const (
 )
 
 type mouseDragState struct {
-	kind         mouseDragKind
-	splitPath    []bool
-	splitDir     layout.SplitDir
-	splitArea    layout.Rect
-	paneID       layout.PaneID
-	paneInner    layout.Rect
-	startRow     int
-	startCol     int
-	lastRow      int
-	lastCol      int
-	touchTarget  string
-	selectMode   mouseSelectMode
-	wordStartCol int
-	wordEndCol   int
-	wsID         string
-	tabID        string
-	dragMachine  string
-	moved        bool
+	kind            mouseDragKind
+	preCollapseSize int
+	splitPath       []bool
+	splitDir        layout.SplitDir
+	splitArea       layout.Rect
+	paneID          layout.PaneID
+	paneInner       layout.Rect
+	startRow        int
+	startCol        int
+	lastRow         int
+	lastCol         int
+	touchTarget     string
+	selectMode      mouseSelectMode
+	wordStartCol    int
+	wordEndCol      int
+	wsID            string
+	tabID           string
+	dragMachine     string
+	moved           bool
 }
 
 // App is the top-level controller bridging tcell, herdr-core, PaneVT, and the UI renderer.
@@ -1069,7 +1070,22 @@ func (a *App) scheduleDebouncedResize() {
 	}
 }
 
+func (a *App) enforcePanelZoomInvariant() {
+	if a.state.PanelZoom == "" || (a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone) {
+		return
+	}
+	if a.state.Mode == state.ModePrefix {
+		return
+	}
+	if (a.state.PanelZoom == "sidebar" && a.state.Mode == state.ModeNavigate) ||
+		(a.state.PanelZoom == "drawer" && a.state.Mode == state.ModeDrawer) {
+		return
+	}
+	a.clearPanelZoom()
+}
+
 func (a *App) renderNow() {
+	a.enforcePanelZoomInvariant()
 	a.sweepOrphanedCLIPrompts()
 	a.applyPendingGraphicsEvictions()
 	a.geom = ui.Render(a.screen, a.state, a, a.cfg, a.palette, a.keymap, time.Now())
@@ -1086,6 +1102,7 @@ func (a *App) renderNow() {
 // recomputeLayoutGeometry updates a.geom for the current screen size without pushing PTY Resize RPCs
 // (used during live mouse border drags so borders track at 60fps and send one Resize on mouse-up).
 func (a *App) recomputeLayoutGeometry() {
+	a.enforcePanelZoomInvariant()
 	prevGeom := a.geom
 	w, h := a.screen.Size()
 	a.geom = ui.ComputeGeometryWithConfig(w, h, a.state, a.cfg)
@@ -1100,6 +1117,7 @@ func (a *App) recomputeLayoutGeometry() {
 	// so rapid clicks right after a layout recompute never miss the status bar, rails, or mobile nav.
 	if !a.geom.StatusBarRect.Empty() && a.geom.StatusBarRect == prevGeom.StatusBarRect {
 		a.geom.StatusModeRect = prevGeom.StatusModeRect
+		a.geom.StatusShipRect = prevGeom.StatusShipRect
 		a.geom.StatusKeysRect = prevGeom.StatusKeysRect
 		a.geom.StatusNotifRect = prevGeom.StatusNotifRect
 		a.geom.StatusUpdateRect = prevGeom.StatusUpdateRect

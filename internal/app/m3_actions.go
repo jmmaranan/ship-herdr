@@ -248,6 +248,9 @@ func (a *App) openLeftDrawerMenuModal() {
 	if a.geom.IsMobile {
 		flags = append(flags, "mobile")
 	}
+	if a.state.PanelZoom == "sidebar" {
+		flags = append(flags, "zoom=on")
+	}
 	a.state.Modal = &state.ModalState{
 		Kind:          state.ModalRowActions,
 		Title:         "Spaces & Herd",
@@ -267,6 +270,9 @@ func (a *App) openRightDrawerMenuModal() {
 	}
 	if a.state.Drawer.EffectivePreviewWrap(a.geom.IsMobile) {
 		flags = append(flags, "wrap=on")
+	}
+	if a.state.PanelZoom == "drawer" {
+		flags = append(flags, "zoom=on")
 	}
 	a.state.Modal = &state.ModalState{
 		Kind:          state.ModalRowActions,
@@ -684,6 +690,7 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 				}
 			}
 		}
+		a.clearPanelZoom()
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false
 		a.recomputeAndSync(ctx)
@@ -736,11 +743,13 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 		}
 	case "row:ws_switch":
 		a.state.SwitchWorkspace(m.TargetWS)
+		a.clearPanelZoom()
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false
 		a.recomputeAndSync(ctx)
 	case "row:ws_new_tab":
 		a.state.SwitchWorkspace(m.TargetWS)
+		a.clearPanelZoom()
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false
 		a.openLauncher(ctx)
@@ -788,6 +797,10 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 		a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
 		a.recomputeAndSync(ctx)
 		a.state.SetToast(sidebarFilterToast(a.cfg.SidebarAttentionOnly), false, 1800*time.Millisecond)
+	case "left:zoom":
+		if !a.geom.IsMobile {
+			a.setPanelZoom(ctx, "sidebar", "toggle")
+		}
 	case "right:toggle_mode":
 		a.toggleDrawerPanelMode(ctx)
 	case "right:refresh":
@@ -797,5 +810,9 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 		a.refreshDrawer(ctx, false)
 	case "right:wrap":
 		a.toggleDrawerPreviewWrap()
+	case "right:zoom":
+		if !a.geom.IsMobile {
+			a.setPanelZoom(ctx, "drawer", "toggle")
+		}
 	}
 }

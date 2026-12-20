@@ -324,6 +324,15 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	colOff := contentX - area.X
 
 	drawSidebarMenuBtn := func() {
+		if !geom.SidebarZoomRect.Empty() {
+			glyph := "⤢"
+			tone := ChipIdle
+			if geom.PanelZoom == "sidebar" {
+				glyph = "⤡"
+				tone = ChipActive
+			}
+			drawHotkeyChipInto(&lb, geom.SidebarZoomRect.X-area.X, HotkeyChip{Label: glyph, HotkeyIdx: -1, Tone: tone}, pal)
+		}
 		if !geom.SidebarMenuRect.Empty() {
 			drawHotkeyChipInto(&lb, geom.SidebarMenuRect.X-area.X, HotkeyChip{Label: "⋮", HotkeyIdx: -1, Tone: ChipIdle}, pal)
 		}
@@ -663,11 +672,17 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 		if panelFocused && st.NavigateSection == 0 {
 			hdrCol = pal.Focus
 		}
-		if !geom.SidebarMenuRect.Empty() {
+		rightCtrlX := -1
+		if !geom.SidebarZoomRect.Empty() {
+			rightCtrlX = geom.SidebarZoomRect.X
+		} else if !geom.SidebarMenuRect.Empty() {
+			rightCtrlX = geom.SidebarMenuRect.X
+		}
+		if rightCtrlX >= 0 {
 			if splitHeadersAbove {
-				hdrMax = (geom.SidebarMenuRect.X - (area.X + hdrX)) - 1
+				hdrMax = (rightCtrlX - (area.X + hdrX)) - 1
 			} else {
-				hdrMax = (geom.SidebarMenuRect.X - contentX) - 2
+				hdrMax = (rightCtrlX - contentX) - 2
 			}
 		}
 		if hdrMax > 0 {

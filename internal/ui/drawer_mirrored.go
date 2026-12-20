@@ -29,6 +29,35 @@ func drawerCloseGlyph(vm DrawerViewModel) string {
 	}
 }
 
+func drawDrawerZoomChipInto(
+	lb *lineBuf,
+	rightLimit, colStart, rectX, y, minLeft int,
+	bounds layout.Rect,
+	pal config.Palette,
+	vm DrawerViewModel,
+	geom *DrawerGeometry,
+) int {
+	if vm.Mobile {
+		return rightLimit
+	}
+	glyph := "⤢"
+	tone := ChipIdle
+	if vm.PanelZoomed {
+		glyph = "⤡"
+		tone = ChipActive
+	}
+	zoomChip := HotkeyChip{Label: glyph, HotkeyIdx: -1, Tone: tone}
+	zw := zoomChip.Width()
+	if rightLimit-colStart >= zw+minLeft {
+		zx := rightLimit - zw
+		if addDrawerButton(geom, "zoom", rectX+zx, y, zw, bounds) {
+			drawHotkeyChipInto(lb, zx, zoomChip, pal)
+			return zx - 1
+		}
+	}
+	return rightLimit
+}
+
 func insetListTopPad(r layout.Rect) layout.Rect {
 	if r.H >= 4 {
 		r.Y++
@@ -96,6 +125,10 @@ func renderMirroredDrawer(
 		if rect.H >= 2 {
 			geom.ResizeY = rect.Y
 		}
+	}
+	if vm.PanelZoomed {
+		geom.ResizeX = -1
+		geom.ResizeY = -1
 	}
 	if boxed {
 		inner = rect.Inset(layout.EdgesVH(1, 1+padX))
@@ -269,6 +302,12 @@ func renderMirroredDrawer(
 					barW = hdrW - cw - closeGap
 				}
 			}
+			if !vm.Mobile {
+				rightLim := hdrStart + barW + (closeGap - 1)
+				if newLim := drawDrawerZoomChipInto(&lb, rightLim, hdrStart, rect.X, rect.Y, 8, hdrBounds, pal, vm, &geom); newLim != rightLim {
+					barW = maxInt(0, newLim-hdrStart-(closeGap-1))
+				}
+			}
 			drawDetailActionBarInto(&lb, hdrStart, barW, hdrBounds.X, rect.Y, hdrBounds, pal, vm, &geom, true)
 			flushRow(rect.Y, borderStyle)
 			// Rows inside box (Row 2..H-2).
@@ -308,6 +347,12 @@ func renderMirroredDrawer(
 							lb.fillRange(colOff, inner.W, " ", tcell.StyleDefault.Background(headerBg).Foreground(pal.Subtext0))
 							drawHotkeyChipInto(&lb, cx, closeChip, pal)
 							barW = inner.W - cw - closeGap
+						}
+					}
+					if !vm.Mobile {
+						rightLim := colOff + barW + (closeGap - 1)
+						if newLim := drawDrawerZoomChipInto(&lb, rightLim, colOff, rect.X, y, 8, inner, pal, vm, &geom); newLim != rightLim {
+							barW = maxInt(0, newLim-colOff-(closeGap-1))
 						}
 					}
 					drawDetailActionBarInto(&lb, colOff, barW, inner.X, y, inner, pal, vm, &geom, false)
@@ -1110,6 +1155,7 @@ func drawSplitFilesHeaderInto(
 				rightLimit = mx - 1
 			}
 		}
+		rightLimit = drawDrawerZoomChipInto(lb, rightLimit, colStart, rectX, y, 6, bounds, pal, vm, geom)
 	}
 
 	hdrCol := pal.Overlay1
@@ -1256,6 +1302,7 @@ func drawSplitChangesHeaderInto(
 				rightLimit = mx - 1
 			}
 		}
+		rightLimit = drawDrawerZoomChipInto(lb, rightLimit, colStart, rectX, y, 6, bounds, pal, vm, geom)
 	}
 
 	if vm.Repo.IsRepo {
@@ -1665,6 +1712,7 @@ func drawTabbedHeaderInto(
 			rightLimit = mx - 1
 		}
 	}
+	rightLimit = drawDrawerZoomChipInto(lb, rightLimit, colStart, rectX, y, 8, bounds, pal, vm, geom)
 
 	activeBg := m3SurfaceBg(pal, pal.Surface1, pal.SecondaryContainer)
 	activeFg := pal.OnSecondaryContainer

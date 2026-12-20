@@ -14,7 +14,7 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/ui"
 )
 
-// --- Fuzzy Command Palette (`prefix+ctrl+p` / `prefix+space`) ---
+// --- Fuzzy Command Palette (`prefix+ctrl+p`) ---
 
 func (a *App) openCommandPalette() {
 	a.state.Modal = &state.ModalState{
@@ -79,8 +79,10 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		{ID: "pane_layout:rotate-splits", Category: "Pane", Label: "Pane layout: rotate-splits (flip axes)", Value: layout.PresetRotateSplits},
 		{ID: "cmd:flip_sort_dir", Category: "Sidebar", Label: "Flip sidebar sort direction (asc/desc)"},
 		{ID: "cmd:toggle_row_density", Category: "Sidebar", Label: "Toggle row spacing (comfortable / compact)"},
+		{ID: "cmd:zoom_sidebar", Category: "Sidebar", Label: "Zoom / unzoom Spaces & HERD panel"},
 		{ID: "cmd:drawer_refresh", Category: "Drawer", Label: "Refresh Files & Changes drawer"},
 		{ID: "cmd:git_history", Category: "Drawer", Label: "Git history / recent commits"},
+		{ID: "cmd:zoom_drawer", Category: "Drawer", Label: "Zoom / unzoom Files & Changes panel"},
 		{ID: "cmd:squad", Category: "Agent", Label: "Launch Multi-Agent Squad Tab (pick models & splits)"},
 		{ID: "cmd:resume_agents", Category: "Agent", Label: "Resume interrupted agents"},
 		{ID: "cmd:clear_resume", Category: "Agent", Label: "Clear resume metadata"},
@@ -253,6 +255,18 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		a.cfg.SidebarSortDir = dir
 		a.recomputeAndSync(ctx)
 		a.state.SetToast(fmt.Sprintf("Sidebar sort: %s (%s)", a.state.SidebarSortBy, dir), false, 1500*time.Millisecond)
+	case it.ID == "cmd:zoom_sidebar":
+		if a.geom.IsMobile {
+			a.state.SetToast("Panel zoom is available in desktop layout", false, 2*time.Second)
+		} else {
+			a.setPanelZoom(ctx, "sidebar", "toggle")
+		}
+	case it.ID == "cmd:zoom_drawer":
+		if a.geom.IsMobile {
+			a.state.SetToast("Panel zoom is available in desktop layout", false, 2*time.Second)
+		} else {
+			a.setPanelZoom(ctx, "drawer", "toggle")
+		}
 	case it.ID == "cmd:drawer_refresh":
 		if !a.state.Drawer.Open {
 			a.openDrawerTab(ctx, ui.DrawerTab(a.state.Drawer.Tab), false)

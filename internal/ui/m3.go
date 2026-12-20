@@ -64,6 +64,13 @@ func BuildRowActionItems(m *state.ModalState) []RowActionItem {
 			RowActionItem{ID: "left:herd_sort", Label: "Cycle HERD Sort", Sublabel: "Change sort order", Shortcut: "s"},
 			RowActionItem{ID: "left:herd_attn", Label: "Toggle Attention Filter", Sublabel: "Show only agents needing attention", Shortcut: "f"},
 		)
+		if !isMobile {
+			zoomLbl := "Zoom Spaces & Herd"
+			if strings.Contains(m.Extra, "zoom=on") {
+				zoomLbl = "Unzoom Spaces & Herd"
+			}
+			items = append(items, RowActionItem{ID: "left:zoom", Label: zoomLbl, Sublabel: "Expand or restore panel full-width", Shortcut: "z"})
+		}
 		return items
 	case "right_drawer":
 		isMobile := strings.Contains(m.Extra, "mobile")
@@ -89,6 +96,13 @@ func BuildRowActionItems(m *state.ModalState) []RowActionItem {
 			RowActionItem{ID: "right:hidden", Label: hiddenLbl, Sublabel: "Toggle dotfiles in FILES tree", Shortcut: "."},
 			RowActionItem{ID: "right:wrap", Label: wrapLbl, Sublabel: "Toggle soft-wrapping in code preview", Shortcut: "w"},
 		)
+		if !isMobile {
+			zoomLbl := "Zoom Files & Changes"
+			if strings.Contains(m.Extra, "zoom=on") {
+				zoomLbl = "Unzoom Files & Changes"
+			}
+			items = append(items, RowActionItem{ID: "right:zoom", Label: zoomLbl, Sublabel: "Expand or restore panel full-width", Shortcut: "z"})
+		}
 		return items
 	case "workspace":
 		return []RowActionItem{

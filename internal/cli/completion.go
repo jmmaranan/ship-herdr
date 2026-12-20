@@ -254,7 +254,16 @@ _ship_completions() {
         COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
       fi
       ;;
-    zoom|broadcast)
+    zoom)
+      if [[ "$prev" == "--target" ]]; then
+        COMPREPLY=( $(compgen -W "pane sidebar drawer" -- "$cur") )
+      elif [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--target --json --help" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "on off toggle" -- "$cur") )
+      fi
+      ;;
+    broadcast)
       if [[ "$cur" == -* ]]; then
         COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
       else
@@ -666,7 +675,14 @@ _ship() {
           _arguments '--keep[Leave terminals running in hc]' '(-h --help)'{-h,--help}'[Show help]' \
             '1:kind or target:(pane tab ws)' '*:target:_ship_targets'
           ;;
-        zoom|broadcast)
+        zoom)
+          _arguments \
+            '--target[Zoom target (pane, sidebar, or drawer)]:target:(pane sidebar drawer)' \
+            '--json[Force JSON output]' \
+            '(-h --help)'{-h,--help}'[Show help]' \
+            '1:mode:(on off toggle)'
+          ;;
+        broadcast)
           _arguments '(-h --help)'{-h,--help}'[Show help]' '1:mode:(on off toggle)'
           ;;
         sidebar)
@@ -1087,6 +1103,7 @@ complete -c ship -n '__fish_seen_subcommand_from focus' -a 'next prev alert (__s
 complete -c ship -n '__fish_seen_subcommand_from rename; and not __fish_seen_subcommand_from ws tab pane agent' -a 'ws tab pane agent'
 complete -c ship -n '__fish_seen_subcommand_from close' -l keep -d 'Leave terminals alive in hc'
 complete -c ship -n '__fish_seen_subcommand_from close' -a 'pane tab ws (__ship_targets)'
+complete -c ship -n '__fish_seen_subcommand_from zoom' -l target -r -a 'pane sidebar drawer' -d 'Zoom target (pane, sidebar, or drawer)'
 complete -c ship -n '__fish_seen_subcommand_from zoom broadcast' -a 'on off toggle'
 
 # sidebar / layout / files / changes / drawer / panels

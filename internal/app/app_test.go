@@ -2188,9 +2188,9 @@ func TestTouchModalsKeybindEditorAndCommandPalette(t *testing.T) {
 		return readState(func(st *state.AppState) bool { return st.Modal == nil })
 	})
 
-	// 3. Command Palette (`ctrl+b space`) -> filter "tokyo_night" -> tap first row -> theme switches!
+	// 3. Command Palette (`ctrl+b ctrl+p`) -> filter "tokyo_night" -> tap first row -> theme switches!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
-	sim.InjectKey(tcell.KeyRune, ' ', tcell.ModNone)
+	sim.InjectKey(tcell.KeyCtrlP, 0, tcell.ModCtrl)
 	waitFor("command palette open", func() bool {
 		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalPalette })
 	})
@@ -2206,7 +2206,7 @@ func TestTouchModalsKeybindEditorAndCommandPalette(t *testing.T) {
 
 	// 3b. Command Palette -> type custom hex "#ff5533" -> switches focus_color live to custom hex!
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
-	sim.InjectKey(tcell.KeyRune, ' ', tcell.ModNone)
+	sim.InjectKey(tcell.KeyCtrlP, 0, tcell.ModCtrl)
 	waitFor("command palette reopened for focus color", func() bool {
 		return readState(func(st *state.AppState) bool { return st.Modal != nil && st.Modal.Kind == state.ModalPalette })
 	})

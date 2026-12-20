@@ -40,6 +40,7 @@ const (
 type DrawerViewModel struct {
 	PanelMode        string        // "split" (mirrored FILES + CHANGES), "tabbed", or "" (legacy tabbed+stacked)
 	PanelFocused     bool          // true when the Code panel holds keyboard focus (ModeDrawer)
+	PanelZoomed      bool          // true when the Code panel is desktop group-zoomed full-width
 	SplitRatio       float64       // FILES vs CHANGES split ratio in split mode (0.15..0.85)
 	Dock             PanelDockEdge // DockRight (default), DockLeft, DockTop, DockBottom, or DockNone
 	RowStep          int           // vertical row pitch (1=compact, 2=comfortable; <=1 treated as 1)
@@ -359,6 +360,23 @@ func renderDrawerHeaderRow(
 		if addDrawerButton(geom, "close", rect.X+cx, y, closeW, bounds) {
 			drawHotkeyChipInto(lb, cx, closeChip, pal)
 			rightLimit = cx - 1
+		}
+	}
+
+	if !vm.Mobile {
+		glyph := "⤢"
+		tone := ChipIdle
+		if vm.PanelZoomed {
+			glyph = "⤡"
+			tone = ChipActive
+		}
+		zoomChip := HotkeyChip{Label: glyph, HotkeyIdx: -1, Tone: tone}
+		if zw := zoomChip.Width(); rightLimit-leftCol >= zw+1 {
+			zx := rightLimit - zw
+			if addDrawerButton(geom, "zoom", rect.X+zx, y, zw, bounds) {
+				drawHotkeyChipInto(lb, zx, zoomChip, pal)
+				rightLimit = zx - 1
+			}
 		}
 	}
 

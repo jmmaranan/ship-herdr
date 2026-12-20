@@ -245,7 +245,7 @@ func (a *App) cancelPaneMouseCapture() {
 }
 
 func (a *App) panesOverlayBlocked() bool {
-	return a.geom.MobileInboxOpen || (a.geom.DrawerOpen && a.geom.DrawerDock == ui.DockNone)
+	return a.geom.MobileInboxOpen || a.geom.PanelZoom != "" || (a.geom.DrawerOpen && a.geom.DrawerDock == ui.DockNone)
 }
 
 func (a *App) tryForwardPaneMousePress(ctx context.Context, x, y int, btn tcell.ButtonMask, mods tcell.ModMask) (handled bool, uiChanged bool) {
@@ -524,17 +524,26 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 			onSidebarBoxY = (y >= wsB.Y && y < wsB.Y+wsB.H) || (y >= agB.Y && y < agB.Y+agB.H)
 		}
 		if a.geom.SidebarResizeX >= 0 && x == a.geom.SidebarResizeX && onSidebarBoxY {
-			a.drag = mouseDragState{kind: dragSidebarWidth}
+			prevW := a.state.SidebarWidth
+			if prevW < sidebarMinWidth {
+				prevW = 30
+			}
+			a.drag = mouseDragState{kind: dragSidebarWidth, preCollapseSize: prevW}
 			return
 		}
 		if a.geom.SidebarResizeY >= 0 && y == a.geom.SidebarResizeY && x >= a.geom.SidebarRect.X && x < a.geom.SidebarRect.X+a.geom.SidebarRect.W {
-			a.drag = mouseDragState{kind: dragSidebarHeight}
+			prevH := a.state.SidebarHeight
+			if prevH < sidebarMinHeight {
+				prevH = 10
+			}
+			a.drag = mouseDragState{kind: dragSidebarHeight, preCollapseSize: prevH}
 			return
 		}
 	}
 
-	// 1b. Sidebar close ✕, split/tabbed mode toggle, & SPACES/HERD tabs.
+	// 1b. Sidebar close ✕, zoom toggle, split/tabbed mode toggle, & SPACES/HERD tabs.
 	if !a.geom.SidebarCloseRect.Empty() && a.geom.SidebarCloseRect.Contains(x, y) {
+		a.clearPanelZoom()
 		if a.geom.IsMobile {
 			a.state.MobileInboxOpen = false
 			if a.state.Mode == state.ModeNavigate {
@@ -549,6 +558,12 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 			}
 		}
 		a.recomputeAndSync(ctx)
+		return
+	}
+	if !a.geom.SidebarZoomRect.Empty() && a.geom.SidebarZoomRect.Contains(x, y) {
+		if !a.geom.IsMobile {
+			a.setPanelZoom(ctx, "sidebar", "toggle")
+		}
 		return
 	}
 	if !a.geom.SidebarMenuRect.Empty() && a.geom.SidebarMenuRect.Contains(x, y) {
@@ -805,7 +820,13 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		a.modalMouseDown = true
 		return
 	}
-	// 5e. Status-bar `KEYS` button beside SHIP -> toggle Help / Keybindings modal.
+	// 5e. Status-bar `SHIP` quick-menu pill beside `KEYS` (desktop) -> toggle Ship menu modal.
+	if !a.geom.StatusShipRect.Empty() && a.geom.StatusShipRect.Contains(x, y) {
+		a.openShipMenuModal()
+		a.modalMouseDown = true
+		return
+	}
+	// 5f. Status-bar `KEYS` button beside SHIP -> toggle Help / Keybindings modal.
 	if !a.geom.StatusKeysRect.Empty() && a.geom.StatusKeysRect.Contains(x, y) {
 		a.executeBinding(ctx, config.Binding{Action: config.ActionHelp})
 		a.modalMouseDown = true
@@ -1083,6 +1104,17 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	}
 }
 
+const (
+	sidebarMinWidth       = 14
+	sidebarCollapseWidth  = 9 // 5-col hysteresis past minimum width 14
+	sidebarMinHeight      = 6
+	sidebarCollapseHeight = 3 // 3-row hysteresis past minimum height 6
+	drawerMinWidth        = 28
+	drawerCollapseWidth   = 20 // 8-col hysteresis past minimum width 28
+	drawerMinHeight       = 6
+	drawerCollapseHeight  = 3 // 3-row hysteresis past minimum height 6
+)
+
 func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 	switch a.drag.kind {
 	case dragSidebarWidth:
@@ -1093,8 +1125,27 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 		} else {
 			nw = x + 1
 		}
-		if nw < 14 {
-			nw = 14
+		if nw <= sidebarCollapseWidth {
+			restore := a.drag.preCollapseSize
+			if restore < sidebarMinWidth {
+				restore = 30
+			}
+			a.state.SidebarWidth = restore
+			a.cfg.SidebarWidth = restore
+			a.clearPanelZoom()
+			a.state.SidebarVisible = false
+			a.cfg.SidebarVisible = false
+			if a.state.Mode == state.ModeNavigate {
+				a.state.Mode = state.ModeNormal
+			}
+			a.state.StateDirty = true
+			a.drag = mouseDragState{kind: dragCancelled}
+			a.recomputeAndSync(ctx)
+			a.state.SetToast("Spaces & Herd collapsed", false, 1500*time.Millisecond)
+			return
+		}
+		if nw < sidebarMinWidth {
+			nw = sidebarMinWidth
 		}
 		if nw > w/2 {
 			nw = w / 2
@@ -1118,8 +1169,27 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 		} else {
 			nh = y + 1
 		}
-		if nh < 6 {
-			nh = 6
+		if nh <= sidebarCollapseHeight {
+			restore := a.drag.preCollapseSize
+			if restore < sidebarMinHeight {
+				restore = 10
+			}
+			a.state.SidebarHeight = restore
+			a.cfg.SidebarHeight = restore
+			a.clearPanelZoom()
+			a.state.SidebarVisible = false
+			a.cfg.SidebarVisible = false
+			if a.state.Mode == state.ModeNavigate {
+				a.state.Mode = state.ModeNormal
+			}
+			a.state.StateDirty = true
+			a.drag = mouseDragState{kind: dragCancelled}
+			a.recomputeAndSync(ctx)
+			a.state.SetToast("Spaces & Herd collapsed", false, 1500*time.Millisecond)
+			return
+		}
+		if nh < sidebarMinHeight {
+			nh = sidebarMinHeight
 		}
 		if nh > bodyH/2 {
 			nh = bodyH / 2
@@ -1170,8 +1240,20 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 		} else {
 			nw = w - x
 		}
-		if nw < 28 {
-			nw = 28
+		if nw <= drawerCollapseWidth {
+			restore := a.drag.preCollapseSize
+			if restore < drawerMinWidth {
+				restore = 44
+			}
+			a.state.Drawer.Width = restore
+			a.cfg.DrawerWidth = restore
+			a.drag = mouseDragState{kind: dragCancelled}
+			a.closeDrawer(ctx)
+			a.state.SetToast("Files & Changes collapsed", false, 1500*time.Millisecond)
+			return
+		}
+		if nw < drawerMinWidth {
+			nw = drawerMinWidth
 		}
 		maxW := w - 24
 		if maxW > 120 {
@@ -1180,7 +1262,7 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 		if nw > maxW {
 			nw = maxW
 		}
-		if nw >= 28 && nw != a.state.Drawer.Width {
+		if nw >= drawerMinWidth && nw != a.state.Drawer.Width {
 			a.state.Drawer.Width = nw
 			a.cfg.DrawerWidth = nw
 			a.recomputeLayoutGeometry()
@@ -1198,8 +1280,20 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 		} else {
 			nh = bodyH - y
 		}
-		if nh < 6 {
-			nh = 6
+		if nh <= drawerCollapseHeight {
+			restore := a.drag.preCollapseSize
+			if restore < drawerMinHeight {
+				restore = 14
+			}
+			a.state.Drawer.Height = restore
+			a.cfg.DrawerHeight = restore
+			a.drag = mouseDragState{kind: dragCancelled}
+			a.closeDrawer(ctx)
+			a.state.SetToast("Files & Changes collapsed", false, 1500*time.Millisecond)
+			return
+		}
+		if nh < drawerMinHeight {
+			nh = drawerMinHeight
 		}
 		if nh > bodyH/2 {
 			nh = bodyH / 2

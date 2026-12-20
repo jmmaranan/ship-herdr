@@ -235,15 +235,12 @@ func TestFormatEventComboRoundTripConflictsAndPaletteDefaults(t *testing.T) {
 	if len(diags) != 0 {
 		t.Fatalf("default keymap diagnostics: %v", diags)
 	}
-	// Command Palette defaults: prefix+ctrl+p and prefix+space.
-	for _, ev := range []*tcell.EventKey{
-		tcell.NewEventKey(tcell.KeyCtrlP, 0, tcell.ModCtrl),
-		tcell.NewEventKey(tcell.KeyRune, ' ', tcell.ModNone),
-	} {
-		b, ok := km.MatchPrefix(ev)
-		if !ok || b.Action != ActionCommandPalette {
-			t.Fatalf("expected %v -> ActionCommandPalette, got %+v ok=%v", ev.Name(), b, ok)
-		}
+	// Command Palette defaults to prefix+ctrl+p; Ship quick menu defaults to prefix+space.
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyCtrlP, 0, tcell.ModCtrl)); !ok || b.Action != ActionCommandPalette {
+		t.Fatalf("expected CtrlP -> ActionCommandPalette, got %+v ok=%v", b, ok)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, ' ', tcell.ModNone)); !ok || b.Action != ActionShipMenu {
+		t.Fatalf("expected Space -> ActionShipMenu, got %+v ok=%v", b, ok)
 	}
 
 	// FormatEventCombo round-trips back through ParseCombo and MatchEvent.
@@ -591,5 +588,109 @@ func TestGraphicsConfigDefaultsAndValidation(t *testing.T) {
 	cfgBad, _, diagsBad := Load(badPath)
 	if cfgBad.Graphics != "auto" || len(diagsBad) == 0 {
 		t.Fatalf("bad.toml: expected fallback to auto with diagnostic, got graphics=%q diags=%v", cfgBad.Graphics, diagsBad)
+	}
+}
+
+func TestShipMenuDefaultZeroConflictsAndLegacyPaletteMigration(t *testing.T) {
+	// 1. Default keybindings must have zero conflicts across the entire ActionCatalog.
+	def := DefaultKeyBindings()
+	for _, meta := range ActionCatalog() {
+		if meta.IsPrefix {
+			continue
+		}
+		for _, spec := range GetActionSpecs(def, meta.Field) {
+			if conflicts := FindKeyConflicts(def, meta.Field, spec); len(conflicts) > 0 {
+				t.Fatalf("default keybind conflict for %s (%q): %+v", meta.Field, spec, conflicts)
+			}
+		}
+	}
+
+	// Verify Quick Agent Launcher stays on prefix+shift+a and prefix+t, Command Palette on prefix+ctrl+p, ShipMenu on prefix+space.
+	km, diags := BuildKeymap(def)
+	if len(diags) != 0 {
+		t.Fatalf("default keymap diagnostics: %v", diags)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, ' ', tcell.ModNone)); !ok || b.Action != ActionShipMenu {
+		t.Fatalf("expected prefix+space -> ActionShipMenu, got %+v ok=%v", b, ok)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyCtrlP, 0, tcell.ModCtrl)); !ok || b.Action != ActionCommandPalette {
+		t.Fatalf("expected prefix+ctrl+p -> ActionCommandPalette, got %+v ok=%v", b, ok)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'A', tcell.ModShift)); !ok || b.Action != ActionOpenLauncher {
+		t.Fatalf("expected prefix+shift+a -> ActionOpenLauncher, got %+v ok=%v", b, ok)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 't', tcell.ModNone)); !ok || b.Action != ActionOpenLauncher {
+		t.Fatalf("expected prefix+t -> ActionOpenLauncher, got %+v ok=%v", b, ok)
+	}
+
+	// 2. Auto-saved pre-v0.3.17 config with command_palette = ["prefix+ctrl+p", "prefix+space"] and no ship_menu migrates cleanly.
+	dir := t.TempDir()
+	legacyPath := filepath.Join(dir, "legacy.toml")
+	if err := os.WriteFile(legacyPath, []byte("[keys]\ncommand_palette = [\"prefix+ctrl+p\", \"prefix+space\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyCfg, legacyKM, legacyDiags := Load(legacyPath)
+	if len(legacyDiags) != 0 {
+		t.Fatalf("legacy load diagnostics: %v", legacyDiags)
+	}
+	if len(legacyCfg.Keys.CommandPalette) != 1 || legacyCfg.Keys.CommandPalette[0] != "prefix+ctrl+p" {
+		t.Fatalf("expected migrated command_palette=[prefix+ctrl+p], got %v", legacyCfg.Keys.CommandPalette)
+	}
+	if b, ok := legacyKM.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, ' ', tcell.ModNone)); !ok || b.Action != ActionShipMenu {
+		t.Fatalf("expected migrated prefix+space -> ActionShipMenu, got %+v ok=%v", b, ok)
+	}
+
+	// 3. Explicit custom command_palette = ["prefix+space"] (without prefix+ctrl+p) is preserved.
+	customPath := filepath.Join(dir, "custom.toml")
+	if err := os.WriteFile(customPath, []byte("[keys]\ncommand_palette = [\"prefix+space\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	customCfg, customKM, customDiags := Load(customPath)
+	if len(customDiags) != 0 {
+		t.Fatalf("custom load diagnostics: %v", customDiags)
+	}
+	if len(customCfg.Keys.ShipMenu) != 0 {
+		t.Fatalf("expected default ship_menu dropped when command_palette explicitly claims prefix+space, got %v", customCfg.Keys.ShipMenu)
+	}
+	if b, ok := customKM.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, ' ', tcell.ModNone)); !ok || b.Action != ActionCommandPalette {
+		t.Fatalf("expected explicit custom command_palette=[prefix+space] to stay ActionCommandPalette, got %+v ok=%v", b, ok)
+	}
+
+	// 4. Explicit user binding of prefix+space on another action (zoom, open_launcher, or custom command)
+	//    is never stolen by default ship_menu.
+	zoomSpacePath := filepath.Join(dir, "zoom_space.toml")
+	if err := os.WriteFile(zoomSpacePath, []byte("[keys]\ncommand_palette = [\"prefix+ctrl+p\"]\nzoom = [\"prefix+space\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zoomCfg, zoomKM, zoomDiags := Load(zoomSpacePath)
+	if len(zoomDiags) != 0 || len(zoomCfg.Keys.ShipMenu) != 0 {
+		t.Fatalf("zoom_space load: diags=%v ship_menu=%v", zoomDiags, zoomCfg.Keys.ShipMenu)
+	}
+	if b, ok := zoomKM.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, ' ', tcell.ModNone)); !ok || b.Action != ActionZoom {
+		t.Fatalf("expected explicit zoom=[prefix+space] -> ActionZoom, got %+v ok=%v", b, ok)
+	}
+
+	launchSpacePath := filepath.Join(dir, "launch_space.toml")
+	if err := os.WriteFile(launchSpacePath, []byte("[keys]\nopen_launcher = [\"prefix+space\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launchCfg, launchKM, launchDiags := Load(launchSpacePath)
+	if len(launchDiags) != 0 || len(launchCfg.Keys.ShipMenu) != 0 {
+		t.Fatalf("launch_space load: diags=%v ship_menu=%v", launchDiags, launchCfg.Keys.ShipMenu)
+	}
+	if b, ok := launchKM.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, ' ', tcell.ModNone)); !ok || b.Action != ActionOpenLauncher {
+		t.Fatalf("expected explicit open_launcher=[prefix+space] -> ActionOpenLauncher, got %+v ok=%v", b, ok)
+	}
+
+	cmdSpacePath := filepath.Join(dir, "cmd_space.toml")
+	if err := os.WriteFile(cmdSpacePath, []byte("[[keys.command]]\nkey = [\"prefix+space\"]\ncommand = \"echo hi\"\ntype = \"shell\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmdCfg, cmdKM, cmdDiags := Load(cmdSpacePath)
+	if len(cmdDiags) != 0 || len(cmdCfg.Keys.ShipMenu) != 0 {
+		t.Fatalf("cmd_space load: diags=%v ship_menu=%v", cmdDiags, cmdCfg.Keys.ShipMenu)
+	}
+	if b, ok := cmdKM.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, ' ', tcell.ModNone)); !ok || b.Custom == nil || b.Custom.Command != "echo hi" {
+		t.Fatalf("expected explicit custom command prefix+space preserved, got %+v ok=%v", b, ok)
 	}
 }

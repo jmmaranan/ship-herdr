@@ -139,10 +139,14 @@ func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
 	switch item.ID {
 	case "menu:active_tab":
 		closeMobileOverlays()
+		a.clearPanelZoom()
 		a.state.Mode = state.ModeNormal
 		a.state.MarkFocusedSeen()
 		a.recomputeAndSync(ctx)
 	case "menu:spaces":
+		if a.state.PanelZoom == "drawer" {
+			a.clearPanelZoom()
+		}
 		if a.geom.IsMobile {
 			a.state.Drawer.Open = false
 			a.state.Drawer.ShowDetail = false
@@ -160,6 +164,9 @@ func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
 		a.state.SelectedSpaceTab = -1
 		a.recomputeAndSync(ctx)
 	case "menu:herd":
+		if a.state.PanelZoom == "drawer" {
+			a.clearPanelZoom()
+		}
 		if a.geom.IsMobile {
 			a.state.Drawer.Open = false
 			a.state.Drawer.ShowDetail = false

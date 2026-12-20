@@ -155,6 +155,7 @@ type StatusSnapshot struct {
 	PanelOrientation     string `json:"panel_orientation,omitempty"`
 	PanelVertical        bool   `json:"panel_vertical,omitempty"`
 	PanelSwapped         bool   `json:"panel_swapped,omitempty"`
+	PanelZoom            string `json:"panel_zoom,omitempty"`
 	MobileActive         bool   `json:"mobile_active,omitempty"`
 	MobileInboxOpen      bool   `json:"mobile_inbox_open,omitempty"`
 	DrawerOpen           bool   `json:"drawer_open"`
@@ -336,8 +337,11 @@ func BuiltinCommands() []CommandSpec {
 		},
 		{
 			Name:        "pane.zoom",
-			Description: "Toggle or explicitly set pane zoom in the active tab",
-			Args:        []CommandArg{{Name: "mode", Type: "string", Description: "toggle (default), on, or off"}},
+			Description: "Toggle or explicitly set zoom for the active pane, SPACES/HERD sidebar, or FILES/CHANGES drawer",
+			Args: []CommandArg{
+				{Name: "mode", Type: "string", Description: "toggle (default), on, or off"},
+				{Name: "target", Type: "string", Description: "pane (default), sidebar (spaces/herd), or drawer (files/changes)"},
+			},
 		},
 		{
 			Name:        "pane.go",

@@ -41,7 +41,7 @@ Running multiple shells and coding agents (Claude Code, Codex, Gemini, Antigravi
 - **HERD Triage & Agent Board:** Collapsible `★ PINNED` & `SHELVED` sections, live elapsed timers, inline quick triage (`y`/`n`/`r`/`R`/`c`/`u`/`*`/`e`/`z`), full-screen Kanban Agent Board (`prefix i`), and focus-aware desktop / OSC 9 / OSC 99 notifications.
 - **Scriptable CLI & Layout Recipes:** Control any running `ship` session over its Unix socket (`ship ls`, `tab`, `split`, `pane`, `ws`, `wt`, `recipe`, `do`), auto-JSON when piped, plus reusable `[[recipe]]` workspace templates in `config.toml`.
 - **Responsive Mobile Mode:** Auto-switches below 80 cols to borderless drawers, a `[≡][«][‹][tab ▾][›][+][»]` top bar, bottom island navigation, auto-zoomed panes with `[‹ x/y ›]` cycling, and touch-drag scrolling.
-- **Theming & Customization:** 12 built-in themes, live **Omarchy auto-theming** (`theme = "auto"`), customizable pastel focus accents, interactive Keybindings Editor (`prefix ?`), Vim Copy Mode (`prefix [`), and Fuzzy Command Palette (`prefix space`).
+- **Theming & Customization:** 12 built-in themes, live **Omarchy auto-theming** (`theme = "auto"`), customizable pastel focus accents, interactive Keybindings Editor (`prefix ?`), Vim Copy Mode (`prefix [`), SHIP quick menu (`prefix space`), and Fuzzy Command Palette (`prefix ctrl+p`).
 
 ---
 
@@ -60,7 +60,7 @@ ship
 
 Once inside `ship` (default `prefix` = `ctrl+b`):
 
-- Press **`prefix space`** to open the Fuzzy Command Palette
+- Press **`prefix space`** to open the **SHIP** quick menu, or **`prefix ctrl+p`** for the Fuzzy Command Palette
 - Press **`prefix A`** (or click **`+`**) to launch a terminal or coding agent
 - Press **`prefix ?`** to browse or rebind any keybinding
 - Press **`prefix q`** to detach cleanly without stopping your terminals
@@ -141,7 +141,8 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 
 | Keys | Action |
 |---|---|
-| `prefix space` / `prefix ctrl+p` | Fuzzy Command Palette (actions, recipes, themes, layouts) |
+| `prefix space` | Open **SHIP** quick menu (Spaces, Herd, Files, Changes, Updates, Report Issue) |
+| `prefix ctrl+p` | Fuzzy Command Palette (actions, recipes, themes, layouts) |
 | `prefix ?` | Interactive Keybindings & Editor |
 | `prefix A` | Quick Agent / Terminal Launcher |
 | `prefix g` | Fuzzy Session Navigator (workspaces, panes, live terminals) |
@@ -150,7 +151,7 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 | `prefix ctrl+w` | Open **Git Worktrees** manager |
 | `prefix v` / `prefix -` | Split vertical / horizontal |
 | `prefix h/j/k/l` | Focus pane left / down / up / right |
-| `prefix z` / `prefix Z` | Zoom pane / Zen mode (hide drawers + zoom) |
+| `prefix z` / `prefix Z` | Zoom pane or focused panel group (`SPACES/HERD`, `FILES/CHANGES`) / Zen mode |
 | `prefix [` / `prefix /` | Vim Copy Mode / Search scrollback |
 | `prefix i` / `prefix o` | Open **Agent Board View (Kanban)** / Jump to latest unread alert |
 | `prefix s` | Live Settings & Theme Switcher |
@@ -174,6 +175,7 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 | `prefix m` / `t` (or `A`) / `:` | Machines / Agent & Template Launcher / Run custom command |
 | `prefix *` / `prefix u` / `prefix ctrl+k` / `prefix ctrl+n` | Pin agent / Toggle read-unread / Toggle `--keep` / Rename agent |
 | `^l` / `^a` / `^x` / `^w` *(in Launcher)* | Pick agent model / Queue pane in Multi-Agent Squad tab / Pop pane / Save Squad as `[[recipe]]` |
+| `z` *(in SPACES / Files / Changes)* | Zoom / unzoom focused panel group full-width (drag border past min to collapse) |
 | `z` / `e` *(in HERD / Board)* | Cycle agent snooze (`+15m` / `+1h` / until change) / Toggle settle into shelf |
 | `H` / `/` *(in Changes drawer)* | Toggle **Working ↔ History** commit diff viewer / Filter commits |
 
@@ -234,7 +236,7 @@ ship pane join t7 -h
 ship pane layout main-left     # equalize|even-h|even-v|main-left|main-top|tiled|rotate|cycle
 ship rename tab "API Logs"     # ws | tab | pane | agent
 ship close pane --keep         # pane | tab | ws
-ship zoom [on|off|toggle]
+ship zoom [--target pane|sidebar|drawer] [on|off|toggle]
 ship broadcast [on|off|toggle]
 ship sidebar [show|hide|toggle] [--group type|agent|none] [--sort attention|updated|name] [--dir asc|desc] [--attention-only]
 ship layout [auto|desktop|mobile]

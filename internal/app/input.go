@@ -154,6 +154,14 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		a.recomputeAndSync(ctx)
 		return true
 	}
+	if a.state.PanelZoom != "" && a.state.Mode == state.ModeNormal {
+		_ = a.flushPendingKeys()
+		a.clearPanelZoom()
+		a.recomputeAndSync(ctx)
+		if ev.Key() == tcell.KeyEscape {
+			return true
+		}
+	}
 	switch a.state.Mode {
 	case state.ModeCopy:
 		_ = a.flushPendingKeys()
@@ -227,6 +235,16 @@ func (a *App) handlePrefixKey(ctx context.Context, ev *tcell.EventKey) {
 	if b, ok := a.keymap.MatchPrefix(ev); ok {
 		a.executeBindingWithPrevMode(ctx, b, prevMode)
 	}
+	// If a prefix binding (or unmatched key) left PanelZoom active while handlePrefixKey
+	// temporarily reset Mode to ModeNormal (e.g. opening Help, Palette, Ship Menu, or Board),
+	// keep the underlying Mode on the zoomed panel so closing the modal returns keyboard focus
+	// to the zoomed panel instead of a hidden terminal pane.
+	if a.state.PanelZoom != "" && a.state.Mode == state.ModeNormal {
+		if (a.state.PanelZoom == "sidebar" && prevMode == state.ModeNavigate) ||
+			(a.state.PanelZoom == "drawer" && prevMode == state.ModeDrawer) {
+			a.state.Mode = prevMode
+		}
+	}
 }
 
 func (a *App) executeBinding(ctx context.Context, b config.Binding) {
@@ -243,6 +261,8 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		a.state.Modal = &state.ModalState{Kind: state.ModalHelp, Title: "Keybindings"}
 	case config.ActionCommandPalette:
 		a.openCommandPalette()
+	case config.ActionShipMenu:
+		a.openShipMenuModal()
 	case config.ActionSettings:
 		a.state.Modal = &state.ModalState{Kind: state.ModalSettings, Title: "Settings"}
 	case config.ActionDetach:
@@ -252,6 +272,7 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		a.recomputeAndSync(ctx)
 	case config.ActionOpenNotificationTarget:
 		if a.state.OpenLatestNotification() {
+			a.clearPanelZoom()
 			a.recomputeAndSync(ctx)
 		} else {
 			a.state.SetToast("No pending notifications", false, 2*time.Second)
@@ -302,20 +323,24 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		}
 	case config.ActionPreviousAgent:
 		if a.state.CycleAgent(-1) {
+			a.clearPanelZoom()
 			a.recomputeAndSync(ctx)
 			a.syncWhereLabels()
 		}
 	case config.ActionNextAgent:
 		if a.state.CycleAgent(+1) {
+			a.clearPanelZoom()
 			a.recomputeAndSync(ctx)
 			a.syncWhereLabels()
 		}
 	case config.ActionFocusAgent:
 		if a.state.FocusAgent(b.Index) {
+			a.clearPanelZoom()
 			a.recomputeAndSync(ctx)
 			a.syncWhereLabels()
 		}
 	case config.ActionNewTab:
+		a.clearPanelZoom()
 		a.createTab(ctx)
 	case config.ActionRenameTab:
 		if tab := a.state.CurrentTab(); tab != nil {
@@ -383,8 +408,10 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 			}
 		}
 	case config.ActionSplitVertical:
+		a.clearPanelZoom()
 		a.splitFocused(ctx, layout.SplitVertical, nil, "")
 	case config.ActionSplitHorizontal:
+		a.clearPanelZoom()
 		a.splitFocused(ctx, layout.SplitHorizontal, nil, "")
 	case config.ActionClosePane:
 		_, _, pane := a.state.FocusedPane()
@@ -404,12 +431,16 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 	case config.ActionCyclePaneLayout:
 		a.cycleFocusedPaneLayout(ctx)
 	case config.ActionFocusPaneLeft:
+		a.clearPanelZoom()
 		a.focusDir(ctx, layout.NavLeft)
 	case config.ActionFocusPaneDown:
+		a.clearPanelZoom()
 		a.focusDir(ctx, layout.NavDown)
 	case config.ActionFocusPaneUp:
+		a.clearPanelZoom()
 		a.focusDir(ctx, layout.NavUp)
 	case config.ActionFocusPaneRight:
+		a.clearPanelZoom()
 		a.focusDir(ctx, layout.NavRight)
 	case config.ActionSwapPaneLeft:
 		a.swapDir(ctx, layout.NavLeft)
@@ -421,21 +452,42 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		a.swapDir(ctx, layout.NavRight)
 	case config.ActionCyclePaneNext:
 		if tab := a.state.CurrentTab(); tab != nil {
+			a.clearPanelZoom()
 			tab.Layout.CycleNext()
 			a.state.MarkFocusedSeen()
 			a.recomputeAndSync(ctx)
 		}
 	case config.ActionCyclePanePrevious:
 		if tab := a.state.CurrentTab(); tab != nil {
+			a.clearPanelZoom()
 			tab.Layout.CyclePrev()
 			a.state.MarkFocusedSeen()
 			a.recomputeAndSync(ctx)
 		}
 	case config.ActionLastPane:
 		if a.state.FocusLastPane() {
+			a.clearPanelZoom()
 			a.recomputeAndSync(ctx)
 		}
 	case config.ActionZoom:
+		if !a.geom.IsMobile {
+			if prevMode == state.ModeNavigate || a.state.PanelZoom == "sidebar" {
+				zoomed := a.setPanelZoom(ctx, "sidebar", "toggle")
+				if !zoomed && prevMode == state.ModeNavigate && a.state.SidebarVisible {
+					a.state.Mode = state.ModeNavigate
+					a.recomputeAndSync(ctx)
+				}
+				return
+			}
+			if prevMode == state.ModeDrawer || a.state.PanelZoom == "drawer" {
+				zoomed := a.setPanelZoom(ctx, "drawer", "toggle")
+				if !zoomed && prevMode == state.ModeDrawer && a.state.Drawer.Open {
+					a.state.Mode = state.ModeDrawer
+					a.recomputeAndSync(ctx)
+				}
+				return
+			}
+		}
 		if tab := a.state.CurrentTab(); tab != nil {
 			tab.Zoomed = !tab.Zoomed
 			if a.state.ZenZoomedTabID == tab.ID {
@@ -449,7 +501,9 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 	case config.ActionToggleBroadcast:
 		a.toggleTabBroadcast(ctx)
 	case config.ActionEnterResizeMode:
+		a.clearPanelZoom()
 		a.state.Mode = state.ModeResize
+		a.recomputeAndSync(ctx)
 	case config.ActionResizePaneLeft:
 		a.resizeDir(ctx, layout.NavLeft)
 	case config.ActionResizePaneDown:
@@ -611,6 +665,90 @@ func (a *App) resizeDir(ctx context.Context, dir layout.NavDir) {
 	}
 }
 
+func (a *App) clearPanelZoom() bool {
+	if a.state.PanelZoom == "" {
+		return false
+	}
+	a.state.PanelZoom = ""
+	if a.state.PanelZoomSaved {
+		a.state.SidebarVisible = a.state.PanelZoomPrevSidebar
+		if !a.state.PanelZoomPrevDrawer {
+			a.state.Drawer.Open = false
+			a.state.Drawer.ShowDetail = false
+			a.state.Drawer.Focus = int(ui.DrawerFocusList)
+		} else {
+			a.state.Drawer.Open = true
+		}
+		a.state.PanelZoomSaved = false
+		if a.state.Mode == state.ModeNavigate && !a.state.SidebarVisible {
+			a.state.Mode = state.ModeNormal
+		}
+		if a.state.Mode == state.ModeDrawer && !a.state.Drawer.Open {
+			a.state.Mode = state.ModeNormal
+		}
+	}
+	return true
+}
+
+// setPanelZoom sets or toggles desktop panel group zoom ("sidebar" or "drawer").
+// mode may be "toggle" (or ""), "on", or "off". Returns whether target is zoomed afterward.
+func (a *App) setPanelZoom(ctx context.Context, target, mode string) bool {
+	if target != "sidebar" && target != "drawer" {
+		return false
+	}
+	wantOn := false
+	switch mode {
+	case "", "toggle":
+		wantOn = a.state.PanelZoom != target
+	case "on":
+		wantOn = true
+	case "off":
+		wantOn = false
+	default:
+		return a.state.PanelZoom == target
+	}
+	if !wantOn {
+		if a.state.PanelZoom == target {
+			a.clearPanelZoom()
+			a.recomputeAndSync(ctx)
+		}
+		return false
+	}
+	if a.geom.IsMobile {
+		return false
+	}
+	a.state.ZenMode = false
+	a.state.ZenZoomedTabID = ""
+	a.state.MobileInboxOpen = false
+	if a.state.PanelZoom == "" && !a.state.PanelZoomSaved {
+		a.state.PanelZoomSaved = true
+		a.state.PanelZoomPrevSidebar = a.state.SidebarVisible
+		a.state.PanelZoomPrevDrawer = a.state.Drawer.Open
+	}
+	if target == "sidebar" {
+		a.state.SidebarVisible = true
+		a.state.PanelZoom = "sidebar"
+		a.state.Mode = state.ModeNavigate
+		if a.state.SelectedWorkspace < 0 || a.state.SelectedWorkspace >= len(a.state.Workspaces) {
+			a.state.SelectedWorkspace = a.state.ActiveWorkspace
+		}
+		a.recomputeAndSync(ctx)
+		return true
+	}
+	wasOpen := a.state.Drawer.Open
+	a.state.Drawer.Open = true
+	a.state.PanelZoom = "drawer"
+	a.state.Mode = state.ModeDrawer
+	if !wasOpen {
+		a.state.Drawer.Focus = int(ui.DrawerFocusList)
+	}
+	a.recomputeAndSync(ctx)
+	if !wasOpen || a.state.Drawer.RootDir == "" {
+		a.refreshDrawer(ctx, !wasOpen)
+	}
+	return true
+}
+
 // toggleZenMode toggles distraction-free Zen Mode (`prefix+shift+z`), hiding both Spaces and Code
 // panels and zooming split panes while preserving the prior layout for clean restoration.
 func (a *App) toggleZenMode(ctx context.Context) {
@@ -619,6 +757,7 @@ func (a *App) toggleZenMode(ctx context.Context) {
 		prefix = a.keymap.PrefixLB
 	}
 	if !a.state.ZenMode {
+		a.clearPanelZoom()
 		a.state.ZenMode = true
 		a.state.ZenPrevSidebar = a.state.SidebarVisible
 		a.state.ZenPrevDrawer = a.state.Drawer.Open
@@ -693,12 +832,16 @@ func (a *App) toggleSpacesPanel(ctx context.Context, wasFocused bool) {
 		return
 	}
 	if a.state.SidebarVisible && wasFocused && a.state.NavigateSection == 0 {
+		a.clearPanelZoom()
 		a.state.SidebarVisible = false
 		a.cfg.SidebarVisible = false
 		a.state.StateDirty = true
 		a.state.Mode = state.ModeNormal
 		a.recomputeAndSync(ctx)
 		return
+	}
+	if a.state.PanelZoom == "drawer" {
+		a.clearPanelZoom()
 	}
 	if !a.state.SidebarVisible {
 		a.state.ZenMode = false
@@ -754,12 +897,16 @@ func (a *App) toggleHerdPanel(ctx context.Context, wasFocused bool) {
 		return
 	}
 	if a.state.SidebarVisible && wasFocused && a.state.NavigateSection == 1 {
+		a.clearPanelZoom()
 		a.state.SidebarVisible = false
 		a.cfg.SidebarVisible = false
 		a.state.StateDirty = true
 		a.state.Mode = state.ModeNormal
 		a.recomputeAndSync(ctx)
 		return
+	}
+	if a.state.PanelZoom == "drawer" {
+		a.clearPanelZoom()
 	}
 	if !a.state.SidebarVisible {
 		a.state.ZenMode = false
@@ -959,6 +1106,11 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 
 	switch ev.Key() {
 	case tcell.KeyEscape:
+		if a.state.PanelZoom == "sidebar" {
+			a.clearPanelZoom()
+			a.recomputeAndSync(ctx)
+			return
+		}
 		a.state.Mode = state.ModeNormal
 		if a.state.MobileInboxOpen {
 			a.state.MobileInboxOpen = false
@@ -1009,6 +1161,7 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 					})
 				}
 			}
+			a.clearPanelZoom()
 			a.state.Mode = state.ModeNormal
 			a.state.MobileInboxOpen = false
 			a.recomputeAndSync(ctx)
@@ -1027,12 +1180,14 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 		if a.state.SelectedSpaceTab >= 0 {
 			a.state.SwitchTab(a.state.SelectedSpaceTab)
 		}
+		a.clearPanelZoom()
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false
 		a.recomputeAndSync(ctx)
 	case tcell.KeyRune:
 		switch ev.Rune() {
 		case 'q':
+			a.clearPanelZoom()
 			if a.geom.IsMobile {
 				a.state.MobileInboxOpen = false
 			} else {
@@ -1107,6 +1262,8 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 					a.cycleSnoozeTerminal(e.TerminalAddr, e.PaneName, e.Status)
 					a.recomputeAndSync(ctx)
 				}
+			} else if !a.geom.IsMobile {
+				a.setPanelZoom(ctx, "sidebar", "toggle")
 			}
 		case 'e':
 			if a.state.NavigateSection == 1 {
@@ -1219,6 +1376,9 @@ func (a *App) enterCopyMode() {
 	pvt := a.PaneVT(pane.ID)
 	if pvt == nil {
 		return
+	}
+	if a.clearPanelZoom() {
+		a.recomputeLayoutGeometry()
 	}
 	cx, cy, _, _ := pvt.Cursor()
 	sbLen := pvt.ScrollbackLen()

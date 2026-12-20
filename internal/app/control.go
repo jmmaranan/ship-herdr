@@ -344,6 +344,7 @@ func (a *App) buildStatusSnapshot() control.StatusSnapshot {
 		PanelOrientation: a.state.PanelOrientation,
 		PanelVertical:    a.geom.PanelVertical,
 		PanelSwapped:     a.state.PanelSwapped,
+		PanelZoom:        a.state.PanelZoom,
 		MobileActive:     a.geom.IsMobile,
 		MobileInboxOpen:  a.state.MobileInboxOpen,
 		DrawerOpen:       a.state.Drawer.Open,
@@ -721,24 +722,62 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		return control.Response{OK: true, Data: map[string]any{"closed": fmt.Sprintf("p%d", pid), "terminal": addr, "killed_terminal": !keep}}
 
 	case "pane.zoom":
-		tab := a.state.CurrentTab()
-		if tab == nil {
-			return control.Response{OK: false, Error: "no active tab"}
-		}
 		mode := strings.ToLower(strings.TrimSpace(argString(args, "mode")))
+		normMode := ""
 		switch mode {
 		case "", "toggle":
-			tab.Zoomed = !tab.Zoomed
+			normMode = "toggle"
 		case "on", "true", "1":
-			tab.Zoomed = true
+			normMode = "on"
 		case "off", "false", "0":
-			tab.Zoomed = false
+			normMode = "off"
 		default:
 			return control.Response{OK: false, Error: fmt.Sprintf("invalid zoom mode %q (want on|off|toggle)", mode)}
 		}
-		a.state.StateDirty = true
-		a.recomputeAndSync(ctx)
-		return control.Response{OK: true, Data: map[string]any{"zoomed": tab.Zoomed}}
+		target := strings.ToLower(strings.TrimSpace(argString(args, "target")))
+		switch target {
+		case "sidebar", "spaces", "herd":
+			if a.geom.IsMobile && normMode != "off" {
+				return control.Response{OK: false, Error: "panel zoom is only available in desktop layout"}
+			}
+			a.setPanelZoom(ctx, "sidebar", normMode)
+			tabZoomed := false
+			if tab := a.state.CurrentTab(); tab != nil {
+				tabZoomed = tab.Zoomed
+			}
+			return control.Response{OK: true, Data: map[string]any{"zoomed": tabZoomed, "panel_zoom": a.state.PanelZoom}}
+		case "drawer", "files", "changes":
+			if a.geom.IsMobile && normMode != "off" {
+				return control.Response{OK: false, Error: "panel zoom is only available in desktop layout"}
+			}
+			a.setPanelZoom(ctx, "drawer", normMode)
+			tabZoomed := false
+			if tab := a.state.CurrentTab(); tab != nil {
+				tabZoomed = tab.Zoomed
+			}
+			return control.Response{OK: true, Data: map[string]any{"zoomed": tabZoomed, "panel_zoom": a.state.PanelZoom}}
+		case "", "pane":
+			tab := a.state.CurrentTab()
+			if tab == nil {
+				return control.Response{OK: false, Error: "no active tab"}
+			}
+			switch normMode {
+			case "toggle":
+				tab.Zoomed = !tab.Zoomed
+			case "on":
+				tab.Zoomed = true
+			case "off":
+				tab.Zoomed = false
+			}
+			if tab.Zoomed {
+				a.clearPanelZoom()
+			}
+			a.state.StateDirty = true
+			a.recomputeAndSync(ctx)
+			return control.Response{OK: true, Data: map[string]any{"zoomed": tab.Zoomed, "panel_zoom": a.state.PanelZoom}}
+		default:
+			return control.Response{OK: false, Error: fmt.Sprintf("invalid zoom target %q (want pane|sidebar|drawer)", target)}
+		}
 
 	case "pane.go":
 		dir, err := parseNavDir(argString(args, "direction"))
@@ -1210,7 +1249,13 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 				a.state.Mode = state.ModeNormal
 			}
 		} else {
+			if !nextVisible && a.state.PanelZoom == "sidebar" {
+				a.clearPanelZoom()
+			}
 			a.state.SidebarVisible = nextVisible
+			if !nextVisible && a.state.Mode == state.ModeNavigate {
+				a.state.Mode = state.ModeNormal
+			}
 		}
 		if hasViewArg {
 			a.state.SidebarGroupBy = nextGroup
@@ -1817,6 +1862,8 @@ func (a *App) ctrlFocus(ctx context.Context, args map[string]any) control.Respon
 		if !a.state.CycleAgent(+1) {
 			return control.Response{OK: false, Error: "no agents to focus"}
 		}
+		a.clearPanelZoom()
+		a.state.Mode = state.ModeNormal
 		a.recomputeAndSync(ctx)
 		a.syncWhereLabels()
 		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
@@ -1824,6 +1871,8 @@ func (a *App) ctrlFocus(ctx context.Context, args map[string]any) control.Respon
 		if !a.state.CycleAgent(-1) {
 			return control.Response{OK: false, Error: "no agents to focus"}
 		}
+		a.clearPanelZoom()
+		a.state.Mode = state.ModeNormal
 		a.recomputeAndSync(ctx)
 		a.syncWhereLabels()
 		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
@@ -1831,6 +1880,8 @@ func (a *App) ctrlFocus(ctx context.Context, args map[string]any) control.Respon
 		if !a.state.OpenLatestNotification() {
 			return control.Response{OK: false, Error: "no pending notifications"}
 		}
+		a.clearPanelZoom()
+		a.state.Mode = state.ModeNormal
 		a.recomputeAndSync(ctx)
 		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
 	}
@@ -1859,6 +1910,8 @@ func (a *App) ctrlFocus(ctx context.Context, args map[string]any) control.Respon
 	// 1. Mounted pane by terminal addr, terminal name, pane ID, or custom pane name.
 	if loc, _, ok := a.state.ResolvePaneTarget(target); ok {
 		a.state.FocusLocation(loc)
+		a.clearPanelZoom()
+		a.state.Mode = state.ModeNormal
 		a.recomputeAndSync(ctx)
 		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
 	}

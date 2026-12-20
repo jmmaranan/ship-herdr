@@ -185,4 +185,15 @@ func TestAllSubcommandsHelpConsistency(t *testing.T) {
 			t.Errorf("ship %s: expected non-empty help output on stdout", strings.Join(args, " "))
 		}
 	}
+
+	// Verify zoom --target completions are present in bash, zsh, and fish scripts.
+	for _, sh := range []string{"bash", "zsh", "fish"} {
+		var out, errBuf bytes.Buffer
+		if code := Run(context.Background(), []string{"completion", sh}, GlobalOptions{StdoutIsTTY: true}, &out, &errBuf); code != 0 {
+			t.Fatalf("ship completion %s: exit %d (stderr=%q)", sh, code, errBuf.String())
+		}
+		if !strings.Contains(out.String(), "pane sidebar drawer") {
+			t.Errorf("%s completion missing zoom target choices (pane sidebar drawer)", sh)
+		}
+	}
 }

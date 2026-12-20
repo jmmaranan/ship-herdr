@@ -64,7 +64,7 @@ ship focus ws:api            # switch workspace
 ship focus tab:2             # switch tab by 1-based index or name
 ship focus alert             # jump to latest pending notification
 ship rename tab "API Logs"   # rename current/caller target (ws | tab | pane | agent)
-ship zoom                    # toggle pane zoom (on | off | toggle)
+ship zoom [--target pane|sidebar|drawer] # toggle pane or panel group zoom (on | off | toggle)
 ship pane break              # break split pane out into its own tab (preserves terminal)
 ship pane move --to 2 -v     # move pane to another tab or workspace (--new-tab for new tab)
 ship pane join t7 -h         # pull another pane into active tab as vertical (-v) or horizontal (-h) split

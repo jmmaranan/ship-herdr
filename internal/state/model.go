@@ -698,6 +698,10 @@ type AppState struct {
 	ZenPrevDrawer          bool   // saved Drawer.Open before entering ZenMode
 	ZenPrevZoomed          bool   // saved Tab.Zoomed before entering ZenMode
 	ZenZoomedTabID         string // Tab.ID whose Zoomed state was toggled by ZenMode
+	PanelZoom              string // "", "sidebar", or "drawer" (desktop full-width group zoom)
+	PanelZoomSaved         bool   // true when PanelZoomPrev* holds pre-zoom panel visibility
+	PanelZoomPrevSidebar   bool   // saved SidebarVisible before entering PanelZoom
+	PanelZoomPrevDrawer    bool   // saved Drawer.Open before entering PanelZoom
 
 	Mode     InputMode
 	CopyMode *CopyModeState

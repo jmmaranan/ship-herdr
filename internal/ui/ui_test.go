@@ -2860,12 +2860,16 @@ func TestZeroDangleActiveBarAndFilesPreviewBreathingGaps(t *testing.T) {
 	bWrap, okW := btnByID(gPrev.Drawer.Buttons, "wrap")
 	bEdit, okE := btnByID(gPrev.Drawer.Buttons, "edit")
 	bAtRef, okAR := btnByID(gPrev.Drawer.Buttons, "ref")
+	bPrevZoom, okPZ := btnByID(gPrev.Drawer.Buttons, "zoom")
 	bPrevClose, okPC := btnByID(gPrev.Drawer.Buttons, "close")
-	if !okW || !okE || !okAR || !okPC {
+	if !okW || !okE || !okAR || !okPZ || !okPC {
 		t.Fatalf("missing expected File preview chips: %+v", gPrev.Drawer.Buttons)
 	}
-	if gap := bPrevClose.Rect.X - (bWrap.Rect.X + bWrap.Rect.W); gap != 2 {
-		t.Errorf("expected 2-col gap between Wrap and Close chips, got %d", gap)
+	if gap := bPrevClose.Rect.X - (bPrevZoom.Rect.X + bPrevZoom.Rect.W); gap != 1 {
+		t.Errorf("expected 1-col gap between Zoom and Close chips, got %d", gap)
+	}
+	if gap := bPrevZoom.Rect.X - (bWrap.Rect.X + bWrap.Rect.W); gap != 2 {
+		t.Errorf("expected 2-col gap between Wrap and Zoom chips, got %d", gap)
 	}
 	if gap := bWrap.Rect.X - (bEdit.Rect.X + bEdit.Rect.W); gap != 2 {
 		t.Errorf("expected 2-col gap between Edit and Wrap chips, got %d", gap)
@@ -5374,5 +5378,115 @@ func TestRenderReportModalDesktopAndMobile(t *testing.T) {
 	}
 	if !hasLaunch || !hasCancel {
 		t.Errorf("agent picker missing launch/cancel buttons: %+v", gPick.Modal.Buttons)
+	}
+}
+
+func TestDesktopShipPillAndPanelGroupZoomGeometry(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 32)
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.SidebarVisible = true
+	st.SidebarWidth = 30
+	st.Drawer.Open = true
+	st.Drawer.Width = 44
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/app", Foreground: &hc.Foreground{Name: "claude"}}
+	st.AddWorkspace("app", "/srv/app", "", "t1")
+
+	// 1. Desktop normal mode renders clickable SHIP pill right beside KEYS, keeping StatusModeRect empty.
+	gDesk := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gDesk.StatusShipRect.Empty() || gDesk.StatusKeysRect.Empty() {
+		t.Fatalf("expected desktop StatusShipRect and StatusKeysRect populated, got ship=%+v keys=%+v", gDesk.StatusShipRect, gDesk.StatusKeysRect)
+	}
+	if !gDesk.StatusModeRect.Empty() {
+		t.Fatalf("expected desktop StatusModeRect empty, got %+v", gDesk.StatusModeRect)
+	}
+	if gDesk.StatusKeysRect.X <= gDesk.StatusShipRect.X+gDesk.StatusShipRect.W-1 {
+		t.Fatalf("expected KEYS to the right of SHIP, got ship=%+v keys=%+v", gDesk.StatusShipRect, gDesk.StatusKeysRect)
+	}
+	if gDesk.SidebarZoomRect.Empty() {
+		t.Fatalf("expected desktop SidebarZoomRect populated")
+	}
+	var hasDrawerZoom bool
+	for _, b := range gDesk.Drawer.Buttons {
+		if b.ID == "zoom" {
+			hasDrawerZoom = true
+		}
+	}
+	if !hasDrawerZoom {
+		t.Fatalf("expected desktop drawer 'zoom' button, got %+v", gDesk.Drawer.Buttons)
+	}
+
+	// Highlighted SHIP pill when ModalShipMenu is open (verified directly via renderStatusBar before modal scrim dimming).
+	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship"}
+	gMenu := ComputeGeometryWithConfigAt(120, 32, st, cfg, time.Now())
+	renderStatusBar(sim, st, &gMenu, pal, km)
+	_, _, shipSt, _ := sim.GetContent(gMenu.StatusShipRect.X+1, gMenu.StatusShipRect.Y)
+	_, shipBg, _ := shipSt.Decompose()
+	if shipBg != pal.Focus {
+		t.Errorf("expected SHIP pill highlighted with Focus=%v when ModalShipMenu open, got bg=%v", pal.Focus, shipBg)
+	}
+	st.Modal = nil
+
+	// 2. Sidebar panel group zoom occupies full width and omits drawer + panes + resize edges.
+	st.PanelZoom = "sidebar"
+	st.Mode = state.ModeNavigate
+	st.NavigateSection = 0
+	gSideZoom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gSideZoom.PanelZoom != "sidebar" {
+		t.Fatalf("expected PanelZoom=sidebar, got %q", gSideZoom.PanelZoom)
+	}
+	if gSideZoom.SidebarRect.W != 120 || gSideZoom.SidebarResizeX != -1 || gSideZoom.SidebarResizeY != -1 {
+		t.Fatalf("expected full-width zoomed sidebar with no resize edge, got rect=%+v rx=%d ry=%d",
+			gSideZoom.SidebarRect, gSideZoom.SidebarResizeX, gSideZoom.SidebarResizeY)
+	}
+	if gSideZoom.DrawerOpen || !gSideZoom.MainRect.Empty() || !gSideZoom.TerminalArea.Empty() || len(gSideZoom.Panes) != 0 {
+		t.Fatalf("expected drawer/main/panes hidden during sidebar zoom: drawerOpen=%v main=%+v term=%+v panes=%d",
+			gSideZoom.DrawerOpen, gSideZoom.MainRect, gSideZoom.TerminalArea, len(gSideZoom.Panes))
+	}
+	if gSideZoom.SidebarZoomRect.Empty() {
+		t.Fatalf("expected zoomed sidebar to keep clickable SidebarZoomRect")
+	}
+	txtSide := screenText(sim)
+	if !strings.Contains(txtSide, "SPACES ZOOM") || !strings.Contains(txtSide, "⤡") {
+		t.Errorf("expected SPACES ZOOM badge and unzoom glyph ⤡:\n%s", txtSide)
+	}
+
+	// 3. Drawer panel group zoom occupies full width and omits sidebar + panes + resize edges.
+	st.PanelZoom = "drawer"
+	st.Mode = state.ModeDrawer
+	st.Drawer.Tab = int(DrawerTabChanges)
+	gDrawZoom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if gDrawZoom.PanelZoom != "drawer" {
+		t.Fatalf("expected PanelZoom=drawer, got %q", gDrawZoom.PanelZoom)
+	}
+	if !gDrawZoom.DrawerOpen || gDrawZoom.DrawerRect.W != 120 || gDrawZoom.Drawer.ResizeX != -1 || gDrawZoom.Drawer.ResizeY != -1 {
+		t.Fatalf("expected full-width zoomed drawer with no resize edge, got open=%v rect=%+v rx=%d ry=%d",
+			gDrawZoom.DrawerOpen, gDrawZoom.DrawerRect, gDrawZoom.Drawer.ResizeX, gDrawZoom.Drawer.ResizeY)
+	}
+	if !gDrawZoom.SidebarRect.Empty() || !gDrawZoom.MainRect.Empty() || !gDrawZoom.TerminalArea.Empty() || len(gDrawZoom.Panes) != 0 {
+		t.Fatalf("expected sidebar/main/panes hidden during drawer zoom: sidebar=%+v main=%+v term=%+v panes=%d",
+			gDrawZoom.SidebarRect, gDrawZoom.MainRect, gDrawZoom.TerminalArea, len(gDrawZoom.Panes))
+	}
+	txtDraw := screenText(sim)
+	if !strings.Contains(txtDraw, "CHANGES ZOOM") || !strings.Contains(txtDraw, "⤡") {
+		t.Errorf("expected CHANGES ZOOM badge and unzoom glyph ⤡:\n%s", txtDraw)
+	}
+
+	// 4. Mobile (< 80 cols) omits desktop StatusShipRect, SidebarZoomRect, and ignores PanelZoom.
+	sim.SetSize(60, 24)
+	gMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	if !gMob.IsMobile || !gMob.StatusShipRect.Empty() || gMob.PanelZoom != "" || !gMob.SidebarZoomRect.Empty() {
+		t.Fatalf("expected mobile to omit desktop ship pill and panel zoom: mobile=%v ship=%+v pz=%q sbZoom=%+v",
+			gMob.IsMobile, gMob.StatusShipRect, gMob.PanelZoom, gMob.SidebarZoomRect)
 	}
 }
