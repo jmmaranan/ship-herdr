@@ -1454,11 +1454,7 @@ func (a *App) openDrawerInSystemApp() {
 	_ = f.Close()
 
 	absPath := filepath.Join(cleanRoot, relOS)
-	opener := a.openPathFn
-	if opener == nil {
-		opener = defaultOpenPath
-	}
-	if err := opener(absPath); err != nil {
+	if err := a.openExternalPath(absPath, "Open failed"); err != nil {
 		a.state.SetToast("Open failed: "+err.Error(), true, 3*time.Second)
 		return
 	}

@@ -248,11 +248,7 @@ func (a *App) handleUpdateModalAction(ctx context.Context, actionID string) {
 			a.state.SetToast("Open URL failed: "+err.Error(), true, 3*time.Second)
 			return
 		}
-		opener := a.openURLFn
-		if opener == nil {
-			opener = defaultOpenURL
-		}
-		if err := opener(cleanURL); err != nil {
+		if err := a.openExternalURL(cleanURL, "Open URL failed"); err != nil {
 			a.state.SetToast("Open URL failed: "+err.Error(), true, 3*time.Second)
 		} else {
 			a.state.SetToast("Opened release notes for v"+u.LatestVersion, false, 2200*time.Millisecond)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/url"
@@ -10,11 +11,131 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/vt"
 )
+
+const (
+	maxOpenerStderrBytes = 4096
+	maxOpenerToastRunes  = 160
+)
+
+var (
+	openerStderrGrace   = 250 * time.Millisecond
+	openerFailureWindow = 10 * time.Second
+)
+
+// limitedBuffer captures at most limit bytes while always reporting full writes so a noisy
+// child process never blocks on stderr or allocates unbounded memory.
+type limitedBuffer struct {
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	rem := b.limit - b.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	b.mu.Unlock()
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func formatOpenerFailure(waitErr error, stderr string) string {
+	msg := strings.Join(strings.Fields(stderr), " ")
+	if msg == "" && waitErr != nil {
+		msg = waitErr.Error()
+	}
+	if runes := []rune(msg); len(runes) > maxOpenerToastRunes {
+		msg = string(runes[:maxOpenerToastRunes-3]) + "..."
+	}
+	return msg
+}
+
+// startOpenerCommand starts cmd with a real stderr pipe (*os.File) drained until EOF so
+// background apps spawned by the opener never receive SIGPIPE when writing late warnings,
+// while cmd.Wait() returns as soon as the opener process itself exits. Non-zero opener exits
+// within openerFailureWindow invoke onFail asynchronously with a bounded stderr snippet.
+func startOpenerCommand(cmd *exec.Cmd, onFail func(detail string)) error {
+	if cmd == nil {
+		return fmt.Errorf("opener command is nil")
+	}
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = pw
+	startedAt := time.Now()
+	if err := cmd.Start(); err != nil {
+		_ = pr.Close()
+		_ = pw.Close()
+		return err
+	}
+	_ = pw.Close()
+
+	stderrBuf := &limitedBuffer{limit: maxOpenerStderrBytes}
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		defer func() { _ = pr.Close() }()
+		tmp := make([]byte, 4096)
+		for {
+			n, rerr := pr.Read(tmp)
+			if n > 0 {
+				_, _ = stderrBuf.Write(tmp[:n])
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	grace := openerStderrGrace
+	failWindow := openerFailureWindow
+	go func() {
+		err := cmd.Wait()
+		if err == nil {
+			return
+		}
+		if failWindow > 0 && time.Since(startedAt) > failWindow {
+			return
+		}
+		if grace > 0 {
+			timer := time.NewTimer(grace)
+			select {
+			case <-stderrDone:
+				timer.Stop()
+			case <-timer.C:
+			}
+		} else {
+			select {
+			case <-stderrDone:
+			default:
+			}
+		}
+		if onFail != nil {
+			onFail(formatOpenerFailure(err, stderrBuf.String()))
+		}
+	}()
+	return nil
+}
 
 func validateOpenURL(rawURL string) (string, error) {
 	trimmed := strings.TrimSpace(rawURL)
@@ -40,10 +161,10 @@ func validateOpenURL(rawURL string) (string, error) {
 	return trimmed, nil
 }
 
-func defaultOpenURL(rawURL string) error {
+func buildOpenURLCommand(rawURL string) (*exec.Cmd, error) {
 	cleanURL, err := validateOpenURL(rawURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
@@ -66,23 +187,24 @@ func defaultOpenURL(rawURL string) error {
 			cmd = exec.Command(opener, cleanURL)
 		}
 	}
-	cmd.Stdin = nil
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() { _ = cmd.Wait() }()
-	return nil
+	return cmd, nil
 }
 
-func defaultOpenPath(absPath string) error {
+func defaultOpenURL(rawURL string) error {
+	cmd, err := buildOpenURLCommand(rawURL)
+	if err != nil {
+		return err
+	}
+	return startOpenerCommand(cmd, nil)
+}
+
+func buildOpenPathCommand(absPath string) (*exec.Cmd, error) {
 	clean := filepath.Clean(strings.TrimSpace(absPath))
 	if clean == "" || !filepath.IsAbs(clean) || strings.HasPrefix(clean, "-") {
-		return fmt.Errorf("invalid local path %q", absPath)
+		return nil, fmt.Errorf("invalid local path %q", absPath)
 	}
 	if _, err := os.Stat(clean); err != nil {
-		return err
+		return nil, err
 	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
@@ -104,14 +226,56 @@ func defaultOpenPath(absPath string) error {
 			cmd = exec.Command("xdg-open", clean)
 		}
 	}
-	cmd.Stdin = nil
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	if err := cmd.Start(); err != nil {
+	return cmd, nil
+}
+
+func defaultOpenPath(absPath string) error {
+	cmd, err := buildOpenPathCommand(absPath)
+	if err != nil {
 		return err
 	}
-	go func() { _ = cmd.Wait() }()
-	return nil
+	return startOpenerCommand(cmd, nil)
+}
+
+func (a *App) launchOpenerCommand(cmd *exec.Cmd, errPrefix string) error {
+	return startOpenerCommand(cmd, func(detail string) {
+		a.post(func() {
+			if a.state != nil {
+				a.state.SetToast(errPrefix+": "+detail, true, 4*time.Second)
+			}
+			a.markDirty()
+		})
+	})
+}
+
+func (a *App) openExternalURL(rawURL, errPrefix string) error {
+	if a.openURLFn != nil {
+		return a.openURLFn(rawURL)
+	}
+	builder := buildOpenURLCommand
+	if a.openURLCmdFn != nil {
+		builder = a.openURLCmdFn
+	}
+	cmd, err := builder(rawURL)
+	if err != nil {
+		return err
+	}
+	return a.launchOpenerCommand(cmd, errPrefix)
+}
+
+func (a *App) openExternalPath(absPath, errPrefix string) error {
+	if a.openPathFn != nil {
+		return a.openPathFn(absPath)
+	}
+	builder := buildOpenPathCommand
+	if a.openPathCmdFn != nil {
+		builder = a.openPathCmdFn
+	}
+	cmd, err := builder(absPath)
+	if err != nil {
+		return err
+	}
+	return a.launchOpenerCommand(cmd, errPrefix)
 }
 
 func (a *App) openDetectedLink(ctx context.Context, paneID layout.PaneID, link vt.DetectedLink, preferEditor bool) {
@@ -135,11 +299,7 @@ func (a *App) openDetectedLink(ctx context.Context, paneID layout.PaneID, link v
 			a.state.SetToast("Unsupported link scheme: "+target, true, 2500*time.Millisecond)
 			return
 		}
-		opener := a.openURLFn
-		if opener == nil {
-			opener = defaultOpenURL
-		}
-		if err := opener(target); err != nil {
+		if err := a.openExternalURL(target, "Open link failed"); err != nil {
 			a.state.SetToast("Open link failed: "+err.Error(), true, 3*time.Second)
 			return
 		}

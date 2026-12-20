@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -248,6 +249,8 @@ type App struct {
 	alertFn               func(mode string, bell bool, screen tcell.Screen, title, body string)
 	openURLFn             func(rawURL string) error
 	openPathFn            func(absPath string) error
+	openURLCmdFn          func(rawURL string) (*exec.Cmd, error)  // optional test hook overriding buildOpenURLCommand
+	openPathCmdFn         func(absPath string) (*exec.Cmd, error) // optional test hook overriding buildOpenPathCommand
 	gitExecFn             func(machine string) workspace.Executor
 	updateCheckFn         func(context.Context, update.CheckOptions) (*update.Result, error)
 	updateCachePath       string
@@ -428,8 +431,6 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 		installedAgents:       make(map[string]map[string]bool),
 		lastAlertAt:           make(map[string]time.Time),
 		alertFn:               ui.SendHostAlert,
-		openURLFn:             defaultOpenURL,
-		openPathFn:            defaultOpenPath,
 		omarchyThemeSig:       initOmarchySig,
 		configSig:             config.FileSignature(opts.ConfigPath),
 		startedAt:             time.Now(),
