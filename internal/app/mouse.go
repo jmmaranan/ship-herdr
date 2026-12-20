@@ -1828,6 +1828,9 @@ func (a *App) scrollModalBy(m *state.ModalState, delta int) {
 		count = len(m.DirEntries)
 	case state.ModalPicker:
 		count = len(ui.FilterPickerItems(m.PickerItems, m.Query))
+	case state.ModalReport:
+		a.scrollReportPreview(m, delta)
+		return
 	}
 	if count <= 0 {
 		return
@@ -2059,6 +2062,8 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			a.handlePaneListModalAction(ctx, m, b.ID)
 		case "board:search", "board:shelved", "board:all", "board:focus", "board:resume", "board:yes", "board:no", "board:reply", "board:interrupt", "board:pin", "board:settle", "board:snooze":
 			a.handleBoardModalAction(ctx, m, b.ID)
+		case "report:focus_title", "report:submit_gh", "report:browser", "report:copy", "report:edit", "report:dismiss_crash", "report:close":
+			a.handleReportModalAction(ctx, m, b.ID)
 		default:
 			if strings.HasPrefix(b.ID, "board:col:") {
 				a.handleBoardModalAction(ctx, m, b.ID)

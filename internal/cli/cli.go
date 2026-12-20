@@ -17,6 +17,7 @@ import (
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/control"
+	"github.com/jmmaranan/ship-herdr/internal/diag"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/programs"
 	"github.com/jmmaranan/ship-herdr/internal/state"
@@ -34,11 +35,13 @@ func SkillText() string {
 // GlobalOptions carries session/socket targeting and output preferences from main or tests.
 type GlobalOptions struct {
 	Version         string
+	Commit          string
 	Session         string
 	Socket          string
 	ControlSocket   string
 	HCBinary        string
 	ConfigPath      string
+	DiagDir         string
 	ExtraEnv        []string
 	JSON            bool
 	ForceText       bool
@@ -47,6 +50,10 @@ type GlobalOptions struct {
 	Stdin           io.Reader
 	UpdateCheckOpts *update.CheckOptions
 	RunUpdateCmd    func(ctx context.Context, cmd string, stdout, stderr io.Writer) error
+	GHSubmitOpts    *diag.GHSubmitOptions
+	OpenURLFn       func(string) error
+	CopyClipboardFn func(string) error
+	RunEditorCmd    func(path string) error
 }
 
 // IsSubcommand reports whether arg is a recognized ship CLI subcommand.
@@ -55,7 +62,7 @@ func IsSubcommand(arg string) bool {
 	case "ls", "status", "tab", "split", "pane", "ws", "workspace", "wt", "worktree",
 		"focus", "rename", "close", "zoom", "broadcast", "sidebar", "layout",
 		"files", "changes", "diff", "drawer", "panels", "recipe",
-		"toast", "pin", "unread", "prompt", "pick", "skill", "hook", "resume", "resume-emit", "do", "commands", "completion", "doctor", "update", "help":
+		"toast", "pin", "unread", "prompt", "pick", "skill", "hook", "resume", "resume-emit", "do", "commands", "completion", "doctor", "report", "update", "help":
 		return true
 	default:
 		return false
@@ -135,6 +142,8 @@ func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr 
 		return runCompletion(rest, opts, stdout, stderr)
 	case "doctor":
 		return runDoctor(ctx, rest, opts, stdout, stderr)
+	case "report":
+		return runReport(ctx, rest, opts, stdout, stderr)
 	case "prompt":
 		return runPrompt(ctx, rest, opts, stdout, stderr)
 	case "pick":
@@ -2236,6 +2245,7 @@ Usage:
   ship commands [--json]                       List all 'ship do' commands (works offline)
   ship completion <bash|zsh|fish>              Generate shell completion scripts
   ship doctor [--report|--json|--text]         Check hc daemon, socket, config, terminal & agent health
+  ship report [--crash|--preview|--copy|--browser|--gh|--edit|--tui]  Build, preview, or submit a sanitized bug/crash report
   ship prompt [--title T] [--default V] [msg]  Prompt the user for text input via TUI modal
   ship pick [--title T] [choice1 choice2 ...]  Present a filterable picker modal (or read choices from stdin)
   ship skill install [--target T] [--dir DIR]  Install/update the ship runtime agent skill (SKILL.md)

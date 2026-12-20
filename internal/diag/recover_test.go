@@ -52,8 +52,8 @@ func TestRecoverAndRecordCallsCleanupBeforeWriting(t *testing.T) {
 
 	var notice bytes.Buffer
 	FormatCrashNotice(&notice, outcome)
-	if !strings.Contains(notice.String(), store.CrashPath()) {
-		t.Fatalf("expected crash path %q in notice: %q", store.CrashPath(), notice.String())
+	if !strings.Contains(notice.String(), store.CrashPath()) || !strings.Contains(notice.String(), "ship report --crash") {
+		t.Fatalf("expected crash path %q and 'ship report --crash' in notice: %q", store.CrashPath(), notice.String())
 	}
 
 	rec, loadErr := store.LoadPendingCrash()

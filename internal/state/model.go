@@ -301,6 +301,7 @@ const (
 	ModalCoreHealth
 	ModalBoard
 	ModalPicker
+	ModalReport
 )
 
 // InputAction identifies what a text input modal applies to on Enter.
@@ -411,6 +412,28 @@ const (
 	LauncherModel                      // pick or type a per-agent --model value (^l)
 )
 
+// ReportModalState stores UI state for the in-TUI sanitized bug/crash report modal (ModalReport).
+type ReportModalState struct {
+	Title         string
+	TitleCursor   int
+	EditingTitle  bool
+	Markdown      string
+	Lines         []string
+	Versions      string
+	Env           string
+	HasCrash      bool
+	CrashTime     string
+	ErrorCount    int
+	GHAvailable   bool
+	GHStatus      string
+	GHChecking    bool
+	Submitting    bool
+	ConfirmAction string // "", "submit_gh", or "dismiss_crash"
+	CreatedURL    string
+	Error         string
+	BundleTrunc   bool
+}
+
 // ModalState stores UI state for the currently open modal overlay.
 type ModalState struct {
 	Kind                   ModalKind
@@ -492,6 +515,9 @@ type ModalState struct {
 	CoreStatus        *hc.ServerStatusResult
 	CoreStatusErr     string
 	CoreStatusLoading bool
+
+	// Sanitized Issue / Crash Report modal (ModalReport)
+	Report *ReportModalState
 
 	// Agent Board View modal (ModalBoard)
 	BoardCol          int

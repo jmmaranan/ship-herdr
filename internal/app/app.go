@@ -230,6 +230,10 @@ type App struct {
 	diag                *diag.Store
 	crashStderr         io.Writer // optional test hook overriding os.Stderr in safeGoFatal
 	crashExitFn         func(int) // optional test hook overriding os.Exit in safeGoFatal
+	ghCheckFn           func(context.Context) (bool, string)
+	ghSubmitFn          func(context.Context, string, string) (string, error)
+	reportEditorFn      func(path string) error
+	reportCopyFn        func(text string)
 	lastLoggedConfigErr string
 	screen              tcell.Screen
 	clientMu            sync.RWMutex
@@ -538,6 +542,7 @@ func (a *App) Run(ctx context.Context) error {
 	a.recomputeAndSync(runCtx)
 	a.syncWhereLabels()
 	a.renderNow()
+	a.checkPendingCrashOnStartup(runCtx)
 	a.startBackgroundUpdateCheck(runCtx)
 
 	const minFrameInterval = 4 * time.Millisecond

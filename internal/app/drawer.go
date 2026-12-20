@@ -12,6 +12,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
+	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/state"
@@ -1464,114 +1465,15 @@ func (a *App) openDrawerInSystemApp() {
 // splitEditorCommand splits an $EDITOR / $VISUAL command string respecting POSIX
 // single/double quotes and backslash escapes, falling back to ["vi"] when empty.
 func splitEditorCommand(raw string) []string {
-	var args []string
-	var cur strings.Builder
-	inSingle := false
-	inDouble := false
-	escaped := false
-	hasToken := false
-
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if escaped {
-			cur.WriteByte(c)
-			escaped = false
-			hasToken = true
-			continue
-		}
-		if inSingle {
-			if c == '\'' {
-				inSingle = false
-			} else {
-				cur.WriteByte(c)
-			}
-			hasToken = true
-			continue
-		}
-		if inDouble {
-			switch c {
-			case '"':
-				inDouble = false
-			case '\\':
-				if i+1 < len(raw) && (raw[i+1] == '"' || raw[i+1] == '\\' || raw[i+1] == '$' || raw[i+1] == '`') {
-					escaped = true
-				} else {
-					cur.WriteByte(c)
-				}
-			default:
-				cur.WriteByte(c)
-			}
-			hasToken = true
-			continue
-		}
-		switch c {
-		case ' ', '\t', '\n', '\r':
-			if hasToken {
-				args = append(args, cur.String())
-				cur.Reset()
-				hasToken = false
-			}
-		case '\'':
-			inSingle = true
-			hasToken = true
-		case '"':
-			inDouble = true
-			hasToken = true
-		case '\\':
-			escaped = true
-			hasToken = true
-		default:
-			cur.WriteByte(c)
-			hasToken = true
-		}
-	}
-	if escaped {
-		cur.WriteByte('\\')
-	}
-	if hasToken {
-		args = append(args, cur.String())
-	}
-	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
-		return []string{"vi"}
-	}
-	return args
+	return config.SplitEditorCommand(raw)
 }
 
 func safeEditorFileArg(relPath string) string {
-	if strings.HasPrefix(relPath, "-") || strings.HasPrefix(relPath, "+") {
-		return "./" + relPath
-	}
-	return relPath
+	return config.SafeEditorFileArg(relPath)
 }
 
-// buildEditorArgv builds the argv to open filePath (optionally at 1-based line) using an
-// $EDITOR / $VISUAL command split into parts. It avoids injecting "--" or "+line" into
-// wrapper scripts (such as omarchy-launch-editor --inline, which injects its own "--")
-// where extra option markers become literal blank filenames in the underlying editor.
 func buildEditorArgv(parts []string, filePath string, line int) []string {
-	if len(parts) == 0 {
-		parts = []string{"vi"}
-	}
-	argv := make([]string, 0, len(parts)+2)
-	argv = append(argv, parts...)
-	safePath := safeEditorFileArg(filePath)
-	if line <= 0 || parts[len(parts)-1] == "--" {
-		return append(argv, safePath)
-	}
-	base := strings.ToLower(filepath.Base(parts[0]))
-	switch base {
-	case "code", "cursor", "codium":
-		return append(argv, "--goto", fmt.Sprintf("%s:%d", safePath, line))
-	case "zed", "subl", "hx", "helix":
-		return append(argv, fmt.Sprintf("%s:%d", safePath, line))
-	case "nvim", "vim", "vi", "view", "nano", "micro", "emacs", "emacsclient", "kak", "less":
-		return append(argv, fmt.Sprintf("+%d", line), safePath)
-	default:
-		// Wrapper scripts (e.g. omarchy-launch-editor, sensible-editor) often forward
-		// arguments after their own "--", so pass only the file path to avoid opening
-		// a blank buffer named "+N" or "--".
-		return append(argv, safePath)
-	}
+	return config.BuildEditorArgv(parts, filePath, line)
 }
 
 func (a *App) openPathInEditorTab(ctx context.Context, rootDir, relPath, machine string, line int) {

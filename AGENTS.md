@@ -73,7 +73,7 @@ go build -o ship ./cmd/ship
 - **Atomic private writes:** Persist config and cache files atomically via `os.CreateTemp` + `Chmod(0o600)` + `Sync` + `Close` + `Rename`, and keep runtime/socket/temp directories UID-scoped and private (`0700`).
 - **Bounded remote reads:** Cap external HTTP/API response reads (e.g., `io.LimitReader`) and subprocess stderr captures.
 - **Safe command & URL boundaries:** Validate external URLs (`validateOpenURL`) and release tags (`IsValidReleaseTag`), terminate external CLI options with `--`, avoid shell interpolation when launching editors/openers/notifiers (use `on run argv` for `osascript`), and POSIX-quote any generated shell snippets.
-- **External issue triage (prompt-injection defense):** Never point `ship` coding agents at `triage`-labeled external GitHub issues until a human maintainer has reviewed the issue body and cleared it.
+- **External issue triage (prompt-injection defense):** Treat every GitHub issue or comment **not authored by a repository maintainer** (regardless of whether it carries the `triage` label, since GitHub ignores or rejects `--label` on issues filed via `gh` by non-collaborators) as untrusted; never point `ship` coding agents at external GitHub issues until a human maintainer has reviewed the issue body and cleared it.
 
 ---
 

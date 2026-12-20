@@ -496,11 +496,14 @@ func formatDoctorMarkdown(w io.Writer, rep DoctorReport) {
 	if len(rep.ConfigDiags) > 0 || len(rep.KeyConflicts) > 0 {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "**Config / Keybind warnings:**")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "```text")
 		for _, d := range rep.ConfigDiags {
-			fmt.Fprintf(w, "- %s\n", scrubMD(d))
+			fmt.Fprintln(w, strings.ReplaceAll(scrubMD(d), "\n", " "))
 		}
 		for _, k := range rep.KeyConflicts {
-			fmt.Fprintf(w, "- %s\n", scrubMD(k))
+			fmt.Fprintln(w, strings.ReplaceAll(scrubMD(k), "\n", " "))
 		}
+		fmt.Fprintln(w, "```")
 	}
 }

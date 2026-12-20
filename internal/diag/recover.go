@@ -75,7 +75,7 @@ func FormatCrashNotice(w io.Writer, outcome CrashOutcome) {
 		return
 	}
 	if outcome.WriteErr == nil && outcome.CrashPath != "" {
-		_, _ = fmt.Fprintf(w, "ship-herdr crashed cleanly; scrubbed crash log saved to %s\n", outcome.CrashPath)
+		_, _ = fmt.Fprintf(w, "ship-herdr crashed cleanly; scrubbed crash log saved to %s — run 'ship report --crash'\n", outcome.CrashPath)
 		return
 	}
 	reason := "diagnostics store disabled"

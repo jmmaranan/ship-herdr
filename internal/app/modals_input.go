@@ -64,6 +64,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handleBoardModalKey(ctx, m, ev)
 	case state.ModalPicker:
 		a.handlePickerModalKey(m, ev)
+	case state.ModalReport:
+		a.handleReportModalKey(ctx, m, ev)
 	}
 }
 
@@ -216,6 +218,10 @@ func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
 		a.executeBinding(ctx, config.Binding{Action: config.ActionRunCommand})
 	case "menu:check_updates":
 		a.checkForUpdates(ctx, true, true)
+	case "menu:report_issue":
+		closeMobileOverlays()
+		a.state.Mode = state.ModeNormal
+		a.openReportModal(ctx, false)
 	}
 }
 

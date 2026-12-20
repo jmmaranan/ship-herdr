@@ -443,6 +443,8 @@ func modalString(k state.ModalKind) string {
 		return "core_health"
 	case state.ModalBoard:
 		return "board"
+	case state.ModalReport:
+		return "report"
 	default:
 		return ""
 	}
@@ -1101,6 +1103,12 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			a.state.SetToast(fmt.Sprintf("Cleared resume metadata for %d pane(s)", len(cleared)), false, 2500*time.Millisecond)
 		}
 		return control.Response{OK: true, Data: map[string]any{"cleared": cleared}}
+
+	case "app.report_issue":
+		crashOnly := argBool(args, "crash", false)
+		title := argString(args, "title")
+		a.openReportModalWithOptions(ctx, crashOnly, title)
+		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
 
 	case "ui.sidebar":
 		mode := strings.ToLower(strings.TrimSpace(argString(args, "mode")))

@@ -87,6 +87,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		{ID: "cmd:watch_output", Category: "Pane", Label: "Watch pane output for text (notify on match)"},
 		{ID: "cmd:put_file", Category: "Pane", Label: "Send local file to focused pane (hc put)"},
 		{ID: "cmd:core_health", Category: "Action", Label: "Core health & diagnostics (herdr-core)"},
+		{ID: "cmd:report_issue", Category: "Action", Label: "Report an issue / diagnostics"},
 		{ID: "cmd:check_updates", Category: "Action", Label: "Check for updates"},
 		{ID: "cmd:save_config", Category: "Action", Label: "Save config to disk"},
 		{ID: "layout:auto", Category: "Layout", Label: "Layout mode: auto (responsive)", Value: "auto"},
@@ -310,6 +311,8 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		} else {
 			a.state.SetToast("Launched recipe "+rec.Name, false, 2*time.Second)
 		}
+	case it.ID == "cmd:report_issue":
+		a.openReportModal(ctx, false)
 	case it.ID == "cmd:check_updates":
 		a.checkForUpdates(ctx, true, true)
 	case it.ID == "cmd:toggle_row_density":

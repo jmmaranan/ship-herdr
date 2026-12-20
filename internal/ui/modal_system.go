@@ -453,6 +453,7 @@ func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenu
 			{ID: "menu:settings", Label: "Settings & Theme", Sublabel: "Theme · Layout · Keybindings", Badge: "›", Hotkey: '5'},
 			{ID: "menu:check_updates", Label: "Check Updates", Sublabel: updSub, Badge: updBadge, Hotkey: '6'},
 			{ID: "menu:detach", Label: "Detach Session", Sublabel: "Keep terminals running in hc", Badge: "›", Hotkey: '7'},
+			{ID: "menu:report_issue", Label: "Report Issue", Sublabel: "Diagnostics · Crash log · Bug report", Badge: "!", Hotkey: '8'},
 		}
 	}
 
@@ -472,6 +473,7 @@ func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenu
 		{ID: "menu:new_space", Section: "ACTIONS", Icon: "＋", Label: "New Space", Hotkey: '7'},
 		{ID: "menu:run_cmd", Section: "ACTIONS", Icon: ">", Label: "Run Command", Hotkey: '8'},
 		{ID: "menu:check_updates", Section: "ACTIONS", Icon: "↑", Label: "Check Updates", Badge: updBadge, Hotkey: '9'},
+		{ID: "menu:report_issue", Section: "ACTIONS", Icon: "!", Label: "Report Issue", Hotkey: 'r'},
 	}
 }
 
@@ -1107,4 +1109,267 @@ func renderPickerModal(
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, []modalActionBtn{cancelBtn})
 	}
 	return curX, inner.Y, true, mg
+}
+
+// ReportPreviewWrappedLines wraps the sanitized Markdown preview of ModalReport
+// to maxW display columns for consistent rendering and scrolling.
+func ReportPreviewWrappedLines(r *state.ReportModalState, maxW int) []string {
+	if r == nil {
+		return nil
+	}
+	if maxW < 8 {
+		maxW = 8
+	}
+	src := r.Lines
+	if len(src) == 0 && r.Markdown != "" {
+		src = strings.Split(r.Markdown, "\n")
+	}
+	out := make([]string, 0, len(src))
+	for _, raw := range src {
+		if raw == "" {
+			out = append(out, "")
+			continue
+		}
+		wrapped := wrapPlainText(raw, maxW)
+		if len(wrapped) == 0 {
+			out = append(out, "")
+			continue
+		}
+		out = append(out, wrapped...)
+	}
+	return out
+}
+
+func renderReportModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	m *state.ModalState,
+	pal config.Palette,
+) (int, int, bool, ModalGeometry) {
+	r := m.Report
+	title := "Report Issue · Sanitized Diagnostics"
+	if r != nil && r.HasCrash {
+		title = "Crash Recovery · Report Issue"
+	}
+	footerWide := "tab edit title  j/k/g/G scroll  s submit gh  b browser  c copy  e $EDITOR  esc close"
+	footerCompact := "s gh · b web · c copy · e edit · esc"
+	if r != nil && r.HasCrash {
+		footerWide = "tab title  j/k/g/G scroll  s submit gh  b browser  c copy  e $EDITOR  d dismiss  esc close"
+		footerCompact = "s gh · b web · c copy · d dismiss · esc"
+	}
+	if r != nil && r.ConfirmAction != "" {
+		footerWide = "y/enter confirm  n/esc cancel"
+		footerCompact = "y/enter ok · n/esc cancel"
+	} else if r != nil && r.EditingTitle {
+		footerWide = "type issue title  enter/tab/esc done editing"
+		footerCompact = "enter/tab/esc done"
+	}
+
+	desiredW := minInt(96, maxInt(36, full.W-4))
+	desiredH := minInt(34, maxInt(14, full.H-2))
+	box := centeredRect(full, desiredW, desiredH)
+	compact := box.W < 64
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, footerWide, footerCompact), pal)
+	if inner.Empty() || r == nil {
+		return 0, 0, false, mg
+	}
+
+	bg := modalBodyBg(pal)
+	contentW := maxInt(1, inner.W-4)
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 6)
+	contentBottom := inner.Y + inner.H
+	if actionBarH > 0 {
+		contentBottom = actionRuleY
+	}
+	y := inner.Y
+
+	// 1. Editable Title field (clickable to toggle title editing).
+	var curX, curY int
+	showCursor := false
+	if y < contentBottom {
+		lbl := "Title: "
+		lblW := uniseg.StringWidth(lbl)
+		fieldX := inner.X + 2 + lblW
+		fieldW := maxInt(8, contentW-lblW)
+		fieldBg := pal.Surface0
+		lblStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1).Bold(true)
+		if r.EditingTitle {
+			fieldBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHighest)
+			lblStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
+		}
+		drawText(screen, inner.X+2, y, lblW, lbl, lblStyle)
+		fillRect(screen, layout.Rect{X: fieldX, Y: y, W: fieldW, H: 1}, ' ', tcell.StyleDefault.Background(fieldBg).Foreground(pal.Text))
+		mg.Buttons = append(mg.Buttons, ModalButtonHit{
+			ID:   "report:focus_title",
+			Rect: layout.Rect{X: inner.X + 2, Y: y, W: contentW, H: 1},
+		})
+		titleText := r.Title
+		if titleText == "" && !r.EditingTitle {
+			drawText(screen, fieldX+1, y, maxInt(1, fieldW-2), "bug: describe the issue (press Tab to edit)", tcell.StyleDefault.Background(fieldBg).Foreground(pal.Overlay0))
+		} else {
+			cur := r.TitleCursor
+			if cur < 0 {
+				cur = 0
+			}
+			if cur > len(titleText) {
+				cur = len(titleText)
+			}
+			maxFieldW := maxInt(1, fieldW-2)
+			visText := titleText
+			cursorCol := uniseg.StringWidth(titleText[:cur])
+			if cursorCol >= maxFieldW {
+				visText = tailToWidth(titleText[:cur], maxInt(1, maxFieldW-1))
+				cursorCol = uniseg.StringWidth(visText)
+			}
+			drawText(screen, fieldX+1, y, maxFieldW, visText, tcell.StyleDefault.Background(fieldBg).Foreground(pal.Text).Bold(r.EditingTitle))
+			if r.EditingTitle {
+				curX = fieldX + 1 + cursorCol
+				if curX >= fieldX+fieldW {
+					curX = fieldX + fieldW - 1
+				}
+				curY = y
+				showCursor = true
+			}
+		}
+		y++
+	}
+
+	// 2. Status / metadata banner line.
+	if y < contentBottom {
+		statusText := ""
+		statusStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0)
+		switch {
+		case r.ConfirmAction == "submit_gh":
+			statusText = "⚠ Submit publicly to jmmaranan/ship-herdr via gh? [y/Enter] Confirm  [n/Esc] Cancel"
+			statusStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Yellow).Bold(true)
+		case r.ConfirmAction == "dismiss_crash":
+			statusText = "⚠ Permanently delete pending crash log? [y/Enter] Dismiss  [n/Esc] Cancel"
+			statusStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Red).Bold(true)
+		case r.Submitting:
+			statusText = "● Submitting sanitized report via gh…"
+			statusStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Yellow).Bold(true)
+		case r.CreatedURL != "":
+			statusText = "✓ Created: " + r.CreatedURL
+			statusStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Green).Bold(true)
+		case r.Error != "":
+			statusText = "× " + r.Error
+			statusStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Red).Bold(true)
+		default:
+			var parts []string
+			if r.HasCrash {
+				if r.CrashTime != "" {
+					parts = append(parts, "● Crash captured ("+r.CrashTime+")")
+				} else {
+					parts = append(parts, "● Pending crash log loaded")
+				}
+			}
+			if r.ErrorCount > 0 {
+				parts = append(parts, fmt.Sprintf("%d recent error(s)", r.ErrorCount))
+			}
+			switch {
+			case r.GHChecking:
+				parts = append(parts, "checking gh auth…")
+			case r.GHAvailable:
+				parts = append(parts, "gh ready (bug+triage)")
+			default:
+				parts = append(parts, "gh unavailable — use Browser or Copy")
+			}
+			statusText = strings.Join(parts, " · ")
+			if r.HasCrash {
+				statusStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Yellow).Bold(true)
+			}
+		}
+		drawText(screen, inner.X+2, y, contentW, statusText, statusStyle)
+		y++
+	}
+
+	// 3. Preview header + scrollable sanitized Markdown body.
+	if y+1 < contentBottom {
+		previewW := maxInt(8, contentW-2)
+		wrapped := ReportPreviewWrappedLines(r, previewW)
+		previewHeaderY := y
+		y++
+		previewH := contentBottom - y
+		if previewH < 1 {
+			previewH = 1
+		}
+		maxScroll := len(wrapped) - previewH
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		if m.Scroll < 0 {
+			m.Scroll = 0
+		}
+		if m.Scroll > maxScroll {
+			m.Scroll = maxScroll
+		}
+		endLine := minInt(len(wrapped), m.Scroll+previewH)
+		hdr := fmt.Sprintf("Sanitized preview (L%d-%d/%d · paths/IPs/tokens scrubbed)", minInt(m.Scroll+1, maxInt(1, len(wrapped))), endLine, len(wrapped))
+		if r.BundleTrunc {
+			hdr += " [truncated]"
+		}
+		drawText(screen, inner.X+2, previewHeaderY, contentW, hdr, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+
+		prevBg := pal.Surface0
+		fillRect(screen, layout.Rect{X: inner.X + 2, Y: y, W: contentW, H: previewH}, ' ', tcell.StyleDefault.Background(prevBg).Foreground(pal.Text))
+		for row := 0; row < previewH && m.Scroll+row < len(wrapped); row++ {
+			ln := wrapped[m.Scroll+row]
+			stLine := tcell.StyleDefault.Background(prevBg).Foreground(pal.Text)
+			if strings.HasPrefix(ln, "#") {
+				stLine = tcell.StyleDefault.Background(prevBg).Foreground(pal.Accent).Bold(true)
+			} else if strings.HasPrefix(ln, "```") {
+				stLine = tcell.StyleDefault.Background(prevBg).Foreground(pal.Overlay1)
+			} else if strings.HasPrefix(ln, "- ") || strings.HasPrefix(ln, "|") {
+				stLine = tcell.StyleDefault.Background(prevBg).Foreground(pal.Subtext0)
+			}
+			drawText(screen, inner.X+3, y+row, previewW, ln, stLine)
+			mg.Rows = append(mg.Rows, HitRow{
+				Index: m.Scroll + row,
+				Rect:  layout.Rect{X: inner.X + 2, Y: y + row, W: contentW, H: 1},
+			})
+		}
+	}
+
+	// 4. Bottom action bar.
+	if actionBarH > 0 {
+		var btns []modalActionBtn
+		switch r.ConfirmAction {
+		case "submit_gh":
+			btns = []modalActionBtn{
+				{"report:confirm_yes", HotkeyChip{KeyHint: "y", Label: "Confirm Submit", HotkeyIdx: -1, Tone: ChipSuccessFill, Compact: compact}},
+				{"report:confirm_no", HotkeyChip{KeyHint: "n", Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+			}
+		case "dismiss_crash":
+			btns = []modalActionBtn{
+				{"report:confirm_yes", HotkeyChip{KeyHint: "y", Label: "Confirm Dismiss", HotkeyIdx: -1, Tone: ChipDangerFill, Compact: compact}},
+				{"report:confirm_no", HotkeyChip{KeyHint: "n", Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+			}
+		default:
+			ghTone := ChipIdle
+			ghLabel := "Submit gh"
+			if r.Submitting {
+				ghLabel = "Submitting…"
+			} else if r.GHAvailable {
+				ghTone = ChipSuccessFill
+			}
+			btns = []modalActionBtn{
+				{"report:submit_gh", HotkeyChip{KeyHint: "s", Label: ghLabel, HotkeyIdx: -1, Tone: ghTone, Compact: compact}},
+				{"report:browser", HotkeyChip{KeyHint: "b", Label: "Browser", HotkeyIdx: -1, Tone: ChipActive, Compact: compact}},
+				{"report:copy", HotkeyChip{KeyHint: "c", Label: "Copy", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+				{"report:edit", HotkeyChip{KeyHint: "e", Label: "Edit", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+			}
+			if r.HasCrash {
+				btns = append(btns, modalActionBtn{
+					"report:dismiss_crash",
+					HotkeyChip{KeyHint: "d", Label: "Dismiss", HotkeyIdx: -1, Tone: ChipDanger, Compact: compact},
+				})
+			}
+			btns = append(btns, modalActionBtn{
+				"report:close",
+				HotkeyChip{KeyHint: "esc", Label: "Close", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact},
+			})
+		}
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
+	}
+	return curX, curY, showCursor, mg
 }

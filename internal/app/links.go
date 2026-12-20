@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/vt"
 )
@@ -138,56 +139,11 @@ func startOpenerCommand(cmd *exec.Cmd, onFail func(detail string)) error {
 }
 
 func validateOpenURL(rawURL string) (string, error) {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" || strings.HasPrefix(trimmed, "-") {
-		return "", fmt.Errorf("invalid URL %q", rawURL)
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("invalid URL %q: %w", rawURL, err)
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "http", "https":
-		if u.Host == "" {
-			return "", fmt.Errorf("URL missing host: %q", rawURL)
-		}
-	case "mailto":
-		if u.Opaque == "" && u.Path == "" {
-			return "", fmt.Errorf("mailto URL missing address: %q", rawURL)
-		}
-	default:
-		return "", fmt.Errorf("unsupported URL scheme %q", u.Scheme)
-	}
-	return trimmed, nil
+	return config.ValidateOpenURL(rawURL)
 }
 
 func buildOpenURLCommand(rawURL string) (*exec.Cmd, error) {
-	cleanURL, err := validateOpenURL(rawURL)
-	if err != nil {
-		return nil, err
-	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		// #nosec G204 -- cleanURL validated by validateOpenURL (http/https/mailto, no leading -)
-		cmd = exec.Command("open", "--", cleanURL)
-	case "windows":
-		// #nosec G204 -- cleanURL validated by validateOpenURL (http/https/mailto, no leading -)
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", cleanURL)
-	default:
-		opener := "xdg-open"
-		if _, err := exec.LookPath("xdg-open"); err != nil {
-			if _, err2 := exec.LookPath("gio"); err2 == nil {
-				// #nosec G204 -- cleanURL validated by validateOpenURL with -- option terminator
-				cmd = exec.Command("gio", "open", "--", cleanURL)
-			}
-		}
-		if cmd == nil {
-			// #nosec G204 -- fixed xdg-open opener with cleanURL validated by validateOpenURL
-			cmd = exec.Command(opener, cleanURL)
-		}
-	}
-	return cmd, nil
+	return config.BuildOpenURLCommand(rawURL)
 }
 
 func defaultOpenURL(rawURL string) error {

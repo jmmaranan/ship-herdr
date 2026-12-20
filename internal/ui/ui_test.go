@@ -1714,18 +1714,18 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 		}
 	}
 
-	// 3. Mobile Ship menu (opened by re-tapping Ship in bottom nav) is bottom-anchored with 7 consolidated items + lower-right Close.
+	// 3. Mobile Ship menu (opened by re-tapping Ship in bottom nav) is bottom-anchored with 8 consolidated items + lower-right Close.
 	sim.SetSize(46, 32)
 	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship"}
 	gMenu := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if !gMenu.StatusModeRect.Empty() {
 		t.Fatalf("expected StatusModeRect (≡ hamburger) to be removed on mobile top bar, got %+v", gMenu.StatusModeRect)
 	}
-	if len(gMenu.Modal.Rows) != 7 {
-		t.Fatalf("expected 7 clickable rows in mobile Ship menu dialog, got %d", len(gMenu.Modal.Rows))
+	if len(gMenu.Modal.Rows) != 8 {
+		t.Fatalf("expected 8 clickable rows in mobile Ship menu dialog, got %d", len(gMenu.Modal.Rows))
 	}
 	menuTxt := screenText(sim)
-	for _, want := range []string{"Ship", "Agent Board", "Git Worktrees", "Command Palette", "Copy / Search", "Settings & Theme", "Check Updates", "Detach Session", "Close"} {
+	for _, want := range []string{"Ship", "Agent Board", "Git Worktrees", "Command Palette", "Copy / Search", "Settings & Theme", "Check Updates", "Report Issue", "Detach Session", "Close"} {
 		if !strings.Contains(menuTxt, want) {
 			t.Errorf("mobile Ship menu dialog missing %q:\n%s", want, menuTxt)
 		}
@@ -3297,18 +3297,18 @@ func TestDialogTitleCenteringDesktopCtrlChipsMobileMarginsAndBorderlessPanes(t *
 		}
 	}
 
-	// 3. Mobile Menu dialog: bottom-anchored above nav bar, 4-cell side margins, 7 consolidated rows + 3-row Close bar (4 chrome + 7 + 3 = 14).
+	// 3. Mobile Menu dialog: bottom-anchored above nav bar, 4-cell side margins, 8 consolidated rows + 3-row Close bar (4 chrome + 8 + 3 = 15).
 	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship"}
 	gMenu := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txtMenu := screenText(sim)
-	if gMenu.Modal.Box.X != 4 || gMenu.Modal.Box.W != 40 || gMenu.Modal.Box.H != 14 || gMenu.Modal.Box.Y+gMenu.Modal.Box.H != 27 {
-		t.Fatalf("expected bottom-anchored mobile Menu dialog (48x30 -> X=4 Y=13 W=40 H=14), got %+v", gMenu.Modal.Box)
+	if gMenu.Modal.Box.X != 4 || gMenu.Modal.Box.W != 40 || gMenu.Modal.Box.H != 15 || gMenu.Modal.Box.Y+gMenu.Modal.Box.H != 27 {
+		t.Fatalf("expected bottom-anchored mobile Menu dialog (48x30 -> X=4 Y=12 W=40 H=15), got %+v", gMenu.Modal.Box)
 	}
 	if strings.Contains(txtMenu, "Claude · Codex · Gemini") {
 		t.Errorf("expected mobile Menu dialog rows to omit extra subtitle lines:\n%s", txtMenu)
 	}
-	if len(gMenu.Modal.Rows) != 7 || gMenu.Modal.Rows[0].Rect.Y != gMenu.Modal.Box.Y+3 {
-		t.Errorf("expected 7 rows flush below title bar in mobile Menu dialog, got box=%+v rows=%+v", gMenu.Modal.Box, gMenu.Modal.Rows)
+	if len(gMenu.Modal.Rows) != 8 || gMenu.Modal.Rows[0].Rect.Y != gMenu.Modal.Box.Y+3 {
+		t.Errorf("expected 8 rows flush below title bar in mobile Menu dialog, got box=%+v rows=%+v", gMenu.Modal.Box, gMenu.Modal.Rows)
 	}
 
 	// 4. Mobile Agent Board: full-bleed on narrow phone, all 4 column tabs + compact actions fit without ^ Ctrl prefixes.
@@ -5249,5 +5249,100 @@ func TestRenderPanesKittyGraphicsTranslationAndGuards(t *testing.T) {
 	FlushScreenWithGraphics(sim, []byte("\x1b_Ga=d,d=I,i=1,q=2\x1b\\"), []byte("\x1b[2;3H\x1b_Ga=p,i=2,C=1,q=2\x1b\\"), &sinkBuf)
 	if got := sinkBuf.String(); got != "\x1b[?2026h\x1b_Ga=d,d=I,i=1,q=2\x1b\\\x1b7\x1b[2;3H\x1b_Ga=p,i=2,C=1,q=2\x1b\\\x1b8\x1b[?2026l" {
 		t.Fatalf("FlushScreenWithGraphics wrote %q", got)
+	}
+}
+
+func TestRenderReportModalDesktopAndMobile(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	pal := config.PaletteForConfig(cfg)
+	km, _ := config.BuildKeymap(cfg.Keys)
+	st := state.NewAppState()
+	st.Modal = &state.ModalState{
+		Kind:  state.ModalReport,
+		Title: "Report Issue",
+		Report: &state.ReportModalState{
+			Title:        "bug: crash — nil pointer",
+			TitleCursor:  len("bug: crash — nil pointer"),
+			EditingTitle: true,
+			Markdown:     "### Versions\n\nship-herdr 0.3.15\n\n### Crash Trace\n\n```text\npanic: boom\n```",
+			Lines:        []string{"### Versions", "", "ship-herdr 0.3.15", "", "### Crash Trace", "", "```text", "panic: boom", "```"},
+			HasCrash:     true,
+			CrashTime:    "2026-12-19T12:00:00Z",
+			ErrorCount:   2,
+			GHAvailable:  true,
+			GHStatus:     "gh authenticated",
+		},
+	}
+
+	sim.SetSize(110, 34)
+	gDesk := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtDesk := screenText(sim)
+	for _, want := range []string{"Crash Recovery", "bug: crash — nil pointer", "### Versions", "panic: boom"} {
+		if !strings.Contains(txtDesk, want) {
+			t.Errorf("desktop ModalReport missing %q:\n%s", want, txtDesk)
+		}
+	}
+	wantButtons := map[string]bool{
+		"report:focus_title":   false,
+		"report:submit_gh":     false,
+		"report:browser":       false,
+		"report:copy":          false,
+		"report:edit":          false,
+		"report:dismiss_crash": false,
+		"report:close":         false,
+	}
+	for _, b := range gDesk.Modal.Buttons {
+		if _, ok := wantButtons[b.ID]; ok {
+			wantButtons[b.ID] = true
+		}
+	}
+	for id, found := range wantButtons {
+		if !found {
+			t.Errorf("desktop ModalReport missing button %q (got %+v)", id, gDesk.Modal.Buttons)
+		}
+	}
+	if len(gDesk.Modal.Rows) == 0 {
+		t.Fatalf("expected non-empty preview rows in desktop ModalReport")
+	}
+
+	// Narrow mobile layout should render cleanly without panicking.
+	sim.SetSize(44, 20)
+	st.Modal.Report.EditingTitle = false
+	st.Modal.Report.CreatedURL = "https://github.com/jmmaranan/ship-herdr/issues/99"
+	gMob := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtMob := screenText(sim)
+	if !strings.Contains(txtMob, "Created:") {
+		t.Errorf("compact ModalReport missing Created status:\n%s", txtMob)
+	}
+	if gMob.Modal.Box.Empty() {
+		t.Fatalf("expected non-empty modal box on compact screen")
+	}
+
+	// Inline confirmation bar for submit_gh replaces action chips with Confirm/Cancel.
+	sim.SetSize(110, 34)
+	st.Modal.Report.CreatedURL = ""
+	st.Modal.Report.ConfirmAction = "submit_gh"
+	gConf := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtConf := screenText(sim)
+	if !strings.Contains(txtConf, "Submit publicly") || !strings.Contains(txtConf, "Confirm Submit") {
+		t.Errorf("confirm ModalReport missing confirmation banner/button:\n%s", txtConf)
+	}
+	var hasYes, hasNo bool
+	for _, b := range gConf.Modal.Buttons {
+		if b.ID == "report:confirm_yes" {
+			hasYes = true
+		}
+		if b.ID == "report:confirm_no" {
+			hasNo = true
+		}
+	}
+	if !hasYes || !hasNo {
+		t.Errorf("confirm ModalReport missing confirm_yes/confirm_no buttons: %+v", gConf.Modal.Buttons)
 	}
 }

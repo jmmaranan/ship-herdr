@@ -314,9 +314,9 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 		clickAt(p[0], p[1])
 	}
 	tapShipNav()
-	waitFor("mobile Ship menu opened with 7 items", func() bool {
+	waitFor("mobile Ship menu opened with 8 items", func() bool {
 		return readState(func() bool {
-			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) == 7
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) == 8
 		})
 	})
 
@@ -341,7 +341,7 @@ func TestSpacesAccordionHerdIconPinShipMenuAndMobileTabFocus(t *testing.T) {
 	tapShipNav()
 	waitFor("mobile Ship menu reopened", func() bool {
 		return readState(func() bool {
-			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) == 7
+			return a.state.Modal != nil && a.state.Modal.Kind == state.ModalShipMenu && len(a.geom.Modal.Rows) == 8
 		})
 	})
 	a.post(func() {

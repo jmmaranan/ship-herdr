@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 
@@ -93,6 +94,7 @@ func main() {
 
 	globalOpts := cli.GlobalOptions{
 		Version:       version,
+		Commit:        commit,
 		Session:       *sessionFlag,
 		Socket:        *socketFlag,
 		ControlSocket: *controlSockFlag,
@@ -201,9 +203,15 @@ func main() {
 	}
 	if diag.FatalCrashStarted() {
 		// A background SafeGoFatal worker claimed the fatal crash latch (its screen.Fini
-		// closed tcell's event channel). Block so it finishes writing last-crash.md,
-		// printing the stderr notice, and calling os.Exit(1).
-		select {}
+		// closed tcell's event channel). Wait briefly for it to finish writing last-crash.md,
+		// printing the stderr notice, and calling os.Exit(1), without hanging indefinitely
+		// if disk I/O stalls or the user sends Ctrl+C.
+		select {
+		case <-ctx.Done():
+			os.Exit(1)
+		case <-time.After(5 * time.Second):
+			os.Exit(1)
+		}
 	}
 	if runErr != nil {
 		finiScreen()

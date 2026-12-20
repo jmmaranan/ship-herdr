@@ -113,7 +113,7 @@ _ship_completions() {
   fi
 
   local global_flags="--session --socket --control-socket --hc --config --theme --layout --json --text --nested --takeover --skill --version --help"
-  local subcommands="ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor update help"
+  local subcommands="ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor report update help"
   local agents="claude codex gemini opencode pi agy cursor copilot amp aider"
   local themes="%s"
 
@@ -407,6 +407,9 @@ _ship_completions() {
     doctor)
       COMPREPLY=( $(compgen -W "--report --json --text --help" -- "$cur") )
       ;;
+    report)
+      COMPREPLY=( $(compgen -W "--crash --preview --copy --browser --gh --edit --title --tui --yes -y --json --help" -- "$cur") )
+      ;;
     prompt)
       COMPREPLY=( $(compgen -W "--title --default --timeout --json --text --help" -- "$cur") )
       ;;
@@ -549,6 +552,7 @@ _ship() {
     'commands:List all ship do commands offline'
     'completion:Generate shell completion scripts (bash, zsh, fish)'
     'doctor:Check hc daemon, socket, config, terminal and agent health'
+    'report:Build, preview, copy, or submit a sanitized bug or crash report'
     'prompt:Prompt the user for text input via TUI modal'
     'pick:Present a filterable picker modal and return the selected item'
     'skill:Install, print, or locate the ship runtime agent skill'
@@ -854,6 +858,20 @@ _ship() {
             '--text[Force human-readable output]' \
             '(-h --help)'{-h,--help}'[Show help]'
           ;;
+        report)
+          _arguments \
+            '--crash[Include and require a pending crash report]' \
+            '--preview[Print sanitized Markdown bundle to stdout]' \
+            '--copy[Copy sanitized Markdown bundle to clipboard]' \
+            '--browser[Open pre-filled GitHub issue form in browser]' \
+            '--gh[Submit via authenticated GitHub CLI (labels: bug, triage)]' \
+            '--edit[Inspect or edit sanitized bundle in $EDITOR]' \
+            '--title[Override issue title]:title:' \
+            '--tui[Open interactive Report Issue modal in running ship TUI]' \
+            '(-y --yes)'{-y,--yes}'[Skip interactive confirmation for --gh or --browser]' \
+            '--json[Output structured JSON bundle]' \
+            '(-h --help)'{-h,--help}'[Show help]'
+          ;;
         prompt)
           _arguments \
             '--title[Dialog title]:title:' \
@@ -961,7 +979,7 @@ function __ship_targets
   '
 end
 
-set -l __ship_subcmds ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor update help
+set -l __ship_subcmds ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor report update help
 set -l __ship_agents claude codex gemini opencode pi agy cursor copilot amp aider
 
 complete -c ship -f
@@ -1011,6 +1029,7 @@ complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a do -d '
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a commands -d 'List all ship do commands offline'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a completion -d 'Generate shell completions (bash, zsh, fish)'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a doctor -d 'Check hc daemon, socket, config, terminal and agent health'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a report -d 'Build, preview, copy, or submit a sanitized bug or crash report'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a prompt -d 'Prompt the user for text input via TUI modal'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a pick -d 'Present a filterable picker modal'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a skill -d 'Install or print the ship runtime agent skill'
@@ -1129,6 +1148,16 @@ complete -c ship -n '__fish_seen_subcommand_from unread' -l toggle -d 'Toggle un
 complete -c ship -n '__fish_seen_subcommand_from doctor' -l report -d 'Print sanitized Markdown bug-report bundle'
 complete -c ship -n '__fish_seen_subcommand_from doctor' -l json -d 'Force JSON output'
 complete -c ship -n '__fish_seen_subcommand_from doctor' -l text -d 'Force human-readable output'
+complete -c ship -n '__fish_seen_subcommand_from report' -l crash -d 'Include and require a pending crash report'
+complete -c ship -n '__fish_seen_subcommand_from report' -l preview -d 'Print sanitized Markdown bundle to stdout'
+complete -c ship -n '__fish_seen_subcommand_from report' -l copy -d 'Copy sanitized Markdown bundle to clipboard'
+complete -c ship -n '__fish_seen_subcommand_from report' -l browser -d 'Open pre-filled GitHub issue form in browser'
+complete -c ship -n '__fish_seen_subcommand_from report' -l gh -d 'Submit via authenticated GitHub CLI (labels: bug, triage)'
+complete -c ship -n '__fish_seen_subcommand_from report' -l edit -d 'Inspect or edit sanitized bundle in $EDITOR'
+complete -c ship -n '__fish_seen_subcommand_from report' -l title -r -d 'Override issue title'
+complete -c ship -n '__fish_seen_subcommand_from report' -l tui -d 'Open interactive Report Issue modal in running ship TUI'
+complete -c ship -n '__fish_seen_subcommand_from report' -s y -l yes -d 'Skip interactive confirmation for --gh or --browser'
+complete -c ship -n '__fish_seen_subcommand_from report' -l json -d 'Output structured JSON bundle'
 complete -c ship -n '__fish_seen_subcommand_from prompt' -l title -r -d 'Dialog title'
 complete -c ship -n '__fish_seen_subcommand_from prompt' -l default -r -d 'Initial value'
 complete -c ship -n '__fish_seen_subcommand_from prompt' -l timeout -r -d 'Timeout duration'

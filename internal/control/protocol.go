@@ -577,6 +577,14 @@ func BuiltinCommands() []CommandSpec {
 				{Name: "timeout_ms", Type: "int", Description: "Timeout in milliseconds (default: 300000, max: 900000)"},
 			},
 		},
+		{
+			Name:        "app.report_issue",
+			Description: "Open the sanitized in-TUI bug/crash report modal",
+			Args: []CommandArg{
+				{Name: "crash", Type: "bool", Description: "Prioritize pending crash log if present"},
+				{Name: "title", Type: "string", Description: "Optional pre-filled issue title"},
+			},
+		},
 	}
 }
 
