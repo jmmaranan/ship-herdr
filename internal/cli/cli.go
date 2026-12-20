@@ -64,7 +64,7 @@ func IsSubcommand(arg string) bool {
 	switch arg {
 	case "ls", "status", "tab", "split", "pane", "ws", "workspace", "wt", "worktree",
 		"focus", "rename", "close", "zoom", "broadcast", "sidebar", "layout",
-		"files", "changes", "diff", "drawer", "panels", "recipe",
+		"files", "changes", "diff", "history", "drawer", "panels", "recipe",
 		"toast", "pin", "unread", "prompt", "pick", "skill", "hook", "resume", "resume-emit", "do", "commands", "completion", "doctor", "report", "update", "help":
 		return true
 	default:
@@ -193,6 +193,8 @@ func Run(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr 
 		return runDrawer(ctx, "files", rest, opts, stdout, stderr)
 	case "changes", "diff":
 		return runDrawer(ctx, "changes", rest, opts, stdout, stderr)
+	case "history":
+		return runDrawer(ctx, "history", rest, opts, stdout, stderr)
 	case "drawer":
 		return runDrawer(ctx, "", rest, opts, stdout, stderr)
 	case "panels":
@@ -1007,15 +1009,22 @@ func runDrawer(ctx context.Context, defaultTab string, args []string, opts Globa
 		case "files":
 			fmt.Fprintln(stdout, "usage: ship files [open|close|toggle] [--refresh] [--width N]")
 		case "changes":
-			fmt.Fprintln(stdout, "usage: ship changes [open|close|toggle] [--refresh] [--width N]")
+			fmt.Fprintln(stdout, "usage: ship changes [open|close|toggle] [--history] [--refresh] [--width N]")
+		case "history":
+			fmt.Fprintln(stdout, "usage: ship history [open|close|toggle] [--refresh] [--width N]")
 		default:
-			fmt.Fprintln(stdout, "usage: ship drawer [files|changes] [open|close|toggle] [--refresh] [--width N]")
+			fmt.Fprintln(stdout, "usage: ship drawer [files|changes|history] [open|close|toggle] [--history] [--refresh] [--width N]")
 		}
 		return 0
 	}
 	cmdArgs := map[string]any{}
 	if defaultTab != "" {
-		cmdArgs["tab"] = defaultTab
+		if defaultTab == "history" {
+			cmdArgs["tab"] = "changes"
+			cmdArgs["history"] = true
+		} else {
+			cmdArgs["tab"] = defaultTab
+		}
 	}
 	mode := ""
 	for i := 0; i < len(args); i++ {
@@ -1023,6 +1032,9 @@ func runDrawer(ctx context.Context, defaultTab string, args []string, opts Globa
 		switch {
 		case a == "--refresh" || a == "-r":
 			cmdArgs["refresh"] = true
+		case a == "--history":
+			cmdArgs["tab"] = "changes"
+			cmdArgs["history"] = true
 		case a == "--close":
 			mode = "close"
 		case a == "--open":
@@ -1058,6 +1070,9 @@ func runDrawer(ctx context.Context, defaultTab string, args []string, opts Globa
 			switch low {
 			case "files", "file", "changes", "change", "diff", "git":
 				cmdArgs["tab"] = low
+			case "history", "hist", "log":
+				cmdArgs["tab"] = "changes"
+				cmdArgs["history"] = true
 			case "open", "show", "on", "close", "hide", "off", "toggle":
 				mode = low
 			default:
@@ -1069,7 +1084,9 @@ func runDrawer(ctx context.Context, defaultTab string, args []string, opts Globa
 	if mode != "" {
 		cmdArgs["mode"] = mode
 	} else if _, hasRefresh := cmdArgs["refresh"]; !hasRefresh {
-		if defaultTab != "" {
+		if _, hasHistory := cmdArgs["history"]; hasHistory {
+			cmdArgs["mode"] = "open"
+		} else if defaultTab != "" {
 			cmdArgs["mode"] = "toggle"
 		} else if _, hasTab := cmdArgs["tab"]; !hasTab {
 			cmdArgs["mode"] = "toggle"
@@ -2101,7 +2118,7 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 	case "ui.layout":
 		fmt.Fprintf(w, "layout: mode=%v mobile_active=%v\n", m["layout_mode"], m["mobile_active"])
 	case "ui.drawer":
-		fmt.Fprintf(w, "drawer: open=%v tab=%v mode=%v width=%v\n", m["drawer_open"], m["drawer_tab"], m["panel_mode"], m["width"])
+		fmt.Fprintf(w, "drawer: open=%v tab=%v history=%v mode=%v width=%v\n", m["drawer_open"], m["drawer_tab"], m["history_mode"], m["panel_mode"], m["width"])
 	case "ui.panels":
 		fmt.Fprintf(w, "panels: orientation=%v(vertical=%v) swapped=%v spaces/herd=%v files/changes=%v\n",
 			m["panel_orientation"], m["panel_vertical"], m["panel_swapped"], m["sidebar_panel_mode"], m["drawer_panel_mode"])
@@ -2238,7 +2255,8 @@ Usage:
   ship sidebar [show|hide|toggle] [flags]      Control sidebar visibility, grouping, sorting & filter
   ship layout [auto|desktop|mobile]            Set or cycle responsive layout mode
   ship files [open|close|toggle] [--refresh]   Toggle or refresh the Files & Changes panel
-  ship changes [open|close|toggle] [--refresh] Open/focus Changes section in the panel
+  ship changes [open|close|toggle] [--history] [--refresh] Open/focus Changes or Git History
+  ship history [open|close|toggle] [--refresh] Open/focus Git History in the panel
   ship panels [rotate|swap|--orientation ...]  Rotate (horiz/vert), swap sides, or split/tab panels
   ship recipe [list|run|save] [args...]        List, launch, or capture workspace layout recipes
   ship toast <message> [--error] [--ms N]      Show a floating toast banner in the TUI

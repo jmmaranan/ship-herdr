@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -789,4 +790,385 @@ func UnstageFile(ctx context.Context, exec Executor, machine, repoRoot, relPath 
 
 	stderrBytes, _ := decodeExecOutput(res.Stderr)
 	return fmt.Errorf("git reset HEAD %q failed: %s", cleanPath, strings.TrimSpace(string(stderrBytes)))
+}
+
+const (
+	// DefaultHistoryPageSize is the default number of commits fetched per page by ListCommits.
+	DefaultHistoryPageSize = 50
+	// MaxHistoryPageSize caps the per-call commit limit for ListCommits.
+	MaxHistoryPageSize = 500
+)
+
+// ValidateCommitOID validates that oid is a strict hexadecimal Git commit hash
+// (4 to 64 hex chars, covering abbreviated SHA-1 through full SHA-256) with no
+// whitespace, flags, or revision expressions.
+func ValidateCommitOID(oid string) (string, error) {
+	if len(oid) < 4 || len(oid) > 64 {
+		return "", fmt.Errorf("invalid commit OID length: %q", oid)
+	}
+	for i := 0; i < len(oid); i++ {
+		c := oid[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return "", fmt.Errorf("invalid commit OID character in %q", oid)
+		}
+	}
+	return oid, nil
+}
+
+// ParseGitLog parses NUL-delimited output from:
+// git log --no-show-signature --decorate=short --pretty=format:%H%x00%h%x00%an%x00%cr%x00%D%x00%P%x00%s%x00
+// Because Git forbids NUL bytes in commit messages, authors, and ref names, commit
+// subjects cannot spoof extra records or fields. Records whose OID is not a valid
+// full hex hash (40 or 64 chars) or whose parents are not valid hex hashes are dropped.
+// If truncated is true, any trailing incomplete 7-field record is dropped.
+func ParseGitLog(raw string, truncated bool) []CommitSummary {
+	if raw == "" {
+		return nil
+	}
+	if truncated {
+		// Each complete record ends with a NUL after field 7; drop any partial tail
+		// after the last NUL and only consume complete 7-token groups below.
+		if idx := strings.LastIndexByte(raw, '\x00'); idx >= 0 {
+			raw = raw[:idx+1]
+		} else {
+			return nil
+		}
+	}
+	tokens := strings.Split(raw, "\x00")
+	// Drop a single trailing empty element after the final NUL delimiter.
+	if len(tokens) > 0 && tokens[len(tokens)-1] == "" {
+		tokens = tokens[:len(tokens)-1]
+	}
+	if len(tokens) < 7 {
+		return nil
+	}
+	out := make([]CommitSummary, 0, len(tokens)/7)
+	for i := 0; i+6 < len(tokens); i += 7 {
+		oid := strings.TrimLeft(tokens[i], "\r\n")
+		oid = strings.TrimSpace(oid)
+		if len(oid) != 40 && len(oid) != 64 {
+			continue
+		}
+		if _, err := ValidateCommitOID(oid); err != nil {
+			continue
+		}
+		shortOID := strings.TrimSpace(tokens[i+1])
+		if shortOID == "" {
+			shortOID = oid[:7]
+		} else if _, err := ValidateCommitOID(shortOID); err != nil {
+			shortOID = oid[:7]
+		}
+		var refs []string
+		if refStr := strings.TrimSpace(tokens[i+4]); refStr != "" {
+			for _, part := range strings.Split(refStr, ",") {
+				if r := strings.TrimSpace(part); r != "" {
+					refs = append(refs, r)
+				}
+			}
+		}
+		parents := 0
+		validParents := true
+		for _, p := range strings.Fields(tokens[i+5]) {
+			if len(p) != 40 && len(p) != 64 {
+				validParents = false
+				break
+			}
+			if _, err := ValidateCommitOID(p); err != nil {
+				validParents = false
+				break
+			}
+			parents++
+		}
+		if !validParents {
+			continue
+		}
+		out = append(out, CommitSummary{
+			OID:          oid,
+			ShortOID:     shortOID,
+			Author:       tokens[i+2],
+			RelativeDate: tokens[i+3],
+			Refs:         refs,
+			Parents:      parents,
+			Subject:      strings.TrimSpace(tokens[i+6]),
+		})
+	}
+	return out
+}
+
+// ParseNameStatus parses NUL-delimited `git show --name-status --format= -z` output
+// (with fallback handling for leading separator newlines emitted by `-m`).
+func ParseNameStatus(raw string) []ChangedFile {
+	if raw == "" {
+		return nil
+	}
+	records := strings.Split(raw, "\x00")
+	var files []ChangedFile
+	for i := 0; i < len(records); i++ {
+		status := strings.TrimLeft(records[i], "\r\n")
+		if status == "" {
+			continue
+		}
+		code := status[:1]
+		if code == "R" || code == "C" {
+			if i+2 >= len(records) {
+				break
+			}
+			orig := records[i+1]
+			dest := records[i+2]
+			i += 2
+			files = append(files, ChangedFile{
+				Path:        dest,
+				OrigPath:    orig,
+				IndexStatus: code,
+			})
+			continue
+		}
+		if i+1 >= len(records) {
+			break
+		}
+		p := records[i+1]
+		i++
+		if p == "" {
+			continue
+		}
+		files = append(files, ChangedFile{
+			Path:        p,
+			IndexStatus: code,
+		})
+	}
+	return files
+}
+
+func isUnbornRepoError(stderr string) bool {
+	low := strings.ToLower(stderr)
+	return strings.Contains(low, "does not have any commits yet") ||
+		strings.Contains(low, "bad default revision") ||
+		strings.Contains(low, "unknown revision or path not in the working tree")
+}
+
+// ListCommits lists recent commits in repoRoot using bounded `--no-optional-locks git log`.
+// Returns commits, hasMore (true if additional older commits exist), and any error.
+// Unborn/empty repositories return (nil, false, nil).
+func ListCommits(ctx context.Context, exec Executor, machine, repoRoot string, limit, skip int) ([]CommitSummary, bool, error) {
+	if repoRoot == "" {
+		return nil, false, errors.New("repoRoot must not be empty")
+	}
+	if limit <= 0 {
+		limit = DefaultHistoryPageSize
+	}
+	if limit > MaxHistoryPageSize {
+		limit = MaxHistoryPageSize
+	}
+	if skip < 0 {
+		skip = 0
+	}
+	ex, err := resolveExecutor(exec, machine)
+	if err != nil {
+		return nil, false, err
+	}
+
+	argv := []string{
+		"git", "--no-optional-locks", "log",
+		"--no-show-signature",
+		"--no-color",
+		"--decorate=short",
+		"--pretty=format:%H%x00%h%x00%an%x00%cr%x00%D%x00%P%x00%s%x00",
+		"-n", strconv.Itoa(limit + 1),
+		"--skip", strconv.Itoa(skip),
+	}
+	res, err := ex.Exec(ctx, hc.ExecParams{
+		Argv: argv,
+		On:   machine,
+		Cwd:  repoRoot,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if res.Code == nil || *res.Code != 0 {
+		stderrBytes, _ := decodeExecOutput(res.Stderr)
+		stderr := strings.TrimSpace(string(stderrBytes))
+		if isUnbornRepoError(stderr) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("git log failed: %s", stderr)
+	}
+	rawBytes, err := decodeExecOutput(res.Stdout)
+	if err != nil {
+		return nil, false, err
+	}
+	commits := ParseGitLog(string(rawBytes), res.Truncated)
+	hasMore := res.Truncated
+	if len(commits) > limit {
+		commits = commits[:limit]
+		hasMore = true
+	}
+	return commits, hasMore, nil
+}
+
+// InspectCommitFiles returns the changed files for commit oid, including status
+// (A/M/D/R/C), additions, deletions, and binary flags. Handles root commits via
+// `--root` and merge commits via `-m --first-parent`.
+func InspectCommitFiles(ctx context.Context, exec Executor, machine, repoRoot, oid string) ([]ChangedFile, error) {
+	if repoRoot == "" {
+		return nil, errors.New("repoRoot must not be empty")
+	}
+	cleanOID, err := ValidateCommitOID(oid)
+	if err != nil {
+		return nil, err
+	}
+	ex, err := resolveExecutor(exec, machine)
+	if err != nil {
+		return nil, err
+	}
+
+	statusRes, err := ex.Exec(ctx, hc.ExecParams{
+		Argv: []string{
+			"git", "--no-optional-locks", "show",
+			"--no-show-signature",
+			"--root", "-m", "--first-parent",
+			"--no-color", "-M",
+			"--name-status", "--format=", "-z",
+			cleanOID,
+		},
+		On:  machine,
+		Cwd: repoRoot,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if statusRes.Code == nil || *statusRes.Code != 0 {
+		stderrBytes, _ := decodeExecOutput(statusRes.Stderr)
+		return nil, fmt.Errorf("git show --name-status failed for %q: %s", cleanOID, strings.TrimSpace(string(stderrBytes)))
+	}
+	statusBytes, err := decodeExecOutput(statusRes.Stdout)
+	if err != nil {
+		return nil, err
+	}
+	files := ParseNameStatus(string(statusBytes))
+
+	numstatRes, err := ex.Exec(ctx, hc.ExecParams{
+		Argv: []string{
+			"git", "--no-optional-locks", "show",
+			"--no-show-signature",
+			"--root", "-m", "--first-parent",
+			"--no-color", "-M",
+			"--numstat", "--format=", "-z",
+			cleanOID,
+		},
+		On:  machine,
+		Cwd: repoRoot,
+	})
+	if err == nil && numstatRes.Code != nil && *numstatRes.Code == 0 {
+		if numstatBytes, derr := decodeExecOutput(numstatRes.Stdout); derr == nil {
+			stats := ParseNumstat(string(numstatBytes))
+			for i := range files {
+				if st, ok := stats[files[i].Path]; ok {
+					files[i].Additions = st[0]
+					files[i].Deletions = st[1]
+					files[i].Binary = st[2] != 0
+				}
+			}
+		}
+	}
+	return files, nil
+}
+
+// ReadCommitDiff reads the bounded unified diff for a commit (when filePath == "")
+// or a single file inside that commit (when filePath != ""). Uses `--root` and
+// `-m --first-parent` so root and merge commits render cleanly, and caps output
+// at maxBytes (defaulting to DefaultDiffMaxBytes).
+func ReadCommitDiff(ctx context.Context, exec Executor, machine, repoRoot, oid, filePath string, maxBytes int) (FileDiff, error) {
+	return ReadCommitFileDiff(ctx, exec, machine, repoRoot, oid, filePath, "", maxBytes)
+}
+
+// ReadCommitFileDiff is like ReadCommitDiff and additionally accepts origPath for
+// renamed/copied entries so git's `-M` rename detection pairs source and destination
+// paths instead of rendering the destination as an entire new file.
+func ReadCommitFileDiff(ctx context.Context, exec Executor, machine, repoRoot, oid, filePath, origPath string, maxBytes int) (FileDiff, error) {
+	if repoRoot == "" {
+		return FileDiff{}, errors.New("repoRoot must not be empty")
+	}
+	cleanOID, err := ValidateCommitOID(oid)
+	if err != nil {
+		return FileDiff{}, err
+	}
+	cleanPath := ""
+	if filePath != "" {
+		cleanPath, err = validateRelPath(filePath)
+		if err != nil {
+			return FileDiff{}, err
+		}
+	}
+	cleanOrig := ""
+	if origPath != "" && cleanPath != "" {
+		if co, oerr := validateRelPath(origPath); oerr == nil && co != cleanPath {
+			cleanOrig = co
+		}
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultDiffMaxBytes
+	}
+	ex, err := resolveExecutor(exec, machine)
+	if err != nil {
+		return FileDiff{}, err
+	}
+
+	argv := []string{
+		"git", "--no-optional-locks", "--literal-pathspecs", "show",
+		"--no-show-signature",
+		"--root", "-m", "--first-parent",
+		"--no-color", "-M",
+		"--format=", "-U3",
+		cleanOID,
+	}
+	if cleanOrig != "" {
+		argv = append(argv, "--", cleanOrig, cleanPath)
+	} else if cleanPath != "" {
+		argv = append(argv, "--", cleanPath)
+	}
+
+	res, err := ex.Exec(ctx, hc.ExecParams{
+		Argv: argv,
+		On:   machine,
+		Cwd:  repoRoot,
+	})
+	if err != nil {
+		return FileDiff{}, err
+	}
+	if res.Code == nil || *res.Code != 0 {
+		stderrBytes, _ := decodeExecOutput(res.Stderr)
+		return FileDiff{}, fmt.Errorf("git show failed for %q: %s", cleanOID, strings.TrimSpace(string(stderrBytes)))
+	}
+	rawBytes, err := decodeExecOutput(res.Stdout)
+	if err != nil {
+		return FileDiff{}, err
+	}
+
+	truncated := res.Truncated
+	if len(rawBytes) > maxBytes {
+		cut := rawBytes[:maxBytes]
+		if nl := bytes.LastIndexByte(cut, '\n'); nl >= 0 {
+			cut = cut[:nl+1]
+		}
+		rawBytes = cut
+		truncated = true
+	}
+
+	labelPath := cleanPath
+	if labelPath == "" {
+		if len(cleanOID) >= 7 {
+			labelPath = cleanOID[:7]
+		} else {
+			labelPath = cleanOID
+		}
+	}
+	diff := ParseUnifiedDiff(labelPath, false, string(rawBytes))
+	// For full-commit diffs containing both text and binary files, keep Binary=false
+	// so the detail pane renders the text hunks alongside binary metadata lines.
+	if cleanPath == "" && len(diff.Hunks) > 0 {
+		diff.Binary = false
+	}
+	diff.Truncated = diff.Truncated || truncated
+	return diff, nil
 }

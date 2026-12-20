@@ -73,7 +73,8 @@ ship broadcast               # sync keystrokes across visible splits in active t
 ship sidebar toggle          # show|hide|toggle, --group type|agent|none, --sort attention|updated|name, --dir asc|desc, --attention-only
 ship layout auto             # auto | desktop | mobile (responsive mobile Inbox & auto-zoom)
 ship files [open|close|toggle] [--refresh]    # toggle/refresh Files & Changes panel
-ship changes [open|close|toggle] [--refresh]  # focus Changes section
+ship changes [open|close|toggle] [--history] [--refresh]  # focus Changes or Git History
+ship history [open|close|toggle] [--refresh]  # open/focus Git History inside Changes
 ship panels [rotate|swap|--sidebar-mode split|tabbed|--drawer-mode split|tabbed]
 ship toast "Build passed"    # floating toast banner (--error, --ms 4000)
 ship pin t7                  # pin agent (--off to unpin)

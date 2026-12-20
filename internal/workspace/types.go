@@ -389,6 +389,17 @@ func FileDiffEqual(a, b *FileDiff) bool {
 	return true
 }
 
+// CommitSummary summarizes a single commit from `git log` for the Git History viewer.
+type CommitSummary struct {
+	OID          string
+	ShortOID     string
+	Author       string
+	RelativeDate string
+	Subject      string
+	Refs         []string
+	Parents      int
+}
+
 // ChangedFile represents a single modified, staged, renamed, conflicted, or untracked path.
 type ChangedFile struct {
 	Path           string

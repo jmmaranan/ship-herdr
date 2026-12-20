@@ -80,6 +80,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		{ID: "cmd:flip_sort_dir", Category: "Sidebar", Label: "Flip sidebar sort direction (asc/desc)"},
 		{ID: "cmd:toggle_row_density", Category: "Sidebar", Label: "Toggle row spacing (comfortable / compact)"},
 		{ID: "cmd:drawer_refresh", Category: "Drawer", Label: "Refresh Files & Changes drawer"},
+		{ID: "cmd:git_history", Category: "Drawer", Label: "Git history / recent commits"},
 		{ID: "cmd:squad", Category: "Agent", Label: "Launch Multi-Agent Squad Tab (pick models & splits)"},
 		{ID: "cmd:resume_agents", Category: "Agent", Label: "Resume interrupted agents"},
 		{ID: "cmd:clear_resume", Category: "Agent", Label: "Clear resume metadata"},
@@ -258,6 +259,9 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 			a.refreshDrawer(ctx, false)
 		}
 		a.state.SetToast("Refreshing Files & Changes…", false, 1500*time.Millisecond)
+	case it.ID == "cmd:git_history":
+		a.toggleDrawerHistory(ctx, true)
+		a.state.SetToast("Opening Git history…", false, 1500*time.Millisecond)
 	case it.ID == "cmd:watch_output":
 		a.openWatchOutputModal()
 	case it.ID == "cmd:put_file":

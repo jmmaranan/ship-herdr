@@ -316,6 +316,7 @@ func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
 		d.DiffColScroll = 0
 		d.DiffCursor = -1
 		d.ShowDetail = false
+		resetDrawerHistoryFields(d)
 		a.drawerDetailCache().InvalidateAll()
 	} else {
 		if d.FileSelected >= 0 && d.FileSelected < len(d.TreeEntries) {
@@ -391,7 +392,11 @@ func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
 			}
 			a.clampDrawerSelections()
 			if cur.Open {
-				a.ensureSelectedDrawerDetail(ctx)
+				if cur.HistoryMode && cur.Repo.IsRepo {
+					a.refreshDrawerHistory(ctx, resetSelection, false)
+				} else {
+					a.ensureSelectedDrawerDetail(ctx)
+				}
 			}
 			a.markDirty()
 		})
@@ -521,7 +526,7 @@ func (a *App) refreshDrawerChangesQuietly(ctx context.Context, forceReloadDiff b
 				a.markDirty()
 			}
 
-			if cur.ShowDetail && cur.Tab == int(ui.DrawerTabChanges) && len(cur.Repo.Files) > 0 {
+			if cur.ShowDetail && cur.Tab == int(ui.DrawerTabChanges) && !cur.HistoryMode && len(cur.Repo.Files) > 0 {
 				if cur.ChangeSelected >= 0 && cur.ChangeSelected < len(cur.Repo.Files) {
 					cf := cur.Repo.Files[cur.ChangeSelected]
 					if cur.Diff == nil || cur.DiffPath != cf.Path {
@@ -530,6 +535,9 @@ func (a *App) refreshDrawerChangesQuietly(ctx context.Context, forceReloadDiff b
 						a.reloadDrawerDiffInPlace(ctx, cf, cur.ShowStaged)
 					}
 				}
+			}
+			if cur.HistoryMode && cur.Repo.IsRepo && repo.HeadOID != "" && repo.HeadOID != cur.HistoryHeadOID {
+				a.refreshDrawerHistory(ctx, false, false)
 			}
 		})
 	})
@@ -637,10 +645,12 @@ func (a *App) clampDrawerSelections() {
 	if len(d.Repo.Files) == 0 {
 		d.ChangeSelected = 0
 		d.ChangeScroll = 0
-		d.Diff = nil
-		d.DiffPath = ""
-		d.DiffCursor = -1
-		a.drawerDetailCache().InvalidateDiff()
+		if d.DiffCommitOID == "" {
+			d.Diff = nil
+			d.DiffPath = ""
+			d.DiffCursor = -1
+			a.drawerDetailCache().InvalidateDiff()
+		}
 	} else {
 		if d.ChangeSelected < 0 {
 			d.ChangeSelected = 0
@@ -648,6 +658,9 @@ func (a *App) clampDrawerSelections() {
 		if d.ChangeSelected >= len(d.Repo.Files) {
 			d.ChangeSelected = len(d.Repo.Files) - 1
 		}
+	}
+	if d.HistoryMode {
+		a.clampHistorySelection()
 	}
 	a.ensureDrawerListVisible()
 }
@@ -683,6 +696,8 @@ func (a *App) ensureDrawerListVisible() {
 		if d.FileScroll < 0 {
 			d.FileScroll = 0
 		}
+	} else if d.HistoryMode {
+		a.ensureHistoryRowVisible(len(d.HistoryRows()))
 	} else {
 		listH := a.geom.Drawer.ChangesListRect.H
 		if listH <= 0 {
@@ -720,6 +735,9 @@ func (a *App) ensureSelectedDrawerDetail(ctx context.Context) {
 		return
 	}
 	if d.Tab == int(ui.DrawerTabChanges) {
+		if d.HistoryMode {
+			return
+		}
 		if d.ChangeSelected >= 0 && d.ChangeSelected < len(d.Repo.Files) {
 			cf := d.Repo.Files[d.ChangeSelected]
 			a.loadDrawerDiff(ctx, cf, d.ShowStaged)
@@ -855,6 +873,7 @@ func (a *App) openDrawerFileAtLine(ctx context.Context, rootDir, relPath, machin
 		d.TreeEntries = nil
 		d.FileSelected = 0
 		d.FileScroll = 0
+		resetDrawerHistoryFields(d)
 	}
 	gen := d.Generation
 	includeHidden := d.IncludeHidden
@@ -954,6 +973,10 @@ func (a *App) loadDrawerDiff(ctx context.Context, cf workspace.ChangedFile, stag
 			a.drawerDetailCache().InvalidateDiff()
 			cur.DiffPath = cf.Path
 			cur.DiffStaged = staged
+			cur.DiffLoading = false
+			cur.DiffCommitOID = ""
+			cur.DiffCommitSubject = ""
+			cur.DiffFileStatus = ""
 			cur.DiffScroll = 0
 			cur.DiffColScroll = 0
 			if len(diff.Hunks) > 0 {
@@ -971,7 +994,7 @@ func (a *App) loadDrawerDiff(ctx context.Context, cf workspace.ChangedFile, stag
 
 func (a *App) toggleStageSelectedChange(ctx context.Context, forceUnstage *bool) {
 	d := &a.state.Drawer
-	if !d.Repo.IsRepo || d.ChangeSelected < 0 || d.ChangeSelected >= len(d.Repo.Files) {
+	if d.HistoryMode || d.DiffCommitOID != "" || !d.Repo.IsRepo || d.ChangeSelected < 0 || d.ChangeSelected >= len(d.Repo.Files) {
 		return
 	}
 	cf := d.Repo.Files[d.ChangeSelected]
@@ -1283,7 +1306,17 @@ func (a *App) ensureDrawerDetailCursorVisible() {
 func (a *App) selectedDrawerFileAndLine() (relPath string, line int, isDir bool) {
 	d := &a.state.Drawer
 	if d.Tab == int(ui.DrawerTabChanges) {
-		if d.ChangeSelected >= 0 && d.ChangeSelected < len(d.Repo.Files) {
+		if d.HistoryMode {
+			isFull := d.DiffCommitOID != "" && (d.DiffPath == d.DiffCommitOID || (len(d.DiffCommitOID) >= 7 && d.DiffPath == d.DiffCommitOID[:7]))
+			if d.Focus == int(ui.DrawerFocusDetail) && d.DiffCommitOID != "" && d.DiffPath != "" && !isFull && d.DiffFileStatus != "D" {
+				relPath = d.DiffPath
+			} else if rows := d.HistoryRows(); d.HistorySelected >= 0 && d.HistorySelected < len(rows) && rows[d.HistorySelected].Kind == workspace.HistoryRowFile && rows[d.HistorySelected].File.PrimaryStatus() != "D" {
+				relPath = rows[d.HistorySelected].File.Path
+			}
+			if relPath == "" {
+				return "", 0, false
+			}
+		} else if d.ChangeSelected >= 0 && d.ChangeSelected < len(d.Repo.Files) {
 			relPath = d.Repo.Files[d.ChangeSelected].Path
 		} else if d.DiffPath != "" {
 			relPath = d.DiffPath
@@ -1733,7 +1766,11 @@ func (a *App) activateDrawerListItem(ctx context.Context, fromMouse bool) {
 		return
 	}
 
-	// Changes tab: drill into unified diff (full-panel on narrow/mobile, auto side-by-side on wide).
+	// Changes tab: History row action or Working diff drill-in.
+	if d.HistoryMode {
+		a.activateHistoryRow(ctx)
+		return
+	}
 	if d.ChangeSelected < 0 || d.ChangeSelected >= len(d.Repo.Files) {
 		return
 	}
@@ -1756,8 +1793,36 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 		return
 	}
 
-	// Filter input mode on Files tab.
+	// Filter input mode (Files tab or Changes History sub-mode).
 	if d.Focus == int(ui.DrawerFocusFilter) {
+		if d.Tab == int(ui.DrawerTabChanges) && d.HistoryMode {
+			switch ev.Key() {
+			case tcell.KeyEscape:
+				if d.HistoryFilter != "" {
+					d.HistoryFilter = ""
+					a.clampHistorySelection()
+				}
+				d.Focus = int(ui.DrawerFocusList)
+			case tcell.KeyEnter, tcell.KeyDown, tcell.KeyTab:
+				d.Focus = int(ui.DrawerFocusList)
+				a.clampHistorySelection()
+			case tcell.KeyBackspace, tcell.KeyBackspace2:
+				runes := []rune(d.HistoryFilter)
+				if len(runes) > 0 {
+					d.HistoryFilter = string(runes[:len(runes)-1])
+					a.clampHistorySelection()
+				}
+			case tcell.KeyCtrlU:
+				if d.HistoryFilter != "" {
+					d.HistoryFilter = ""
+					a.clampHistorySelection()
+				}
+			case tcell.KeyRune:
+				d.HistoryFilter += string(ev.Rune())
+				a.clampHistorySelection()
+			}
+			return
+		}
 		switch ev.Key() {
 		case tcell.KeyEscape:
 			if d.Filter != "" {
@@ -1872,6 +1937,23 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 			if a.geom.IsMobile {
 				d.ShowDetail = false
 			}
+		} else if d.Tab == int(ui.DrawerTabChanges) && d.HistoryMode {
+			rows := d.HistoryRows()
+			if d.HistorySelected >= 0 && d.HistorySelected < len(rows) {
+				r := rows[d.HistorySelected]
+				if r.Kind == workspace.HistoryRowCommit && r.Expanded {
+					d.HistoryExpanded[r.Commit.OID] = false
+					a.clampHistorySelection()
+				} else if r.Kind != workspace.HistoryRowCommit && r.Commit.OID != "" {
+					for i := d.HistorySelected - 1; i >= 0; i-- {
+						if rows[i].Kind == workspace.HistoryRowCommit && rows[i].Commit.OID == r.Commit.OID {
+							d.HistorySelected = i
+							a.ensureHistoryRowVisible(len(rows))
+							break
+						}
+					}
+				}
+			}
 		} else if d.Tab == int(ui.DrawerTabFiles) && d.FileSelected >= 0 && d.FileSelected < len(d.TreeEntries) {
 			e := d.TreeEntries[d.FileSelected]
 			if e.IsDir && e.Expanded {
@@ -1940,6 +2022,23 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 			if a.geom.IsMobile {
 				d.ShowDetail = false
 			}
+		} else if d.Tab == int(ui.DrawerTabChanges) && d.HistoryMode {
+			rows := d.HistoryRows()
+			if d.HistorySelected >= 0 && d.HistorySelected < len(rows) {
+				r := rows[d.HistorySelected]
+				if r.Kind == workspace.HistoryRowCommit && r.Expanded {
+					d.HistoryExpanded[r.Commit.OID] = false
+					a.clampHistorySelection()
+				} else if r.Kind != workspace.HistoryRowCommit && r.Commit.OID != "" {
+					for i := d.HistorySelected - 1; i >= 0; i-- {
+						if rows[i].Kind == workspace.HistoryRowCommit && rows[i].Commit.OID == r.Commit.OID {
+							d.HistorySelected = i
+							a.ensureHistoryRowVisible(len(rows))
+							break
+						}
+					}
+				}
+			}
 		} else if d.Tab == int(ui.DrawerTabFiles) && d.FileSelected >= 0 && d.FileSelected < len(d.TreeEntries) {
 			e := d.TreeEntries[d.FileSelected]
 			if e.IsDir && e.Expanded {
@@ -1965,12 +2064,14 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 			a.toggleDrawerPreviewWrap()
 		}
 	case '/':
-		if d.Tab == int(ui.DrawerTabFiles) {
+		if d.Tab == int(ui.DrawerTabFiles) || (d.Tab == int(ui.DrawerTabChanges) && d.HistoryMode) {
 			if a.geom.IsMobile {
 				d.ShowDetail = false
 			}
 			d.Focus = int(ui.DrawerFocusFilter)
 		}
+	case 'H':
+		a.toggleDrawerHistory(ctx, !d.HistoryMode)
 	case '.':
 		if d.Tab == int(ui.DrawerTabFiles) {
 			d.IncludeHidden = !d.IncludeHidden
@@ -1981,11 +2082,11 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 	case 'm':
 		a.toggleDrawerPanelMode(ctx)
 	case 's':
-		if d.Tab == int(ui.DrawerTabChanges) {
+		if d.Tab == int(ui.DrawerTabChanges) && !d.HistoryMode {
 			a.toggleStageSelectedChange(ctx, nil)
 		}
 	case 'S':
-		if d.Tab == int(ui.DrawerTabChanges) {
+		if d.Tab == int(ui.DrawerTabChanges) && !d.HistoryMode {
 			d.ShowStaged = !d.ShowStaged
 			a.ensureSelectedDrawerDetail(ctx)
 		}
@@ -2060,6 +2161,13 @@ func (a *App) moveDrawerCursor(ctx context.Context, delta int) {
 				a.loadDrawerPreview(ctx, e.RelPath, false)
 			}
 		}
+	} else if d.HistoryMode {
+		rows := d.HistoryRows()
+		if len(rows) == 0 {
+			return
+		}
+		d.HistorySelected += delta
+		a.clampHistorySelection()
 	} else {
 		if len(d.Repo.Files) == 0 {
 			return
@@ -2146,6 +2254,21 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) b
 			d.Tab = int(ui.DrawerTabChanges)
 			d.ShowStaged = true
 			a.ensureSelectedDrawerDetail(ctx)
+		case "hist:toggle":
+			a.toggleDrawerHistory(ctx, !d.HistoryMode)
+		case "hist:working":
+			a.toggleDrawerHistory(ctx, false)
+		case "hist:history":
+			a.toggleDrawerHistory(ctx, true)
+		case "hist:filter":
+			d.Tab = int(ui.DrawerTabChanges)
+			if !d.HistoryMode {
+				a.toggleDrawerHistory(ctx, true)
+			}
+			if a.geom.IsMobile {
+				d.ShowDetail = false
+			}
+			d.Focus = int(ui.DrawerFocusFilter)
 		case "stage":
 			f := false
 			a.toggleStageSelectedChange(ctx, &f)
@@ -2217,7 +2340,12 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) b
 		}
 		d.Tab = int(ui.DrawerTabChanges)
 		d.Focus = int(ui.DrawerFocusList)
-		if hit.Index >= 0 && hit.Index < len(d.Repo.Files) {
+		if d.HistoryMode {
+			if hit.Index >= 0 && hit.Index < len(d.HistoryRows()) {
+				d.HistorySelected = hit.Index
+				a.activateHistoryRow(ctx)
+			}
+		} else if hit.Index >= 0 && hit.Index < len(d.Repo.Files) {
 			d.ChangeSelected = hit.Index
 			a.activateDrawerListItem(ctx, true)
 		}
@@ -2236,7 +2364,12 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) b
 				a.activateDrawerListItem(ctx, true)
 			}
 		} else {
-			if hit.Index >= 0 && hit.Index < len(d.Repo.Files) {
+			if d.HistoryMode {
+				if hit.Index >= 0 && hit.Index < len(d.HistoryRows()) {
+					d.HistorySelected = hit.Index
+					a.activateHistoryRow(ctx)
+				}
+			} else if hit.Index >= 0 && hit.Index < len(d.Repo.Files) {
 				d.ChangeSelected = hit.Index
 				a.activateDrawerListItem(ctx, true)
 			}
@@ -2346,6 +2479,20 @@ func (a *App) scrollDrawerAt(x, y, listDelta, detailDelta int) bool {
 		return true
 	}
 	scrollChanges := func() bool {
+		if d.HistoryMode {
+			d.HistoryScroll += listDelta
+			maxScroll := len(d.HistoryRows()) - ui.VisibleRowSlots(dg.ChangesListRect.H, 1)
+			if maxScroll < 0 {
+				maxScroll = 0
+			}
+			if d.HistoryScroll < 0 {
+				d.HistoryScroll = 0
+			}
+			if d.HistoryScroll > maxScroll {
+				d.HistoryScroll = maxScroll
+			}
+			return true
+		}
 		d.ChangeScroll += listDelta
 		maxScroll := len(d.Repo.Files) - ui.VisibleRowSlots(dg.ChangesListRect.H, rowStep)
 		if maxScroll < 0 {

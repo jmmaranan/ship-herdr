@@ -175,6 +175,7 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 | `prefix *` / `prefix u` / `prefix ctrl+k` / `prefix ctrl+n` | Pin agent / Toggle read-unread / Toggle `--keep` / Rename agent |
 | `^l` / `^a` / `^x` / `^w` *(in Launcher)* | Pick agent model / Queue pane in Multi-Agent Squad tab / Pop pane / Save Squad as `[[recipe]]` |
 | `z` / `e` *(in HERD / Board)* | Cycle agent snooze (`+15m` / `+1h` / until change) / Toggle settle into shelf |
+| `H` / `/` *(in Changes drawer)* | Toggle **Working ↔ History** commit diff viewer / Filter commits |
 
 </details>
 
@@ -238,7 +239,8 @@ ship broadcast [on|off|toggle]
 ship sidebar [show|hide|toggle] [--group type|agent|none] [--sort attention|updated|name] [--dir asc|desc] [--attention-only]
 ship layout [auto|desktop|mobile]
 ship files [open|close|toggle] [--refresh]
-ship changes [open|close|toggle] [--refresh]
+ship changes [open|close|toggle] [--history] [--refresh]
+ship history [open|close|toggle] [--refresh]
 ship panels [rotate|swap|--sidebar-mode ...]
 ship toast "Build passed"      # --error, --ms N
 ship pin t7 [--off]

@@ -74,6 +74,23 @@ type DrawerViewModel struct {
 	DiffColScroll    int
 	DiffCursor       int // 0-based index into Diff.Lines, -1=none
 	DetailCache      *DrawerDetailCache
+
+	// Git History sub-mode (inside Changes view)
+	HistoryMode         bool
+	HistoryFilter       string
+	HistoryCommits      []workspace.CommitSummary
+	HistoryHasMore      bool
+	HistoryLoading      bool
+	HistorySelected     int
+	HistoryScroll       int
+	HistoryExpanded     map[string]bool
+	HistoryCommitFiles  map[string][]workspace.ChangedFile
+	HistoryFilesLoading map[string]bool
+	HistoryRows         []workspace.HistoryRow
+	DiffLoading         bool
+	DiffCommitOID       string
+	DiffCommitSubject   string
+	DiffFileStatus      string
 }
 
 // DrawerGeometry holds the computed regions and hit-test targets for a rendered drawer frame.
@@ -1159,6 +1176,240 @@ func drawChangeRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palette
 	}
 }
 
+func isFullCommitDiffPath(diff *workspace.FileDiff, commitOID string) bool {
+	if diff == nil || commitOID == "" {
+		return false
+	}
+	if diff.Path == commitOID {
+		return true
+	}
+	if len(commitOID) >= 7 && diff.Path == commitOID[:7] {
+		return true
+	}
+	return false
+}
+
+func drawHistoryRowInto(lb *lineBuf, colStart, width, idx int, pal config.Palette, vm DrawerViewModel) {
+	if idx < 0 || idx >= len(vm.HistoryRows) {
+		return
+	}
+	row := vm.HistoryRows[idx]
+	isSelected := idx == vm.HistorySelected
+
+	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	rowFg := pal.Subtext0
+	if isSelected {
+		if vm.PanelFocused && vm.Focus == DrawerFocusList {
+			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
+		} else {
+			rowBg = m3SurfaceBg(pal, pal.ActiveRowBg, pal.SurfaceHigh)
+		}
+		rowFg = pal.Text
+	} else if idx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+		rowBg = pal.AltRowBg
+	}
+	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
+	lb.fillRange(colStart, width, " ", rowStyle)
+
+	col := colStart
+	endCol := colStart + width
+	if isSelected {
+		barCol := pal.Accent
+		if vm.PanelFocused && vm.Focus == DrawerFocusList {
+			barCol = pal.Focus
+		}
+		drawActiveBarInto(lb, col, barCol)
+	}
+	if width >= 8 {
+		col += 2
+	} else {
+		col++
+	}
+
+	switch row.Kind {
+	case workspace.HistoryRowLoadMore:
+		msg := "Load more commits…"
+		if vm.HistoryLoading {
+			msg = "Loading more commits…"
+		}
+		st := tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent).Bold(isSelected)
+		if avail := endCol - col - 1; avail > 0 {
+			lb.drawText(col, avail, msg, st)
+		}
+		return
+
+	case workspace.HistoryRowLoading:
+		st := tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow)
+		if avail := endCol - col - 3; avail > 0 {
+			lb.drawText(col+2, avail, "Loading commit files…", st)
+		}
+		return
+
+	case workspace.HistoryRowEmpty:
+		st := tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0)
+		if avail := endCol - col - 3; avail > 0 {
+			lb.drawText(col+2, avail, "No changed files", st)
+		}
+		return
+
+	case workspace.HistoryRowFullDiff:
+		if col+2 < endCol {
+			lb.drawText(col, 2, "└ ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+			col += 2
+		}
+		lbl := "Full commit diff"
+		if row.Commit.Parents > 1 {
+			lbl = "Full merge diff (first-parent)"
+		}
+		st := tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent)
+		if isSelected {
+			st = st.Bold(true)
+		}
+		if avail := endCol - col - 1; avail > 0 {
+			lb.drawText(col, avail, lbl, st)
+		}
+		return
+
+	case workspace.HistoryRowFile:
+		f := row.File
+		if col+2 < endCol {
+			lb.drawText(col, 2, "  ", rowStyle)
+			col += 2
+		}
+		status := f.PrimaryStatus()
+		if status == "" {
+			status = "·"
+		}
+		if col < endCol {
+			lb.drawText(col, 1, status, tcell.StyleDefault.Background(rowBg).Foreground(gitStatusColor(status, pal)).Bold(true))
+			col += 2
+		}
+		// Right-aligned diffstat or bin.
+		rightUsed := 0
+		if f.Binary {
+			bw := 3
+			if endCol-bw-1 > col+3 {
+				lb.drawText(endCol-bw-1, bw, "bin", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+				rightUsed = bw + 2
+			}
+		} else if f.Additions > 0 || f.Deletions > 0 {
+			addStr, delStr := "", ""
+			if f.Additions > 0 {
+				addStr = fmt.Sprintf("+%d", f.Additions)
+			}
+			if f.Deletions > 0 {
+				delStr = fmt.Sprintf("-%d", f.Deletions)
+			}
+			statW := runewidth.StringWidth(addStr) + runewidth.StringWidth(delStr)
+			if addStr != "" && delStr != "" {
+				statW++
+			}
+			if endCol-statW-1 > col+3 {
+				sx := endCol - statW - 1
+				if addStr != "" {
+					aw := runewidth.StringWidth(addStr)
+					lb.drawText(sx, aw, addStr, tcell.StyleDefault.Background(rowBg).Foreground(pal.Green))
+					sx += aw + 1
+				}
+				if delStr != "" {
+					dw := runewidth.StringWidth(delStr)
+					lb.drawText(sx, dw, delStr, tcell.StyleDefault.Background(rowBg).Foreground(pal.Red))
+				}
+				rightUsed = statW + 2
+			}
+		}
+		avail := endCol - col - rightUsed - 1
+		if avail > 0 {
+			displayPath := f.Path
+			if f.OrigPath != "" && avail >= runewidth.StringWidth(f.Path)+6 {
+				displayPath = f.OrigPath + " → " + f.Path
+			}
+			st := rowStyle
+			if isSelected {
+				st = st.Bold(true)
+			}
+			lb.drawText(col, avail, displayPath, st)
+		}
+		return
+	}
+
+	// HistoryRowCommit: [▸/▾] <shortHash> [refs] <subject>  <author · relDate>
+	c := row.Commit
+	chev := '▸'
+	if row.Expanded {
+		chev = '▾'
+	}
+	if col < endCol {
+		lb.setRune(col, chev, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+		col += 2
+	}
+	short := c.ShortOID
+	if short == "" && len(c.OID) >= 7 {
+		short = c.OID[:7]
+	}
+	if short != "" && col < endCol {
+		sw := runewidth.StringWidth(short)
+		if col+sw < endCol {
+			lb.drawText(col, sw, short, tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow).Bold(true))
+			col += sw + 1
+		}
+	}
+
+	// Right-aligned compact metadata ("author · 2h ago" or just "2h ago" on narrow widths).
+	rightUsed := 0
+	if width >= 44 && (c.Author != "" || c.RelativeDate != "") {
+		meta := c.RelativeDate
+		if width >= 62 && c.Author != "" {
+			author := truncateRunewidth(c.Author, 16)
+			if meta != "" {
+				meta = author + " · " + meta
+			} else {
+				meta = author
+			}
+		}
+		if meta != "" {
+			mw := runewidth.StringWidth(meta)
+			if endCol-mw-1 > col+10 {
+				lb.drawText(endCol-mw-1, mw, meta, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+				rightUsed = mw + 2
+			}
+		}
+	}
+
+	avail := endCol - col - rightUsed - 1
+	if avail <= 0 {
+		return
+	}
+	if len(c.Refs) > 0 && avail >= 14 {
+		refTxt := "(" + strings.Join(c.Refs, ", ") + ")"
+		maxRef := avail / 2
+		if maxRef < 10 {
+			maxRef = 10
+		}
+		refTxt = truncateRunewidth(refTxt, maxRef)
+		rw := runewidth.StringWidth(refTxt)
+		if rw > 0 && rw+2 < avail {
+			lb.drawText(col, rw, refTxt, tcell.StyleDefault.Background(rowBg).Foreground(pal.Teal).Bold(true))
+			col += rw + 1
+			avail -= rw + 1
+		}
+	}
+	subj := c.Subject
+	if subj == "" {
+		subj = "(no subject)"
+	}
+	if c.Parents > 1 && avail >= 6 {
+		lb.drawText(col, 2, "M ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Mauve).Bold(true))
+		col += 2
+		avail -= 2
+	}
+	st := rowStyle
+	if isSelected {
+		st = st.Bold(true)
+	}
+	lb.drawText(col, avail, subj, st)
+}
+
 func fileEntryIcon(name string, pal config.Palette) (rune, tcell.Color) {
 	ext := strings.ToLower(path.Ext(name))
 	switch ext {
@@ -1713,7 +1964,18 @@ func drawMobileDetailTitleBarInto(
 	}
 	title := path.Base(vm.Diff.Path)
 	suffix := ""
-	if vm.ShowStaged || vm.Diff.Staged {
+	if vm.DiffCommitOID != "" {
+		short := vm.DiffCommitOID
+		if len(short) > 7 {
+			short = short[:7]
+		}
+		if isFullCommitDiffPath(vm.Diff, vm.DiffCommitOID) {
+			title = short
+			suffix = " · commit"
+		} else {
+			suffix = " · " + short
+		}
+	} else if vm.ShowStaged || vm.Diff.Staged {
 		suffix = " · staged"
 	}
 	if vm.Diff.Truncated {
@@ -1899,34 +2161,43 @@ func drawDetailActionBarInto(
 		return
 	}
 
-	// Changes diff action bar: Stage/Unstage, Prev, Next, @Ref, Edit (hotkey-accented soft chips).
-	isStaged := vm.ShowStaged || (vm.Diff != nil && vm.Diff.Staged)
-	stageID := "stage"
-	stageChip := HotkeyChip{Label: "Stage", HotkeyIdx: 0, Tone: ChipSuccess}
-	if isStaged {
-		stageID = "unstage"
-		stageChip = HotkeyChip{Label: "Unstage", HotkeyIdx: 0, Tone: ChipWarn}
-	}
+	// Changes diff action bar: Stage/Unstage (working only), Prev, Next, @Ref, Edit, Wrap.
+	isCommitted := vm.DiffCommitOID != ""
+	isFullCommit := isCommitted && isFullCommitDiffPath(vm.Diff, vm.DiffCommitOID)
 	prevChip := HotkeyChip{Label: "Prev", HotkeyIdx: 0, Tone: ChipIdle}
 	nextChip := HotkeyChip{Label: "Next", HotkeyIdx: 0, Tone: ChipIdle}
 	if width < 56 {
 		prevChip.Label = "↑"
 		nextChip.Label = "↓"
 	}
-	if width < 48 {
-		if isStaged {
-			stageChip.Label = "-Stg"
-		} else {
-			stageChip.Label = "+Stg"
-		}
-	}
 
-	ordered := []actionChipSpec{
-		{id: stageID, chip: stageChip},
-		{id: "hunk:prev", chip: prevChip},
-		{id: "hunk:next", chip: nextChip},
-		{id: "ref", chip: refChip},
-		{id: "edit", chip: editChip},
+	var ordered []actionChipSpec
+	if !isCommitted {
+		isStaged := vm.ShowStaged || (vm.Diff != nil && vm.Diff.Staged)
+		stageID := "stage"
+		stageChip := HotkeyChip{Label: "Stage", HotkeyIdx: 0, Tone: ChipSuccess}
+		if isStaged {
+			stageID = "unstage"
+			stageChip = HotkeyChip{Label: "Unstage", HotkeyIdx: 0, Tone: ChipWarn}
+		}
+		if width < 48 {
+			if isStaged {
+				stageChip.Label = "-Stg"
+			} else {
+				stageChip.Label = "+Stg"
+			}
+		}
+		ordered = append(ordered, actionChipSpec{id: stageID, chip: stageChip})
+	}
+	ordered = append(ordered,
+		actionChipSpec{id: "hunk:prev", chip: prevChip},
+		actionChipSpec{id: "hunk:next", chip: nextChip},
+	)
+	if !isFullCommit && vm.DiffFileStatus != "D" {
+		ordered = append(ordered,
+			actionChipSpec{id: "ref", chip: refChip},
+			actionChipSpec{id: "edit", chip: editChip},
+		)
 	}
 	if !vm.Diff.Binary {
 		wrapTone := ChipIdle
@@ -1978,10 +2249,27 @@ func drawDetailActionBarInto(
 		}
 	}
 
-	// Draw diff filename in any spare left-side space before the buttons.
+	// Draw diff filename (or commit short hash + subject) in any spare left-side space before the buttons.
 	leftSpare := (rightLimit - totalW) - leftCol - 1
 	if leftSpare >= 5 && vm.Diff != nil && vm.Diff.Path != "" {
 		lbl := path.Base(vm.Diff.Path)
+		if vm.DiffCommitOID != "" {
+			short := vm.DiffCommitOID
+			if len(short) > 7 {
+				short = short[:7]
+			}
+			if isFullCommitDiffPath(vm.Diff, vm.DiffCommitOID) {
+				lbl = short
+				if vm.DiffCommitSubject != "" && leftSpare >= runewidth.StringWidth(lbl)+6 {
+					lbl += " · " + vm.DiffCommitSubject
+				}
+			} else {
+				cand := lbl + " · " + short
+				if leftSpare >= runewidth.StringWidth(cand) {
+					lbl = cand
+				}
+			}
+		}
 		if vm.Diff.Truncated && leftSpare >= runewidth.StringWidth(lbl)+8 {
 			lbl += " [trunc]"
 		}
@@ -2350,8 +2638,11 @@ func drawDiffBodyRowInto(
 	if vm.Diff == nil {
 		if bodyRow == 0 {
 			msg := "Select a changed file to view diff"
+			if vm.HistoryMode {
+				msg = "Select a commit or file to view diff"
+			}
 			fg := pal.Overlay0
-			if vm.Loading {
+			if vm.DiffLoading || (!vm.HistoryMode && vm.Loading) {
 				msg, fg = "Loading diff…", pal.Yellow
 			} else if vm.Error != "" {
 				msg, fg = "Error: "+vm.Error, pal.Red
@@ -2368,11 +2659,13 @@ func drawDiffBodyRowInto(
 	}
 	if len(vm.Diff.Lines) == 0 {
 		if bodyRow == 0 {
-			kind := "unstaged"
-			if vm.ShowStaged || vm.Diff.Staged {
-				kind = "staged"
+			msg := "No unstaged changes for this file"
+			if vm.DiffCommitOID != "" {
+				msg = "No changes in this commit"
+			} else if vm.ShowStaged || vm.Diff.Staged {
+				msg = "No staged changes for this file"
 			}
-			lb.drawText(colStart+1, width-1, "No "+kind+" changes for this file", tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
+			lb.drawText(colStart+1, width-1, msg, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay0))
 		}
 		return
 	}

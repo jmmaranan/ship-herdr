@@ -215,6 +215,22 @@ func TestCLISubcommandDispatchAgainstMockControlServer(t *testing.T) {
 	}
 
 	out.Reset()
+	if code := Run(context.Background(), []string{"changes", "--history"}, baseOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("changes --history failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "ui.drawer" || lastReq.Args["tab"] != "changes" || lastReq.Args["history"] != true || lastReq.Args["mode"] != "open" {
+		t.Fatalf("unexpected changes --history request: %+v", lastReq)
+	}
+
+	out.Reset()
+	if code := Run(context.Background(), []string{"history"}, baseOpts, &out, &errBuf); code != 0 {
+		t.Fatalf("history failed (%d): %s", code, errBuf.String())
+	}
+	if lastReq.Command != "ui.drawer" || lastReq.Args["tab"] != "changes" || lastReq.Args["history"] != true || lastReq.Args["mode"] != "open" {
+		t.Fatalf("unexpected history request: %+v", lastReq)
+	}
+
+	out.Reset()
 	if code := Run(context.Background(), []string{"panels", "--rotate", "--swap", "--sidebar-mode", "tabbed", "--drawer-mode", "split"}, baseOpts, &out, &errBuf); code != 0 {
 		t.Fatalf("panels failed (%d): %s", code, errBuf.String())
 	}

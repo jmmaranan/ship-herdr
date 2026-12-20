@@ -591,6 +591,37 @@ type DrawerState struct {
 	DiffScroll     int
 	DiffColScroll  int // horizontal scroll column offset when soft-wrap is off
 	DiffCursor     int // 0-based index into Diff.Lines (-1 = none)
+
+	// Git History sub-mode state (inside Changes view)
+	HistoryMode         bool
+	HistoryFilter       string
+	HistoryCommits      []workspace.CommitSummary
+	HistoryHasMore      bool
+	HistoryLoading      bool
+	HistoryGen          uint64
+	HistoryEpoch        uint64 // bumped only on full history reset (not per-page/refresh), guarding commit-file loads
+	HistorySelected     int
+	HistoryScroll       int
+	HistoryExpanded     map[string]bool
+	HistoryCommitFiles  map[string][]workspace.ChangedFile
+	HistoryFilesLoading map[string]bool
+	HistoryHeadOID      string
+	DiffLoading         bool
+	DiffCommitOID       string // non-empty when Diff shows a committed diff from History
+	DiffCommitSubject   string // commit subject shown in detail header when DiffCommitOID != ""
+	DiffFileStatus      string // commit file status ("A"/"M"/"D"/"R"/...) when DiffCommitOID != ""
+}
+
+// HistoryRows returns the flattened render-ready Git History rows for the current filter and expand state.
+func (d DrawerState) HistoryRows() []workspace.HistoryRow {
+	return workspace.BuildHistoryRows(
+		d.HistoryCommits,
+		d.HistoryFilter,
+		d.HistoryExpanded,
+		d.HistoryCommitFiles,
+		d.HistoryFilesLoading,
+		d.HistoryHasMore,
+	)
 }
 
 // EffectivePreviewWrap reports whether file previews soft-wrap for the current viewport.

@@ -455,12 +455,13 @@ func BuiltinCommands() []CommandSpec {
 		},
 		{
 			Name:        "ui.drawer",
-			Description: "Open, close, toggle, or refresh the Files & Changes panel",
+			Description: "Open, close, toggle, or refresh the Files & Changes panel (including Git History)",
 			Args: []CommandArg{
 				{Name: "mode", Type: "string", Description: "toggle (default), show/open/on, or hide/close/off"},
-				{Name: "tab", Type: "string", Description: "Section/tab: files or changes"},
+				{Name: "tab", Type: "string", Description: "Section/tab: files, changes, or history"},
+				{Name: "history", Type: "bool", Description: "Show Git History sub-mode inside Changes"},
 				{Name: "panel_mode", Type: "string", Description: "Panel layout: split or tabbed"},
-				{Name: "refresh", Type: "bool", Description: "Force reload files and git status"},
+				{Name: "refresh", Type: "bool", Description: "Force reload files, git status, or commit history"},
 				{Name: "width", Type: "int", Description: "Desktop horizontal dock width in columns (28..120)"},
 			},
 		},

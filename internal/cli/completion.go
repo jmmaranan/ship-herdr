@@ -113,7 +113,7 @@ _ship_completions() {
   fi
 
   local global_flags="--session --socket --control-socket --hc --config --theme --layout --json --text --nested --takeover --skill --version --help"
-  local subcommands="ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor report update help"
+  local subcommands="ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff history drawer panels recipe pane toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor report update help"
   local agents="claude codex gemini opencode pi agy cursor copilot amp aider"
   local themes="%s"
 
@@ -275,18 +275,18 @@ _ship_completions() {
         COMPREPLY=( $(compgen -W "auto desktop mobile" -- "$cur") )
       fi
       ;;
-    files|changes|diff)
+    files|changes|diff|history)
       if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "--refresh -r --width -w --open --close --toggle --json --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "--refresh -r --history --width -w --open --close --toggle --json --help" -- "$cur") )
       else
         COMPREPLY=( $(compgen -W "open close toggle" -- "$cur") )
       fi
       ;;
     drawer)
       if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "--refresh -r --width -w --open --close --toggle --json --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "--refresh -r --history --width -w --open --close --toggle --json --help" -- "$cur") )
       else
-        COMPREPLY=( $(compgen -W "files changes open close toggle" -- "$cur") )
+        COMPREPLY=( $(compgen -W "files changes history open close toggle" -- "$cur") )
       fi
       ;;
     panels)
@@ -543,6 +543,7 @@ _ship() {
     'files:Toggle or refresh the Files & Changes panel'
     'changes:Open or focus the Changes section in the panel'
     'diff:Alias for changes'
+    'history:Open or focus Git History in the Changes panel'
     'drawer:Control the Files & Changes panel'
     'panels:Rotate, swap, or switch split/tabbed panel modes'
     'recipe:List, launch, or capture workspace layout recipes'
@@ -681,14 +682,15 @@ _ship() {
         layout)
           _arguments '(-h --help)'{-h,--help}'[Show help]' '1:mode:(auto desktop mobile)'
           ;;
-        files|changes|diff|drawer)
+        files|changes|diff|history|drawer)
           _arguments \
             '(-r --refresh)'{-r,--refresh}'[Force reload files and git status]' \
+            '--history[Show Git History sub-mode inside Changes]' \
             '(-w --width)'{-w,--width}'[Panel width (28..120)]:width:' \
             '--open[Open panel]' '--close[Close panel]' '--toggle[Toggle panel]' \
             '--json[Force JSON output]' \
             '(-h --help)'{-h,--help}'[Show help]' \
-            '*:mode:(files changes open close toggle)'
+            '*:mode:(files changes history open close toggle)'
           ;;
         panels)
           _arguments \
@@ -985,7 +987,7 @@ function __ship_targets
   '
 end
 
-set -l __ship_subcmds ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff drawer panels recipe pane toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor report update help
+set -l __ship_subcmds ls status tab split ws workspace wt worktree focus rename close zoom broadcast sidebar layout files changes diff history drawer panels recipe pane toast pin unread prompt pick skill hook resume resume-emit do commands completion doctor report update help
 set -l __ship_agents claude codex gemini opencode pi agy cursor copilot amp aider
 
 complete -c ship -f
@@ -1022,6 +1024,7 @@ complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a layout 
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a files -d 'Toggle or refresh Files & Changes panel'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a changes -d 'Open/focus Changes section'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a diff -d 'Alias for changes'
+complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a history -d 'Open/focus Git History'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a drawer -d 'Control Files & Changes panel'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a panels -d 'Rotate, swap, or switch split/tabbed panels'
 complete -c ship -n "not __fish_seen_subcommand_from $__ship_subcmds" -a recipe -d 'List, launch, or capture workspace layout recipes'
@@ -1092,10 +1095,11 @@ complete -c ship -n '__fish_seen_subcommand_from sidebar' -l sort -r -a 'attenti
 complete -c ship -n '__fish_seen_subcommand_from sidebar' -l dir -r -a 'asc desc' -d 'Sort direction'
 complete -c ship -n '__fish_seen_subcommand_from sidebar' -l attention-only -d 'Filter to attention items'
 complete -c ship -n '__fish_seen_subcommand_from layout' -a 'auto desktop mobile'
-complete -c ship -n '__fish_seen_subcommand_from files changes diff drawer' -s r -l refresh -d 'Force reload files & git status'
-complete -c ship -n '__fish_seen_subcommand_from files changes diff drawer' -s w -l width -r -d 'Panel width (28..120)'
-complete -c ship -n '__fish_seen_subcommand_from files changes diff' -a 'open close toggle'
-complete -c ship -n '__fish_seen_subcommand_from drawer' -a 'files changes open close toggle'
+complete -c ship -n '__fish_seen_subcommand_from files changes diff history drawer' -s r -l refresh -d 'Force reload files & git status'
+complete -c ship -n '__fish_seen_subcommand_from files changes diff history drawer' -l history -d 'Show Git History inside Changes'
+complete -c ship -n '__fish_seen_subcommand_from files changes diff history drawer' -s w -l width -r -d 'Panel width (28..120)'
+complete -c ship -n '__fish_seen_subcommand_from files changes diff history' -a 'open close toggle'
+complete -c ship -n '__fish_seen_subcommand_from drawer' -a 'files changes history open close toggle'
 complete -c ship -n '__fish_seen_subcommand_from panels' -s r -l rotate -d 'Cycle panel orientation'
 complete -c ship -n '__fish_seen_subcommand_from panels' -s o -l orientation -r -a 'auto horizontal vertical cycle' -d 'Panel orientation'
 complete -c ship -n '__fish_seen_subcommand_from panels' -s s -l swap -d 'Swap panel sides'

@@ -636,7 +636,12 @@ func renderMirroredDrawer(
 			fHdrRows = fFilterOff + 1
 		}
 		geom.FilesListRect = insetListTopPad(layout.Rect{X: fInner.X, Y: fInner.Y + fHdrRows, W: fInner.W, H: maxInt(0, fBodyH-fHdrRows)})
-		geom.ChangesListRect = insetListTopPad(layout.Rect{X: cInner.X, Y: cInner.Y + 1, W: cInner.W, H: maxInt(0, cBodyH-1)})
+		cListTop := 1
+		showHistFilter := shouldShowHistoryFilterBar(vm, cBodyH-1)
+		if showHistFilter {
+			cListTop = 2
+		}
+		geom.ChangesListRect = insetListTopPad(layout.Rect{X: cInner.X, Y: cInner.Y + cListTop, W: cInner.W, H: maxInt(0, cBodyH-cListTop)})
 		if vm.Tab == DrawerTabFiles {
 			geom.ListRect = geom.FilesListRect
 		} else {
@@ -681,6 +686,11 @@ func renderMirroredDrawer(
 
 			if r == 0 {
 				drawSplitChangesHeaderInto(&lb, cCol, cInner.W, rect.X, y, changesBounds, pal, vm, &geom, true, false)
+			} else if showHistFilter && r == 1 {
+				cx, cy, cv := drawHistoryFilterBarInto(&lb, cCol, cInner.W, rect.X, y, changesBounds, pal, vm, &geom)
+				if cv {
+					curX, curY, curVisible = cx, cy, true
+				}
 			} else {
 				drawChangesRowAtY(&lb, cCol, cInner.W, y, cState, pal, vm, &geom)
 			}
@@ -785,12 +795,23 @@ func renderMirroredDrawer(
 		if cFooter {
 			cBodyH--
 		}
+		showHistFilter := false
 		if splitHeadersAbove {
 			geom.DividerRect = layout.Rect{X: rect.X, Y: changesHdrY, W: rect.W, H: 1}
-			geom.ChangesListRect = insetListTopPad(layout.Rect{X: cInner.X, Y: cInner.Y, W: cInner.W, H: maxInt(0, cBodyH)})
+			showHistFilter = shouldShowHistoryFilterBar(vm, cBodyH)
+			cTop := 0
+			if showHistFilter {
+				cTop = 1
+			}
+			geom.ChangesListRect = insetListTopPad(layout.Rect{X: cInner.X, Y: cInner.Y + cTop, W: cInner.W, H: maxInt(0, cBodyH-cTop)})
 		} else {
 			geom.DividerRect = layout.Rect{X: rect.X, Y: filesBox.Y + filesBox.H - 1, W: rect.W, H: 3}
-			geom.ChangesListRect = insetListTopPad(layout.Rect{X: cInner.X, Y: cInner.Y + 1, W: cInner.W, H: maxInt(0, cBodyH-1)})
+			showHistFilter = shouldShowHistoryFilterBar(vm, cBodyH-1)
+			cTop := 1
+			if showHistFilter {
+				cTop = 2
+			}
+			geom.ChangesListRect = insetListTopPad(layout.Rect{X: cInner.X, Y: cInner.Y + cTop, W: cInner.W, H: maxInt(0, cBodyH-cTop)})
 		}
 		if vm.Tab == DrawerTabChanges {
 			geom.ListRect = geom.ChangesListRect
@@ -851,6 +872,11 @@ func renderMirroredDrawer(
 			lb.reset(rect.W, " ", baseStyle)
 			if !splitHeadersAbove && r == 0 {
 				drawSplitChangesHeaderInto(&lb, colOff, cInner.W, rect.X, y, cInner, pal, vm, &geom, false, false)
+			} else if showHistFilter && ((splitHeadersAbove && r == 0) || (!splitHeadersAbove && r == 1)) {
+				cx, cy, cv := drawHistoryFilterBarInto(&lb, colOff, cInner.W, rect.X, y, cInner, pal, vm, &geom)
+				if cv {
+					curX, curY, curVisible = cx, cy, true
+				}
 			} else {
 				drawChangesRowAtY(&lb, colOff, cInner.W, y, cState, pal, vm, &geom)
 			}
@@ -939,7 +965,12 @@ func computeSplitColumnRects(bounds layout.Rect, vm DrawerViewModel, geom *Drawe
 	}
 	geom.FilesListRect = insetListTopPad(layout.Rect{X: bounds.X, Y: bounds.Y + fHdrRows, W: bounds.W, H: maxInt(0, filesTotalH-fHdrRows)})
 	geom.DividerRect = layout.Rect{X: bounds.X, Y: bounds.Y + filesTotalH, W: bounds.W, H: 1}
-	geom.ChangesListRect = insetListTopPad(layout.Rect{X: bounds.X, Y: bounds.Y + filesTotalH + 1, W: bounds.W, H: maxInt(0, bounds.H-filesTotalH-1)})
+	cAvail := maxInt(0, bounds.H-filesTotalH-1)
+	cTop := 0
+	if shouldShowHistoryFilterBar(vm, cAvail) {
+		cTop = 1
+	}
+	geom.ChangesListRect = insetListTopPad(layout.Rect{X: bounds.X, Y: bounds.Y + filesTotalH + 1 + cTop, W: bounds.W, H: maxInt(0, cAvail-cTop)})
 	if vm.Tab == DrawerTabChanges {
 		geom.ListRect = geom.ChangesListRect
 	} else {
@@ -965,7 +996,30 @@ func prepareFilesListState(vm DrawerViewModel, h int) drawerListState {
 	}
 }
 
+func shouldShowHistoryFilterBar(vm DrawerViewModel, availH int) bool {
+	if !vm.HistoryMode || availH < 3 {
+		return false
+	}
+	return vm.HistoryFilter != "" || (vm.Tab == DrawerTabChanges && vm.Focus == DrawerFocusFilter)
+}
+
 func prepareChangesListState(vm DrawerViewModel, h int) drawerListState {
+	if vm.HistoryMode {
+		step := 1
+		count := len(vm.HistoryRows)
+		slots := VisibleRowSlots(h, step)
+		if slots <= 0 || count <= 0 {
+			return drawerListState{count: count, step: step}
+		}
+		scroll := clampScroll(vm.HistoryScroll, count, slots)
+		return drawerListState{
+			count:    count,
+			scroll:   scroll,
+			step:     step,
+			hasAbove: scroll > 0,
+			hasBelow: scroll+slots < count,
+		}
+	}
 	step := vm.effectiveRowStep()
 	count := len(vm.Repo.Files)
 	slots := VisibleRowSlots(h, step)
@@ -1019,6 +1073,9 @@ func drawSplitColumnRowAtY(
 	if !geom.FilesListRect.Empty() && y >= geom.FilesListRect.Y && y < geom.FilesListRect.Y+geom.FilesListRect.H {
 		drawFilesRowAtY(lb, colStart, width, y, fState, pal, vm, geom)
 		return 0, 0, false
+	}
+	if !geom.DividerRect.Empty() && y == geom.DividerRect.Y+1 && shouldShowHistoryFilterBar(vm, bounds.Y+bounds.H-(geom.DividerRect.Y+1)) {
+		return drawHistoryFilterBarInto(lb, colStart, width, rectX, y, bounds, pal, vm, geom)
 	}
 	if !geom.ChangesListRect.Empty() && y >= geom.ChangesListRect.Y && y < geom.ChangesListRect.Y+geom.ChangesListRect.H {
 		drawChangesRowAtY(lb, colStart, width, y, cState, pal, vm, geom)
@@ -1100,36 +1157,65 @@ func drawSplitChangesDividerInto(
 		if width < 32 {
 			chipGap = 1
 		}
-		sChip := HotkeyChip{Label: "S", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
-		uChip := HotkeyChip{Label: "U", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
-		if vm.ShowStaged {
-			sChip.Tone, sChip.HotkeyIdx = ChipActive, 0
-		} else {
-			uChip.Tone, uChip.HotkeyIdx = ChipActive, 0
-		}
-		if sw := sChip.Width(); rightLimit-colStart >= sw+2 {
-			sx := rightLimit - sw
-			if addDrawerButton(geom, "diff:staged", rectX+sx, y, sw, bounds) {
-				drawHotkeyChipInto(lb, sx, sChip, pal)
-				rightLimit = sx - chipGap
+		if vm.HistoryMode {
+			hLbl, wLbl := "Hist", "Work"
+			if width < 36 {
+				hLbl, wLbl = "H", "W"
 			}
-		}
-		if uw := uChip.Width(); rightLimit-colStart >= uw+2 {
-			ux := rightLimit - uw
-			if addDrawerButton(geom, "diff:unstaged", rectX+ux, y, uw, bounds) {
-				drawHotkeyChipInto(lb, ux, uChip, pal)
-				rightLimit = ux - 1
+			hChip := HotkeyChip{Label: hLbl, HotkeyIdx: 0, Tone: ChipActive, Compact: compact}
+			wChip := HotkeyChip{Label: wLbl, HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}
+			if hw := hChip.Width(); rightLimit-colStart >= hw+2 {
+				hx := rightLimit - hw
+				if addDrawerButton(geom, "hist:history", rectX+hx, y, hw, bounds) {
+					drawHotkeyChipInto(lb, hx, hChip, pal)
+					rightLimit = hx - 1
+				}
+			}
+			if ww := wChip.Width(); rightLimit-colStart >= ww+2 {
+				wx := rightLimit - ww
+				if addDrawerButton(geom, "hist:working", rectX+wx, y, ww, bounds) {
+					drawHotkeyChipInto(lb, wx, wChip, pal)
+					rightLimit = wx - chipGap
+				}
+			}
+		} else {
+			sChip := HotkeyChip{Label: "S", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
+			uChip := HotkeyChip{Label: "U", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
+			if vm.ShowStaged {
+				sChip.Tone, sChip.HotkeyIdx = ChipActive, 0
+			} else {
+				uChip.Tone, uChip.HotkeyIdx = ChipActive, 0
+			}
+			if sw := sChip.Width(); rightLimit-colStart >= sw+2 {
+				sx := rightLimit - sw
+				if addDrawerButton(geom, "diff:staged", rectX+sx, y, sw, bounds) {
+					drawHotkeyChipInto(lb, sx, sChip, pal)
+					rightLimit = sx - chipGap
+				}
+			}
+			if uw := uChip.Width(); rightLimit-colStart >= uw+2 {
+				ux := rightLimit - uw
+				if addDrawerButton(geom, "diff:unstaged", rectX+ux, y, uw, bounds) {
+					drawHotkeyChipInto(lb, ux, uChip, pal)
+					rightLimit = ux - 1
+				}
+			}
+			hLbl := "H"
+			if width >= 44 {
+				hLbl = "Hist"
+			}
+			hChip := HotkeyChip{Label: hLbl, HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}
+			if hw := hChip.Width(); rightLimit-colStart >= hw+14 {
+				hx := rightLimit - hw
+				if addDrawerButton(geom, "hist:toggle", rectX+hx, y, hw, bounds) {
+					drawHotkeyChipInto(lb, hx, hChip, pal)
+					rightLimit = hx - chipGap
+				}
 			}
 		}
 	}
 
-	lbl := fmt.Sprintf(" CHANGES (%d) ", len(vm.Repo.Files))
-	if vm.Repo.IsRepo && vm.Repo.Branch != "" {
-		cand := fmt.Sprintf(" CHANGES (%d) · %s ", len(vm.Repo.Files), vm.Repo.Branch)
-		if runewidth.StringWidth(cand) < rightLimit-colStart-1 {
-			lbl = cand
-		}
-	}
+	lbl := changesSectionTitle(vm, rightLimit-colStart-1, true)
 	hdrCol := pal.Overlay1
 	if vm.Tab == DrawerTabChanges && vm.Focus != DrawerFocusDetail {
 		if vm.PanelFocused {
@@ -1178,25 +1264,60 @@ func drawSplitChangesHeaderInto(
 			chipGap = 1
 		}
 		compact := rightLimit-colStart < 24
-		sChip := HotkeyChip{Label: "S", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
-		uChip := HotkeyChip{Label: "U", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
-		if vm.ShowStaged {
-			sChip.Tone, sChip.HotkeyIdx = ChipActive, 0
-		} else {
-			uChip.Tone, uChip.HotkeyIdx = ChipActive, 0
-		}
-		if sw := sChip.Width(); rightLimit-colStart >= sw+2 {
-			sx := rightLimit - sw
-			if addDrawerButton(geom, "diff:staged", rectX+sx, y, sw, bounds) {
-				drawHotkeyChipInto(lb, sx, sChip, pal)
-				rightLimit = sx - chipGap
+		if vm.HistoryMode {
+			hLbl, wLbl := "Hist", "Work"
+			if rightLimit-colStart < 34 {
+				hLbl, wLbl = "H", "W"
 			}
-		}
-		if uw := uChip.Width(); rightLimit-colStart >= uw+2 {
-			ux := rightLimit - uw
-			if addDrawerButton(geom, "diff:unstaged", rectX+ux, y, uw, bounds) {
-				drawHotkeyChipInto(lb, ux, uChip, pal)
-				rightLimit = ux - chipGap
+			hChip := HotkeyChip{Label: hLbl, HotkeyIdx: 0, Tone: ChipActive, Compact: compact}
+			wChip := HotkeyChip{Label: wLbl, HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}
+			if hw := hChip.Width(); rightLimit-colStart >= hw+2 {
+				hx := rightLimit - hw
+				if addDrawerButton(geom, "hist:history", rectX+hx, y, hw, bounds) {
+					drawHotkeyChipInto(lb, hx, hChip, pal)
+					rightLimit = hx - 1
+				}
+			}
+			if ww := wChip.Width(); rightLimit-colStart >= ww+2 {
+				wx := rightLimit - ww
+				if addDrawerButton(geom, "hist:working", rectX+wx, y, ww, bounds) {
+					drawHotkeyChipInto(lb, wx, wChip, pal)
+					rightLimit = wx - chipGap
+				}
+			}
+		} else {
+			sChip := HotkeyChip{Label: "S", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
+			uChip := HotkeyChip{Label: "U", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}
+			if vm.ShowStaged {
+				sChip.Tone, sChip.HotkeyIdx = ChipActive, 0
+			} else {
+				uChip.Tone, uChip.HotkeyIdx = ChipActive, 0
+			}
+			if sw := sChip.Width(); rightLimit-colStart >= sw+2 {
+				sx := rightLimit - sw
+				if addDrawerButton(geom, "diff:staged", rectX+sx, y, sw, bounds) {
+					drawHotkeyChipInto(lb, sx, sChip, pal)
+					rightLimit = sx - chipGap
+				}
+			}
+			if uw := uChip.Width(); rightLimit-colStart >= uw+2 {
+				ux := rightLimit - uw
+				if addDrawerButton(geom, "diff:unstaged", rectX+ux, y, uw, bounds) {
+					drawHotkeyChipInto(lb, ux, uChip, pal)
+					rightLimit = ux - 1
+				}
+			}
+			hLbl := "H"
+			if rightLimit-colStart >= 36 {
+				hLbl = "Hist"
+			}
+			hChip := HotkeyChip{Label: hLbl, HotkeyIdx: 0, Tone: ChipIdle, Compact: compact}
+			if hw := hChip.Width(); rightLimit-colStart >= hw+14 {
+				hx := rightLimit - hw
+				if addDrawerButton(geom, "hist:toggle", rectX+hx, y, hw, bounds) {
+					drawHotkeyChipInto(lb, hx, hChip, pal)
+					rightLimit = hx - chipGap
+				}
 			}
 		}
 	}
@@ -1213,16 +1334,89 @@ func drawSplitChangesHeaderInto(
 	if unboxedStrip {
 		textStart = colStart
 	}
-	lbl := fmt.Sprintf("CHANGES (%d)", len(vm.Repo.Files))
-	if vm.Repo.IsRepo && vm.Repo.Branch != "" {
-		cand := fmt.Sprintf("CHANGES (%d) · %s", len(vm.Repo.Files), vm.Repo.Branch)
-		if runewidth.StringWidth(cand) < rightLimit-textStart {
-			lbl = cand
-		}
-	}
+	lbl := changesSectionTitle(vm, rightLimit-textStart, false)
 	if avail := rightLimit - textStart; avail > 0 {
 		lb.drawText(textStart, avail, lbl, tcell.StyleDefault.Background(bg).Foreground(hdrCol).Bold(true))
 	}
+}
+
+func changesSectionTitle(vm DrawerViewModel, maxW int, padded bool) string {
+	var base, withBranch string
+	if vm.HistoryMode {
+		count := len(vm.HistoryCommits)
+		suffix := ""
+		if vm.HistoryHasMore {
+			suffix = "+"
+		}
+		base = fmt.Sprintf("HISTORY (%d%s)", count, suffix)
+		if vm.Repo.IsRepo && vm.Repo.Branch != "" {
+			withBranch = fmt.Sprintf("HISTORY (%d%s) · %s", count, suffix, vm.Repo.Branch)
+		}
+	} else {
+		base = fmt.Sprintf("CHANGES (%d)", len(vm.Repo.Files))
+		if vm.Repo.IsRepo && vm.Repo.Branch != "" {
+			withBranch = fmt.Sprintf("CHANGES (%d) · %s", len(vm.Repo.Files), vm.Repo.Branch)
+		}
+	}
+	if padded {
+		base = " " + base + " "
+		if withBranch != "" {
+			withBranch = " " + withBranch + " "
+		}
+	}
+	if withBranch != "" && runewidth.StringWidth(withBranch) < maxW {
+		return withBranch
+	}
+	return base
+}
+
+func drawHistoryFilterBarInto(
+	lb *lineBuf,
+	colStart, width, rectX, y int,
+	bounds layout.Rect,
+	pal config.Palette,
+	vm DrawerViewModel,
+	geom *DrawerGeometry,
+) (int, int, bool) {
+	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+	filterW := width - 2
+	if filterW <= 0 {
+		return 0, 0, false
+	}
+	filterBg := m3SurfaceBg(pal, pal.Surface0, pal.SurfaceHighest)
+	slashCol := pal.Accent
+	active := vm.PanelFocused && vm.Tab == DrawerTabChanges && vm.Focus == DrawerFocusFilter
+	if active {
+		filterBg = m3SurfaceBg(pal, pal.SelectionBg, pal.PrimaryContainer)
+		slashCol = pal.Focus
+	}
+	_ = addDrawerButton(geom, "hist:filter", rectX+colStart+1, y, filterW, bounds)
+	lb.fillRange(colStart+1, filterW, " ", tcell.StyleDefault.Background(filterBg).Foreground(pal.Text))
+	lb.drawText(colStart+1, minInt(3, filterW), " / ", tcell.StyleDefault.Background(filterBg).Foreground(slashCol).Bold(true))
+	textStart := colStart + 4
+	textAvail := filterW - 3
+	if textAvail > 0 {
+		if vm.HistoryFilter == "" {
+			if !active {
+				lb.drawText(textStart, textAvail, "filter commits…", tcell.StyleDefault.Background(filterBg).Foreground(pal.Overlay0))
+			}
+		} else {
+			shown := tailToWidth(vm.HistoryFilter, textAvail)
+			lb.drawText(textStart, textAvail, shown, tcell.StyleDefault.Background(filterBg).Foreground(pal.Text))
+		}
+	}
+	if active {
+		cursorOff := 3
+		if textAvail > 0 && vm.HistoryFilter != "" {
+			cursorOff += runewidth.StringWidth(tailToWidth(vm.HistoryFilter, textAvail))
+		}
+		if cursorOff >= filterW {
+			cursorOff = filterW - 1
+		}
+		return rectX + colStart + 1 + cursorOff, y, true
+	}
+	return 0, 0, false
 }
 
 func drawFilesFilterBarInto(
@@ -1563,22 +1757,60 @@ func drawTabbedContextInto(
 	lb.fillRange(colStart, width, " ", tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
 	rightLimit := colStart + width - 1
 	if vm.Repo.IsRepo {
+		if vm.HistoryMode {
+			hLbl, wLbl := "Hist", "Work"
+			if width < 30 {
+				hLbl, wLbl = "H", "W"
+			}
+			hChip := HotkeyChip{Label: hLbl, HotkeyIdx: 0, Tone: ChipSecondary}
+			wChip := HotkeyChip{Label: wLbl, HotkeyIdx: 0, Tone: ChipIdle}
+			chipGap := 1
+			if hw := hChip.Width(); rightLimit-colStart >= hw {
+				hx := rightLimit - hw
+				if addDrawerButton(geom, "hist:history", rectX+hx, y, hw, bounds) {
+					drawHotkeyChipInto(lb, hx, hChip, pal)
+					rightLimit = hx - chipGap
+				}
+			}
+			if ww := wChip.Width(); rightLimit-colStart >= ww {
+				wx := rightLimit - ww
+				if addDrawerButton(geom, "hist:working", rectX+wx, y, ww, bounds) {
+					drawHotkeyChipInto(lb, wx, wChip, pal)
+					rightLimit = wx - chipGap
+				}
+			}
+			barW := rightLimit - colStart
+			if barW > 4 {
+				return drawHistoryFilterBarInto(lb, colStart, barW, rectX, y, bounds, pal, vm, geom)
+			}
+			return 0, 0, false
+		}
 		stgLbl := "Staged"
 		ustgLbl := "Unstaged"
-		if width < 38 {
+		histLbl := "Hist"
+		if width < 44 {
 			stgLbl = "Stg"
 			ustgLbl = "Unstg"
+			histLbl = "H"
 		}
 		stgChip := HotkeyChip{Label: stgLbl, HotkeyIdx: 0, Tone: ChipIdle}
 		ustgChip := HotkeyChip{Label: ustgLbl, HotkeyIdx: 0, Tone: ChipIdle}
+		histChip := HotkeyChip{Label: histLbl, HotkeyIdx: 0, Tone: ChipIdle}
 		if vm.ShowStaged {
 			stgChip.Tone = ChipSecondary
 		} else {
 			ustgChip.Tone = ChipSecondary
 		}
 		chipGap := 2
-		if width < 28 {
+		if width < 32 {
 			chipGap = 1
+		}
+		if hw := histChip.Width(); rightLimit-colStart >= hw {
+			hx := rightLimit - hw
+			if addDrawerButton(geom, "hist:toggle", rectX+hx, y, hw, bounds) {
+				drawHotkeyChipInto(lb, hx, histChip, pal)
+				rightLimit = hx - chipGap
+			}
 		}
 		if sw := stgChip.Width(); rightLimit-colStart >= sw {
 			sx := rightLimit - sw
@@ -1721,15 +1953,50 @@ func drawChangesRowAtY(
 	}
 	if ls.count == 0 {
 		if rowIdx == 0 {
-			msg := "Working tree clean"
-			fg := pal.Green
-			if vm.Loading {
-				msg, fg = "Loading git status…", pal.Yellow
-			} else if !vm.Repo.IsRepo {
-				msg, fg = "Not a git repo", pal.Overlay0
+			var msg string
+			var fg tcell.Color
+			if vm.HistoryMode {
+				msg, fg = "No commits yet", pal.Overlay0
+				if vm.HistoryLoading {
+					msg, fg = "Loading commit history…", pal.Yellow
+				} else if !vm.Repo.IsRepo {
+					msg, fg = "Not a git repo", pal.Overlay0
+				} else if strings.TrimSpace(vm.HistoryFilter) != "" {
+					msg, fg = "No matching commits", pal.Overlay0
+				}
+			} else {
+				msg, fg = "Working tree clean · press H for commit history", pal.Green
+				if contentW < 46 {
+					msg = "Working tree clean · H for history"
+				}
+				if contentW < 34 {
+					msg = "Clean · H history"
+				}
+				if vm.Loading {
+					msg, fg = "Loading git status…", pal.Yellow
+				} else if !vm.Repo.IsRepo {
+					msg, fg = "Not a git repo", pal.Overlay0
+				}
 			}
 			lb.drawText(colStart+1, maxInt(1, contentW-1), msg, tcell.StyleDefault.Background(bg).Foreground(fg))
 		}
+		return
+	}
+	if vm.HistoryMode {
+		idx := ls.scroll + rowIdx
+		if idx < 0 || idx >= ls.count {
+			return
+		}
+		hit := HitRow{Index: idx, Rect: layout.Rect{X: geom.ChangesListRect.X, Y: y, W: geom.ChangesListRect.W, H: 1}}
+		geom.ChangesRows = append(geom.ChangesRows, hit)
+		if vm.Tab == DrawerTabChanges {
+			geom.ListRows = append(geom.ListRows, hit)
+		}
+		subVM := vm
+		if vm.Tab != DrawerTabChanges {
+			subVM.Focus = DrawerFocusDetail
+		}
+		drawHistoryRowInto(lb, colStart, contentW, idx, pal, subVM)
 		return
 	}
 	if ls.step > 1 && rowIdx%ls.step != 0 {
@@ -1817,17 +2084,28 @@ func renderMirroredDrawerFooter(
 	}
 	var chips []footerChip
 	if vm.Tab == DrawerTabChanges && vm.Repo.IsRepo {
-		stageID := "stage"
-		stageLbl := "Stage"
-		if vm.ShowStaged {
-			stageID = "unstage"
-			stageLbl = "Unstage"
+		if vm.HistoryMode {
+			chips = append(chips,
+				footerChip{id: "hist:filter", chip: HotkeyChip{Label: "/ Filter", HotkeyIdx: -1, Tone: ChipPrimaryTonal}},
+				footerChip{id: "hist:working", chip: HotkeyChip{Label: "Working", HotkeyIdx: -1, Tone: ChipIdle}},
+			)
+			if vm.Diff != nil && vm.DiffCommitOID != "" && !isFullCommitDiffPath(vm.Diff, vm.DiffCommitOID) && vm.DiffFileStatus != "D" {
+				chips = append(chips, footerChip{id: "ref", chip: HotkeyChip{Label: "@Ref", HotkeyIdx: -1, Tone: ChipIdle}})
+			}
+		} else {
+			stageID := "stage"
+			stageLbl := "Stage"
+			if vm.ShowStaged {
+				stageID = "unstage"
+				stageLbl = "Unstage"
+			}
+			chips = append(chips,
+				footerChip{id: stageID, chip: HotkeyChip{Label: stageLbl, HotkeyIdx: -1, Tone: ChipPrimaryTonal}},
+				footerChip{id: "hist:toggle", chip: HotkeyChip{Label: "History", HotkeyIdx: 0, Tone: ChipIdle}},
+				footerChip{id: "ref", chip: HotkeyChip{Label: "@Ref", HotkeyIdx: -1, Tone: ChipIdle}},
+				footerChip{id: "edit", chip: HotkeyChip{Label: "Edit", HotkeyIdx: -1, Tone: ChipIdle}},
+			)
 		}
-		chips = append(chips,
-			footerChip{id: stageID, chip: HotkeyChip{Label: stageLbl, HotkeyIdx: -1, Tone: ChipPrimaryTonal}},
-			footerChip{id: "ref", chip: HotkeyChip{Label: "@Ref", HotkeyIdx: -1, Tone: ChipIdle}},
-			footerChip{id: "edit", chip: HotkeyChip{Label: "Edit", HotkeyIdx: -1, Tone: ChipIdle}},
-		)
 	} else {
 		chips = append(chips,
 			footerChip{id: "filter", chip: HotkeyChip{Label: "/ Filter", HotkeyIdx: -1, Tone: ChipPrimaryTonal}},

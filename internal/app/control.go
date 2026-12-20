@@ -1271,6 +1271,8 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		tabArg := strings.ToLower(strings.TrimSpace(argString(args, "tab")))
 		panelModeArg := strings.ToLower(strings.TrimSpace(argString(args, "panel_mode")))
 		refresh := argBool(args, "refresh", false)
+		_, hasHistoryArg := args["history"]
+		historyArg := argBool(args, "history", false)
 		if panelModeArg != "" {
 			switch panelModeArg {
 			case "split", "tabbed":
@@ -1302,19 +1304,34 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		case "changes", "change", "diff", "git":
 			targetTab = ui.DrawerTabChanges
 			hasTab = true
+		case "history", "hist", "log":
+			targetTab = ui.DrawerTabChanges
+			hasTab = true
+			hasHistoryArg = true
+			historyArg = true
 		default:
-			return control.Response{OK: false, Error: fmt.Sprintf("invalid drawer tab %q (want files or changes)", tabArg)}
+			return control.Response{OK: false, Error: fmt.Sprintf("invalid drawer tab %q (want files, changes, or history)", tabArg)}
+		}
+		if hasHistoryArg && targetTab != ui.DrawerTabChanges && !hasTab {
+			targetTab = ui.DrawerTabChanges
+			hasTab = true
 		}
 		switch mode {
 		case "hide", "close", "off":
 			a.closeDrawer(ctx)
 		case "show", "open", "on":
 			a.openDrawerTab(ctx, targetTab, false)
+			if hasHistoryArg && a.state.Drawer.Open {
+				a.toggleDrawerHistory(ctx, historyArg)
+			}
 			if refresh {
 				a.refreshDrawer(ctx, false)
 			}
 		case "toggle":
 			a.openDrawerTab(ctx, targetTab, true)
+			if hasHistoryArg && a.state.Drawer.Open {
+				a.toggleDrawerHistory(ctx, historyArg)
+			}
 			if refresh && a.state.Drawer.Open {
 				a.refreshDrawer(ctx, false)
 			}
@@ -1326,6 +1343,9 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			} else {
 				a.recomputeAndSync(ctx)
 			}
+			if hasHistoryArg && a.state.Drawer.Open {
+				a.toggleDrawerHistory(ctx, historyArg)
+			}
 			if refresh && a.state.Drawer.Open {
 				a.refreshDrawer(ctx, false)
 			}
@@ -1333,10 +1353,11 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			return control.Response{OK: false, Error: fmt.Sprintf("invalid drawer mode %q (want open|close|toggle)", mode)}
 		}
 		return control.Response{OK: true, Data: map[string]any{
-			"drawer_open": a.state.Drawer.Open,
-			"drawer_tab":  drawerTabString(a.state.Drawer.Tab),
-			"panel_mode":  a.state.Drawer.PanelMode,
-			"width":       a.state.Drawer.Width,
+			"drawer_open":  a.state.Drawer.Open,
+			"drawer_tab":   drawerTabString(a.state.Drawer.Tab),
+			"history_mode": a.state.Drawer.HistoryMode,
+			"panel_mode":   a.state.Drawer.PanelMode,
+			"width":        a.state.Drawer.Width,
 		}}
 
 	case "ui.panels":
