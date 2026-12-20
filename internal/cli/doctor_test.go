@@ -194,9 +194,15 @@ func TestDoctorControlStatusDefaultSessionAndReportRedaction(t *testing.T) {
 		}
 	}
 
-	// Verify --report redacts fakeHome everywhere and masks remote machine names.
+	// Verify local sanitizeDoctorText keeps remote addresses addressable while scrubbing HOME/tokens.
+	if got := sanitizeDoctorText("client-prod/t3"); got != "client-prod/t3" {
+		t.Fatalf("local sanitizeDoctorText should keep remote address addressable, got %q", got)
+	}
+
+	// Verify --report redacts fakeHome everywhere and masks remote machine names consistently.
 	rep.Terminals = []DoctorTerminalRow{
 		{Address: "client-prod/t3", State: "live", Status: "working", Reported: true, Turn: 4, Program: "claude", Foreground: fakeHome + "/bin/claude"},
+		{Address: "staging-box/t4", State: "live", Status: "idle", Reported: false, Turn: 1, Program: "shell", Foreground: "bash"},
 	}
 	var md bytes.Buffer
 	formatDoctorMarkdown(&md, rep)
@@ -206,5 +212,8 @@ func TestDoctorControlStatusDefaultSessionAndReportRedaction(t *testing.T) {
 	}
 	if strings.Contains(out, "client-prod") || !strings.Contains(out, "`remote-1/t3`") {
 		t.Fatalf("doctor --report did not mask remote machine prefix:\n%s", out)
+	}
+	if strings.Contains(out, "staging-box") || !strings.Contains(out, "`remote-2/t4`") {
+		t.Fatalf("doctor --report did not assign remote-2 for second machine:\n%s", out)
 	}
 }

@@ -67,7 +67,7 @@ func (a *App) handleCoreDisconnected(ctx context.Context, deadSub *hc.EventStrea
 	a.markDirty()
 
 	if a.reconnecting.CompareAndSwap(false, true) {
-		go a.reconnectLoop(ctx)
+		a.safeGoFatal("reconnect", func() { a.reconnectLoop(ctx) })
 	}
 }
 
@@ -247,7 +247,7 @@ func (a *App) onReconnected(
 		}
 	}
 
-	go a.watchCoreEvents(ctx, newSub)
+	a.safeGoFatal("core-events", func() { a.watchCoreEvents(ctx, newSub) })
 	a.recomputeAndSync(ctx)
 	a.syncWhereLabels()
 	a.evaluatePendingResumes(ctx, nil)
@@ -643,7 +643,7 @@ func (a *App) fetchHerdrAppDocAsync(ctx context.Context, machine string) {
 	if c == nil {
 		return
 	}
-	go func() {
+	a.safeGoFatal("herdr-app-doc", func() {
 		dctx, cancel := context.WithTimeout(a.bgCtx(), 3*time.Second)
 		defer cancel()
 		res, err := c.DocGet(dctx, state.HerdrAppDocName, machine)
@@ -667,7 +667,7 @@ func (a *App) fetchHerdrAppDocAsync(ctx context.Context, machine string) {
 				a.markDirty()
 			}
 		})
-	}()
+	})
 }
 
 func (a *App) refreshHerdrAppDocs() {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -146,11 +147,16 @@ func (a *App) reloadConfigFromDisk(auto bool) bool {
 		for _, d := range diags {
 			if strings.Contains(d, "parse config ") {
 				a.state.ConfigDiagnostic = strings.Join(diags, "; ")
+				if a.state.ConfigDiagnostic != a.lastLoggedConfigErr {
+					a.lastLoggedConfigErr = a.state.ConfigDiagnostic
+					a.logDiagError("config", "config reload skipped due to parse error", errors.New(a.state.ConfigDiagnostic))
+				}
 				a.state.SetToast("Config reload skipped (parse error)", true, 3*time.Second)
 				return true
 			}
 		}
 	}
+	a.lastLoggedConfigErr = ""
 	programs.ApplyOverrides(cfg.ProgramOverrides())
 	if a.opts.ThemeOverride != "" {
 		cfg.Theme = a.opts.ThemeOverride

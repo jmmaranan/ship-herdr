@@ -93,7 +93,7 @@ func (a *App) checkForUpdates(ctx context.Context, force, manual bool) {
 		checkFn = update.Check
 	}
 
-	go func() {
+	a.safeGo("update-check", func() {
 		res, err := checkFn(ctx, update.CheckOptions{
 			CurrentVersion: curVer,
 			CachePath:      cachePath,
@@ -152,7 +152,7 @@ func (a *App) checkForUpdates(ctx context.Context, force, manual bool) {
 			}
 			a.markDirty()
 		})
-	}()
+	})
 }
 
 func (a *App) openUpdateModal() {

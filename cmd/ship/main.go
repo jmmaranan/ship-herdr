@@ -6,14 +6,17 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/gdamore/tcell/v2"
 
 	"github.com/jmmaranan/ship-herdr/internal/app"
 	"github.com/jmmaranan/ship-herdr/internal/cli"
+	"github.com/jmmaranan/ship-herdr/internal/diag"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 )
 
@@ -153,15 +156,28 @@ func main() {
 		fmt.Fprintf(os.Stderr, "ship-herdr: failed to initialize screen: %v\n", err)
 		os.Exit(1)
 	}
-	defer screen.Fini()
+	var finiOnce sync.Once
+	finiScreen := func() { finiOnce.Do(screen.Fini) }
+	defer finiScreen()
 
 	// Keep TUI heap overhead lean (~1.5x live heap instead of 2x) unless caller overrides GOGC.
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(50)
 	}
 
+	diagStore := diag.NewStore(diag.StoreOptions{})
+	buildMeta := diag.BuildMeta{
+		Version: version,
+		Commit:  commit,
+		OS:      runtime.GOOS,
+		Arch:    runtime.GOARCH,
+	}
+
 	application := app.New(screen, client, app.Options{
 		Version:           version,
+		Commit:            commit,
+		DiagStore:         diagStore,
+		CrashCleanup:      finiScreen,
 		HostDisplay:       hostInfo.Display,
 		HostKittyGraphics: hostInfo.KittyGraphics,
 		HostKittyShm:      hostInfo.KittyShm,
@@ -175,9 +191,27 @@ func main() {
 		LayoutOverride:    *layoutFlag,
 	})
 	defer application.CloseClient()
-	if err := application.Run(ctx); err != nil {
-		screen.Fini()
-		fmt.Fprintf(os.Stderr, "ship-herdr: %v\n", err)
+	runErr, crash := diag.RunWithRecovery(diagStore, buildMeta, finiScreen, func() error {
+		return application.Run(ctx)
+	})
+	if crash.Recovered {
+		// Print crash notice BEFORE any teardown that could block after a panic.
+		diag.FormatCrashNotice(os.Stderr, crash)
+		os.Exit(1)
+	}
+	if diag.FatalCrashStarted() {
+		// A background SafeGoFatal worker claimed the fatal crash latch (its screen.Fini
+		// closed tcell's event channel). Block so it finishes writing last-crash.md,
+		// printing the stderr notice, and calling os.Exit(1).
+		select {}
+	}
+	if runErr != nil {
+		finiScreen()
+		if ctx.Err() == nil {
+			_ = diagStore.LogError(buildMeta, "main", "TUI exited with error", runErr, nil)
+		}
+		fmt.Fprintf(os.Stderr, "ship-herdr: %v\n", runErr)
+		application.CloseClient()
 		os.Exit(1)
 	}
 }

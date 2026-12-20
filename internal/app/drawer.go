@@ -323,7 +323,7 @@ func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
 	}
 	includeHidden := d.IncludeHidden
 
-	go func() {
+	a.safeGo("drawer-refresh", func() {
 		rctx, cancel := context.WithTimeout(a.bgCtx(), 10*time.Second)
 		defer cancel()
 
@@ -391,7 +391,7 @@ func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
 			}
 			a.markDirty()
 		})
-	}()
+	})
 }
 
 func (a *App) rebuildDrawerTreeEntries() {
@@ -565,7 +565,7 @@ func (a *App) loadDrawerPreviewAtLine(ctx context.Context, relPath string, openD
 		d.Focus = int(ui.DrawerFocusDetail)
 	}
 
-	go func() {
+	a.safeGo("drawer-preview", func() {
 		rctx, cancel := context.WithTimeout(a.bgCtx(), 6*time.Second)
 		defer cancel()
 		prev, err := workspace.ReadFilePreview(rctx, ex, machine, rootDir, relPath, workspace.DefaultPreviewMaxBytes, workspace.DefaultPreviewMaxLines)
@@ -606,7 +606,7 @@ func (a *App) loadDrawerPreviewAtLine(ctx context.Context, relPath string, openD
 			}
 			a.markDirty()
 		})
-	}()
+	})
 }
 
 // openDrawerFileAtLine opens the Code panel directly onto relPath in rootDir jumped to line.
@@ -737,7 +737,7 @@ func (a *App) loadDrawerDiff(ctx context.Context, cf workspace.ChangedFile, stag
 	diffGen := d.DiffGen
 	machine := d.Machine
 
-	go func() {
+	a.safeGo("drawer-diff", func() {
 		rctx, cancel := context.WithTimeout(a.bgCtx(), 6*time.Second)
 		defer cancel()
 		diff, err := workspace.ReadFileDiff(rctx, ex, machine, repoRoot, cf, staged, workspace.DefaultDiffMaxBytes)
@@ -769,7 +769,7 @@ func (a *App) loadDrawerDiff(ctx context.Context, cf workspace.ChangedFile, stag
 			a.ensureDrawerDetailCursorVisible()
 			a.markDirty()
 		})
-	}()
+	})
 }
 
 func (a *App) toggleStageSelectedChange(ctx context.Context, forceUnstage *bool) {

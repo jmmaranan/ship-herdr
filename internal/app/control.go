@@ -44,6 +44,7 @@ func (a *App) startControlServer(appCtx context.Context) {
 		return
 	}
 	if !errors.Is(err, control.ErrAlreadyServing) {
+		a.logDiagError("control-socket", "control socket listen failed", err)
 		a.state.SetToast("control socket error: "+err.Error(), true, 6*time.Second)
 		return
 	}
@@ -142,7 +143,7 @@ func (a *App) startControlStandby(appCtx context.Context, path string, handler c
 	a.ctrlDone = ctrlDone
 	a.ctrlMu.Unlock()
 
-	go func() {
+	a.safeGoFatal("control-standby", func() {
 		defer close(ctrlDone)
 		defer ctrlCancel()
 		if initialDelay > 0 {
@@ -186,7 +187,7 @@ func (a *App) startControlStandby(appCtx context.Context, path string, handler c
 				return
 			}
 		}
-	}()
+	})
 }
 
 func (a *App) releaseControlServer(appCtx context.Context, path string, handler control.Handler) {
@@ -240,7 +241,7 @@ func formatControlHolderWarning(holder control.PingResult, takeoverFailed bool) 
 }
 
 func (a *App) probeControlHolderAsync(appCtx context.Context, path string, takeoverFailed bool) {
-	go func() {
+	a.safeGoFatal("control-probe", func() {
 		pctx, cancel := context.WithTimeout(appCtx, 1500*time.Millisecond)
 		rep, err := control.Send(pctx, path, control.Request{Op: "ping"})
 		cancel()
@@ -256,7 +257,7 @@ func (a *App) probeControlHolderAsync(appCtx context.Context, path string, takeo
 			a.state.SetToast(msg, true, 12*time.Second)
 			a.markDirty()
 		})
-	}()
+	})
 }
 
 func (a *App) handleControlRequest(appCtx, reqCtx context.Context, path string, handler control.Handler, req control.Request) control.Response {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/control"
+	"github.com/jmmaranan/ship-herdr/internal/diag"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/programs"
@@ -30,6 +31,9 @@ import (
 // Options configures an App instance.
 type Options struct {
 	Version           string
+	Commit            string
+	DiagStore         *diag.Store // optional pre-scrubbed local diagnostics store; nil disables disk logging (e.g. unit tests)
+	CrashCleanup      func()      // optional sync.Once-guarded terminal teardown (e.g. screen.Fini) invoked before fatal crash exit
 	Session           string
 	Socket            string
 	ControlSocket     string
@@ -222,16 +226,20 @@ type mouseDragState struct {
 
 // App is the top-level controller bridging tcell, herdr-core, PaneVT, and the UI renderer.
 type App struct {
-	opts     Options
-	screen   tcell.Screen
-	clientMu sync.RWMutex
-	client   *hc.Client
-	evSub    *hc.EventStream
-	state    *state.AppState
-	cfg      config.Config
-	keymap   *config.Keymap
-	palette  config.Palette
-	geom     ui.ViewGeometry
+	opts                Options
+	diag                *diag.Store
+	crashStderr         io.Writer // optional test hook overriding os.Stderr in safeGoFatal
+	crashExitFn         func(int) // optional test hook overriding os.Exit in safeGoFatal
+	lastLoggedConfigErr string
+	screen              tcell.Screen
+	clientMu            sync.RWMutex
+	client              *hc.Client
+	evSub               *hc.EventStream
+	state               *state.AppState
+	cfg                 config.Config
+	keymap              *config.Keymap
+	palette             config.Palette
+	geom                ui.ViewGeometry
 
 	runtimesMu sync.RWMutex
 	runtimes   map[layout.PaneID]*paneRuntime
@@ -411,6 +419,7 @@ func New(screen tcell.Screen, client *hc.Client, opts Options) *App {
 
 	a := &App{
 		opts:                  opts,
+		diag:                  opts.DiagStore,
 		screen:                screen,
 		client:                client,
 		state:                 st,
@@ -521,7 +530,8 @@ func (a *App) Run(ctx context.Context) error {
 
 	// Start event stream forwarder.
 	if a.evSub != nil {
-		go a.watchCoreEvents(runCtx, a.evSub)
+		evSub := a.evSub
+		a.safeGoFatal("core-events", func() { a.watchCoreEvents(runCtx, evSub) })
 	}
 
 	// Render initial frame, attach visible panes, and sync shared labels.

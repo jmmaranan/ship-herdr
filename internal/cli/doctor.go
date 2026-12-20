@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -15,9 +14,9 @@ import (
 
 	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/control"
+	"github.com/jmmaranan/ship-herdr/internal/diag"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/programs"
-	"github.com/jmmaranan/ship-herdr/internal/state"
 )
 
 const doctorUsage = `usage: ship doctor [--report] [--json] [--text]
@@ -410,25 +409,7 @@ func findAllKeybindConflicts(keys config.KeysConfig) []string {
 }
 
 func sanitizeDoctorText(s string) string {
-	if s == "" {
-		return ""
-	}
-	var homes []string
-	if h, err := os.UserHomeDir(); err == nil && h != "" {
-		homes = append(homes, h, filepath.Clean(h))
-	}
-	if h := os.Getenv("HOME"); h != "" {
-		homes = append(homes, h, filepath.Clean(h))
-	}
-	seen := make(map[string]bool, len(homes))
-	for _, h := range homes {
-		if h == "" || h == "/" || seen[h] {
-			continue
-		}
-		seen[h] = true
-		s = strings.ReplaceAll(s, h, "~")
-	}
-	return state.MaskTargetIP(s)
+	return diag.ScrubLocal(s)
 }
 
 func redactSlicePaths(in []string) []string {
@@ -443,18 +424,7 @@ func redactSlicePaths(in []string) []string {
 }
 
 func maskRemoteMachinePrefix(addr string, aliases map[string]string) string {
-	idx := strings.IndexByte(addr, '/')
-	if idx <= 0 {
-		return addr
-	}
-	machine := addr[:idx]
-	rest := addr[idx+1:]
-	alias, ok := aliases[machine]
-	if !ok {
-		alias = fmt.Sprintf("remote-%d", len(aliases)+1)
-		aliases[machine] = alias
-	}
-	return alias + "/" + rest
+	return diag.AliasRemotePrefix(addr, aliases)
 }
 
 func formatDoctorText(w io.Writer, rep DoctorReport) {
@@ -487,23 +457,27 @@ func formatDoctorText(w io.Writer, rep DoctorReport) {
 }
 
 func formatDoctorMarkdown(w io.Writer, rep DoctorReport) {
+	machineAliases := make(map[string]string)
+	scrubMD := func(s string) string {
+		return diag.ScrubForMarkdownWithAliases(s, machineAliases)
+	}
 	fmt.Fprintln(w, "### Diagnostics (`ship doctor --report`)")
 	fmt.Fprintln(w, "")
-	fmt.Fprintf(w, "- **ship-herdr:** `%s` (%s/%s)\n", rep.ShipVersion, rep.OS, rep.Arch)
+	fmt.Fprintf(w, "- **ship-herdr:** `%s` (%s/%s)\n", scrubMD(rep.ShipVersion), scrubMD(rep.OS), scrubMD(rep.Arch))
 	if rep.HCVersion != "" {
-		fmt.Fprintf(w, "- **herdr-core:** `%s` (live=%v)\n", rep.HCVersion, rep.HCLive)
+		fmt.Fprintf(w, "- **herdr-core:** `%s` (live=%v)\n", scrubMD(rep.HCVersion), rep.HCLive)
 	} else {
 		fmt.Fprintf(w, "- **herdr-core:** live=%v\n", rep.HCLive)
 	}
 	fmt.Fprintf(w, "- **Terminal:** `TERM=%s` `COLORTERM=%s` `TERM_PROGRAM=%s` (truecolor=%v)\n",
-		rep.Term, rep.ColorTerm, rep.TermProgram, rep.TrueColor)
-	fmt.Fprintf(w, "- **Live TUI:** %v (`%s`)\n", rep.LiveTUI, rep.ControlSocket)
-	fmt.Fprintf(w, "- **Config:** `%s`\n", rep.ConfigPath)
+		scrubMD(rep.Term), scrubMD(rep.ColorTerm), scrubMD(rep.TermProgram), rep.TrueColor)
+	fmt.Fprintf(w, "- **Live TUI:** %v (`%s`)\n", rep.LiveTUI, scrubMD(rep.ControlSocket))
+	fmt.Fprintf(w, "- **Config:** `%s`\n", scrubMD(rep.ConfigPath))
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "| Check | Status | Detail |")
 	fmt.Fprintln(w, "| --- | --- | --- |")
 	for _, c := range rep.Checks {
-		fmt.Fprintf(w, "| %s | %s | %s |\n", c.Name, c.Status, strings.ReplaceAll(c.Detail, "|", "\\|"))
+		fmt.Fprintf(w, "| %s | %s | %s |\n", scrubMD(c.Name), scrubMD(c.Status), strings.ReplaceAll(scrubMD(c.Detail), "|", "\\|"))
 	}
 	if len(rep.Terminals) > 0 {
 		fmt.Fprintln(w, "")
@@ -511,11 +485,10 @@ func formatDoctorMarkdown(w io.Writer, rep DoctorReport) {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "| Addr | State | Status | Reported | Turn | Program | Foreground |")
 		fmt.Fprintln(w, "| --- | --- | --- | --- | --- | --- | --- |")
-		machineAliases := make(map[string]string)
 		for _, t := range rep.Terminals {
-			maskedAddr := maskRemoteMachinePrefix(sanitizeDoctorText(t.Address), machineAliases)
+			maskedAddr := scrubMD(maskRemoteMachinePrefix(t.Address, machineAliases))
 			fmt.Fprintf(w, "| `%s` | %s | %s | %v | %d | %s | %s |\n",
-				maskedAddr, t.State, t.Status, t.Reported, t.Turn, t.Program, sanitizeDoctorText(t.Foreground))
+				maskedAddr, scrubMD(t.State), scrubMD(t.Status), t.Reported, t.Turn, scrubMD(t.Program), scrubMD(t.Foreground))
 		}
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "</details>")
@@ -524,10 +497,10 @@ func formatDoctorMarkdown(w io.Writer, rep DoctorReport) {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "**Config / Keybind warnings:**")
 		for _, d := range rep.ConfigDiags {
-			fmt.Fprintf(w, "- %s\n", sanitizeDoctorText(d))
+			fmt.Fprintf(w, "- %s\n", scrubMD(d))
 		}
 		for _, k := range rep.KeyConflicts {
-			fmt.Fprintf(w, "- %s\n", sanitizeDoctorText(k))
+			fmt.Fprintf(w, "- %s\n", scrubMD(k))
 		}
 	}
 }

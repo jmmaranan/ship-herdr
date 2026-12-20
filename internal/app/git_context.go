@@ -225,7 +225,7 @@ func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown 
 	tr.lastTarget[wsID] = machine + "|" + dir
 	tr.lastAttempt[wsID] = time.Now()
 
-	go func() {
+	a.safeGo("git-poll", func() {
 		gctx, cancel := context.WithTimeout(a.bgCtx(), workspace.DefaultGitSummaryTimeout)
 		defer cancel()
 		summary, err := workspace.InspectGitSummary(gctx, ex, machine, dir)
@@ -268,5 +268,5 @@ func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown 
 				a.markDirty()
 			}
 		})
-	}()
+	})
 }

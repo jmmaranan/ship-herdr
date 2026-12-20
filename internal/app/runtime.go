@@ -308,7 +308,7 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 	}
 	attachDisplay := a.currentDisplayFacts()
 	// Open attach stream asynchronously to avoid blocking UI loop.
-	go func() {
+	a.safeGoFatal("pane-stream", func() {
 		attachCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		stream, err := c.Attach(attachCtx, hc.AttachParams{
@@ -403,7 +403,7 @@ func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr str
 		}
 
 		a.readStreamLoop(rt, stream)
-	}()
+	})
 }
 
 // syncTerminalPTYSize updates every PaneVT attached to addr to herdr-core's authoritative PTY
