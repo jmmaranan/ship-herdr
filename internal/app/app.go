@@ -664,7 +664,7 @@ func (a *App) Run(ctx context.Context) error {
 	spinnerTicks := 0
 	persistTicker := time.NewTicker(600 * time.Millisecond)
 	defer persistTicker.Stop()
-	gitTicker := time.NewTicker(10 * time.Second)
+	gitTicker := time.NewTicker(gitPollInterval)
 	defer gitTicker.Stop()
 	updateTicker := time.NewTicker(a.effectiveUpdateCheckInterval())
 	defer updateTicker.Stop()

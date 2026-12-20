@@ -60,7 +60,7 @@ func ListFiles(ctx context.Context, exec Executor, machine, rootDir string, opts
 
 	// 1. Prefer git ls-files so .gitignore rules are honored accurately.
 	gitRes, gitErr := ex.Exec(ctx, hc.ExecParams{
-		Argv: []string{"git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"},
+		Argv: []string{"git", "--no-optional-locks", "ls-files", "--cached", "--others", "--exclude-standard", "-z"},
 		On:   machine,
 		Cwd:  rootDir,
 	})

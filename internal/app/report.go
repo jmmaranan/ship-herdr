@@ -645,6 +645,7 @@ func (a *App) reportEditInEditor(m *state.ModalState) {
 		a.screen.EnablePaste()
 		a.screen.EnableFocus()
 		a.screen.Sync()
+		a.refreshGitOnFocusOrResume(a.bgCtx())
 	}
 
 	if runErr != nil {

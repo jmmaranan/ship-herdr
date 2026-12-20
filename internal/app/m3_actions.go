@@ -95,6 +95,7 @@ func (a *App) handleMobileNavButton(ctx context.Context, id string) {
 		a.state.Drawer.Tab = int(ui.DrawerTabChanges)
 		a.state.Drawer.Focus = int(ui.DrawerFocusList)
 		a.state.Mode = state.ModeDrawer
+		a.syncDrawerChangesIfStale(ctx)
 		a.recomputeAndSync(ctx)
 	case "nav:code":
 		a.state.MobileInboxOpen = false

@@ -237,6 +237,9 @@ func (a *App) openDrawerTab(ctx context.Context, tab ui.DrawerTab, toggleIfSame 
 	if needsRefresh {
 		a.refreshDrawer(ctx, d.RootDir != rootDir || d.Machine != machine)
 	} else {
+		if tab == ui.DrawerTabChanges {
+			a.syncDrawerChangesIfStale(ctx)
+		}
 		a.ensureSelectedDrawerDetail(ctx)
 	}
 }
@@ -389,6 +392,199 @@ func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
 			a.clampDrawerSelections()
 			if cur.Open {
 				a.ensureSelectedDrawerDetail(ctx)
+			}
+			a.markDirty()
+		})
+	})
+}
+
+// isDrawerChangesVisible reports whether the Code drawer is open and displaying git
+// status surfaces: even on the FILES tab in tabbed mode, the drawer renders both the
+// CHANGES (N) tab badge in its header and per-file git status markers (M/?/A) in the tree.
+func (a *App) isDrawerChangesVisible() bool {
+	return a.state != nil && a.state.Drawer.Open
+}
+
+// syncDrawerChangesIfStale triggers a quiet CHANGES refresh whenever WorkspaceGit for
+// the active workspace has diverged from the drawer's last InspectRepo snapshot.
+func (a *App) syncDrawerChangesIfStale(ctx context.Context) {
+	if a.state == nil || !a.state.Drawer.Open {
+		return
+	}
+	ws := a.state.CurrentWorkspace()
+	if ws == nil {
+		return
+	}
+	if sum, ok := a.state.WorkspaceGit[ws.ID]; ok && !sum.EqualState(a.state.Drawer.Repo.Summary()) {
+		a.refreshDrawerChangesQuietly(ctx, false)
+	}
+}
+
+// refreshDrawerChangesQuietly runs a lightweight, non-destructive background InspectRepo
+// for the open drawer without re-listing files or resetting selection/scroll/diff cursor.
+// It updates git badges on existing FilePaths, preserves ChangeSelected by path and scroll
+// offsets, and reloads an open diff in place only when content actually changes.
+func (a *App) refreshDrawerChangesQuietly(ctx context.Context, forceReloadDiff bool) {
+	if a.quit || a.state == nil {
+		return
+	}
+	d := &a.state.Drawer
+	if !d.Open || d.Loading || d.RootDir == "" {
+		return
+	}
+	targetRoot, targetMachine := a.drawerTarget()
+	if d.RootDir != targetRoot || d.Machine != targetMachine {
+		return
+	}
+	tr := a.ensureGitTracker()
+	now := tr.now()
+	if tr.drawerChangesInFlight {
+		return
+	}
+	if !tr.drawerChangesLastAttempt.IsZero() && now.Sub(tr.drawerChangesLastAttempt) < gitContextMinRetryInterval {
+		return
+	}
+	ex := a.gitSummaryExecutor(d.Machine)
+	if ex == nil {
+		return
+	}
+
+	tr.drawerChangesInFlight = true
+	tr.drawerChangesLastAttempt = now
+	gen := d.Generation
+	rootDir := d.RootDir
+	machine := d.Machine
+
+	a.safeGo("drawer-git-refresh", func() {
+		rctx, cancel := context.WithTimeout(a.bgCtx(), 8*time.Second)
+		defer cancel()
+		repo, repoErr := workspace.InspectRepo(rctx, ex, machine, rootDir)
+
+		a.post(func() {
+			curTr := a.ensureGitTracker()
+			curTr.drawerChangesInFlight = false
+			cur := &a.state.Drawer
+			if !cur.Open || cur.Generation != gen || cur.RootDir != rootDir || cur.Machine != machine || repoErr != nil {
+				return
+			}
+
+			a.syncDrawerGitSummary(repo)
+			repoChanged := !workspace.GitRepoInfoEqual(cur.Repo, repo)
+			if repoChanged {
+				prevFilePath := ""
+				prevFileScroll := cur.FileScroll
+				if cur.FileSelected >= 0 && cur.FileSelected < len(cur.TreeEntries) {
+					prevFilePath = cur.TreeEntries[cur.FileSelected].RelPath
+				}
+				prevChangePath := ""
+				prevChangeScroll := cur.ChangeScroll
+				if cur.ChangeSelected >= 0 && cur.ChangeSelected < len(cur.Repo.Files) {
+					prevChangePath = cur.Repo.Files[cur.ChangeSelected].Path
+				}
+
+				cur.Repo = repo
+
+				// Refresh git status badges on existing FilePaths without re-running ListFiles.
+				if len(cur.FilePaths) > 0 || cur.FileTree != nil {
+					gitStatusMap := make(map[string]string, len(cur.Repo.Files))
+					for _, f := range cur.Repo.Files {
+						if st := f.PrimaryStatus(); st != "" {
+							gitStatusMap[f.Path] = st
+						}
+					}
+					if cur.ExpandedDirs == nil {
+						cur.ExpandedDirs = make(map[string]bool)
+					}
+					cur.FileTree = workspace.BuildTree(cur.FilePaths, gitStatusMap)
+					cur.TreeEntries = workspace.FlattenTree(cur.FileTree, cur.ExpandedDirs, cur.Filter)
+					if prevFilePath != "" {
+						for i, e := range cur.TreeEntries {
+							if e.RelPath == prevFilePath {
+								cur.FileSelected = i
+								break
+							}
+						}
+					}
+					cur.FileScroll = prevFileScroll
+				}
+
+				if prevChangePath != "" {
+					for i, f := range cur.Repo.Files {
+						if f.Path == prevChangePath {
+							cur.ChangeSelected = i
+							break
+						}
+					}
+				}
+				cur.ChangeScroll = prevChangeScroll
+				a.clampDrawerSelections()
+				a.markDirty()
+			}
+
+			if cur.ShowDetail && cur.Tab == int(ui.DrawerTabChanges) && len(cur.Repo.Files) > 0 {
+				if cur.ChangeSelected >= 0 && cur.ChangeSelected < len(cur.Repo.Files) {
+					cf := cur.Repo.Files[cur.ChangeSelected]
+					if cur.Diff == nil || cur.DiffPath != cf.Path {
+						a.loadDrawerDiff(ctx, cf, cur.ShowStaged)
+					} else if repoChanged || forceReloadDiff {
+						a.reloadDrawerDiffInPlace(ctx, cf, cur.ShowStaged)
+					}
+				}
+			}
+		})
+	})
+}
+
+// reloadDrawerDiffInPlace reloads the currently viewed diff without resetting DiffScroll,
+// DiffColScroll, or DiffCursor, and invalidates DrawerDetailCache only if content changed.
+func (a *App) reloadDrawerDiffInPlace(ctx context.Context, cf workspace.ChangedFile, staged bool) {
+	d := &a.state.Drawer
+	repoRoot := d.Repo.Root
+	if repoRoot == "" {
+		repoRoot = d.RootDir
+	}
+	if repoRoot == "" || cf.Path == "" {
+		return
+	}
+	ex := a.gitSummaryExecutor(d.Machine)
+	if ex == nil {
+		return
+	}
+	gen := d.Generation
+	d.DiffGen++
+	diffGen := d.DiffGen
+	machine := d.Machine
+
+	a.safeGo("drawer-diff-refresh", func() {
+		rctx, cancel := context.WithTimeout(a.bgCtx(), 6*time.Second)
+		defer cancel()
+		diff, err := workspace.ReadFileDiff(rctx, ex, machine, repoRoot, cf, staged, workspace.DefaultDiffMaxBytes)
+		a.post(func() {
+			cur := &a.state.Drawer
+			if !cur.Open || !cur.ShowDetail || cur.Generation != gen || cur.DiffGen != diffGen || cur.DiffPath != cf.Path || cur.DiffStaged != staged {
+				return
+			}
+			if err != nil {
+				return
+			}
+			if workspace.FileDiffEqual(cur.Diff, &diff) {
+				return
+			}
+			cp := diff
+			cur.Diff = &cp
+			a.drawerDetailCache().InvalidateDiff()
+			if len(diff.Lines) == 0 {
+				cur.DiffCursor = -1
+				cur.DiffScroll = 0
+				cur.DiffColScroll = 0
+			} else {
+				if cur.DiffCursor < 0 {
+					cur.DiffCursor = 0
+				}
+				if cur.DiffCursor >= len(diff.Lines) {
+					cur.DiffCursor = len(diff.Lines) - 1
+				}
+				a.clampDrawerDetailScroll()
 			}
 			a.markDirty()
 		})
@@ -1622,6 +1818,7 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 			// Mirror SPACES <-> HERD Tab switching: flip between FILES and CHANGES!
 			if d.Tab == int(ui.DrawerTabFiles) {
 				d.Tab = int(ui.DrawerTabChanges)
+				a.syncDrawerChangesIfStale(ctx)
 			} else {
 				d.Tab = int(ui.DrawerTabFiles)
 			}
@@ -1713,6 +1910,7 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 		if a.geom.IsMobile {
 			d.ShowDetail = false
 		}
+		a.syncDrawerChangesIfStale(ctx)
 		a.ensureSelectedDrawerDetail(ctx)
 	case 'j':
 		a.moveDrawerCursor(ctx, 1)
@@ -1920,6 +2118,7 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) b
 			d.Tab = int(ui.DrawerTabChanges)
 			d.Focus = int(ui.DrawerFocusList)
 			d.ShowDetail = false
+			a.syncDrawerChangesIfStale(ctx)
 		case "mode:toggle":
 			a.toggleDrawerPanelMode(ctx)
 		case "menu":

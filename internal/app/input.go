@@ -43,6 +43,9 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 			a.maybeBackgroundUpdateCheck(ctx, true)
 		}
 		a.recomputeAndSync(ctx)
+		if e.Focused {
+			a.refreshGitOnFocusOrResume(ctx)
+		}
 		return true
 	case *tcell.EventPaste:
 		flushed := a.flushPendingKeys()
@@ -68,6 +71,7 @@ func (a *App) handleTcellEvent(ctx context.Context, ev tcell.Event) bool {
 		return flushed
 	case *tcell.EventKey:
 		a.lastInputAt = time.Now()
+		a.resetGitIdleBackoff("")
 		if a.inPaste {
 			if e.Key() == tcell.KeyRune {
 				a.pasteBuf.WriteRune(e.Rune())
@@ -847,7 +851,12 @@ func (a *App) ensureSpaceRowIndexVisible(rowIdx int) {
 	if len(rows) == 0 {
 		rows = a.state.SidebarSpaceRows()
 	}
+	prevScroll := a.state.SidebarWSScroll
 	a.state.SidebarWSScroll = ui.EnsureSidebarSpaceScroll(rows, a.state.SidebarWSScroll, rowIdx, wsH, ui.EffectiveListRowStep(a.cfg, a.geom.IsMobile))
+	if a.state.SidebarWSScroll != prevScroll {
+		a.recomputeLayoutGeometry()
+		a.maybeRefreshActiveGitContext(false)
+	}
 }
 
 func (a *App) ensureAgentRowVisibleInSidebar(rowIdx int) {

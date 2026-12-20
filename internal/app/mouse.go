@@ -1622,12 +1622,17 @@ func (a *App) scrollSidebarSpacesBy(delta int) {
 		rows = a.state.SidebarSpaceRows()
 	}
 	maxScroll := ui.SidebarSpaceMaxScroll(rows, wsH, rowStep)
+	prevScroll := a.state.SidebarWSScroll
 	a.state.SidebarWSScroll += delta
 	if a.state.SidebarWSScroll < 0 {
 		a.state.SidebarWSScroll = 0
 	}
 	if a.state.SidebarWSScroll > maxScroll {
 		a.state.SidebarWSScroll = maxScroll
+	}
+	if a.state.SidebarWSScroll != prevScroll {
+		a.recomputeLayoutGeometry()
+		a.maybeRefreshActiveGitContext(false)
 	}
 }
 

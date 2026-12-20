@@ -12,31 +12,54 @@ import (
 )
 
 const (
-	gitContextTTL              = 10 * time.Second
-	gitContextMinRetryInterval = 2 * time.Second
+	// gitPollInterval drives focused-window background polling. TTLs below are
+	// deliberately shorter than exact multiples of gitPollInterval so async
+	// completion jitter (20-200ms) never causes every other tick to be skipped.
+	gitPollInterval            = 3 * time.Second
+	gitContextTTL              = 2500 * time.Millisecond  // local active workspace (~3s cadence)
+	gitContextVisibleTTL       = 11500 * time.Millisecond // local visible SPACES rows (~12s cadence)
+	gitContextRemoteTTL        = 5500 * time.Millisecond  // remote SSH active workspace (~6s cadence)
+	gitContextRemoteVisibleTTL = 17500 * time.Millisecond // remote SSH visible SPACES rows (~18s cadence)
+	gitContextMinRetryInterval = 750 * time.Millisecond
 	gitContextMaxConcurrent    = 3
+	// gitIdleBackoffThreshold stretches the active workspace polling TTL to the visible-SPACES
+	// cadence after N consecutive unchanged polls with no input/events, keeping CPU low even on
+	// terminals/hosts that do not emit focus-blur events.
+	gitIdleBackoffThreshold = 10
 )
 
 // gitContextTracker coordinates lightweight async git context polling for active
 // and visible workspaces on the UI loop goroutine with in-flight deduplication and
 // per-workspace generation guards.
 type gitContextTracker struct {
-	inFlight       map[string]bool
-	inFlightCount  int
-	gen            map[string]uint64
-	lastTarget     map[string]string
-	lastAttempt    map[string]time.Time
-	lastActiveWSID string
-	lastActiveTab  string
+	inFlight                 map[string]bool
+	inFlightCount            int
+	gen                      map[string]uint64
+	lastTarget               map[string]string
+	lastAttempt              map[string]time.Time
+	unchangedPolls           map[string]int
+	lastActiveWSID           string
+	lastActiveTab            string
+	drawerChangesInFlight    bool
+	drawerChangesLastAttempt time.Time
+	nowFn                    func() time.Time
 }
 
 func newGitContextTracker() *gitContextTracker {
 	return &gitContextTracker{
-		inFlight:    make(map[string]bool),
-		gen:         make(map[string]uint64),
-		lastTarget:  make(map[string]string),
-		lastAttempt: make(map[string]time.Time),
+		inFlight:       make(map[string]bool),
+		gen:            make(map[string]uint64),
+		lastTarget:     make(map[string]string),
+		lastAttempt:    make(map[string]time.Time),
+		unchangedPolls: make(map[string]int),
 	}
+}
+
+func (tr *gitContextTracker) now() time.Time {
+	if tr != nil && tr.nowFn != nil {
+		return tr.nowFn()
+	}
+	return time.Now()
 }
 
 func (a *App) ensureGitTracker() *gitContextTracker {
@@ -53,13 +76,53 @@ func (a *App) gitSummaryExecutor(machine string) workspace.Executor {
 	return a.drawerExecutor(machine)
 }
 
+func (a *App) gitTTLForWorkspace(ws *state.Workspace, isActive bool) time.Duration {
+	isRemote := ws != nil && ws.Machine != ""
+	if isActive {
+		tr := a.ensureGitTracker()
+		if ws != nil && tr.unchangedPolls[ws.ID] >= gitIdleBackoffThreshold {
+			if isRemote {
+				return gitContextRemoteVisibleTTL
+			}
+			return gitContextVisibleTTL
+		}
+		if isRemote {
+			return gitContextRemoteTTL
+		}
+		return gitContextTTL
+	}
+	if isRemote {
+		return gitContextRemoteVisibleTTL
+	}
+	return gitContextVisibleTTL
+}
+
+// resetGitIdleBackoff restores snappy active polling after user input, focus regain,
+// workspace switches, or agent events.
+func (a *App) resetGitIdleBackoff(wsID string) {
+	if a.gitCtx == nil {
+		return
+	}
+	if wsID != "" {
+		delete(a.gitCtx.unchangedPolls, wsID)
+		return
+	}
+	if len(a.gitCtx.unchangedPolls) > 0 {
+		clear(a.gitCtx.unchangedPolls)
+	}
+}
+
+// workspaceGitTarget resolves the git directory and machine for ws consistently
+// across active and inactive states, preferring the workspace's active tab's
+// focused pane CWD before falling back to ws.Cwd so workspaces rooted at a parent
+// folder keep their git badge when another workspace is focused.
 func (a *App) workspaceGitTarget(ws *state.Workspace, isActive bool) (dir, machine string) {
 	if ws == nil {
 		return "", ""
 	}
 	machine = ws.Machine
-	if isActive {
-		if _, _, pane := a.state.FocusedPane(); pane != nil {
+	if tab := ws.CurrentTab(); tab != nil && tab.Layout != nil {
+		if pane := tab.Panes[tab.Layout.Focus]; pane != nil {
 			if t := a.state.Terminals[pane.TerminalAddr]; t != nil {
 				dir = strings.TrimSpace(t.EffectiveCwd())
 			}
@@ -70,18 +133,6 @@ func (a *App) workspaceGitTarget(ws *state.Workspace, isActive bool) (dir, machi
 	}
 	if dir == "" {
 		dir = strings.TrimSpace(ws.Cwd)
-	}
-	if dir == "" {
-		if tab := ws.CurrentTab(); tab != nil && tab.Layout != nil {
-			if pane := tab.Panes[tab.Layout.Focus]; pane != nil {
-				if t := a.state.Terminals[pane.TerminalAddr]; t != nil {
-					dir = strings.TrimSpace(t.EffectiveCwd())
-				}
-				if dir == "" {
-					dir = strings.TrimSpace(pane.LastKnownCwd)
-				}
-			}
-		}
 	}
 	if dir == "" && machine == "" && isActive {
 		dir = a.opts.InitialCwd
@@ -94,6 +145,39 @@ func (a *App) workspaceGitTarget(ws *state.Workspace, isActive bool) (dir, machi
 	return dir, machine
 }
 
+func (a *App) workspaceForTerminal(addr string) *state.Workspace {
+	if a.state == nil || addr == "" {
+		return nil
+	}
+	if loc, _, ok := a.state.FindPaneByTerminal(addr); ok && loc.WorkspaceIdx >= 0 && loc.WorkspaceIdx < len(a.state.Workspaces) {
+		return a.state.Workspaces[loc.WorkspaceIdx]
+	}
+	return nil
+}
+
+func (a *App) visibleSpacesWorkspaces() []*state.Workspace {
+	if a.state == nil || (!a.state.SidebarVisible && !a.state.MobileInboxOpen) {
+		return nil
+	}
+	if len(a.geom.WorkspaceRows) == 0 && a.geom.Full.Empty() && a.screen != nil {
+		a.recomputeLayoutGeometry()
+	}
+	seen := make(map[string]bool, len(a.geom.WorkspaceRows))
+	out := make([]*state.Workspace, 0, len(a.geom.WorkspaceRows))
+	for _, hr := range a.geom.WorkspaceRows {
+		if hr.Index < 0 || hr.Index >= len(a.state.Workspaces) {
+			continue
+		}
+		rowWS := a.state.Workspaces[hr.Index]
+		if rowWS == nil || rowWS.ID == "" || seen[rowWS.ID] {
+			continue
+		}
+		seen[rowWS.ID] = true
+		out = append(out, rowWS)
+	}
+	return out
+}
+
 // maybeRefreshActiveGitContext checks whether the active workspace/tab/cwd changed
 // or visible sidebar workspaces lack a fresh git summary, and queues deduplicated async refreshes.
 func (a *App) maybeRefreshActiveGitContext(force bool) {
@@ -101,7 +185,7 @@ func (a *App) maybeRefreshActiveGitContext(force bool) {
 		return
 	}
 	tr := a.ensureGitTracker()
-	now := time.Now()
+	now := tr.now()
 
 	ws := a.state.CurrentWorkspace()
 	if ws != nil {
@@ -115,6 +199,9 @@ func (a *App) maybeRefreshActiveGitContext(force bool) {
 		switched := tr.lastActiveWSID != ws.ID || tr.lastActiveTab != tabID || tr.lastTarget[ws.ID] != targetKey
 		tr.lastActiveWSID = ws.ID
 		tr.lastActiveTab = tabID
+		if force || switched {
+			a.resetGitIdleBackoff(ws.ID)
+		}
 
 		_, hasSummary := a.state.WorkspaceGit[ws.ID]
 		if force || switched || !hasSummary {
@@ -122,52 +209,84 @@ func (a *App) maybeRefreshActiveGitContext(force bool) {
 		}
 	}
 
-	// Populate any visible workspace rows in the SPACES sidebar that have never been inspected.
-	if a.state.SidebarVisible || a.state.MobileInboxOpen {
-		for _, hr := range a.geom.WorkspaceRows {
-			if hr.Index < 0 || hr.Index >= len(a.state.Workspaces) {
-				continue
-			}
-			rowWS := a.state.Workspaces[hr.Index]
-			if rowWS == nil || (ws != nil && rowWS.ID == ws.ID) {
-				continue
-			}
-			existing, ok := a.state.WorkspaceGit[rowWS.ID]
-			if !ok || (!existing.UpdatedAt.IsZero() && now.Sub(existing.UpdatedAt) >= gitContextTTL*2) {
-				a.refreshWorkspaceGit(rowWS, false, false)
-			}
+	// Populate any visible workspace rows in SPACES (desktop or mobile inbox, including scrolled rows).
+	for _, rowWS := range a.visibleSpacesWorkspaces() {
+		if ws != nil && rowWS.ID == ws.ID {
+			continue
+		}
+		existing, ok := a.state.WorkspaceGit[rowWS.ID]
+		ttl := a.gitTTLForWorkspace(rowWS, false)
+		if !ok || (!existing.UpdatedAt.IsZero() && now.Sub(existing.UpdatedAt) >= ttl) {
+			a.refreshWorkspaceGit(rowWS, false, false)
 		}
 	}
 }
 
-// refreshGitContextTick runs on a low-frequency timer to keep the active and visible
-// workspaces' git summaries fresh without idle CPU spin.
+// refreshGitContextTick runs on gitPollInterval while the window is focused to keep
+// active and visible SPACES git summaries (and an open CHANGES drawer) fresh. Polling
+// pauses while blurred (!windowFocused) and backs off after sustained unchanged polls on
+// terminals/hosts that do not emit focus-blur events.
 func (a *App) refreshGitContextTick() {
 	if a.quit || !a.windowFocused || a.state == nil || len(a.state.Workspaces) == 0 {
 		return
 	}
-	now := time.Now()
-	if ws := a.state.CurrentWorkspace(); ws != nil {
-		existing, ok := a.state.WorkspaceGit[ws.ID]
-		if !ok || now.Sub(existing.UpdatedAt) >= gitContextTTL {
-			a.refreshWorkspaceGit(ws, true, false)
+	tr := a.ensureGitTracker()
+	now := tr.now()
+	activeWS := a.state.CurrentWorkspace()
+	if activeWS != nil {
+		existing, ok := a.state.WorkspaceGit[activeWS.ID]
+		ttl := a.gitTTLForWorkspace(activeWS, true)
+		if !ok || now.Sub(existing.UpdatedAt) >= ttl {
+			a.refreshWorkspaceGit(activeWS, true, false)
 		}
 	}
-	if a.state.SidebarVisible || a.state.MobileInboxOpen {
-		activeWS := a.state.CurrentWorkspace()
-		for _, hr := range a.geom.WorkspaceRows {
-			if hr.Index < 0 || hr.Index >= len(a.state.Workspaces) {
-				continue
-			}
-			rowWS := a.state.Workspaces[hr.Index]
-			if rowWS == nil || (activeWS != nil && rowWS.ID == activeWS.ID) {
-				continue
-			}
-			existing, ok := a.state.WorkspaceGit[rowWS.ID]
-			if !ok || now.Sub(existing.UpdatedAt) >= gitContextTTL*2 {
-				a.refreshWorkspaceGit(rowWS, false, false)
-			}
+	for _, rowWS := range a.visibleSpacesWorkspaces() {
+		if activeWS != nil && rowWS.ID == activeWS.ID {
+			continue
 		}
+		existing, ok := a.state.WorkspaceGit[rowWS.ID]
+		ttl := a.gitTTLForWorkspace(rowWS, false)
+		if !ok || now.Sub(existing.UpdatedAt) >= ttl {
+			a.refreshWorkspaceGit(rowWS, false, false)
+		}
+	}
+}
+
+// scheduleEventGitRefresh triggers a coalesced git summary refresh for ws (respecting
+// in-flight dedup and min-retry debounce) and, when ws is active and CHANGES is visible,
+// triggers a non-destructive background drawer refresh (catching edits to already-dirty files).
+func (a *App) scheduleEventGitRefresh(ctx context.Context, ws *state.Workspace, refreshOpenDrawer bool) {
+	if a.quit || a.state == nil || ws == nil {
+		return
+	}
+	a.resetGitIdleBackoff(ws.ID)
+	activeWS := a.state.CurrentWorkspace()
+	isActive := activeWS != nil && activeWS.ID == ws.ID
+	a.refreshWorkspaceGit(ws, isActive, false)
+	if refreshOpenDrawer && isActive && a.isDrawerChangesVisible() {
+		a.refreshDrawerChangesQuietly(ctx, true)
+	}
+}
+
+// refreshGitOnFocusOrResume refreshes the active workspace, visible SPACES rows,
+// and an open CHANGES drawer immediately upon regaining window focus or returning from $EDITOR.
+func (a *App) refreshGitOnFocusOrResume(ctx context.Context) {
+	if a.quit || a.state == nil || len(a.state.Workspaces) == 0 {
+		return
+	}
+	a.resetGitIdleBackoff("")
+	activeWS := a.state.CurrentWorkspace()
+	if activeWS != nil {
+		a.refreshWorkspaceGit(activeWS, true, false)
+	}
+	for _, rowWS := range a.visibleSpacesWorkspaces() {
+		if activeWS != nil && rowWS.ID == activeWS.ID {
+			continue
+		}
+		a.refreshWorkspaceGit(rowWS, false, false)
+	}
+	if a.isDrawerChangesVisible() {
+		a.refreshDrawerChangesQuietly(ctx, true)
 	}
 }
 
@@ -184,11 +303,19 @@ func (a *App) syncDrawerGitSummary(repo workspace.GitRepoInfo) {
 	if a.state.WorkspaceGit == nil {
 		a.state.WorkspaceGit = make(map[string]workspace.GitSummary)
 	}
-	a.state.WorkspaceGit[ws.ID] = repo.Summary()
 	tr := a.ensureGitTracker()
+	now := tr.now()
+	summary := repo.Summary()
+	if !summary.IsWorktree {
+		if prev, ok := a.state.WorkspaceGit[ws.ID]; ok && prev.IsWorktree && summary.IsRepo {
+			summary.IsWorktree = true
+		}
+	}
+	summary.UpdatedAt = now
+	a.state.WorkspaceGit[ws.ID] = summary
 	dir, machine := a.workspaceGitTarget(ws, true)
 	tr.lastTarget[ws.ID] = machine + "|" + dir
-	tr.lastAttempt[ws.ID] = time.Now()
+	tr.lastAttempt[ws.ID] = now
 }
 
 func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown bool) {
@@ -196,6 +323,7 @@ func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown 
 		return
 	}
 	tr := a.ensureGitTracker()
+	now := tr.now()
 	if tr.inFlight[ws.ID] {
 		return
 	}
@@ -203,7 +331,7 @@ func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown 
 		return
 	}
 	if !bypassCooldown {
-		if last, ok := tr.lastAttempt[ws.ID]; ok && time.Since(last) < gitContextMinRetryInterval {
+		if last, ok := tr.lastAttempt[ws.ID]; ok && now.Sub(last) < gitContextMinRetryInterval {
 			return
 		}
 	}
@@ -223,7 +351,7 @@ func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown 
 	tr.gen[wsID]++
 	gen := tr.gen[wsID]
 	tr.lastTarget[wsID] = machine + "|" + dir
-	tr.lastAttempt[wsID] = time.Now()
+	tr.lastAttempt[wsID] = now
 
 	a.safeGo("git-poll", func() {
 		gctx, cancel := context.WithTimeout(a.bgCtx(), workspace.DefaultGitSummaryTimeout)
@@ -253,6 +381,7 @@ func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown 
 				delete(a.state.WorkspaceGit, wsID)
 				delete(curTr.lastTarget, wsID)
 				delete(curTr.lastAttempt, wsID)
+				delete(curTr.unchangedPolls, wsID)
 				return
 			}
 			if err != nil {
@@ -261,11 +390,18 @@ func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown 
 			if a.state.WorkspaceGit == nil {
 				a.state.WorkspaceGit = make(map[string]workspace.GitSummary)
 			}
+			summary.UpdatedAt = curTr.now()
 			prev, hadPrev := a.state.WorkspaceGit[wsID]
 			a.state.WorkspaceGit[wsID] = summary
-			if !hadPrev || prev.IsRepo != summary.IsRepo || prev.Branch != summary.Branch ||
-				prev.DirtyCount != summary.DirtyCount || prev.Ahead != summary.Ahead || prev.Behind != summary.Behind {
+			changed := !hadPrev || !prev.EqualState(summary)
+			if changed {
+				curTr.unchangedPolls[wsID] = 0
 				a.markDirty()
+				if activeWS := a.state.CurrentWorkspace(); activeWS != nil && activeWS.ID == wsID && a.isDrawerChangesVisible() {
+					a.refreshDrawerChangesQuietly(a.bgCtx(), false)
+				}
+			} else {
+				curTr.unchangedPolls[wsID]++
 			}
 		})
 	})

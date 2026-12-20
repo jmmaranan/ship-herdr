@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 )
@@ -783,7 +784,7 @@ func TestRemoteExecutorRoutingNeverTouchesLocalDisk(t *testing.T) {
 			}
 			cmd := strings.Join(p.Argv, " ")
 			switch {
-			case strings.HasPrefix(cmd, "git ls-files "):
+			case strings.HasPrefix(cmd, "git --no-optional-locks ls-files "):
 				if unbornMode {
 					return execFail(128, "not a git repository"), nil
 				}
@@ -799,9 +800,9 @@ func TestRemoteExecutorRoutingNeverTouchesLocalDisk(t *testing.T) {
 				return execOK([]byte("remote line 1\r\nremote line 2\r\n")), nil
 			case strings.HasPrefix(cmd, "wc -c "):
 				return execOK([]byte("4096 big.txt\n")), nil
-			case cmd == "git rev-parse --show-toplevel":
+			case cmd == "git --no-optional-locks rev-parse --show-toplevel":
 				return execOK([]byte(remoteRoot + "\n")), nil
-			case cmd == "git status --porcelain=v2 --branch -z":
+			case cmd == "git --no-optional-locks status --porcelain=v2 --branch -z":
 				out := strings.Join([]string{
 					"# branch.oid deadbeef",
 					"# branch.head main",
@@ -811,11 +812,11 @@ func TestRemoteExecutorRoutingNeverTouchesLocalDisk(t *testing.T) {
 					"",
 				}, "\x00")
 				return execOK([]byte(out)), nil
-			case cmd == "git diff --numstat -z":
+			case cmd == "git --no-optional-locks diff --numstat -z":
 				return execOK([]byte("3\t1\tsrc/app.go\x00")), nil
-			case cmd == "git diff --cached --numstat -z":
+			case cmd == "git --no-optional-locks diff --cached --numstat -z":
 				return execOK(nil), nil
-			case strings.HasPrefix(cmd, "git diff --no-color -U3 -- "):
+			case strings.HasPrefix(cmd, "git --no-optional-locks diff --no-color -U3 -- "):
 				diff := "diff --git a/src/app.go b/src/app.go\n@@ -1,2 +1,3 @@\n line1\n-old\n+new1\n+new2\n"
 				return execOK([]byte(diff)), nil
 			case strings.HasPrefix(cmd, "git add -- "):
@@ -1005,7 +1006,7 @@ func TestInspectGitSummaryLocalDetachedNonRepoAndRemote(t *testing.T) {
 	if call.On != "prod" || call.Cwd != remoteDir || call.Timeout == nil || *call.Timeout <= 0 {
 		t.Fatalf("unexpected remote exec params: %+v", call)
 	}
-	wantArgv := []string{"git", "status", "--porcelain=v2", "--branch", "-z"}
+	wantArgv := []string{"git", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"}
 	if !reflect.DeepEqual(call.Argv, wantArgv) {
 		t.Fatalf("remote argv = %v, want %v", call.Argv, wantArgv)
 	}
@@ -1168,5 +1169,73 @@ func TestRemoteReadFilePreviewUsesNativeFileReadAndFallsBackCleanly(t *testing.T
 	twoPrev, err := ReadFilePreview(ctx, ex, "prod", "/srv/app", "twostep.go", 4096, 200)
 	if err != nil || len(twoPrev.Lines) != 2 || len(ex.fileReadCalls) != frBeforeTwo+2 {
 		t.Fatalf("expected two-step file.read to fetch remaining lines, got prev=%+v err=%v calls=%d", twoPrev, err, len(ex.fileReadCalls)-frBeforeTwo)
+	}
+}
+
+func TestGitSummaryFingerprintAndEquality(t *testing.T) {
+	base := GitRepoInfo{
+		IsRepo:  true,
+		Branch:  "main",
+		HeadOID: "1111111111111111111111111111111111111111",
+		Files: []ChangedFile{
+			{Path: "a.go", WorktreeStatus: "M", Unstaged: true},
+		},
+	}
+	sBase := base.Summary()
+	sSame := base.Summary()
+	sSame.UpdatedAt = sBase.UpdatedAt.Add(time.Minute)
+	if !sBase.EqualState(sSame) {
+		t.Fatalf("expected EqualState=true when only UpdatedAt differs")
+	}
+
+	// 1. Swapping which file is dirty (same DirtyCount=1) changes StatusFingerprint.
+	swapped := base
+	swapped.Files = []ChangedFile{{Path: "b.go", WorktreeStatus: "M", Unstaged: true}}
+	if sBase.EqualState(swapped.Summary()) || sBase.StatusFingerprint == swapped.Summary().StatusFingerprint {
+		t.Fatalf("expected different StatusFingerprint when changed file path swaps")
+	}
+
+	// 2. Staging the same file (same path + DirtyCount=1, different XY status) changes StatusFingerprint.
+	staged := base
+	staged.Files = []ChangedFile{{Path: "a.go", IndexStatus: "M", Staged: true}}
+	if sBase.EqualState(staged.Summary()) || sBase.StatusFingerprint == staged.Summary().StatusFingerprint {
+		t.Fatalf("expected different StatusFingerprint when file moves from unstaged to staged")
+	}
+
+	// 3. Commit / amend without upstream (clean before & after, different HeadOID) changes HeadOID + StatusFingerprint.
+	clean1 := GitRepoInfo{IsRepo: true, Branch: "main", HeadOID: "aaaa1111"}
+	clean2 := GitRepoInfo{IsRepo: true, Branch: "main", HeadOID: "bbbb2222"}
+	if clean1.Summary().EqualState(clean2.Summary()) {
+		t.Fatalf("expected different GitSummary state across commits without upstream")
+	}
+
+	// 4. GitRepoInfoEqual detects per-file numstat changes even when porcelain status is identical.
+	withStats := base
+	withStats.Files = []ChangedFile{{Path: "a.go", WorktreeStatus: "M", Unstaged: true, Additions: 5, Deletions: 2}}
+	if GitRepoInfoEqual(base, withStats) {
+		t.Fatalf("expected GitRepoInfoEqual=false when file numstat changes")
+	}
+
+	// 5. FileDiffEqual distinguishes identical vs modified diffs.
+	d1 := &FileDiff{
+		Path:  "a.go",
+		Hunks: []DiffHunk{{Header: "@@ -1 +1 @@", OldStart: 1, OldCount: 1, NewStart: 1, NewCount: 1, LineIdx: 0}},
+		Lines: []DiffLine{{Kind: DiffAdd, NewLine: 1, Text: "hello"}},
+	}
+	d2 := &FileDiff{
+		Path:  "a.go",
+		Hunks: []DiffHunk{{Header: "@@ -1 +1 @@", OldStart: 1, OldCount: 1, NewStart: 1, NewCount: 1, LineIdx: 0}},
+		Lines: []DiffLine{{Kind: DiffAdd, NewLine: 1, Text: "hello"}},
+	}
+	d3 := &FileDiff{
+		Path:  "a.go",
+		Hunks: []DiffHunk{{Header: "@@ -1 +1 @@", OldStart: 1, OldCount: 1, NewStart: 1, NewCount: 1, LineIdx: 0}},
+		Lines: []DiffLine{{Kind: DiffAdd, NewLine: 1, Text: "world"}},
+	}
+	if !FileDiffEqual(d1, d2) {
+		t.Fatalf("expected identical FileDiffs to be equal")
+	}
+	if FileDiffEqual(d1, d3) {
+		t.Fatalf("expected different FileDiffs not to be equal")
 	}
 }

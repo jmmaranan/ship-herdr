@@ -1197,4 +1197,5 @@ func (a *App) editScrollback() {
 	a.screen.EnablePaste()
 	a.screen.EnableFocus()
 	a.screen.Sync()
+	a.refreshGitOnFocusOrResume(a.bgCtx())
 }

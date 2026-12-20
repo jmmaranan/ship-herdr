@@ -459,7 +459,7 @@ func InspectGitSummary(ctx context.Context, ex Executor, machine, dir string) (G
 	}
 
 	res, err := resolved.Exec(gctx, hc.ExecParams{
-		Argv:    []string{"git", "status", "--porcelain=v2", "--branch", "-z"},
+		Argv:    []string{"git", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"},
 		On:      machine,
 		Cwd:     dir,
 		Timeout: &timeoutSec,
@@ -502,7 +502,7 @@ func InspectRepo(ctx context.Context, exec Executor, machine, dir string) (GitRe
 
 	// 1. Resolve repository root.
 	topRes, err := ex.Exec(ctx, hc.ExecParams{
-		Argv: []string{"git", "rev-parse", "--show-toplevel"},
+		Argv: []string{"git", "--no-optional-locks", "rev-parse", "--show-toplevel"},
 		On:   machine,
 		Cwd:  dir,
 	})
@@ -523,7 +523,7 @@ func InspectRepo(ctx context.Context, exec Executor, machine, dir string) (GitRe
 
 	// 2. Collect branch & changed-file status via porcelain v2 NUL-delimited output.
 	stRes, err := ex.Exec(ctx, hc.ExecParams{
-		Argv: []string{"git", "status", "--porcelain=v2", "--branch", "-z"},
+		Argv: []string{"git", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"},
 		On:   machine,
 		Cwd:  repoRoot,
 	})
@@ -545,11 +545,14 @@ func InspectRepo(ctx context.Context, exec Executor, machine, dir string) (GitRe
 	}
 	info.IsRepo = true
 	info.Root = repoRoot
+	if machine == "" {
+		info.IsWorktree = DetectLocalIsWorktree(repoRoot)
+	}
 
 	// 3. Enrich files with unstaged and staged numstat counts.
 	var unstagedStats, stagedStats map[string][3]int
 	if uRes, uErr := ex.Exec(ctx, hc.ExecParams{
-		Argv: []string{"git", "diff", "--numstat", "-z"},
+		Argv: []string{"git", "--no-optional-locks", "diff", "--numstat", "-z"},
 		On:   machine,
 		Cwd:  repoRoot,
 	}); uErr == nil && uRes.Code != nil && *uRes.Code == 0 {
@@ -558,7 +561,7 @@ func InspectRepo(ctx context.Context, exec Executor, machine, dir string) (GitRe
 		}
 	}
 	if sRes, sErr := ex.Exec(ctx, hc.ExecParams{
-		Argv: []string{"git", "diff", "--cached", "--numstat", "-z"},
+		Argv: []string{"git", "--no-optional-locks", "diff", "--cached", "--numstat", "-z"},
 		On:   machine,
 		Cwd:  repoRoot,
 	}); sErr == nil && sRes.Code != nil && *sRes.Code == 0 {
@@ -659,7 +662,7 @@ func ReadFileDiff(ctx context.Context, exec Executor, machine, repoRoot string, 
 		return FileDiff{}, err
 	}
 
-	argv := []string{"git", "diff", "--no-color"}
+	argv := []string{"git", "--no-optional-locks", "diff", "--no-color"}
 	if staged {
 		argv = append(argv, "--cached")
 	}

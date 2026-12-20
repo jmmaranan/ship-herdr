@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jmmaranan/ship-herdr/internal/hc"
@@ -458,6 +459,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		}
 		a.state.SyncTerminalNotificationState(n.Terminal)
 		a.syncSeenLabels()
+		if prevState == "working" && newState != "working" {
+			a.scheduleEventGitRefresh(ctx, a.workspaceForTerminal(n.Terminal), true)
+		}
 
 	case "turn":
 		var d struct {
@@ -474,6 +478,9 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 		prevTurn := t.Turn
 		t.Turn = d.Turn
 		a.state.TouchTerminalActivity(n.Terminal, uint64(time.Now().UnixMilli()))
+		if d.Turn > prevTurn {
+			a.scheduleEventGitRefresh(ctx, a.workspaceForTerminal(n.Terminal), true)
+		}
 		visible := a.isTerminalVisible(n.Terminal)
 		if a.windowFocused && visible {
 			a.syncSeenLabels()
@@ -581,12 +588,17 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 			return
 		}
 		if t := a.state.Terminals[n.Terminal]; t != nil {
+			prevEffCwd := strings.TrimSpace(t.EffectiveCwd())
 			t.Foreground = fg
 			a.state.TouchTerminalActivity(n.Terminal, uint64(time.Now().UnixMilli()))
 			var awaitingRestart bool
 			var targetPane *state.Pane
-			if _, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok && pane != nil {
+			var owningWS *state.Workspace
+			if loc, pane, ok := a.state.FindPaneByTerminal(n.Terminal); ok && pane != nil {
 				targetPane = pane
+				if loc.WorkspaceIdx >= 0 && loc.WorkspaceIdx < len(a.state.Workspaces) {
+					owningWS = a.state.Workspaces[loc.WorkspaceIdx]
+				}
 				if fg != nil && fg.Cwd != "" {
 					pane.LastKnownCwd = fg.Cwd
 					if _, _, fp := a.state.FocusedPane(); fp != nil && fp.ID == pane.ID {
@@ -594,6 +606,16 @@ func (a *App) applySingleEvent(ctx context.Context, n hc.EventNotification) {
 					}
 				}
 				awaitingRestart = pane.AwaitingRestartForeground
+			}
+			newEffCwd := strings.TrimSpace(t.EffectiveCwd())
+			if owningWS != nil && newEffCwd != "" && newEffCwd != prevEffCwd {
+				activeWS := a.state.CurrentWorkspace()
+				isActive := activeWS != nil && activeWS.ID == owningWS.ID
+				dir, machine := a.workspaceGitTarget(owningWS, isActive)
+				targetKey := machine + "|" + dir
+				if tr := a.ensureGitTracker(); tr.lastTarget[owningWS.ID] != targetKey {
+					a.refreshWorkspaceGit(owningWS, isActive, true)
+				}
 			}
 			if awaitingRestart && isTerminalAtBareShell(t) {
 				targetPane.AwaitingRestartForeground = false

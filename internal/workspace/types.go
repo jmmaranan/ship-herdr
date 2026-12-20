@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"os"
 	"os/exec"
@@ -232,17 +233,34 @@ type FilePreview struct {
 	Image      *ImagePreview
 }
 
-// GitSummary is a lightweight snapshot of a workspace's git branch, dirty count, and upstream delta.
+// GitSummary is a lightweight snapshot of a workspace's git branch, dirty count,
+// upstream delta, HEAD OID, and porcelain status fingerprint.
 type GitSummary struct {
-	IsRepo     bool
-	IsWorktree bool
-	Branch     string
-	HeadOID    string
-	Detached   bool
-	DirtyCount int
-	Ahead      int
-	Behind     int
-	UpdatedAt  time.Time
+	IsRepo            bool
+	IsWorktree        bool
+	Branch            string
+	HeadOID           string
+	Detached          bool
+	DirtyCount        int
+	Ahead             int
+	Behind            int
+	StatusFingerprint uint64
+	UpdatedAt         time.Time
+}
+
+// EqualState reports whether two GitSummary snapshots represent the same repository state
+// (ignoring UpdatedAt). Any commit, amend, branch switch, upstream delta, stage/unstage,
+// or changed-file swap produces a different HeadOID or StatusFingerprint.
+func (s GitSummary) EqualState(other GitSummary) bool {
+	return s.IsRepo == other.IsRepo &&
+		s.IsWorktree == other.IsWorktree &&
+		s.Branch == other.Branch &&
+		s.HeadOID == other.HeadOID &&
+		s.Detached == other.Detached &&
+		s.DirtyCount == other.DirtyCount &&
+		s.Ahead == other.Ahead &&
+		s.Behind == other.Behind &&
+		s.StatusFingerprint == other.StatusFingerprint
 }
 
 // GitRepoInfo summarizes repository metadata and changed files from git status/diff.
@@ -273,16 +291,102 @@ func (r GitRepoInfo) Summary() GitSummary {
 		}
 	}
 	return GitSummary{
-		IsRepo:     true,
-		IsWorktree: r.IsWorktree,
-		Branch:     branch,
-		HeadOID:    r.HeadOID,
-		Detached:   r.Detached,
-		DirtyCount: len(r.Files),
-		Ahead:      r.Ahead,
-		Behind:     r.Behind,
-		UpdatedAt:  time.Now(),
+		IsRepo:            true,
+		IsWorktree:        r.IsWorktree,
+		Branch:            branch,
+		HeadOID:           r.HeadOID,
+		Detached:          r.Detached,
+		DirtyCount:        len(r.Files),
+		Ahead:             r.Ahead,
+		Behind:            r.Behind,
+		StatusFingerprint: computeGitStatusFingerprint(r),
+		UpdatedAt:         time.Now(),
 	}
+}
+
+func computeGitStatusFingerprint(r GitRepoInfo) uint64 {
+	h := fnv.New64a()
+	writeField := func(s string) {
+		_, _ = h.Write([]byte(s))
+		_, _ = h.Write([]byte{0})
+	}
+	writeField(r.HeadOID)
+	writeField(r.Branch)
+	if r.Detached {
+		writeField("1")
+	} else {
+		writeField("0")
+	}
+	writeField(fmt.Sprintf("%d:%d", r.Ahead, r.Behind))
+	for _, f := range r.Files {
+		writeField(f.Path)
+		writeField(f.OrigPath)
+		writeField(f.IndexStatus)
+		writeField(f.WorktreeStatus)
+		var flags byte
+		if f.Untracked {
+			flags |= 1
+		}
+		if f.Staged {
+			flags |= 2
+		}
+		if f.Unstaged {
+			flags |= 4
+		}
+		_, _ = h.Write([]byte{flags, 0})
+	}
+	return h.Sum64()
+}
+
+// GitRepoInfoEqual reports whether two GitRepoInfo snapshots have identical metadata
+// and changed-file entries (including per-file numstat additions/deletions/binary flags).
+func GitRepoInfoEqual(a, b GitRepoInfo) bool {
+	if a.IsRepo != b.IsRepo ||
+		a.IsWorktree != b.IsWorktree ||
+		a.Root != b.Root ||
+		a.Branch != b.Branch ||
+		a.HeadOID != b.HeadOID ||
+		a.Detached != b.Detached ||
+		a.Ahead != b.Ahead ||
+		a.Behind != b.Behind ||
+		len(a.Files) != len(b.Files) {
+		return false
+	}
+	for i := range a.Files {
+		if a.Files[i] != b.Files[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// FileDiffEqual reports whether two FileDiff pointers contain identical diff content.
+func FileDiffEqual(a, b *FileDiff) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.Path != b.Path ||
+		a.Staged != b.Staged ||
+		a.Binary != b.Binary ||
+		a.Truncated != b.Truncated ||
+		len(a.Hunks) != len(b.Hunks) ||
+		len(a.Lines) != len(b.Lines) {
+		return false
+	}
+	for i := range a.Hunks {
+		if a.Hunks[i] != b.Hunks[i] {
+			return false
+		}
+	}
+	for i := range a.Lines {
+		if a.Lines[i] != b.Lines[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // ChangedFile represents a single modified, staged, renamed, conflicted, or untracked path.
