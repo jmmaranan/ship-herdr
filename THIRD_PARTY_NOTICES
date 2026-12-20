@@ -349,7 +349,7 @@ SOFTWARE.
 
 
 ================================================================================
-github.com/charmbracelet/x/ansi (v0.12.0)
+github.com/charmbracelet/x/ansi (v0.12.1)
 ================================================================================
 
 --- LICENSE ---
@@ -977,7 +977,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 
 ================================================================================
-github.com/mattn/go-runewidth (v0.0.32)
+github.com/mattn/go-runewidth (v0.0.33)
 ================================================================================
 
 --- LICENSE ---
@@ -1207,7 +1207,7 @@ shall terminate as of the date such litigation is filed.
 
 
 ================================================================================
-golang.org/x/term (v0.48.0)
+golang.org/x/term (v0.49.0)
 ================================================================================
 
 --- LICENSE ---
