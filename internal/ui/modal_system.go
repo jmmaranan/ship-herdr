@@ -1151,13 +1151,16 @@ func renderReportModal(
 	if r != nil && r.HasCrash {
 		title = "Crash Recovery · Report Issue"
 	}
-	footerWide := "tab edit title  j/k/g/G scroll  s submit gh  b browser  c copy  e $EDITOR  esc close"
-	footerCompact := "s gh · b web · c copy · e edit · esc"
+	footerWide := "tab edit title  j/k/g/G scroll  s submit gh  b browser  c copy  e $EDITOR  t troubleshoot  esc close"
+	footerCompact := "s gh · b web · c copy · t agent · esc"
 	if r != nil && r.HasCrash {
-		footerWide = "tab title  j/k/g/G scroll  s submit gh  b browser  c copy  e $EDITOR  d dismiss  esc close"
-		footerCompact = "s gh · b web · c copy · d dismiss · esc"
+		footerWide = "tab title  j/k/g/G scroll  s submit gh  b browser  c copy  e edit  t agent  d dismiss  esc"
+		footerCompact = "s gh · b web · c copy · t agent · d dismiss"
 	}
-	if r != nil && r.ConfirmAction != "" {
+	if r != nil && r.PickingAgent {
+		footerWide = "↑↓/j/k select  1-9/enter launch local agent  esc back"
+		footerCompact = "↑↓ · enter launch · esc back"
+	} else if r != nil && r.ConfirmAction != "" {
 		footerWide = "y/enter confirm  n/esc cancel"
 		footerCompact = "y/enter ok · n/esc cancel"
 	} else if r != nil && r.EditingTitle {
@@ -1239,6 +1242,9 @@ func renderReportModal(
 		statusText := ""
 		statusStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0)
 		switch {
+		case r.PickingAgent:
+			statusText = "Choose a local coding agent to troubleshoot diagnostics.md (local-only, no auto-PR/submit):"
+			statusStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Accent).Bold(true)
 		case r.ConfirmAction == "submit_gh":
 			statusText = "⚠ Submit publicly to jmmaranan/ship-herdr via gh? [y/Enter] Confirm  [n/Esc] Cancel"
 			statusStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Yellow).Bold(true)
@@ -1283,8 +1289,44 @@ func renderReportModal(
 		y++
 	}
 
-	// 3. Preview header + scrollable sanitized Markdown body.
-	if y+1 < contentBottom {
+	// 3. Inline local agent picker OR preview header + scrollable sanitized Markdown body.
+	if r.PickingAgent && y < contentBottom {
+		pickerBg := pal.Surface0
+		pickerH := contentBottom - y
+		if pickerH < 1 {
+			pickerH = 1
+		}
+		fillRect(screen, layout.Rect{X: inner.X + 2, Y: y, W: contentW, H: pickerH}, ' ', tcell.StyleDefault.Background(pickerBg).Foreground(pal.Text))
+		for i, ag := range r.Agents {
+			if i >= pickerH {
+				break
+			}
+			rowY := y + i
+			selected := i == r.AgentSelected
+			rowBg := pickerBg
+			rowFg := pal.Text
+			if selected {
+				rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHighest)
+				rowFg = pal.Accent
+			}
+			fillRect(screen, layout.Rect{X: inner.X + 2, Y: rowY, W: contentW, H: 1}, ' ', tcell.StyleDefault.Background(rowBg).Foreground(rowFg))
+			prefix := "  "
+			if selected {
+				prefix = "› "
+			}
+			num := ""
+			if i < 9 {
+				num = fmt.Sprintf("[%d] ", i+1)
+			}
+			label := fmt.Sprintf("%s%s%s (%s)", prefix, num, ag.Name, ag.Bin)
+			drawText(screen, inner.X+3, rowY, maxInt(1, contentW-2), label, tcell.StyleDefault.Background(rowBg).Foreground(rowFg).Bold(selected))
+			mg.Rows = append(mg.Rows, HitRow{
+				Index: i,
+				Addr:  ag.Key,
+				Rect:  layout.Rect{X: inner.X + 2, Y: rowY, W: contentW, H: 1},
+			})
+		}
+	} else if y+1 < contentBottom {
 		previewW := maxInt(8, contentW-2)
 		wrapped := ReportPreviewWrappedLines(r, previewW)
 		previewHeaderY := y
@@ -1333,13 +1375,18 @@ func renderReportModal(
 	// 4. Bottom action bar.
 	if actionBarH > 0 {
 		var btns []modalActionBtn
-		switch r.ConfirmAction {
-		case "submit_gh":
+		switch {
+		case r.PickingAgent:
+			btns = []modalActionBtn{
+				{"report:agent_launch", HotkeyChip{KeyHint: "↵", Label: "Launch", HotkeyIdx: -1, Tone: ChipPrimary, Compact: compact}},
+				{"report:agent_cancel", HotkeyChip{KeyHint: "esc", Label: "Back", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+			}
+		case r.ConfirmAction == "submit_gh":
 			btns = []modalActionBtn{
 				{"report:confirm_yes", HotkeyChip{KeyHint: "y", Label: "Confirm Submit", HotkeyIdx: -1, Tone: ChipSuccessFill, Compact: compact}},
 				{"report:confirm_no", HotkeyChip{KeyHint: "n", Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
 			}
-		case "dismiss_crash":
+		case r.ConfirmAction == "dismiss_crash":
 			btns = []modalActionBtn{
 				{"report:confirm_yes", HotkeyChip{KeyHint: "y", Label: "Confirm Dismiss", HotkeyIdx: -1, Tone: ChipDangerFill, Compact: compact}},
 				{"report:confirm_no", HotkeyChip{KeyHint: "n", Label: "Cancel", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
@@ -1357,6 +1404,7 @@ func renderReportModal(
 				{"report:browser", HotkeyChip{KeyHint: "b", Label: "Browser", HotkeyIdx: -1, Tone: ChipActive, Compact: compact}},
 				{"report:copy", HotkeyChip{KeyHint: "c", Label: "Copy", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
 				{"report:edit", HotkeyChip{KeyHint: "e", Label: "Edit", HotkeyIdx: -1, Tone: ChipIdle, Compact: compact}},
+				{"report:troubleshoot", HotkeyChip{KeyHint: "t", Label: "Troubleshoot", HotkeyIdx: -1, Tone: ChipPrimaryTonal, Compact: compact}},
 			}
 			if r.HasCrash {
 				btns = append(btns, modalActionBtn{

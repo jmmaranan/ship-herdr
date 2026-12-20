@@ -29,21 +29,22 @@ const (
 
 // Info describes a recognized agent, shell, or CLI program running in a terminal.
 type Info struct {
-	Key           string      // canonical key, e.g. "claude", "codex", "gemini", "nvim", "shell"
-	Name          string      // display name, e.g. "Claude Code", "Codex", "Gemini"
-	UnicodeIcon   rune        // guaranteed 1-cell-wide Unicode icon
-	NerdIcon      rune        // Nerd Font icon
-	Color         tcell.Color // brand accent color (ColorDefault falls back to theme)
-	Run           []string    // default launch argv for Quick Agent Launcher
-	PromptFlag    string      // flag preceding an initial interactive task prompt (empty = positional)
-	PromptAliases []string    // existing trailing flags that already consume the task prompt arg
-	ModelFlag     string      // flag preceding an explicit model ID (e.g. "--model")
-	ModelAliases  []string    // alternate model flags recognized for dedup/extraction (e.g. "-m")
-	Models        []string    // curated starter model presets for interactive picking
-	ResumeArgs    []string    // template argv with "{id}" placeholder for native session resume (e.g. ["--resume", "{id}"])
-	ContinueArgs  []string    // sole-pane fallback argv when no exact session ID is known (e.g. ["--continue"])
-	IsAgent       bool
-	IsShell       bool
+	Key                       string      // canonical key, e.g. "claude", "codex", "gemini", "nvim", "shell"
+	Name                      string      // display name, e.g. "Claude Code", "Codex", "Gemini"
+	UnicodeIcon               rune        // guaranteed 1-cell-wide Unicode icon
+	NerdIcon                  rune        // Nerd Font icon
+	Color                     tcell.Color // brand accent color (ColorDefault falls back to theme)
+	Run                       []string    // default launch argv for Quick Agent Launcher
+	PromptFlag                string      // flag preceding an initial interactive task prompt (empty = positional)
+	PromptAliases             []string    // existing trailing flags that already consume the task prompt arg
+	SupportsInteractivePrompt bool        // verified to accept an interactive initial prompt (via PromptFlag or positional)
+	ModelFlag                 string      // flag preceding an explicit model ID (e.g. "--model")
+	ModelAliases              []string    // alternate model flags recognized for dedup/extraction (e.g. "-m")
+	Models                    []string    // curated starter model presets for interactive picking
+	ResumeArgs                []string    // template argv with "{id}" placeholder for native session resume (e.g. ["--resume", "{id}"])
+	ContinueArgs              []string    // sole-pane fallback argv when no exact session ID is known (e.g. ["--continue"])
+	IsAgent                   bool
+	IsShell                   bool
 }
 
 // Icon returns the glyph for style (or 0 when disabled).
@@ -115,16 +116,16 @@ var catalog = []entry{
 	// --- AI Coding Agents ---
 	// ModelFlag / ModelAliases are populated ONLY for CLIs whose flags are verified
 	// (e.g. amp uses `-m` for --mode, aider uses `-m` for --message, crush/kiro top-level reject --model).
-	{info: Info{Key: "claude", Name: "Claude Code", UnicodeIcon: '✻', NerdIcon: '\U000f06a9', Color: rgb(217, 119, 87), Run: []string{"claude"}, ModelFlag: "--model", Models: []string{"opus", "sonnet", "haiku"}, ResumeArgs: []string{"--resume", "{id}"}, ContinueArgs: []string{"--continue"}, IsAgent: true}, match: []string{"claude-code"}},
-	{info: Info{Key: "codex", Name: "Codex", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(16, 163, 127), Run: []string{"codex", "--no-daemon"}, ModelFlag: "--model", ModelAliases: []string{"-m"}, ResumeArgs: []string{"resume", "{id}"}, ContinueArgs: []string{"resume", "--last"}, IsAgent: true}},
-	{info: Info{Key: "gemini", Name: "Gemini", UnicodeIcon: '✦', NerdIcon: '\U000f04ce', Color: rgb(142, 117, 178), Run: []string{"gemini"}, ModelFlag: "--model", ModelAliases: []string{"-m"}, ResumeArgs: []string{"--resume", "{id}"}, IsAgent: true}, match: []string{"gemini-cli"}},
-	{info: Info{Key: "antigravity", Name: "Antigravity", UnicodeIcon: '✧', NerdIcon: '\U000f04ce', Color: rgb(66, 133, 244), Run: []string{"agy"}, PromptFlag: "--prompt-interactive", PromptAliases: []string{"-i", "-p", "--print", "--prompt"}, ModelFlag: "--model", ResumeArgs: []string{"--conversation", "{id}"}, ContinueArgs: []string{"--continue"}, IsAgent: true}, match: []string{"agy"}},
-	{info: Info{Key: "opencode", Name: "OpenCode", UnicodeIcon: '◈', NerdIcon: '\U000f06a9', Color: rgb(96, 165, 250), Run: []string{"opencode"}, PromptFlag: "--prompt", ResumeArgs: []string{"--session", "{id}"}, IsAgent: true}},
+	{info: Info{Key: "claude", Name: "Claude Code", UnicodeIcon: '✻', NerdIcon: '\U000f06a9', Color: rgb(217, 119, 87), Run: []string{"claude"}, SupportsInteractivePrompt: true, ModelFlag: "--model", Models: []string{"opus", "sonnet", "haiku"}, ResumeArgs: []string{"--resume", "{id}"}, ContinueArgs: []string{"--continue"}, IsAgent: true}, match: []string{"claude-code"}},
+	{info: Info{Key: "codex", Name: "Codex", UnicodeIcon: '◎', NerdIcon: '\U000f06a9', Color: rgb(16, 163, 127), Run: []string{"codex", "--no-daemon"}, SupportsInteractivePrompt: true, ModelFlag: "--model", ModelAliases: []string{"-m"}, ResumeArgs: []string{"resume", "{id}"}, ContinueArgs: []string{"resume", "--last"}, IsAgent: true}},
+	{info: Info{Key: "gemini", Name: "Gemini", UnicodeIcon: '✦', NerdIcon: '\U000f04ce', Color: rgb(142, 117, 178), Run: []string{"gemini"}, SupportsInteractivePrompt: true, ModelFlag: "--model", ModelAliases: []string{"-m"}, ResumeArgs: []string{"--resume", "{id}"}, IsAgent: true}, match: []string{"gemini-cli"}},
+	{info: Info{Key: "antigravity", Name: "Antigravity", UnicodeIcon: '✧', NerdIcon: '\U000f04ce', Color: rgb(66, 133, 244), Run: []string{"agy"}, PromptFlag: "--prompt-interactive", PromptAliases: []string{"-i", "-p", "--print", "--prompt"}, SupportsInteractivePrompt: true, ModelFlag: "--model", ResumeArgs: []string{"--conversation", "{id}"}, ContinueArgs: []string{"--continue"}, IsAgent: true}, match: []string{"agy"}},
+	{info: Info{Key: "opencode", Name: "OpenCode", UnicodeIcon: '◈', NerdIcon: '\U000f06a9', Color: rgb(96, 165, 250), Run: []string{"opencode"}, PromptFlag: "--prompt", SupportsInteractivePrompt: true, ResumeArgs: []string{"--session", "{id}"}, IsAgent: true}},
 	{info: Info{Key: "pi", Name: "Pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(245, 158, 11), Run: []string{"pi"}, ModelFlag: "--model", ResumeArgs: []string{"--session", "{id}"}, IsAgent: true}},
 	{info: Info{Key: "pig", Name: "PiG", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(244, 114, 182), Run: []string{"pig"}, IsAgent: true}},
 	{info: Info{Key: "omp", Name: "oh-my-pi", UnicodeIcon: 'π', NerdIcon: '\U000f06a9', Color: rgb(251, 191, 36), Run: []string{"omp"}, ResumeArgs: []string{"--resume={id}"}, IsAgent: true}, match: []string{"oh-my-pi"}},
 	{info: Info{Key: "cursor", Name: "Cursor", UnicodeIcon: '▸', NerdIcon: '\U000f06a9', Color: rgb(229, 231, 235), Run: []string{"agent"}, IsAgent: true}, match: []string{"agent", "cursor-agent"}},
-	{info: Info{Key: "copilot", Name: "Copilot", UnicodeIcon: '⌘', NerdIcon: '\uf4b8', Color: rgb(167, 139, 250), Run: []string{"copilot"}, PromptFlag: "--interactive", PromptAliases: []string{"-i", "-p", "--prompt"}, ModelFlag: "--model", ResumeArgs: []string{"--resume={id}"}, IsAgent: true}, match: []string{"github-copilot"}},
+	{info: Info{Key: "copilot", Name: "Copilot", UnicodeIcon: '⌘', NerdIcon: '\uf4b8', Color: rgb(167, 139, 250), Run: []string{"copilot"}, PromptFlag: "--interactive", PromptAliases: []string{"-i", "-p", "--prompt"}, SupportsInteractivePrompt: true, ModelFlag: "--model", ResumeArgs: []string{"--resume={id}"}, IsAgent: true}, match: []string{"github-copilot"}},
 	{info: Info{Key: "amp", Name: "Amp", UnicodeIcon: '↯', NerdIcon: '\uf0e7', Color: rgb(251, 191, 36), Run: []string{"amp"}, ModelFlag: "--model", IsAgent: true}},
 	{info: Info{Key: "grok", Name: "Grok", UnicodeIcon: '✕', NerdIcon: '\U000f06a9', Color: rgb(226, 232, 240), Run: []string{"grok"}, ModelFlag: "--model", ModelAliases: []string{"-m"}, IsAgent: true}, match: []string{"grok-build"}},
 	{info: Info{Key: "goose", Name: "goose", UnicodeIcon: '❖', NerdIcon: '\U000f06a9', Color: rgb(45, 212, 191), Run: []string{"goose"}, IsAgent: true}},
@@ -886,6 +887,21 @@ func StartableAgents() []Info {
 		}
 		return out[i].Key < out[j].Key
 	})
+	return out
+}
+
+// TroubleshootAgents returns the subset of StartableAgents verified to accept an
+// interactive initial prompt (either via SupportsInteractivePrompt or an explicit PromptFlag).
+// Agents whose CLIs interpret bare arguments as subcommands or filenames (e.g. amp, crush,
+// aider, goose, kiro) are excluded so local troubleshooting launches never fail on argv parsing.
+func TroubleshootAgents() []Info {
+	all := StartableAgents()
+	out := make([]Info, 0, len(all))
+	for _, a := range all {
+		if a.SupportsInteractivePrompt || strings.TrimSpace(a.PromptFlag) != "" {
+			out = append(out, a)
+		}
+	}
 	return out
 }
 

@@ -5294,6 +5294,7 @@ func TestRenderReportModalDesktopAndMobile(t *testing.T) {
 		"report:browser":       false,
 		"report:copy":          false,
 		"report:edit":          false,
+		"report:troubleshoot":  false,
 		"report:dismiss_crash": false,
 		"report:close":         false,
 	}
@@ -5344,5 +5345,34 @@ func TestRenderReportModalDesktopAndMobile(t *testing.T) {
 	}
 	if !hasYes || !hasNo {
 		t.Errorf("confirm ModalReport missing confirm_yes/confirm_no buttons: %+v", gConf.Modal.Buttons)
+	}
+
+	// Inline local agent picker replaces preview with selectable agent rows and Launch/Back buttons.
+	st.Modal.Report.ConfirmAction = ""
+	st.Modal.Report.PickingAgent = true
+	st.Modal.Report.Agents = []state.ReportAgentOption{
+		{Key: "claude", Name: "Claude Code", Bin: "claude"},
+		{Key: "antigravity", Name: "Antigravity", Bin: "agy"},
+	}
+	st.Modal.Report.AgentSelected = 1
+	gPick := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+	txtPick := screenText(sim)
+	if !strings.Contains(txtPick, "Claude Code") || !strings.Contains(txtPick, "Antigravity") || !strings.Contains(txtPick, "Launch") {
+		t.Errorf("agent picker ModalReport missing agent entries/Launch:\n%s", txtPick)
+	}
+	if len(gPick.Modal.Rows) != 2 {
+		t.Errorf("expected 2 clickable agent rows, got %d", len(gPick.Modal.Rows))
+	}
+	var hasLaunch, hasCancel bool
+	for _, b := range gPick.Modal.Buttons {
+		if b.ID == "report:agent_launch" {
+			hasLaunch = true
+		}
+		if b.ID == "report:agent_cancel" {
+			hasCancel = true
+		}
+	}
+	if !hasLaunch || !hasCancel {
+		t.Errorf("agent picker missing launch/cancel buttons: %+v", gPick.Modal.Buttons)
 	}
 }

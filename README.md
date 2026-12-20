@@ -206,6 +206,7 @@ ship recipe run fullstack --here --task "Implement OAuth refresh" --cwd ~/code/m
 # Diagnostics & sanitized bug/crash reporting (in-TUI via Command Palette / Ship Menu, or CLI)
 ship doctor --report
 ship report --preview          # read-only sanitized Markdown bundle (doctor + recent errors + crash)
+ship report --troubleshoot     # launch a local coding agent in a private ship-diag-* folder to triage locally
 ship report --crash --gh       # inspect and submit a pending crash report via authenticated gh CLI
 ```
 
@@ -245,7 +246,7 @@ ship unread t7 [--off|--toggle]
 ship do pane.split --direction down --focus false
 ship commands                  # list all 'ship do' commands offline
 ship doctor [--report|--json]  # check hc daemon, socket, config, terminal & agent health
-ship report [--crash|--preview|--copy|--browser|--gh|--edit|--tui] # build, preview, copy, or submit sanitized bug/crash report
+ship report [--crash|--preview|--copy|--browser|--gh|--edit|--tui|--troubleshoot [--agent <key>]] # build, preview, troubleshoot, copy, or submit sanitized bug/crash report
 ship prompt --title "Tag" "Release version?"   # interactive text prompt in TUI
 ship pick --title "Env" dev staging prod       # interactive filterable picker in TUI
 ship skill install [--target claude|codex|gemini|agy|agents|all] [--force] # install/update ship-herdr agent skill
@@ -282,7 +283,7 @@ models = ["fast", "deep"]
 ```
 
 - Full `config.toml` & `[agents.<key>]` reference: [**Configuration**](https://github.com/jmmaranan/ship-herdr/wiki/Configuration)
-- **Error logs & crash recovery:** Pre-scrubbed diagnostic logs (`errors.jsonl`) and crash traces (`last-crash.md`) are stored locally under `$XDG_STATE_HOME/ship-herdr/logs/` (override with `SHIP_LOG_DIR`, `0700`/`0600`). On the next launch after a panic, `ship` opens the interactive **Report Issue** modal (also available anytime via Command Palette `Report Issue`, Ship Menu `r`, `ship do app.report_issue`, or `ship report`) so you can inspect, edit in `$EDITOR`, copy, open a pre-filled GitHub issue form, or submit via your authenticated `gh` CLI. No background telemetry is ever sent automatically.
+- **Error logs & crash recovery:** Pre-scrubbed diagnostic logs (`errors.jsonl`) and crash traces (`last-crash.md`) are stored locally under `$XDG_STATE_HOME/ship-herdr/logs/` (override with `SHIP_LOG_DIR`, `0700`/`0600`). On the next launch after a panic, `ship` opens the interactive **Report Issue** modal (also available anytime via Command Palette `Report Issue`, Ship Menu `r`, `ship do app.report_issue`, or `ship report`) so you can inspect, edit in `$EDITOR`, copy, open a pre-filled GitHub issue form, submit via your authenticated `gh` CLI (with confirmation), or press **`t`** (`ship report --troubleshoot [--agent <key>]`) to launch a local-only coding agent inside a private `0700` `ship-diag-*` folder for Phase 1 local triage before drafting any issue. No background telemetry is ever sent automatically.
 - **Mouse forwarding:** When a pane app enables mouse tracking (`?9`/`?1000`/`?1002`/`?1003` with X10, UTF-8 `?1005`, SGR `?1006`, URXVT `?1015`, or SGR-Pixels `?1016`, e.g. `terminal-browser`, `nvim`, `htop`), clicks, drags, wheel, hover, and non-link `Ctrl+Click` are forwarded to the app; `Ctrl+Click` / `Alt+Click` on URLs, OSC 8 links, and `file:line` refs still open in `ship`, **`Shift+Click` / `Shift+Drag`** bypasses forwarding to select text, and **`Shift+Wheel`** on non-fullscreen panes scrolls `ship`'s pane scrollback.
 - Multi-pane `[[recipe]]` & Squad templates: [**Squads & Recipes**](https://github.com/jmmaranan/ship-herdr/wiki/Squads-and-Recipes)
 - Per-repository `.ship.toml` worktree hooks (`copy_files`, `setup_cmd`; local `.ship.toml` must live inside the repo — symlinks pointing outside are ignored): [**Remote SSH & Worktrees**](https://github.com/jmmaranan/ship-herdr/wiki/Remote-SSH-and-Worktrees)

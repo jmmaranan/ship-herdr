@@ -412,6 +412,14 @@ const (
 	LauncherModel                      // pick or type a per-agent --model value (^l)
 )
 
+// ReportAgentOption describes a locally installed coding agent offered in the
+// ModalReport troubleshooting agent picker.
+type ReportAgentOption struct {
+	Key  string
+	Name string
+	Bin  string
+}
+
 // ReportModalState stores UI state for the in-TUI sanitized bug/crash report modal (ModalReport).
 type ReportModalState struct {
 	Title         string
@@ -429,6 +437,9 @@ type ReportModalState struct {
 	GHChecking    bool
 	Submitting    bool
 	ConfirmAction string // "", "submit_gh", or "dismiss_crash"
+	PickingAgent  bool
+	Agents        []ReportAgentOption
+	AgentSelected int
 	CreatedURL    string
 	Error         string
 	BundleTrunc   bool

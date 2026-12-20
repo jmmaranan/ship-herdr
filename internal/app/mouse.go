@@ -2062,10 +2062,10 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			a.handlePaneListModalAction(ctx, m, b.ID)
 		case "board:search", "board:shelved", "board:all", "board:focus", "board:resume", "board:yes", "board:no", "board:reply", "board:interrupt", "board:pin", "board:settle", "board:snooze":
 			a.handleBoardModalAction(ctx, m, b.ID)
-		case "report:focus_title", "report:submit_gh", "report:browser", "report:copy", "report:edit", "report:dismiss_crash", "report:close":
-			a.handleReportModalAction(ctx, m, b.ID)
 		default:
-			if strings.HasPrefix(b.ID, "board:col:") {
+			if strings.HasPrefix(b.ID, "report:") {
+				a.handleReportModalAction(ctx, m, b.ID)
+			} else if strings.HasPrefix(b.ID, "board:col:") {
 				a.handleBoardModalAction(ctx, m, b.ID)
 			} else if strings.HasPrefix(b.ID, "model:preset:") {
 				if idx, err := strconv.Atoi(strings.TrimPrefix(b.ID, "model:preset:")); err == nil {
@@ -2134,6 +2134,11 @@ func (a *App) activateModalRow(ctx context.Context, m *state.ModalState, rowIdx 
 	case state.ModalSettings:
 		m.Selected = rowIdx
 		a.adjustSettingRow(ctx, m, +1)
+	case state.ModalReport:
+		if m.Report != nil && m.Report.PickingAgent {
+			m.Report.AgentSelected = rowIdx
+			a.launchSelectedTroubleshootAgent(ctx, m, rowIdx)
+		}
 	case state.ModalMachines:
 		if m.Selected == rowIdx {
 			a.openSelectedMachine(ctx, m)

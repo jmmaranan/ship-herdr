@@ -408,7 +408,11 @@ _ship_completions() {
       COMPREPLY=( $(compgen -W "--report --json --text --help" -- "$cur") )
       ;;
     report)
-      COMPREPLY=( $(compgen -W "--crash --preview --copy --browser --gh --edit --title --tui --yes -y --json --help" -- "$cur") )
+      if [[ "$prev" == "--agent" ]]; then
+        COMPREPLY=( $(compgen -W "claude codex gemini agy opencode copilot" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "--crash --preview --copy --browser --gh --edit --title --tui --troubleshoot --agent --yes -y --json --help" -- "$cur") )
+      fi
       ;;
     prompt)
       COMPREPLY=( $(compgen -W "--title --default --timeout --json --text --help" -- "$cur") )
@@ -868,6 +872,8 @@ _ship() {
             '--edit[Inspect or edit sanitized bundle in $EDITOR]' \
             '--title[Override issue title]:title:' \
             '--tui[Open interactive Report Issue modal in running ship TUI]' \
+            '--troubleshoot[Launch local-only coding agent in private ship-diag-* dir]' \
+            '--agent[Local agent key for --troubleshoot]:agent:(claude codex gemini agy opencode copilot)' \
             '(-y --yes)'{-y,--yes}'[Skip interactive confirmation for --gh or --browser]' \
             '--json[Output structured JSON bundle]' \
             '(-h --help)'{-h,--help}'[Show help]'
@@ -1156,6 +1162,8 @@ complete -c ship -n '__fish_seen_subcommand_from report' -l gh -d 'Submit via au
 complete -c ship -n '__fish_seen_subcommand_from report' -l edit -d 'Inspect or edit sanitized bundle in $EDITOR'
 complete -c ship -n '__fish_seen_subcommand_from report' -l title -r -d 'Override issue title'
 complete -c ship -n '__fish_seen_subcommand_from report' -l tui -d 'Open interactive Report Issue modal in running ship TUI'
+complete -c ship -n '__fish_seen_subcommand_from report' -l troubleshoot -d 'Launch local-only coding agent in private ship-diag-* dir'
+complete -c ship -n '__fish_seen_subcommand_from report' -l agent -r -a 'claude codex gemini agy opencode copilot' -d 'Local agent key for --troubleshoot'
 complete -c ship -n '__fish_seen_subcommand_from report' -s y -l yes -d 'Skip interactive confirmation for --gh or --browser'
 complete -c ship -n '__fish_seen_subcommand_from report' -l json -d 'Output structured JSON bundle'
 complete -c ship -n '__fish_seen_subcommand_from prompt' -l title -r -d 'Dialog title'

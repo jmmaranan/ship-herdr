@@ -216,6 +216,43 @@ func (a *App) handleReportModalKey(ctx context.Context, m *state.ModalState, ev 
 		return
 	}
 
+	if r.PickingAgent {
+		switch ev.Key() {
+		case tcell.KeyEscape:
+			r.PickingAgent = false
+		case tcell.KeyUp:
+			if r.AgentSelected > 0 {
+				r.AgentSelected--
+			}
+		case tcell.KeyDown:
+			if r.AgentSelected+1 < len(r.Agents) {
+				r.AgentSelected++
+			}
+		case tcell.KeyEnter:
+			a.launchSelectedTroubleshootAgent(ctx, m, r.AgentSelected)
+		case tcell.KeyRune:
+			switch ch := ev.Rune(); {
+			case ch == 'q':
+				r.PickingAgent = false
+			case ch == 'k':
+				if r.AgentSelected > 0 {
+					r.AgentSelected--
+				}
+			case ch == 'j':
+				if r.AgentSelected+1 < len(r.Agents) {
+					r.AgentSelected++
+				}
+			case ch >= '1' && ch <= '9':
+				idx := int(ch - '1')
+				if idx < len(r.Agents) {
+					r.AgentSelected = idx
+					a.launchSelectedTroubleshootAgent(ctx, m, idx)
+				}
+			}
+		}
+		return
+	}
+
 	if r.ConfirmAction != "" {
 		switch ev.Key() {
 		case tcell.KeyEscape:
@@ -319,6 +356,8 @@ func (a *App) handleReportModalKey(ctx context.Context, m *state.ModalState, ev 
 			a.reportCopyBundle(m)
 		case 'e', 'E':
 			a.reportEditInEditor(m)
+		case 't', 'T':
+			_ = a.startTroubleshootFromReport(ctx, m, "")
 		case 'd', 'D':
 			if r.HasCrash {
 				a.requestReportDismissCrash(m)
@@ -386,6 +425,12 @@ func (a *App) handleReportModalAction(ctx context.Context, m *state.ModalState, 
 		m.Report.ConfirmAction = ""
 		m.Report.EditingTitle = false
 		a.reportEditInEditor(m)
+	case "report:troubleshoot":
+		_ = a.startTroubleshootFromReport(ctx, m, "")
+	case "report:agent_launch":
+		a.launchSelectedTroubleshootAgent(ctx, m, m.Report.AgentSelected)
+	case "report:agent_cancel":
+		m.Report.PickingAgent = false
 	case "report:dismiss_crash":
 		a.requestReportDismissCrash(m)
 	case "report:close":

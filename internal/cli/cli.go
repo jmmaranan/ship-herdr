@@ -34,26 +34,29 @@ func SkillText() string {
 
 // GlobalOptions carries session/socket targeting and output preferences from main or tests.
 type GlobalOptions struct {
-	Version         string
-	Commit          string
-	Session         string
-	Socket          string
-	ControlSocket   string
-	HCBinary        string
-	ConfigPath      string
-	DiagDir         string
-	ExtraEnv        []string
-	JSON            bool
-	ForceText       bool
-	CallerTerminal  string
-	StdoutIsTTY     bool
-	Stdin           io.Reader
-	UpdateCheckOpts *update.CheckOptions
-	RunUpdateCmd    func(ctx context.Context, cmd string, stdout, stderr io.Writer) error
-	GHSubmitOpts    *diag.GHSubmitOptions
-	OpenURLFn       func(string) error
-	CopyClipboardFn func(string) error
-	RunEditorCmd    func(path string) error
+	Version             string
+	Commit              string
+	Session             string
+	Socket              string
+	ControlSocket       string
+	HCBinary            string
+	ConfigPath          string
+	DiagDir             string
+	ExtraEnv            []string
+	JSON                bool
+	ForceText           bool
+	CallerTerminal      string
+	StdoutIsTTY         bool
+	Stdin               io.Reader
+	UpdateCheckOpts     *update.CheckOptions
+	RunUpdateCmd        func(ctx context.Context, cmd string, stdout, stderr io.Writer) error
+	GHSubmitOpts        *diag.GHSubmitOptions
+	OpenURLFn           func(string) error
+	CopyClipboardFn     func(string) error
+	RunEditorCmd        func(path string) error
+	TroubleshootBaseDir string
+	DetectAgentsFn      func() []programs.Info
+	RunTroubleshootCmd  func(ctx context.Context, dir string, argv []string) error
 }
 
 // IsSubcommand reports whether arg is a recognized ship CLI subcommand.
@@ -2245,7 +2248,7 @@ Usage:
   ship commands [--json]                       List all 'ship do' commands (works offline)
   ship completion <bash|zsh|fish>              Generate shell completion scripts
   ship doctor [--report|--json|--text]         Check hc daemon, socket, config, terminal & agent health
-  ship report [--crash|--preview|--copy|--browser|--gh|--edit|--tui]  Build, preview, or submit a sanitized bug/crash report
+  ship report [--crash|--preview|--copy|--browser|--gh|--edit|--tui|--troubleshoot]  Build, preview, troubleshoot, or submit a sanitized bug/crash report
   ship prompt [--title T] [--default V] [msg]  Prompt the user for text input via TUI modal
   ship pick [--title T] [choice1 choice2 ...]  Present a filterable picker modal (or read choices from stdin)
   ship skill install [--target T] [--dir DIR]  Install/update the ship runtime agent skill (SKILL.md)

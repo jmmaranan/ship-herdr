@@ -579,10 +579,12 @@ func BuiltinCommands() []CommandSpec {
 		},
 		{
 			Name:        "app.report_issue",
-			Description: "Open the sanitized in-TUI bug/crash report modal",
+			Description: "Open the sanitized in-TUI bug/crash report modal or start local agent troubleshooting",
 			Args: []CommandArg{
 				{Name: "crash", Type: "bool", Description: "Prioritize pending crash log if present"},
 				{Name: "title", Type: "string", Description: "Optional pre-filled issue title"},
+				{Name: "troubleshoot", Type: "bool", Description: "Launch local-only troubleshooting agent session (or inline picker)"},
+				{Name: "agent", Type: "string", Description: "Optional local agent key (e.g. claude, agy, codex, gemini) when troubleshoot=true"},
 			},
 		},
 	}

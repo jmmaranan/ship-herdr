@@ -10,9 +10,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jmmaranan/ship-herdr/internal/control"
 	"github.com/jmmaranan/ship-herdr/internal/diag"
+	"github.com/jmmaranan/ship-herdr/internal/programs"
 )
 
 func testReportOpts(t *testing.T, diagDir string) GlobalOptions {
@@ -247,6 +249,10 @@ func TestReportTUISocketValidationAndCompletions(t *testing.T) {
 		{"report", "--tui", "--copy"},
 		{"report", "--json", "--copy"},
 		{"report", "--title"},
+		{"report", "--agent"},
+		{"report", "--agent", "claude"},
+		{"report", "--troubleshoot", "--gh"},
+		{"report", "--troubleshoot", "--json"},
 		{"report", "--bogus"},
 	}
 	for _, argv := range invalidCases {
@@ -257,15 +263,15 @@ func TestReportTUISocketValidationAndCompletions(t *testing.T) {
 		}
 	}
 
-	// Shell completions include report subcommand + app.report_issue control command.
+	// Shell completions include report subcommand, --troubleshoot/--agent, and app.report_issue.
 	for _, sh := range []string{"bash", "zsh", "fish"} {
 		script, err := GenerateCompletion(sh)
 		if err != nil {
 			t.Fatalf("GenerateCompletion(%s): %v", sh, err)
 		}
-		wants := []string{"report", "--crash", "--browser", "--gh", "--tui", "app.report_issue"}
+		wants := []string{"report", "--crash", "--browser", "--gh", "--tui", "--troubleshoot", "--agent", "app.report_issue"}
 		if sh == "fish" {
-			wants = []string{"report", "-l crash", "-l browser", "-l gh", "-l tui", "app.report_issue"}
+			wants = []string{"report", "-l crash", "-l browser", "-l gh", "-l tui", "-l troubleshoot", "-l agent", "app.report_issue"}
 		}
 		for _, want := range wants {
 			if !strings.Contains(script, want) {
@@ -274,9 +280,15 @@ func TestReportTUISocketValidationAndCompletions(t *testing.T) {
 		}
 	}
 
-	// Verify skill.md enforces read-only agent guard for ship report (M3).
+	// Verify skill.md enforces read-only agent guard for ship report AND app.report_issue (M2/M3).
 	skill := SkillText()
-	for _, want := range []string{"NEVER run `ship report --gh`", "`ship report --browser`", "`--yes`"} {
+	for _, want := range []string{
+		"NEVER run `ship report --gh`",
+		"`ship report --browser`",
+		"`ship report --troubleshoot`",
+		"`ship do app.report_issue` with `troubleshoot` or `agent`",
+		"`--yes`",
+	} {
 		if !strings.Contains(skill, want) {
 			t.Errorf("skill.md missing report safety guard %q", want)
 		}
@@ -298,5 +310,156 @@ func TestReportTUISocketValidationAndCompletions(t *testing.T) {
 		if err := openReportURLCLI(bad, opts); err == nil {
 			t.Errorf("openReportURLCLI(%q) unexpectedly succeeded", bad)
 		}
+	}
+}
+
+func TestReportTroubleshootTUIAndHeadless(t *testing.T) {
+	byKey := make(map[string]programs.Info)
+	for _, ag := range programs.StartableAgents() {
+		byKey[ag.Key] = ag
+	}
+
+	// 1. Live TUI reachable: ship report --troubleshoot --agent agy dispatches app.report_issue.
+	sockDir, err := os.MkdirTemp("/tmp", "sh-trb-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "ctl.sock")
+
+	var gotReq control.Request
+	pickerResp := false
+	srv, err := control.Listen(sockPath, func(_ context.Context, req control.Request) control.Response {
+		gotReq = req
+		return control.Response{OK: true, Data: map[string]any{
+			"picking_agent": pickerResp,
+			"launched":      !pickerResp,
+			"modal":         "",
+		}}
+	})
+	if err != nil {
+		t.Fatalf("control.Listen: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	opts := testReportOpts(t, filepath.Join(t.TempDir(), "logs"))
+	opts.ControlSocket = sockPath
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{"report", "--troubleshoot", "--agent", "agy"}, opts, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("ship report --troubleshoot (TUI) exited %d: stderr=%q", code, stderr.String())
+	}
+	if gotReq.Op != "do" || gotReq.Command != "app.report_issue" || gotReq.Args["troubleshoot"] != true || gotReq.Args["agent"] != "agy" {
+		t.Fatalf("unexpected TUI control request: %+v", gotReq)
+	}
+	if !strings.Contains(stdout.String(), "Started local troubleshooting session") {
+		t.Fatalf("unexpected stdout for direct TUI launch: %q", stdout.String())
+	}
+
+	// 1b. When TUI opens the inline agent picker, CLI prints picker message (L2).
+	pickerResp = true
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(context.Background(), []string{"report", "--troubleshoot"}, opts, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "agent picker") {
+		t.Fatalf("expected picker message, got code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+
+	// 1c. Post-connect timeout / non-dial error MUST NOT fall back to headless launch (L1).
+	slowSockDir, err := os.MkdirTemp("/tmp", "sh-slw-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(slowSockDir) })
+	slowSock := filepath.Join(slowSockDir, "ctl.sock")
+	unblock := make(chan struct{})
+	slowSrv, err := control.Listen(slowSock, func(_ context.Context, _ control.Request) control.Response {
+		<-unblock
+		return control.Response{OK: true}
+	})
+	if err != nil {
+		t.Fatalf("control.Listen slow: %v", err)
+	}
+	t.Cleanup(func() {
+		close(unblock)
+		_ = slowSrv.Close()
+	})
+	headlessCalled := false
+	slowOpts := opts
+	slowOpts.ControlSocket = slowSock
+	slowOpts.DetectAgentsFn = func() []programs.Info { return []programs.Info{byKey["claude"]} }
+	slowOpts.RunTroubleshootCmd = func(context.Context, string, []string) error {
+		headlessCalled = true
+		return nil
+	}
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancelShort()
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(shortCtx, []string{"report", "--troubleshoot"}, slowOpts, &stdout, &stderr)
+	if code != 1 || headlessCalled {
+		t.Fatalf("expected exit 1 WITHOUT headless fallback on post-connect timeout, got code=%d headlessCalled=%v stderr=%q", code, headlessCalled, stderr.String())
+	}
+
+	// 2. Headless fallback (no live TUI): 0 agents -> exit 1 with guidance.
+	opts.ControlSocket = filepath.Join(t.TempDir(), "missing.sock")
+	opts.TroubleshootBaseDir = t.TempDir()
+	opts.DetectAgentsFn = func() []programs.Info { return nil }
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(context.Background(), []string{"report", "--troubleshoot"}, opts, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "no local coding agent") {
+		t.Fatalf("expected exit 1 for 0 local agents, got code=%d stderr=%q", code, stderr.String())
+	}
+
+	// 3. Headless fallback with multiple agents + unknown --agent -> exit 1 listing installed.
+	opts.DetectAgentsFn = func() []programs.Info {
+		return []programs.Info{byKey["claude"], byKey["opencode"]}
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(context.Background(), []string{"report", "--troubleshoot", "--agent=unknown"}, opts, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "claude, opencode") {
+		t.Fatalf("expected exit 1 listing installed agents, got code=%d stderr=%q", code, stderr.String())
+	}
+
+	// 4. Headless fallback with explicit --agent opencode -> creates 0700 dir with 0600 BRIEF.md & diagnostics.md.
+	var gotDir string
+	var gotArgv []string
+	opts.RunTroubleshootCmd = func(_ context.Context, dir string, argv []string) error {
+		gotDir = dir
+		gotArgv = append([]string(nil), argv...)
+		return nil
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(context.Background(), []string{"report", "--troubleshoot", "--agent", "opencode"}, opts, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("headless --troubleshoot --agent opencode exited %d: stderr=%q", code, stderr.String())
+	}
+	if len(gotArgv) != 3 || gotArgv[0] != "opencode" || gotArgv[1] != "--prompt" {
+		t.Fatalf("unexpected headless opencode argv: %#v", gotArgv)
+	}
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Stat(gotDir); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("headless diag dir perm = %v err=%v, want 0700", fi.Mode().Perm(), err)
+		}
+		for _, fn := range []string{"diagnostics.md", "BRIEF.md"} {
+			if fi, err := os.Stat(filepath.Join(gotDir, fn)); err != nil || fi.Mode().Perm() != 0o600 {
+				t.Fatalf("headless %s perm = %v err=%v, want 0600", fn, fi.Mode().Perm(), err)
+			}
+		}
+	}
+
+	// 5. Headless fallback without --agent picks first installed and notes other available agents.
+	gotArgv = nil
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(context.Background(), []string{"report", "--troubleshoot"}, opts, &stdout, &stderr)
+	if code != 0 || len(gotArgv) != 2 || gotArgv[0] != "claude" {
+		t.Fatalf("headless default agent failed: code=%d argv=%#v stderr=%q", code, gotArgv, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "opencode") {
+		t.Fatalf("expected stdout to mention other available agent opencode, got %q", stdout.String())
 	}
 }

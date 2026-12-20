@@ -234,6 +234,9 @@ type App struct {
 	ghSubmitFn          func(context.Context, string, string) (string, error)
 	reportEditorFn      func(path string) error
 	reportCopyFn        func(text string)
+	troubleshootBaseDir string
+	troubleshootDetect  func() []programs.Info
+	troubleshootSpawnFn func(cwd, machine, tabName string, argv []string) error
 	lastLoggedConfigErr string
 	screen              tcell.Screen
 	clientMu            sync.RWMutex

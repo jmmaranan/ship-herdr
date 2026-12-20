@@ -1107,7 +1107,26 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 	case "app.report_issue":
 		crashOnly := argBool(args, "crash", false)
 		title := argString(args, "title")
+		troubleshoot := argBool(args, "troubleshoot", false)
+		agentKey := strings.TrimSpace(argString(args, "agent"))
+		if agentKey != "" && !troubleshoot {
+			return control.Response{OK: false, Error: "app.report_issue: agent requires troubleshoot=true"}
+		}
 		a.openReportModalWithOptions(ctx, crashOnly, title)
+		if troubleshoot {
+			if err := a.startTroubleshootFromReport(ctx, a.state.Modal, agentKey); err != nil {
+				return control.Response{OK: false, Error: err.Error()}
+			}
+			picking := a.state.Modal != nil &&
+				a.state.Modal.Kind == state.ModalReport &&
+				a.state.Modal.Report != nil &&
+				a.state.Modal.Report.PickingAgent
+			return control.Response{OK: true, Data: map[string]any{
+				"picking_agent": picking,
+				"launched":      !picking,
+				"modal":         a.buildStatusSnapshot().Modal,
+			}}
+		}
 		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
 
 	case "ui.sidebar":
