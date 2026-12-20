@@ -663,7 +663,7 @@ func ReadFileDiff(ctx context.Context, exec Executor, machine, repoRoot string, 
 		return FileDiff{}, err
 	}
 
-	argv := []string{"git", "--no-optional-locks", "diff", "--no-color"}
+	argv := []string{"git", "--no-optional-locks", "--literal-pathspecs", "diff", "--no-color"}
 	if staged {
 		argv = append(argv, "--cached")
 	}
@@ -725,7 +725,7 @@ func StageFile(ctx context.Context, exec Executor, machine, repoRoot, relPath st
 	}
 
 	res, err := ex.Exec(ctx, hc.ExecParams{
-		Argv: []string{"git", "add", "--", cleanPath},
+		Argv: []string{"git", "--literal-pathspecs", "add", "--", cleanPath},
 		On:   machine,
 		Cwd:  repoRoot,
 	})
@@ -755,7 +755,7 @@ func UnstageFile(ctx context.Context, exec Executor, machine, repoRoot, relPath 
 	}
 
 	res, err := ex.Exec(ctx, hc.ExecParams{
-		Argv: []string{"git", "reset", "HEAD", "--", cleanPath},
+		Argv: []string{"git", "--literal-pathspecs", "reset", "HEAD", "--", cleanPath},
 		On:   machine,
 		Cwd:  repoRoot,
 	})
@@ -774,7 +774,7 @@ func UnstageFile(ctx context.Context, exec Executor, machine, repoRoot, relPath 
 	})
 	if headErr == nil && (headRes.Code == nil || *headRes.Code != 0) {
 		rmRes, rmErr := ex.Exec(ctx, hc.ExecParams{
-			Argv: []string{"git", "rm", "--cached", "--", cleanPath},
+			Argv: []string{"git", "--literal-pathspecs", "rm", "--cached", "--", cleanPath},
 			On:   machine,
 			Cwd:  repoRoot,
 		})

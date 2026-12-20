@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -816,12 +817,12 @@ func TestRemoteExecutorRoutingNeverTouchesLocalDisk(t *testing.T) {
 				return execOK([]byte("3\t1\tsrc/app.go\x00")), nil
 			case cmd == "git --no-optional-locks diff --cached --numstat -z":
 				return execOK(nil), nil
-			case strings.HasPrefix(cmd, "git --no-optional-locks diff --no-color -U3 -- "):
+			case strings.HasPrefix(cmd, "git --no-optional-locks --literal-pathspecs diff --no-color -U3 -- "):
 				diff := "diff --git a/src/app.go b/src/app.go\n@@ -1,2 +1,3 @@\n line1\n-old\n+new1\n+new2\n"
 				return execOK([]byte(diff)), nil
-			case strings.HasPrefix(cmd, "git add -- "):
+			case strings.HasPrefix(cmd, "git --literal-pathspecs add -- "):
 				return execOK(nil), nil
-			case strings.HasPrefix(cmd, "git reset HEAD -- "):
+			case strings.HasPrefix(cmd, "git --literal-pathspecs reset HEAD -- "):
 				if unbornMode {
 					return execFail(128, "fatal: ambiguous argument 'HEAD'"), nil
 				}
@@ -831,7 +832,7 @@ func TestRemoteExecutorRoutingNeverTouchesLocalDisk(t *testing.T) {
 					return execFail(1, ""), nil
 				}
 				return execOK([]byte("deadbeef\n")), nil
-			case strings.HasPrefix(cmd, "git rm --cached -- "):
+			case strings.HasPrefix(cmd, "git --literal-pathspecs rm --cached -- "):
 				return execOK(nil), nil
 			default:
 				t.Errorf("unexpected remote command: %v", p.Argv)
@@ -1237,5 +1238,166 @@ func TestGitSummaryFingerprintAndEquality(t *testing.T) {
 	}
 	if FileDiffEqual(d1, d3) {
 		t.Fatalf("expected different FileDiffs not to be equal")
+	}
+}
+
+func TestLiteralPathspecsGlobAndMagicFilenames(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	ctx := context.Background()
+
+	// Helper to look up a ChangedFile by exact path.
+	findFile := func(t *testing.T, repo GitRepoInfo, path string) ChangedFile {
+		t.Helper()
+		for _, f := range repo.Files {
+			if f.Path == path {
+				return f
+			}
+		}
+		t.Fatalf("path %q not found in repo files: %+v", path, repo.Files)
+		return ChangedFile{}
+	}
+
+	// 1. Unborn-HEAD repo: a1.txt and a[1].txt — StageFile + UnstageFile (git rm --cached fallback)
+	// must only touch a[1].txt without staging/unstaging a1.txt.
+	unbornDir := t.TempDir()
+	runGit(t, unbornDir, "init")
+	if err := os.WriteFile(filepath.Join(unbornDir, "a1.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unbornDir, "a[1].txt"), []byte("bracket\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := StageFile(ctx, LocalExecutor{}, "", unbornDir, "a[1].txt"); err != nil {
+		t.Fatalf("StageFile(a[1].txt) unborn: %v", err)
+	}
+	repo, err := InspectRepo(ctx, LocalExecutor{}, "", unbornDir)
+	if err != nil {
+		t.Fatalf("InspectRepo unborn after stage: %v", err)
+	}
+	if f := findFile(t, repo, "a[1].txt"); !f.Staged {
+		t.Fatalf("expected a[1].txt staged on unborn HEAD, got %+v", f)
+	}
+	if f := findFile(t, repo, "a1.txt"); f.Staged {
+		t.Fatalf("expected a1.txt to remain unstaged/untracked on unborn HEAD, got %+v", f)
+	}
+
+	// Stage a1.txt too, then unstage ONLY a[1].txt via unborn-HEAD git rm --cached fallback.
+	if err := StageFile(ctx, LocalExecutor{}, "", unbornDir, "a1.txt"); err != nil {
+		t.Fatalf("StageFile(a1.txt) unborn: %v", err)
+	}
+	if err := UnstageFile(ctx, LocalExecutor{}, "", unbornDir, "a[1].txt"); err != nil {
+		t.Fatalf("UnstageFile(a[1].txt) unborn: %v", err)
+	}
+	repo, err = InspectRepo(ctx, LocalExecutor{}, "", unbornDir)
+	if err != nil {
+		t.Fatalf("InspectRepo unborn after unstage: %v", err)
+	}
+	if f := findFile(t, repo, "a[1].txt"); f.Staged {
+		t.Fatalf("expected a[1].txt unstaged on unborn HEAD, got %+v", f)
+	}
+	if f := findFile(t, repo, "a1.txt"); !f.Staged {
+		t.Fatalf("expected a1.txt to remain staged when unstaging a[1].txt on unborn HEAD, got %+v", f)
+	}
+
+	// 2. Normal-HEAD repo: a1.txt and a[1].txt both modified — ReadFileDiff, StageFile, and UnstageFile
+	// must only affect a[1].txt.
+	dir := t.TempDir()
+	runGit(t, dir, "init")
+	if err := os.WriteFile(filepath.Join(dir, "a1.txt"), []byte("orig-a1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a[1].txt"), []byte("orig-bracket\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "--literal-pathspecs", "add", "--", "a1.txt", "a[1].txt")
+	runGit(t, dir, "commit", "-m", "init")
+
+	if err := os.WriteFile(filepath.Join(dir, "a1.txt"), []byte("mod-a1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a[1].txt"), []byte("mod-bracket\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// ReadFileDiff on a[1].txt must NOT contain a1.txt diff lines.
+	diff, err := ReadFileDiff(ctx, LocalExecutor{}, "", dir, ChangedFile{Path: "a[1].txt", WorktreeStatus: "M", Unstaged: true}, false, DefaultDiffMaxBytes)
+	if err != nil {
+		t.Fatalf("ReadFileDiff(a[1].txt): %v", err)
+	}
+	var diffText strings.Builder
+	for _, dl := range diff.Lines {
+		diffText.WriteString(dl.Text)
+		diffText.WriteByte('\n')
+	}
+	if strings.Contains(diffText.String(), "a1.txt") || !strings.Contains(diffText.String(), "a[1].txt") {
+		t.Fatalf("expected ReadFileDiff to contain only a[1].txt, got:\n%s", diffText.String())
+	}
+
+	// StageFile on a[1].txt leaves a1.txt unstaged.
+	if err := StageFile(ctx, LocalExecutor{}, "", dir, "a[1].txt"); err != nil {
+		t.Fatalf("StageFile(a[1].txt): %v", err)
+	}
+	repo, err = InspectRepo(ctx, LocalExecutor{}, "", dir)
+	if err != nil {
+		t.Fatalf("InspectRepo after stage: %v", err)
+	}
+	if f := findFile(t, repo, "a[1].txt"); !f.Staged {
+		t.Fatalf("expected a[1].txt staged, got %+v", f)
+	}
+	if f := findFile(t, repo, "a1.txt"); f.Staged {
+		t.Fatalf("expected a1.txt unstaged after StageFile(a[1].txt), got %+v", f)
+	}
+
+	// Stage a1.txt too, then UnstageFile on a[1].txt leaves a1.txt staged.
+	if err := StageFile(ctx, LocalExecutor{}, "", dir, "a1.txt"); err != nil {
+		t.Fatalf("StageFile(a1.txt): %v", err)
+	}
+	if err := UnstageFile(ctx, LocalExecutor{}, "", dir, "a[1].txt"); err != nil {
+		t.Fatalf("UnstageFile(a[1].txt): %v", err)
+	}
+	repo, err = InspectRepo(ctx, LocalExecutor{}, "", dir)
+	if err != nil {
+		t.Fatalf("InspectRepo after unstage: %v", err)
+	}
+	if f := findFile(t, repo, "a[1].txt"); f.Staged {
+		t.Fatalf("expected a[1].txt unstaged, got %+v", f)
+	}
+	if f := findFile(t, repo, "a1.txt"); !f.Staged {
+		t.Fatalf("expected a1.txt to remain staged after UnstageFile(a[1].txt), got %+v", f)
+	}
+
+	// 3. Pathspec-magic filename `:(exclude)x` on Unix/non-Windows must stage ONLY `:(exclude)x`
+	// rather than every modified file in the repo.
+	if runtime.GOOS != "windows" {
+		magicDir := t.TempDir()
+		runGit(t, magicDir, "init")
+		if err := os.WriteFile(filepath.Join(magicDir, "other.txt"), []byte("base\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, magicDir, "add", "--", "other.txt")
+		runGit(t, magicDir, "commit", "-m", "base")
+
+		if err := os.WriteFile(filepath.Join(magicDir, "other.txt"), []byte("dirty\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(magicDir, ":(exclude)x"), []byte("magic\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := StageFile(ctx, LocalExecutor{}, "", magicDir, ":(exclude)x"); err != nil {
+			t.Fatalf("StageFile(:(exclude)x): %v", err)
+		}
+		mRepo, err := InspectRepo(ctx, LocalExecutor{}, "", magicDir)
+		if err != nil {
+			t.Fatalf("InspectRepo magic: %v", err)
+		}
+		if f := findFile(t, mRepo, ":(exclude)x"); !f.Staged {
+			t.Fatalf("expected :(exclude)x staged, got %+v", f)
+		}
+		if f := findFile(t, mRepo, "other.txt"); f.Staged {
+			t.Fatalf("expected other.txt NOT staged when staging :(exclude)x, got %+v", f)
+		}
 	}
 }
