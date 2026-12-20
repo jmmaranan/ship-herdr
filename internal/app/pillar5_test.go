@@ -96,6 +96,10 @@ func TestAsyncGitContextDedupeStaleAndDrawerSync(t *testing.T) {
 	ws1, _, _ := a.state.AddWorkspace("ws1", "/srv/ws1", "", "t1")
 	ws2, _, _ := a.state.AddWorkspace("ws2", "/srv/ws2", "prod", "t2")
 	a.state.SwitchWorkspace(0)
+	// Exercise only the active-workspace path; visible SPACES rows would start a
+	// concurrent ws2 refresh and make the started-order assertions racy.
+	a.state.SidebarVisible = false
+	a.state.MobileInboxOpen = false
 
 	var (
 		mu      sync.Mutex
