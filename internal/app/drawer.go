@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -346,8 +347,10 @@ func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
 			cur.Loading = false
 			if listErr != nil {
 				cur.Error = listErr.Error()
+				a.logDiagError("drawer-files", "list files failed", listErr)
 			} else if repoErr != nil {
 				cur.Error = repoErr.Error()
+				a.logDiagError("drawer-git", "inspect repo failed", repoErr)
 			} else {
 				cur.Error = ""
 			}
@@ -791,6 +794,7 @@ func (a *App) loadDrawerPreviewAtLine(ctx context.Context, relPath string, openD
 			}
 			if err != nil {
 				cur.Error = err.Error()
+				a.logDiagError("drawer-preview", "read file preview failed", err)
 				a.markDirty()
 				return
 			}
@@ -964,6 +968,7 @@ func (a *App) loadDrawerDiff(ctx context.Context, cf workspace.ChangedFile, stag
 			}
 			if err != nil {
 				cur.Error = err.Error()
+				a.logDiagError("drawer-diff", "read file diff failed", err)
 				a.markDirty()
 				return
 			}
@@ -1026,7 +1031,7 @@ func (a *App) toggleStageSelectedChange(ctx context.Context, forceUnstage *bool)
 		}
 		a.post(func() {
 			if err != nil {
-				a.state.SetToast("git error: "+err.Error(), true, 3*time.Second)
+				a.reportRuntimeError("git", "git error: "+err.Error(), err, 3*time.Second)
 			} else if unstage {
 				a.state.SetToast("Unstaged "+relPath, false, 1800*time.Millisecond)
 			} else {
@@ -1477,7 +1482,7 @@ func (a *App) putDrawerFileToPane(ctx context.Context) {
 		data, err := readBoundedLocalRootFile(rootDir, relPath, hc.MaxPutBytes)
 		if err != nil {
 			a.post(func() {
-				a.state.SetToast("Send file failed: "+err.Error(), true, 3500*time.Millisecond)
+				a.reportRuntimeError("put", "Send file failed: "+err.Error(), err, 3500*time.Millisecond)
 				a.markDirty()
 			})
 			return
@@ -1487,7 +1492,7 @@ func (a *App) putDrawerFileToPane(ctx context.Context) {
 		res, err := c.PutTerminal(pctx, addr, name, data)
 		a.post(func() {
 			if err != nil {
-				a.state.SetToast("Send file failed: "+err.Error(), true, 3500*time.Millisecond)
+				a.reportRuntimeError("put", "Send file failed: "+err.Error(), err, 3500*time.Millisecond)
 			} else {
 				a.bracketPasteToPane(paneID, formatPutPastePath(res.Path)+" ")
 				a.state.Mode = state.ModeNormal
@@ -1564,7 +1569,7 @@ func (a *App) putLocalFileToPane(rawPath string, paneID layout.PaneID, addr stri
 				msg = fmt.Sprintf("file exceeds 8 MB put limit (%s)", ui.FormatByteSize(preInfo.Size()))
 			}
 			a.post(func() {
-				a.state.SetToast("Send file failed: "+msg, true, 3500*time.Millisecond)
+				a.reportRuntimeError("put", "Send file failed: "+msg, serr, 3500*time.Millisecond)
 				a.markDirty()
 			})
 			return
@@ -1572,7 +1577,7 @@ func (a *App) putLocalFileToPane(rawPath string, paneID layout.PaneID, addr stri
 		f, err := os.Open(p)
 		if err != nil {
 			a.post(func() {
-				a.state.SetToast("Send file failed: "+err.Error(), true, 3500*time.Millisecond)
+				a.reportRuntimeError("put", "Send file failed: "+err.Error(), err, 3500*time.Millisecond)
 				a.markDirty()
 			})
 			return
@@ -1589,7 +1594,7 @@ func (a *App) putLocalFileToPane(rawPath string, paneID layout.PaneID, addr stri
 				msg = fmt.Sprintf("file exceeds 8 MB put limit (%s)", ui.FormatByteSize(fi.Size()))
 			}
 			a.post(func() {
-				a.state.SetToast("Send file failed: "+msg, true, 3500*time.Millisecond)
+				a.reportRuntimeError("put", "Send file failed: "+msg, serr, 3500*time.Millisecond)
 				a.markDirty()
 			})
 			return
@@ -1602,7 +1607,7 @@ func (a *App) putLocalFileToPane(rawPath string, paneID layout.PaneID, addr stri
 				msg = rerr.Error()
 			}
 			a.post(func() {
-				a.state.SetToast("Send file failed: "+msg, true, 3500*time.Millisecond)
+				a.reportRuntimeError("put", "Send file failed: "+msg, rerr, 3500*time.Millisecond)
 				a.markDirty()
 			})
 			return
@@ -1612,7 +1617,7 @@ func (a *App) putLocalFileToPane(rawPath string, paneID layout.PaneID, addr stri
 		res, perr := c.PutTerminal(pctx, addr, name, data)
 		a.post(func() {
 			if perr != nil {
-				a.state.SetToast("Send file failed: "+perr.Error(), true, 3500*time.Millisecond)
+				a.reportRuntimeError("put", "Send file failed: "+perr.Error(), perr, 3500*time.Millisecond)
 			} else {
 				a.bracketPasteToPane(paneID, formatPutPastePath(res.Path)+" ")
 				a.state.SetToast("Sent "+name+" to pane", false, 2200*time.Millisecond)
@@ -1671,21 +1676,21 @@ func (a *App) openDrawerInSystemApp() {
 	cleanRoot := filepath.Clean(rootDir)
 	root, err := os.OpenRoot(cleanRoot)
 	if err != nil {
-		a.state.SetToast("Open failed: "+err.Error(), true, 3*time.Second)
+		a.reportRuntimeError("open", "Open failed: "+err.Error(), err, 3*time.Second)
 		return
 	}
 	defer root.Close()
 	relOS := filepath.FromSlash(relPath)
 	f, err := root.Open(relOS)
 	if err != nil {
-		a.state.SetToast("Open failed: "+err.Error(), true, 3*time.Second)
+		a.reportRuntimeError("open", "Open failed: "+err.Error(), err, 3*time.Second)
 		return
 	}
 	_ = f.Close()
 
 	absPath := filepath.Join(cleanRoot, relOS)
 	if err := a.openExternalPath(absPath, "Open failed"); err != nil {
-		a.state.SetToast("Open failed: "+err.Error(), true, 3*time.Second)
+		a.reportRuntimeError("open", "Open failed: "+err.Error(), err, 3*time.Second)
 		return
 	}
 	a.state.SetToast("Opened "+filepath.Base(relOS)+" in system app", false, 2*time.Second)
@@ -1705,6 +1710,30 @@ func buildEditorArgv(parts []string, filePath string, line int) []string {
 	return config.BuildEditorArgv(parts, filePath, line)
 }
 
+// resolveLocalEditorArgv resolves a bare command name in parts[0] via lookPath
+// for local workspaces (machine == "") so editors on the user's shell PATH (e.g.
+// /opt/homebrew/bin/nvim on Apple Silicon macOS) launch even when herdr-core runs
+// with a minimal launchd PATH. Remote workspaces keep the bare command untouched.
+func resolveLocalEditorArgv(parts []string, machine string, lookPath func(string) (string, error)) []string {
+	if len(parts) == 0 || machine != "" || strings.TrimSpace(parts[0]) == "" {
+		return parts
+	}
+	if strings.ContainsAny(parts[0], `/\`) {
+		return parts
+	}
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	resolved, err := lookPath(parts[0])
+	if err != nil || strings.TrimSpace(resolved) == "" {
+		return parts
+	}
+	out := make([]string, len(parts))
+	copy(out, parts)
+	out[0] = resolved
+	return out
+}
+
 func (a *App) openPathInEditorTab(ctx context.Context, rootDir, relPath, machine string, line int) {
 	ws := a.state.CurrentWorkspace()
 	if ws == nil || relPath == "" {
@@ -1717,7 +1746,7 @@ func (a *App) openPathInEditorTab(ctx context.Context, rootDir, relPath, machine
 	if editor == "" {
 		editor = strings.TrimSpace(os.Getenv("EDITOR"))
 	}
-	parts := splitEditorCommand(editor)
+	parts := resolveLocalEditorArgv(splitEditorCommand(editor), machine, exec.LookPath)
 	argv := buildEditorArgv(parts, relPath, line)
 
 	if ws.SourceSpaceID == "" {
@@ -1728,7 +1757,8 @@ func (a *App) openPathInEditorTab(ctx context.Context, rootDir, relPath, machine
 	cols, rows := a.defaultPaneSize(w, h)
 	t, err := a.spawnTerminalFor(ctx, rootDir, machine, ws.SourceSpaceID, tabID, argv, "", cols, rows)
 	if err != nil {
-		a.state.SetToast("open editor failed: "+err.Error(), true, 3*time.Second)
+		msg := fmt.Sprintf("open editor failed (%s): %s", argv[0], err.Error())
+		a.reportRuntimeError("editor", msg, err, 4*time.Second)
 		return
 	}
 	tabName := filepath.Base(relPath)
@@ -1743,7 +1773,7 @@ func (a *App) openPathInEditorTab(ctx context.Context, rootDir, relPath, machine
 	}
 	a.recomputeAndSync(ctx)
 	a.syncWhereLabels()
-	a.state.SetToast("Opened "+relPath+" in "+parts[0], false, 1800*time.Millisecond)
+	a.state.SetToast("Opened "+relPath+" in "+filepath.Base(parts[0]), false, 1800*time.Millisecond)
 }
 
 func (a *App) activateDrawerListItem(ctx context.Context, fromMouse bool) {

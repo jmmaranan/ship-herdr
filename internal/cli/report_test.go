@@ -463,3 +463,70 @@ func TestReportTroubleshootTUIAndHeadless(t *testing.T) {
 		t.Fatalf("expected stdout to mention other available agent opencode, got %q", stdout.String())
 	}
 }
+
+func TestCLIReportLogsTextJSONAndEmpty(t *testing.T) {
+	logDir := filepath.Join(t.TempDir(), "logs")
+	opts := testReportOpts(t, logDir)
+	var stdout, stderr bytes.Buffer
+
+	// 1. Empty store prints clear message.
+	if code := Run(context.Background(), []string{"report", "--logs"}, opts, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "No recent errors logged.") {
+		t.Fatalf("expected empty logs msg, got code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+
+	// 2. Conflicting action flags exit 2 (including --agent, --title, --yes, --preview).
+	for _, argv := range [][]string{
+		{"report", "--logs", "--crash"},
+		{"report", "--logs", "--agent", "claude"},
+		{"report", "--logs", "--title", "x"},
+		{"report", "--logs", "--yes"},
+		{"report", "--logs", "--preview"},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := Run(context.Background(), argv, opts, &stdout, &stderr); code != 2 {
+			t.Fatalf("expected exit 2 for %v, got %d (stderr=%q)", argv, code, stderr.String())
+		}
+	}
+
+	// 3. Populated store outputs scrubbed lines in text and JSON modes.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	store := diag.NewStore(diag.StoreOptions{Dir: logDir})
+	_ = store.LogError(diag.BuildMeta{Version: "0.3.16", Commit: "abc"}, "editor", "open editor failed ("+home+"/bin/nvim)", errors.New("not found"), nil)
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"report", "--logs"}, opts, &stdout, &stderr); code != 0 {
+		t.Fatalf("report --logs failed: code=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "[editor]") || !strings.Contains(stdout.String(), "open editor failed") || strings.Contains(stdout.String(), home) {
+		t.Fatalf("unexpected --logs output: %q", stdout.String())
+	}
+
+	jsonOpts := opts
+	jsonOpts.JSON = true
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"report", "--logs", "--json"}, jsonOpts, &stdout, &stderr); code != 0 {
+		t.Fatalf("report --logs --json failed: code=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"count": 1`) || !strings.Contains(stdout.String(), `"editor"`) || strings.Contains(stdout.String(), home) {
+		t.Fatalf("unexpected --logs --json output: %q", stdout.String())
+	}
+
+	// 4. Completions include --logs.
+	for _, sh := range []string{"bash", "zsh", "fish"} {
+		script, err := GenerateCompletion(sh)
+		if err != nil {
+			t.Fatalf("GenerateCompletion(%s): %v", sh, err)
+		}
+		want := "--logs"
+		if sh == "fish" {
+			want = "-l logs"
+		}
+		if !strings.Contains(script, want) {
+			t.Errorf("%s completion missing %q", sh, want)
+		}
+	}
+}

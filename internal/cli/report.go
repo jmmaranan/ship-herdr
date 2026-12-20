@@ -21,7 +21,7 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/ui"
 )
 
-const reportUsage = `usage: ship report [--crash] [--preview] [--copy] [--browser] [--gh] [--edit] [--title "..."] [--tui] [--troubleshoot [--agent <key>]] [--yes] [--json]
+const reportUsage = `usage: ship report [--crash] [--logs] [--preview] [--copy] [--browser] [--gh] [--edit] [--title "..."] [--tui] [--troubleshoot [--agent <key>]] [--yes] [--json]
 
 Build, preview, troubleshoot, copy, or submit a sanitized bug or crash report for ship-herdr.
 All paths ($HOME), usernames, IPv4/IPv6 addresses, remote hosts, tokens/secrets,
@@ -29,6 +29,7 @@ ANSI escapes, HTML comments, and Markdown fences are scrubbed automatically.
 
 Flags:
   --crash          Include and require a pending crash report (last-crash.md)
+  --logs           Print recent scrubbed runtime errors from errors.jsonl (read-only)
   --preview        Print the sanitized Markdown bundle to stdout (default, read-only)
   --copy           Copy the sanitized Markdown bundle to the system clipboard
   --browser        Open a pre-filled GitHub issue form in your browser (auto-copies if >4096B)
@@ -39,7 +40,7 @@ Flags:
   --troubleshoot   Launch a local-only coding agent in a private ship-diag-* folder
   --agent <key>    Select a specific local agent for --troubleshoot (e.g. claude, agy, codex, gemini)
   --yes, -y        Skip interactive confirmation for --gh / --browser
-  --json           Output structured JSON bundle (read-only)`
+  --json           Output structured JSON bundle or error log entries (read-only)`
 
 const maxCLIEditedReportBytes = 64 * 1024
 
@@ -52,6 +53,7 @@ func runReport(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 
 	var (
 		crashOnly      bool
+		logsOnly       bool
 		preview        bool
 		doCopy         bool
 		doBrowser      bool
@@ -68,6 +70,8 @@ func runReport(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 		switch {
 		case a == "--crash":
 			crashOnly = true
+		case a == "--logs":
+			logsOnly = true
 		case a == "--preview":
 			preview = true
 		case a == "--copy":
@@ -111,6 +115,36 @@ func runReport(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 	if strings.TrimSpace(agentKey) != "" && !doTroubleshoot {
 		fmt.Fprintln(stderr, "ship report: --agent requires --troubleshoot")
 		return 2
+	}
+	if logsOnly {
+		if crashOnly || preview || doCopy || doBrowser || doGH || doEdit || doTUI || doTroubleshoot || assumeYes || strings.TrimSpace(title) != "" {
+			fmt.Fprintln(stderr, "ship report: --logs is read-only and cannot be combined with other flags (except --json)")
+			return 2
+		}
+		store := diag.NewStore(diag.StoreOptions{Dir: opts.DiagDir})
+		recentErrs, err := store.RecentErrors(diag.MaxRecentErrors)
+		if err != nil {
+			fmt.Fprintf(stderr, "ship report: failed to read error log: %v\n", diag.Scrub(err.Error()))
+			return 1
+		}
+		if opts.JSON {
+			if recentErrs == nil {
+				recentErrs = []diag.ErrorEntry{}
+			}
+			return writePrettyJSON(stdout, map[string]any{"errors": recentErrs, "count": len(recentErrs)})
+		}
+		if len(recentErrs) == 0 {
+			fmt.Fprintln(stdout, "No recent errors logged.")
+			return 0
+		}
+		for _, e := range recentErrs {
+			line := fmt.Sprintf("%s [%s] %s", diag.Scrub(e.Timestamp), diag.Scrub(e.Component), diag.Scrub(e.Message))
+			if e.Error != "" && !strings.Contains(e.Message, e.Error) {
+				line += ": " + diag.Scrub(e.Error)
+			}
+			fmt.Fprintln(stdout, strings.ReplaceAll(line, "\n", " "))
+		}
+		return 0
 	}
 	if doTroubleshoot && (preview || doCopy || doBrowser || doGH || opts.JSON) {
 		fmt.Fprintln(stderr, "ship report: --troubleshoot cannot be combined with --preview/--copy/--browser/--gh/--json")

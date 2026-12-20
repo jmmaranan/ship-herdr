@@ -380,7 +380,7 @@ func (a *App) resetSelectedKeybind(m *state.ModalState) {
 
 func (a *App) saveKeybindsToConfig(m *state.ModalState) {
 	if err := a.saveConfig(); err != nil {
-		a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)
+		a.reportRuntimeError("config", "Save failed: "+err.Error(), err, 3*time.Second)
 		return
 	}
 	m.KeysDirty = false
@@ -734,7 +734,7 @@ func (a *App) adjustSettingRow(ctx context.Context, m *state.ModalState, delta i
 		a.state.Modal = &state.ModalState{Kind: state.ModalHelp, Title: "Keybindings"}
 	case "save":
 		if err := a.saveConfig(); err != nil {
-			a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)
+			a.reportRuntimeError("config", "Save failed: "+err.Error(), err, 3*time.Second)
 		} else {
 			a.state.SetToast("Saved config.toml", false, 2*time.Second)
 		}
@@ -846,7 +846,7 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 	case state.InputRenameAgent:
 		if m.TargetAddr != "" {
 			if err := a.renameAgent(m.TargetAddr, val, false); err != nil {
-				a.state.SetToast("Rename failed: "+err.Error(), true, 3*time.Second)
+				a.reportRuntimeError("hc", "Rename failed: "+err.Error(), err, 3*time.Second)
 			} else if val == "" {
 				a.state.SetToast("Reset agent name ("+state.MaskTargetIP(m.TargetAddr)+")", false, 1800*time.Millisecond)
 			} else {
@@ -871,7 +871,7 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 					}
 					a.post(func() {
 						if err != nil {
-							a.state.SetToast("machine add failed: "+state.MaskTargetIP(err.Error()), true, 4*time.Second)
+							a.reportRuntimeError("hc", "machine add failed: "+state.MaskTargetIP(err.Error()), err, 4*time.Second)
 						} else {
 							if listErr == nil {
 								a.state.Machines = ms
@@ -895,7 +895,7 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 		if val != "" {
 			rec, err := a.CaptureWorkspaceRecipe(val, "")
 			if err != nil {
-				a.state.SetToast("Save recipe failed: "+err.Error(), true, 4*time.Second)
+				a.reportRuntimeError("config", "Save recipe failed: "+err.Error(), err, 4*time.Second)
 			} else {
 				a.state.SetToast(fmt.Sprintf("Saved recipe %q (%d tabs)", rec.Name, len(rec.Tabs)), false, 2500*time.Millisecond)
 			}
@@ -906,9 +906,9 @@ func (a *App) confirmInputModal(ctx context.Context, m *state.ModalState) {
 		if val != "" && len(panes) > 0 {
 			rec := buildSquadRecipe(val, panes, true)
 			if err := a.cfg.UpsertRecipe(rec); err != nil {
-				a.state.SetToast("Save squad recipe failed: "+err.Error(), true, 4*time.Second)
+				a.reportRuntimeError("config", "Save squad recipe failed: "+err.Error(), err, 4*time.Second)
 			} else if err := a.saveConfig(); err != nil {
-				a.state.SetToast("Save config failed: "+err.Error(), true, 4*time.Second)
+				a.reportRuntimeError("config", "Save config failed: "+err.Error(), err, 4*time.Second)
 			} else {
 				a.state.SetToast(fmt.Sprintf("Saved squad recipe %q (%d panes)", rec.Name, len(panes)), false, 2500*time.Millisecond)
 			}
@@ -1070,7 +1070,7 @@ func (a *App) confirmModalAction(ctx context.Context, m *state.ModalState, confi
 		if targetAddr != "" {
 			if c := a.currentClient(); c != nil {
 				if err := c.RemoveMachine(ctx, targetAddr); err != nil {
-					a.state.SetToast("remove machine failed: "+state.MaskTargetIP(err.Error()), true, 3*time.Second)
+					a.reportRuntimeError("hc", "remove machine failed: "+state.MaskTargetIP(err.Error()), err, 3*time.Second)
 				} else {
 					lctx, lcancel := context.WithTimeout(a.bgCtx(), 5*time.Second)
 					if ms, listErr := c.ListMachines(lctx); listErr == nil {
@@ -1198,7 +1198,7 @@ func (a *App) reconnectMachineByName(name string) {
 				a.state.Machines = ms
 			}
 			if err != nil {
-				a.state.SetToast("reconnect failed: "+state.MaskTargetIP(err.Error()), true, 3*time.Second)
+				a.reportRuntimeError("hc", "reconnect failed: "+state.MaskTargetIP(err.Error()), err, 3*time.Second)
 			} else {
 				a.state.SetToast("Reconnected "+fullLbl, false, 2*time.Second)
 			}

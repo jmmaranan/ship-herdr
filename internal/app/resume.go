@@ -987,7 +987,7 @@ func (a *App) resumePaneAgent(ctx context.Context, addr string) (bool, error) {
 		cancel()
 		a.post(func() {
 			if sendErr != nil {
-				a.state.SetToast(fmt.Sprintf("Resume %s failed: %v", agentName, sendErr), true, 4*time.Second)
+				a.reportRuntimeError("resume", fmt.Sprintf("Resume %s failed: %v", agentName, sendErr), sendErr, 4*time.Second)
 			} else {
 				a.state.SetToast(fmt.Sprintf("Resumed %s in %s", agentName, targetAddr), false, 2500*time.Millisecond)
 			}

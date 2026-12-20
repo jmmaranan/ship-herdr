@@ -2266,7 +2266,7 @@ Usage:
   ship commands [--json]                       List all 'ship do' commands (works offline)
   ship completion <bash|zsh|fish>              Generate shell completion scripts
   ship doctor [--report|--json|--text]         Check hc daemon, socket, config, terminal & agent health
-  ship report [--crash|--preview|--copy|--browser|--gh|--edit|--tui|--troubleshoot]  Build, preview, troubleshoot, or submit a sanitized bug/crash report
+  ship report [--crash|--logs|--preview|--copy|--browser|--gh|--edit|--tui|--troubleshoot]  Build, inspect logs, troubleshoot, or submit a sanitized bug/crash report
   ship prompt [--title T] [--default V] [msg]  Prompt the user for text input via TUI modal
   ship pick [--title T] [choice1 choice2 ...]  Present a filterable picker modal (or read choices from stdin)
   ship skill install [--target T] [--dir DIR]  Install/update the ship runtime agent skill (SKILL.md)

@@ -411,7 +411,7 @@ _ship_completions() {
       if [[ "$prev" == "--agent" ]]; then
         COMPREPLY=( $(compgen -W "claude codex gemini agy opencode copilot" -- "$cur") )
       else
-        COMPREPLY=( $(compgen -W "--crash --preview --copy --browser --gh --edit --title --tui --troubleshoot --agent --yes -y --json --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "--crash --logs --preview --copy --browser --gh --edit --title --tui --troubleshoot --agent --yes -y --json --help" -- "$cur") )
       fi
       ;;
     prompt)
@@ -867,6 +867,7 @@ _ship() {
         report)
           _arguments \
             '--crash[Include and require a pending crash report]' \
+            '--logs[Print recent scrubbed errors from errors.jsonl]' \
             '--preview[Print sanitized Markdown bundle to stdout]' \
             '--copy[Copy sanitized Markdown bundle to clipboard]' \
             '--browser[Open pre-filled GitHub issue form in browser]' \
@@ -1166,6 +1167,7 @@ complete -c ship -n '__fish_seen_subcommand_from report' -l gh -d 'Submit via au
 complete -c ship -n '__fish_seen_subcommand_from report' -l edit -d 'Inspect or edit sanitized bundle in $EDITOR'
 complete -c ship -n '__fish_seen_subcommand_from report' -l title -r -d 'Override issue title'
 complete -c ship -n '__fish_seen_subcommand_from report' -l tui -d 'Open interactive Report Issue modal in running ship TUI'
+complete -c ship -n '__fish_seen_subcommand_from report' -l logs -d 'Print recent scrubbed errors from errors.jsonl'
 complete -c ship -n '__fish_seen_subcommand_from report' -l troubleshoot -d 'Launch local-only coding agent in private ship-diag-* dir'
 complete -c ship -n '__fish_seen_subcommand_from report' -l agent -r -a 'claude codex gemini agy opencode copilot' -d 'Local agent key for --troubleshoot'
 complete -c ship -n '__fish_seen_subcommand_from report' -s y -l yes -d 'Skip interactive confirmation for --gh or --browser'

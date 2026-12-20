@@ -193,7 +193,7 @@ func (a *App) launchSquadTab(ctx context.Context, panes []state.SquadPaneSpec, t
 	}
 	rec := buildSquadRecipe("squad", panes, false)
 	if err := a.LaunchRecipeWithTask(ctx, rec, "", "", task, true); err != nil {
-		a.state.SetToast("Squad launch failed: "+err.Error(), true, 4*time.Second)
+		a.reportRuntimeError("launcher", "Squad launch failed: "+err.Error(), err, 4*time.Second)
 		return
 	}
 	a.state.SetToast(fmt.Sprintf("Launched Squad tab (%d panes)", len(panes)), false, 2500*time.Millisecond)
@@ -303,7 +303,7 @@ func (a *App) launchTemplateAsync(ctx context.Context, tplName, target, taskProm
 		t, err := c.RunTerminal(rctx, params)
 		a.post(func() {
 			if err != nil {
-				a.state.SetToast(fmt.Sprintf("Launch %s failed: %s", tplName, err.Error()), true, 4*time.Second)
+				a.reportRuntimeError("launcher", fmt.Sprintf("Launch %s failed: %s", tplName, err.Error()), err, 4*time.Second)
 				a.markDirty()
 				return
 			}
@@ -560,7 +560,7 @@ func (a *App) launchLauncherSelected(ctx context.Context, m *state.ModalState, t
 		if len(panes) > 1 {
 			rec := buildSquadRecipe("squad", panes, false)
 			if _, err := preflightRecipe(rec, prompt); err != nil {
-				a.state.SetToast("Squad launch failed: "+err.Error(), true, 4*time.Second)
+				a.reportRuntimeError("launcher", "Squad launch failed: "+err.Error(), err, 4*time.Second)
 				return
 			}
 		}

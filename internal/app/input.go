@@ -527,7 +527,7 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 					nextKeep = !t.Keep
 				}
 				if err := c.KeepTerminal(ctx, pane.TerminalAddr, nextKeep); err != nil {
-					a.state.SetToast("keep failed: "+err.Error(), true, 3*time.Second)
+					a.reportRuntimeError("hc", "keep failed: "+err.Error(), err, 3*time.Second)
 				} else {
 					a.state.SetToast(fmt.Sprintf("%s keep=%v", pane.TerminalAddr, nextKeep), false, 2*time.Second)
 				}
@@ -565,7 +565,7 @@ func (a *App) executeCustomCommand(ctx context.Context, cc config.CustomCommandC
 			res, err := c.Exec(ectx, hc.ExecParams{Line: cc.Command, Cwd: cwd, On: machine})
 			a.post(func() {
 				if err != nil {
-					a.state.SetToast("command failed: "+err.Error(), true, 3*time.Second)
+					a.reportRuntimeError("hc", "command failed: "+err.Error(), err, 3*time.Second)
 				} else if res.Code != nil && *res.Code != 0 {
 					a.state.SetToast(fmt.Sprintf("command exited %d", *res.Code), true, 3*time.Second)
 				} else {

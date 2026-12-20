@@ -40,6 +40,34 @@ func (a *App) openReportModal(ctx context.Context, crashOnly bool) {
 	a.openReportModalWithOptions(ctx, crashOnly, "")
 }
 
+// openRecentErrorsView opens ModalReport scrolled directly to the Recent Errors
+// section so users can re-read faded error toasts without hunting for errors.jsonl.
+// When no errors have been logged yet, it shows a toast without opening the modal.
+func (a *App) openRecentErrorsView(ctx context.Context) {
+	if a == nil || a.diag == nil {
+		if a != nil && a.state != nil {
+			a.state.SetToast("No recent errors logged", false, 2500*time.Millisecond)
+		}
+		return
+	}
+	if recent, err := a.diag.RecentErrors(1); err != nil || len(recent) == 0 {
+		a.state.SetToast("No recent errors logged", false, 2500*time.Millisecond)
+		return
+	}
+	a.openReportModalWithOptions(ctx, false, "")
+	m := a.state.Modal
+	if m == nil || m.Report == nil {
+		return
+	}
+	for i, line := range m.Report.Lines {
+		if strings.HasPrefix(line, "### Recent Errors") {
+			m.Report.ScrollAnchorLine = i + 1
+			m.Scroll = 0
+			return
+		}
+	}
+}
+
 func (a *App) openReportModalWithOptions(ctx context.Context, crashOnly bool, titleOverride string) {
 	bundle := a.buildLiveReportBundle(titleOverride)
 	if crashOnly && !bundle.HasCrash {
@@ -452,7 +480,7 @@ func (a *App) reportCopyBundle(m *state.ModalState) {
 		return
 	}
 	if err := a.copyReportText(r.Markdown); err != nil {
-		a.state.SetToast("Clipboard copy failed: "+err.Error(), true, 4*time.Second)
+		a.reportRuntimeError("clipboard", "Clipboard copy failed: "+err.Error(), err, 4*time.Second)
 		return
 	}
 	a.state.SetToast("Copied sanitized diagnostic bundle to clipboard", false, 3500*time.Millisecond)
@@ -476,12 +504,12 @@ func (a *App) reportOpenBrowser(m *state.ModalState) {
 	}
 	if err := a.openExternalURL(issueURL, "Open browser failed"); err != nil {
 		r.Error = err.Error()
-		a.state.SetToast("Open browser failed: "+err.Error(), true, 4*time.Second)
+		a.reportRuntimeError("opener", "Open browser failed: "+err.Error(), err, 4*time.Second)
 		return
 	}
 	if needClip {
 		if clipErr != nil {
-			a.state.SetToast("Opened GitHub issue form (clipboard fallback failed: "+clipErr.Error()+")", true, 5*time.Second)
+			a.reportRuntimeError("clipboard", "Opened GitHub issue form (clipboard fallback failed: "+clipErr.Error()+")", clipErr, 5*time.Second)
 		} else {
 			a.state.SetToast("Opened GitHub issue form (full bundle copied to clipboard — paste in Extra)", false, 5*time.Second)
 		}
@@ -531,7 +559,7 @@ func (a *App) reportSubmitGH(_ context.Context, m *state.ModalState) {
 				if modalOpen {
 					r.Error = scrubbed
 				}
-				a.state.SetToast("Submit via gh failed: "+scrubbed, true, 5*time.Second)
+				a.reportRuntimeError("report", "Submit via gh failed: "+scrubbed, nil, 5*time.Second)
 				a.markDirty()
 				return
 			}
@@ -556,7 +584,7 @@ func (a *App) reportDismissCrash(m *state.ModalState) {
 	if a.diag != nil {
 		if err := a.diag.ClearPendingCrash(); err != nil {
 			r.Error = diag.Scrub(err.Error())
-			a.state.SetToast("Dismiss crash failed: "+r.Error, true, 4*time.Second)
+			a.reportRuntimeError("report", "Dismiss crash failed: "+r.Error, nil, 4*time.Second)
 			return
 		}
 	}
@@ -622,7 +650,7 @@ func (a *App) reportEditInEditor(m *state.ModalState) {
 		a.cancelPaneMouseCapture()
 		if err := a.screen.Suspend(); err != nil {
 			r.Error = "suspend error: " + err.Error()
-			a.state.SetToast(r.Error, true, 3500*time.Millisecond)
+			a.reportRuntimeError("editor", r.Error, err, 3500*time.Millisecond)
 			return
 		}
 		argv := buildEditorArgv(parts, path, 0)

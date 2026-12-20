@@ -48,7 +48,7 @@ func (a *App) handleCoreDisconnected(ctx context.Context, deadSub *hc.EventStrea
 	a.state.Reconnecting = true
 	a.state.ReconnectAttempt = 1
 	a.state.ReconnectError = ""
-	a.state.SetToast("Disconnected from herdr-core — reconnecting…", true, 5*time.Second)
+	a.reportRuntimeError("hc", "Disconnected from herdr-core — reconnecting…", nil, 5*time.Second)
 
 	// Detach stale streams while keeping PaneVT buffers readable during reconnect.
 	a.runtimesMu.Lock()

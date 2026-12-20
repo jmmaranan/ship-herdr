@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -197,7 +198,9 @@ func (a *App) launchOpenerCommand(cmd *exec.Cmd, errPrefix string) error {
 	return startOpenerCommand(cmd, func(detail string) {
 		a.post(func() {
 			if a.state != nil {
-				a.state.SetToast(errPrefix+": "+detail, true, 4*time.Second)
+				a.reportRuntimeError("opener", errPrefix+": "+detail, errors.New(detail), 4*time.Second)
+			} else {
+				a.logDiagError("opener", errPrefix+": "+detail, errors.New(detail))
 			}
 			a.markDirty()
 		})
@@ -256,7 +259,7 @@ func (a *App) openDetectedLink(ctx context.Context, paneID layout.PaneID, link v
 			return
 		}
 		if err := a.openExternalURL(target, "Open link failed"); err != nil {
-			a.state.SetToast("Open link failed: "+err.Error(), true, 3*time.Second)
+			a.reportRuntimeError("opener", "Open link failed: "+err.Error(), err, 3*time.Second)
 			return
 		}
 		shown := target

@@ -541,7 +541,7 @@ func (a *App) handlePaneListModalAction(ctx context.Context, m *state.ModalState
 	case "pane:clear_resume":
 		if pane := selectedPane(); pane != nil && pane.TerminalAddr != "" {
 			if addr, err := a.clearPaneResumeMetadata(pane.TerminalAddr); err != nil {
-				a.state.SetToast("Clear resume metadata: "+err.Error(), true, 3*time.Second)
+				a.reportRuntimeError("resume", "Clear resume metadata: "+err.Error(), err, 3*time.Second)
 			} else {
 				a.state.SetToast("Cleared resume metadata for "+addr, false, 2500*time.Millisecond)
 				a.state.Modal = nil

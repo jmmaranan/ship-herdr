@@ -1113,6 +1113,38 @@ func renderPickerModal(
 
 // ReportPreviewWrappedLines wraps the sanitized Markdown preview of ModalReport
 // to maxW display columns for consistent rendering and scrolling.
+// ReportWrappedRowForLine returns the 0-based wrapped row offset corresponding
+// to 0-based rawLine in r.Lines using the exact wrapping rule of ReportPreviewWrappedLines.
+func ReportWrappedRowForLine(r *state.ReportModalState, maxW, rawLine int) int {
+	if r == nil || rawLine <= 0 {
+		return 0
+	}
+	if maxW < 8 {
+		maxW = 8
+	}
+	src := r.Lines
+	if len(src) == 0 && r.Markdown != "" {
+		src = strings.Split(r.Markdown, "\n")
+	}
+	if rawLine > len(src) {
+		rawLine = len(src)
+	}
+	row := 0
+	for _, raw := range src[:rawLine] {
+		if raw == "" {
+			row++
+			continue
+		}
+		wrapped := wrapPlainText(raw, maxW)
+		if len(wrapped) == 0 {
+			row++
+			continue
+		}
+		row += len(wrapped)
+	}
+	return row
+}
+
 func ReportPreviewWrappedLines(r *state.ReportModalState, maxW int) []string {
 	if r == nil {
 		return nil
@@ -1329,6 +1361,10 @@ func renderReportModal(
 	} else if y+1 < contentBottom {
 		previewW := maxInt(8, contentW-2)
 		wrapped := ReportPreviewWrappedLines(r, previewW)
+		if r.ScrollAnchorLine > 0 {
+			m.Scroll = ReportWrappedRowForLine(r, previewW, r.ScrollAnchorLine-1)
+			r.ScrollAnchorLine = 0
+		}
 		previewHeaderY := y
 		y++
 		previewH := contentBottom - y

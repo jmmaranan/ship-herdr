@@ -71,7 +71,7 @@ func (a *App) quickSendKeys(ctx context.Context, addr, displayName string, keys 
 		err := c.SendKeys(sctx, addr, keys)
 		a.post(func() {
 			if err != nil {
-				a.state.SetToast("Send failed: "+err.Error(), true, 3*time.Second)
+				a.reportRuntimeError("hc", "Send failed: "+err.Error(), err, 3*time.Second)
 			} else {
 				a.state.SetToast(fmt.Sprintf("Sent %s to %s", label, displayName), false, 2*time.Second)
 			}
@@ -139,7 +139,7 @@ func (a *App) sendQuickReply(_ context.Context, addr, displayName, text string) 
 		res, err := c.SendTerminalResult(sctx, addr, text, true)
 		a.post(func() {
 			if err != nil {
-				a.state.SetToast("Reply failed: "+err.Error(), true, 3500*time.Millisecond)
+				a.reportRuntimeError("hc", "Reply failed: "+err.Error(), err, 3500*time.Millisecond)
 			} else {
 				delete(a.failedFirstTasks, addr)
 				if res.Started != nil && !*res.Started {
@@ -203,7 +203,7 @@ func (a *App) quickInterruptAgent(_ context.Context, addr, displayName string) {
 		res, err := c.InterruptTerminalResult(sctx, addr, nil)
 		a.post(func() {
 			if err != nil {
-				a.state.SetToast("Interrupt failed: "+err.Error(), true, 3*time.Second)
+				a.reportRuntimeError("hc", "Interrupt failed: "+err.Error(), err, 3*time.Second)
 			} else {
 				msg, isErr := formatInterruptToast(displayName, res)
 				a.state.SetToast(msg, isErr, 2500*time.Millisecond)
@@ -373,7 +373,7 @@ func (a *App) startOutputWatch(addr, displayName, pattern string) {
 					if cur, ok := a.outputWatches[addr]; ok && cur.id == watchID {
 						delete(a.outputWatches, addr)
 					}
-					a.state.SetToast("Output watch failed: "+err.Error(), true, 3500*time.Millisecond)
+					a.reportRuntimeError("watch", "Output watch failed: "+err.Error(), err, 3500*time.Millisecond)
 					a.markDirty()
 				})
 				return
@@ -487,7 +487,7 @@ func (a *App) copyCoreLingerCmd(m *state.ModalState) {
 		err := ui.CopyToClipboard(payload)
 		a.post(func() {
 			if err != nil {
-				a.state.SetToast("Copy failed: "+err.Error(), true, 3*time.Second)
+				a.reportRuntimeError("clipboard", "Copy failed: "+err.Error(), err, 3*time.Second)
 			} else {
 				a.state.SetToast("Copied: "+payload, false, 2500*time.Millisecond)
 			}

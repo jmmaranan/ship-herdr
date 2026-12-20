@@ -265,7 +265,7 @@ func (a *App) togglePinTerminal(addr string) {
 		defer cancel()
 		if err := c.LabelTerminal(lctx, addrCopy, map[string]string{"herdr.pinned": val}); err != nil {
 			a.post(func() {
-				a.state.SetToast("pin failed: "+err.Error(), true, 3*time.Second)
+				a.reportRuntimeError("hc", "pin failed: "+err.Error(), err, 3*time.Second)
 				a.markDirty()
 			})
 		}
@@ -345,7 +345,7 @@ func (a *App) applyTerminalReadUnread(addr, mode string, syncRPC bool) (finalUnr
 			defer cancel()
 			if lerr := c.LabelTerminal(lctx, addrCopy, map[string]string{"herdr.seen": seenStr}); lerr != nil {
 				a.post(func() {
-					a.state.SetToast("mark read failed: "+lerr.Error(), true, 3*time.Second)
+					a.reportRuntimeError("hc", "mark read failed: "+lerr.Error(), lerr, 3*time.Second)
 					a.markDirty()
 				})
 			}
@@ -400,7 +400,7 @@ func (a *App) applyTerminalReadUnread(addr, mode string, syncRPC bool) (finalUnr
 		defer cancel()
 		if lerr := c.LabelTerminal(lctx, addrCopy, map[string]string{"herdr.seen": seenStr}); lerr != nil {
 			a.post(func() {
-				a.state.SetToast("mark unread failed: "+lerr.Error(), true, 3*time.Second)
+				a.reportRuntimeError("hc", "mark unread failed: "+lerr.Error(), lerr, 3*time.Second)
 				a.markDirty()
 			})
 		}
@@ -452,7 +452,7 @@ func (a *App) renameAgent(addr, name string, syncRPC bool) error {
 		defer cancel()
 		if err := c.LabelTerminal(lctx, addrCopy, map[string]string{"ship.name": valCopy}); err != nil {
 			a.post(func() {
-				a.state.SetToast("rename agent failed: "+err.Error(), true, 3*time.Second)
+				a.reportRuntimeError("hc", "rename agent failed: "+err.Error(), err, 3*time.Second)
 				a.markDirty()
 			})
 		}
@@ -655,7 +655,7 @@ func (a *App) createWorkspace(ctx context.Context, path, machine string) {
 	tabID := a.state.NewSharedTabID(machine)
 	t, err := a.spawnTerminalFor(ctx, cwd, machine, spaceID, tabID, nil, "", cols, rows)
 	if err != nil {
-		a.state.SetToast("new workspace failed: "+state.MaskTargetIP(err.Error()), true, 4*time.Second)
+		a.reportRuntimeError("spawn", "new workspace failed: "+state.MaskTargetIP(err.Error()), err, 4*time.Second)
 		return
 	}
 	name := filepath.Base(cwd)
@@ -695,7 +695,7 @@ func (a *App) createTabWithArgv(ctx context.Context, argv []string, line string)
 	cols, rows := a.defaultPaneSize(w, h)
 	t, err := a.spawnTerminalFor(ctx, ws.Cwd, ws.Machine, ws.SourceSpaceID, tabID, argv, line, cols, rows)
 	if err != nil {
-		a.state.SetToast("new tab failed: "+err.Error(), true, 4*time.Second)
+		a.reportRuntimeError("spawn", "new tab failed: "+err.Error(), err, 4*time.Second)
 		return
 	}
 	tab, _ := a.state.AddTab(a.state.ActiveWorkspace, "", t.Address)
@@ -855,7 +855,7 @@ func (a *App) pasteClipboardImage(ctx context.Context, explicit bool) {
 		path, serr := ui.SaveClipboardImage(img)
 		a.post(func() {
 			if serr != nil {
-				a.state.SetToast("Image paste failed: "+serr.Error(), true, 3*time.Second)
+				a.reportRuntimeError("put", "Image paste failed: "+serr.Error(), serr, 3*time.Second)
 			} else {
 				a.bracketPasteToPane(paneID, path)
 				a.state.SetToast("Pasted image: "+filepath.Base(path), false, 2*time.Second)
@@ -923,7 +923,7 @@ func (a *App) splitFocused(ctx context.Context, dir layout.SplitDir, argv []stri
 	}
 	t, err := a.spawnTerminalFor(ctx, cwd, ws.Machine, ws.SourceSpaceID, tab.SourceTabID, argv, line, cols, rows)
 	if err != nil {
-		a.state.SetToast("split failed: "+err.Error(), true, 4*time.Second)
+		a.reportRuntimeError("spawn", "split failed: "+err.Error(), err, 4*time.Second)
 		return
 	}
 	a.state.SplitFocusedPane(dir, t.Address)
@@ -1148,18 +1148,18 @@ func (a *App) editScrollback() {
 	text := pvt.DumpPlainText()
 	tmp, err := os.CreateTemp("", "ship-herdr-scrollback-*.txt")
 	if err != nil {
-		a.state.SetToast("temp file error: "+err.Error(), true, 3*time.Second)
+		a.reportRuntimeError("editor", "temp file error: "+err.Error(), err, 3*time.Second)
 		return
 	}
 	path := tmp.Name()
 	defer os.Remove(path)
 	if _, err := tmp.WriteString(text); err != nil {
 		_ = tmp.Close()
-		a.state.SetToast("temp file write error: "+err.Error(), true, 3*time.Second)
+		a.reportRuntimeError("editor", "temp file write error: "+err.Error(), err, 3*time.Second)
 		return
 	}
 	if err := tmp.Close(); err != nil {
-		a.state.SetToast("temp file close error: "+err.Error(), true, 3*time.Second)
+		a.reportRuntimeError("editor", "temp file close error: "+err.Error(), err, 3*time.Second)
 		return
 	}
 
@@ -1174,7 +1174,7 @@ func (a *App) editScrollback() {
 
 	a.cancelPaneMouseCapture()
 	if err := a.screen.Suspend(); err != nil {
-		a.state.SetToast("suspend error: "+err.Error(), true, 3*time.Second)
+		a.reportRuntimeError("editor", "suspend error: "+err.Error(), err, 3*time.Second)
 		return
 	}
 	argv := buildEditorArgv(parts, path, 0)

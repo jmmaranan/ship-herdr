@@ -142,6 +142,7 @@ func (a *App) refreshDrawerHistory(ctx context.Context, resetScroll, appendPage 
 			cur.HistoryLoading = false
 			if err != nil {
 				cur.Error = err.Error()
+				a.logDiagError("git-history", "list commits failed", err)
 				a.markDirty()
 				return
 			}
@@ -249,6 +250,7 @@ func (a *App) loadHistoryCommitFiles(ctx context.Context, oid string) {
 			delete(cur.HistoryFilesLoading, oid)
 			if err != nil {
 				cur.Error = err.Error()
+				a.logDiagError("git-history", "inspect commit files failed", err)
 				a.markDirty()
 				return
 			}
@@ -300,6 +302,7 @@ func (a *App) loadCommitDiff(ctx context.Context, commit workspace.CommitSummary
 			cur.DiffLoading = false
 			if err != nil {
 				cur.Error = err.Error()
+				a.logDiagError("git-history", "read commit diff failed", err)
 				a.markDirty()
 				return
 			}

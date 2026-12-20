@@ -234,7 +234,7 @@ func (a *App) handleUpdateModalAction(ctx context.Context, actionID string) {
 		go func() {
 			if err := ui.CopyToClipboard(cmdText); err != nil {
 				a.post(func() {
-					a.state.SetToast("Copy failed: "+err.Error(), true, 3*time.Second)
+					a.reportRuntimeError("clipboard", "Copy failed: "+err.Error(), err, 3*time.Second)
 					a.markDirty()
 				})
 			}
@@ -245,11 +245,11 @@ func (a *App) handleUpdateModalAction(ctx context.Context, actionID string) {
 		}
 		cleanURL, err := validateOpenURL(u.ReleaseURL)
 		if err != nil {
-			a.state.SetToast("Open URL failed: "+err.Error(), true, 3*time.Second)
+			a.reportRuntimeError("opener", "Open URL failed: "+err.Error(), err, 3*time.Second)
 			return
 		}
 		if err := a.openExternalURL(cleanURL, "Open URL failed"); err != nil {
-			a.state.SetToast("Open URL failed: "+err.Error(), true, 3*time.Second)
+			a.reportRuntimeError("opener", "Open URL failed: "+err.Error(), err, 3*time.Second)
 		} else {
 			a.state.SetToast("Opened release notes for v"+u.LatestVersion, false, 2200*time.Millisecond)
 		}
@@ -322,7 +322,7 @@ func (a *App) runUpdateCommandInTab(ctx context.Context, u *state.UpdateNotice) 
 	argv := []string{"/bin/sh", "-c", script, "ship-update", u.LatestVersion}
 	t, err := a.spawnTerminalFor(ctx, localCwd, "", spaceID, tabID, argv, "", cols, rows)
 	if err != nil {
-		a.state.SetToast("Update tab failed: "+err.Error(), true, 3500*time.Millisecond)
+		a.reportRuntimeError("update", "Update tab failed: "+err.Error(), err, 3500*time.Millisecond)
 		return
 	}
 	if createLocalWS {

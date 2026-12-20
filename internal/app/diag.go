@@ -50,6 +50,19 @@ func (a *App) logDiagError(component, message string, err error) {
 	_ = a.diag.LogError(a.buildMeta(), component, message, err, nil)
 }
 
+// reportRuntimeError displays an error toast and persists the scrubbed failure
+// into errors.jsonl (skipping expected context cancellations). Benign UX hints
+// should continue to call a.state.SetToast directly so errors.jsonl stays high-signal.
+func (a *App) reportRuntimeError(component, userMsg string, err error, duration time.Duration) {
+	if a == nil {
+		return
+	}
+	if a.state != nil {
+		a.state.SetToast(userMsg, true, duration)
+	}
+	a.logDiagError(component, userMsg, err)
+}
+
 // safeGoFatal launches a critical or lock-holding background goroutine (such as
 // pane-stream, core-events, reconnect, or control-socket workers). On panic it
 // restores the terminal first via CrashCleanup, writes scrubbed last-crash.md +

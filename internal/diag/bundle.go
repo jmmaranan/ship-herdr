@@ -176,7 +176,7 @@ func BuildReportBundle(in ReportInput) ReportBundle {
 		fmt.Fprintf(&b, "\n### Recent Errors (%d)\n\n```text\n", len(errs))
 		for _, e := range errs {
 			line := fmt.Sprintf("%s [%s] %s", scrub(e.Timestamp), scrub(e.Component), scrub(e.Message))
-			if e.Error != "" {
+			if e.Error != "" && !strings.Contains(e.Message, e.Error) {
 				line += ": " + scrub(e.Error)
 			}
 			b.WriteString(strings.ReplaceAll(line, "\n", " "))

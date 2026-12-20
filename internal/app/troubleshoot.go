@@ -177,7 +177,7 @@ func (a *App) launchTroubleshootAgent(ctx context.Context, m *state.ModalState, 
 	diagDir, err := diag.PrepareTroubleshootDirExcluding(a.troubleshootBaseDir, r.Markdown, a.activeLocalPaneDirs())
 	if err != nil {
 		r.Error = diag.Scrub(err.Error())
-		a.state.SetToast("Troubleshoot setup failed: "+r.Error, true, 4500*time.Millisecond)
+		a.reportRuntimeError("troubleshoot", "Troubleshoot setup failed: "+r.Error, nil, 4500*time.Millisecond)
 		return err
 	}
 
@@ -185,7 +185,7 @@ func (a *App) launchTroubleshootAgent(ctx context.Context, m *state.ModalState, 
 		if err := a.troubleshootSpawnFn(diagDir, "", troubleshootTabName, argv); err != nil {
 			_ = os.RemoveAll(diagDir)
 			r.Error = diag.Scrub(err.Error())
-			a.state.SetToast("Troubleshoot launch failed: "+r.Error, true, 4500*time.Millisecond)
+			a.reportRuntimeError("troubleshoot", "Troubleshoot launch failed: "+r.Error, nil, 4500*time.Millisecond)
 			return err
 		}
 		a.state.Modal = nil
@@ -227,7 +227,7 @@ func (a *App) launchTroubleshootAgent(ctx context.Context, m *state.ModalState, 
 	if err != nil {
 		_ = os.RemoveAll(diagDir)
 		r.Error = diag.Scrub(err.Error())
-		a.state.SetToast("Troubleshoot launch failed: "+r.Error, true, 4500*time.Millisecond)
+		a.reportRuntimeError("troubleshoot", "Troubleshoot launch failed: "+r.Error, nil, 4500*time.Millisecond)
 		return err
 	}
 

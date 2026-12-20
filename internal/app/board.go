@@ -522,7 +522,7 @@ func (a *App) setTerminalLabelsAsync(addr string, labels map[string]string) {
 		if err := c.LabelTerminal(lctx, addr, cp); err != nil && parentCtx.Err() == nil {
 			errMsg := err.Error()
 			a.post(func() {
-				a.state.SetToast("Failed to save label: "+errMsg, true, 3*time.Second)
+				a.reportRuntimeError("hc", "Failed to save label: "+errMsg, nil, 3*time.Second)
 				a.markDirty()
 			})
 		}

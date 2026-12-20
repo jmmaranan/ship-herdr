@@ -89,6 +89,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		{ID: "cmd:put_file", Category: "Pane", Label: "Send local file to focused pane (hc put)"},
 		{ID: "cmd:core_health", Category: "Action", Label: "Core health & diagnostics (herdr-core)"},
 		{ID: "cmd:report_issue", Category: "Action", Label: "Report an issue / diagnostics"},
+		{ID: "cmd:view_errors", Category: "Action", Label: "View recent errors"},
 		{ID: "cmd:check_updates", Category: "Action", Label: "Check for updates"},
 		{ID: "cmd:save_config", Category: "Action", Label: "Save config to disk"},
 		{ID: "layout:auto", Category: "Layout", Label: "Layout mode: auto (responsive)", Value: "auto"},
@@ -285,10 +286,12 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		a.state.SetToast("Pick agents: ^l model · ^a add to squad · ^k task · Enter launch", false, 3500*time.Millisecond)
 	case it.ID == "cmd:resume_agents":
 		a.resumeAllPendingAgents(ctx)
+	case it.ID == "cmd:view_errors":
+		a.openRecentErrorsView(ctx)
 	case it.ID == "cmd:clear_resume":
 		addr, err := a.clearPaneResumeMetadata("")
 		if err != nil {
-			a.state.SetToast("Clear resume metadata: "+err.Error(), true, 3*time.Second)
+			a.reportRuntimeError("resume", "Clear resume metadata: "+err.Error(), err, 3*time.Second)
 		} else {
 			a.state.SetToast("Cleared resume metadata for "+addr, false, 2500*time.Millisecond)
 		}
@@ -311,7 +314,7 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 			return
 		}
 		if err := a.LaunchRecipe(ctx, rec, "", "", false); err != nil {
-			a.state.SetToast("Recipe failed: "+err.Error(), true, 4*time.Second)
+			a.reportRuntimeError("recipe", "Recipe failed: "+err.Error(), err, 4*time.Second)
 		} else {
 			a.state.SetToast("Launched recipe "+rec.Name, false, 2*time.Second)
 		}
@@ -332,7 +335,7 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		a.state.SetToast("Row spacing: "+a.cfg.RowDensity, false, 2*time.Second)
 	case it.ID == "cmd:save_config":
 		if err := a.saveConfig(); err != nil {
-			a.state.SetToast("Save failed: "+err.Error(), true, 3*time.Second)
+			a.reportRuntimeError("config", "Save failed: "+err.Error(), err, 3*time.Second)
 		} else {
 			a.state.SetToast("Saved config.toml", false, 2*time.Second)
 		}

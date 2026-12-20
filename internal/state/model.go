@@ -422,27 +422,28 @@ type ReportAgentOption struct {
 
 // ReportModalState stores UI state for the in-TUI sanitized bug/crash report modal (ModalReport).
 type ReportModalState struct {
-	Title         string
-	TitleCursor   int
-	EditingTitle  bool
-	Markdown      string
-	Lines         []string
-	Versions      string
-	Env           string
-	HasCrash      bool
-	CrashTime     string
-	ErrorCount    int
-	GHAvailable   bool
-	GHStatus      string
-	GHChecking    bool
-	Submitting    bool
-	ConfirmAction string // "", "submit_gh", or "dismiss_crash"
-	PickingAgent  bool
-	Agents        []ReportAgentOption
-	AgentSelected int
-	CreatedURL    string
-	Error         string
-	BundleTrunc   bool
+	Title            string
+	TitleCursor      int
+	EditingTitle     bool
+	Markdown         string
+	Lines            []string
+	Versions         string
+	Env              string
+	HasCrash         bool
+	CrashTime        string
+	ErrorCount       int
+	GHAvailable      bool
+	GHStatus         string
+	GHChecking       bool
+	Submitting       bool
+	ConfirmAction    string // "", "submit_gh", or "dismiss_crash"
+	PickingAgent     bool
+	Agents           []ReportAgentOption
+	AgentSelected    int
+	CreatedURL       string
+	Error            string
+	BundleTrunc      bool
+	ScrollAnchorLine int // 1-based raw index into Lines to scroll to on first render (0 = none)
 }
 
 // ModalState stores UI state for the currently open modal overlay.

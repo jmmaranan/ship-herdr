@@ -768,7 +768,7 @@ func (a *App) openSelectedWorktree(ctx context.Context, m *state.ModalState) {
 	tabID := a.state.NewSharedTabID(m.WorktreeMachine)
 	t, err := a.spawnTerminalFor(ctx, it.Info.Path, m.WorktreeMachine, spaceID, tabID, nil, "", cols, rows)
 	if err != nil {
-		a.state.SetToast("open worktree failed: "+err.Error(), true, 4*time.Second)
+		a.reportRuntimeError("worktree", "open worktree failed: "+err.Error(), err, 4*time.Second)
 		return
 	}
 	ws, tab, _ := a.state.AddWorkspace(wsName, it.Info.Path, m.WorktreeMachine, t.Address)
@@ -873,7 +873,7 @@ func (a *App) pruneWorktreesFromModal(ctx context.Context, m *state.ModalState) 
 		cancel()
 		a.post(func() {
 			if err != nil {
-				a.state.SetToast("worktree prune failed: "+err.Error(), true, 3500*time.Millisecond)
+				a.reportRuntimeError("worktree", "worktree prune failed: "+err.Error(), err, 3500*time.Millisecond)
 			} else if len(res.Pruned) == 0 {
 				a.state.SetToast("No stale worktrees to prune", false, 2*time.Second)
 			} else {
@@ -1134,7 +1134,7 @@ func (a *App) submitNewWorktreeModal(ctx context.Context, m *state.ModalState, t
 
 		a.runOnUILoop(bgCtx, bgCtx, func() {
 			if !resp.OK {
-				a.state.SetToast("create worktree failed: "+resp.Error, true, 4*time.Second)
+				a.reportRuntimeError("worktree", "create worktree failed: "+resp.Error, nil, 4*time.Second)
 				return
 			}
 			a.state.SetToast("Opened worktree "+branch, false, 2500*time.Millisecond)
@@ -1178,7 +1178,7 @@ func (a *App) confirmRemoveWorktreeModal(ctx context.Context, m *state.ModalStat
 
 		a.runOnUILoop(bgCtx, bgCtx, func() {
 			if !resp.OK {
-				a.state.SetToast("remove worktree failed: "+resp.Error, true, 4*time.Second)
+				a.reportRuntimeError("worktree", "remove worktree failed: "+resp.Error, nil, 4*time.Second)
 				return
 			}
 			a.state.SetToast("Removed worktree "+lbl, false, 2500*time.Millisecond)
