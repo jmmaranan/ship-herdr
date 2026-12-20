@@ -1714,18 +1714,18 @@ func TestSpacesAccordionHerdPinRectsAndShipMenuRender(t *testing.T) {
 		}
 	}
 
-	// 3. Mobile Ship menu (opened by re-tapping Ship in bottom nav) is bottom-anchored with 8 consolidated items + lower-right Close.
+	// 3. Mobile Ship menu (opened by re-tapping Ship in bottom nav) is bottom-anchored with 9 consolidated items + lower-right Close.
 	sim.SetSize(46, 32)
 	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship"}
 	gMenu := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if !gMenu.StatusModeRect.Empty() {
 		t.Fatalf("expected StatusModeRect (≡ hamburger) to be removed on mobile top bar, got %+v", gMenu.StatusModeRect)
 	}
-	if len(gMenu.Modal.Rows) != 8 {
-		t.Fatalf("expected 8 clickable rows in mobile Ship menu dialog, got %d", len(gMenu.Modal.Rows))
+	if len(gMenu.Modal.Rows) != 9 {
+		t.Fatalf("expected 9 clickable rows in mobile Ship menu dialog, got %d", len(gMenu.Modal.Rows))
 	}
 	menuTxt := screenText(sim)
-	for _, want := range []string{"Ship", "Agent Board", "Git Worktrees", "Command Palette", "Copy / Search", "Settings & Theme", "Check Updates", "Report Issue", "Detach Session", "Close"} {
+	for _, want := range []string{"Ship", "Agent Board", "Git Worktrees", "Command Palette", "Copy / Search", "Settings & Theme", "Check Updates", "Report Issue", "Queued Inbox", "Detach Session", "Close"} {
 		if !strings.Contains(menuTxt, want) {
 			t.Errorf("mobile Ship menu dialog missing %q:\n%s", want, menuTxt)
 		}
@@ -3301,18 +3301,18 @@ func TestDialogTitleCenteringDesktopCtrlChipsMobileMarginsAndBorderlessPanes(t *
 		}
 	}
 
-	// 3. Mobile Menu dialog: bottom-anchored above nav bar, 4-cell side margins, 8 consolidated rows + 3-row Close bar (4 chrome + 8 + 3 = 15).
+	// 3. Mobile Menu dialog: bottom-anchored above nav bar, 4-cell side margins, 9 consolidated rows + 3-row Close bar (4 chrome + 9 + 3 = 16).
 	st.Modal = &state.ModalState{Kind: state.ModalShipMenu, Title: "Ship"}
 	gMenu := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	txtMenu := screenText(sim)
-	if gMenu.Modal.Box.X != 4 || gMenu.Modal.Box.W != 40 || gMenu.Modal.Box.H != 15 || gMenu.Modal.Box.Y+gMenu.Modal.Box.H != 27 {
-		t.Fatalf("expected bottom-anchored mobile Menu dialog (48x30 -> X=4 Y=12 W=40 H=15), got %+v", gMenu.Modal.Box)
+	if gMenu.Modal.Box.X != 4 || gMenu.Modal.Box.W != 40 || gMenu.Modal.Box.H != 16 || gMenu.Modal.Box.Y+gMenu.Modal.Box.H != 27 {
+		t.Fatalf("expected bottom-anchored mobile Menu dialog (48x30 -> X=4 Y=11 W=40 H=16), got %+v", gMenu.Modal.Box)
 	}
 	if strings.Contains(txtMenu, "Claude · Codex · Gemini") {
 		t.Errorf("expected mobile Menu dialog rows to omit extra subtitle lines:\n%s", txtMenu)
 	}
-	if len(gMenu.Modal.Rows) != 8 || gMenu.Modal.Rows[0].Rect.Y != gMenu.Modal.Box.Y+3 {
-		t.Errorf("expected 8 rows flush below title bar in mobile Menu dialog, got box=%+v rows=%+v", gMenu.Modal.Box, gMenu.Modal.Rows)
+	if len(gMenu.Modal.Rows) != 9 || gMenu.Modal.Rows[0].Rect.Y != gMenu.Modal.Box.Y+3 {
+		t.Errorf("expected 9 rows flush below title bar in mobile Menu dialog, got box=%+v rows=%+v", gMenu.Modal.Box, gMenu.Modal.Rows)
 	}
 
 	// 4. Mobile Agent Board: full-bleed on narrow phone, all 4 column tabs + compact actions fit without ^ Ctrl prefixes.
@@ -5489,4 +5489,204 @@ func TestDesktopShipPillAndPanelGroupZoomGeometry(t *testing.T) {
 		t.Fatalf("expected mobile to omit desktop ship pill and panel zoom: mobile=%v ship=%+v pz=%q sbZoom=%+v",
 			gMob.IsMobile, gMob.StatusShipRect, gMob.PanelZoom, gMob.SidebarZoomRect)
 	}
+}
+
+func TestQueuedInboxBadgesAndModalRenderDesktopAndMobile(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.SidebarVisible = true
+	st.SidebarPanelMode = "split"
+	st.ShipVersion = "0.3.16"
+	st.CoreVersion = "0.1.23"
+	st.Terminals["t1"] = &hc.Terminal{
+		Address:    "t1",
+		State:      "live",
+		Cwd:        "/srv/ship-herdr",
+		Argv:       []string{"agy"},
+		Title:      "ship-captain",
+		Foreground: &hc.Foreground{Name: "agy"},
+		Status:     &hc.Status{State: "idle"},
+	}
+	ws, _, p1 := st.AddWorkspace("ship-herdr", "/srv/ship-herdr", "", "t1")
+	st.QueuedCounts = map[string]int{"t1": 2}
+	st.ExpandedWorkspaces[ws.ID] = true
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteForConfig(cfg)
+	now := time.Now()
+
+	// 1. Desktop (120x36): [✉ 2] in pane header, SPACES, HERD, and bottom status bar with non-overlapping hitboxes.
+	sim.SetSize(120, 36)
+	gDesk := Render(sim, st, mapVT{}, cfg, pal, km, now)
+	if len(gDesk.PaneInboxHits) != 1 || gDesk.PaneInboxHits[0].TerminalAddr != "t1" {
+		t.Fatalf("expected 1 desktop PaneInboxHit for t1, got %+v", gDesk.PaneInboxHits)
+	}
+	ph := gDesk.PaneInboxHits[0].Rect
+	var paneBadge strings.Builder
+	for x := ph.X; x < ph.X+ph.W; x++ {
+		r, _, _, _ := sim.GetContent(x, ph.Y)
+		paneBadge.WriteRune(r)
+	}
+	if paneBadge.String() != "[✉ 2]" {
+		t.Errorf("expected desktop pane inbox badge '[✉ 2]' at %+v, got %q", ph, paneBadge.String())
+	}
+	if len(gDesk.PaneHeaderHits) == 1 {
+		hdr := gDesk.PaneHeaderHits[0].Rect
+		if hdr.X+hdr.W > ph.X {
+			t.Errorf("PaneHeaderHit %+v overlaps PaneInboxHit %+v", hdr, ph)
+		}
+	}
+	if gDesk.StatusInboxRect.Empty() {
+		t.Fatalf("expected non-empty StatusInboxRect on desktop when TotalQueuedCount=2")
+	}
+	var statusBadge strings.Builder
+	for x := gDesk.StatusInboxRect.X; x < gDesk.StatusInboxRect.X+gDesk.StatusInboxRect.W; x++ {
+		r, _, _, _ := sim.GetContent(x, gDesk.StatusInboxRect.Y)
+		statusBadge.WriteRune(r)
+	}
+	if strings.TrimSpace(statusBadge.String()) != "[✉ 2]" {
+		t.Errorf("expected status inbox pill '[✉ 2]' at %+v, got %q", gDesk.StatusInboxRect, statusBadge.String())
+	}
+	if len(gDesk.SidebarAgentInboxRects) != 1 || gDesk.SidebarAgentInboxRects[0].Addr != "t1" {
+		t.Fatalf("expected 1 HERD SidebarAgentInboxRect for t1, got %+v", gDesk.SidebarAgentInboxRects)
+	}
+	// Verify SPACES rows also render [✉ 2].
+	foundSpacesBadge := false
+	for y := gDesk.SidebarWSRect.Y; y < gDesk.SidebarWSRect.Y+gDesk.SidebarWSRect.H; y++ {
+		var line strings.Builder
+		for x := gDesk.SidebarWSRect.X; x < gDesk.SidebarWSRect.X+gDesk.SidebarWSRect.W; x++ {
+			r, _, _, _ := sim.GetContent(x, y)
+			line.WriteRune(r)
+		}
+		if strings.Contains(line.String(), "[✉ 2]") {
+			foundSpacesBadge = true
+			break
+		}
+	}
+	if !foundSpacesBadge {
+		t.Errorf("expected SPACES workspace/tab row to render '[✉ 2]'")
+	}
+
+	// 2. Mobile (44x24): unboxed pane header [✉ 2] + non-overlapping PaneHeaderHit (mobile has no desktop status bar).
+	sim.SetSize(44, 24)
+	gMob := Render(sim, st, mapVT{}, cfg, pal, km, now)
+	if !gMob.IsMobile || len(gMob.PaneInboxHits) != 1 {
+		t.Fatalf("expected mobile PaneInboxHit, mobile=%v hits=%+v", gMob.IsMobile, gMob.PaneInboxHits)
+	}
+	if len(gMob.PaneHeaderHits) == 1 && gMob.PaneHeaderHits[0].Rect.X+gMob.PaneHeaderHits[0].Rect.W > gMob.PaneInboxHits[0].Rect.X {
+		t.Errorf("mobile PaneHeaderHit %+v overlaps PaneInboxHit %+v", gMob.PaneHeaderHits[0].Rect, gMob.PaneInboxHits[0].Rect)
+	}
+	mph := gMob.PaneInboxHits[0].Rect
+	var mobPaneBadge strings.Builder
+	for x := mph.X; x < mph.X+mph.W; x++ {
+		r, _, _, _ := sim.GetContent(x, mph.Y)
+		mobPaneBadge.WriteRune(r)
+	}
+	if mobPaneBadge.String() != "[✉ 2]" {
+		t.Errorf("expected mobile pane inbox badge '[✉ 2]' at %+v, got %q", mph, mobPaneBadge.String())
+	}
+
+	// 3. Ship Menu (desktop & mobile) includes menu:inbox with queued badge.
+	for _, mobile := range []bool{false, true} {
+		items := BuildShipMenuItemsForViewport(st, mobile)
+		found := false
+		for _, it := range items {
+			if it.ID == "menu:inbox" {
+				found = true
+				if it.Badge != "[✉ 2]" || !it.BadgeDanger {
+					t.Errorf("mobile=%v: expected menu:inbox badge '[✉ 2]' danger=true, got %+v", mobile, it)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("mobile=%v: missing menu:inbox in Ship Menu", mobile)
+		}
+	}
+
+	// 4. Pane Menu (ModalPaneList): shows pane:inbox when queued AND never drops pane:close on 36w/66w/100w!
+	st.Modal = &state.ModalState{Kind: state.ModalPaneList, Title: "Panes", Selected: 0}
+	for _, w := range []int{100, 66, 36} {
+		sim.SetSize(w, 24)
+		gP := Render(sim, st, mapVT{}, cfg, pal, km, now)
+		hasInbox, hasClose := false, false
+		for _, b := range gP.Modal.Buttons {
+			if b.ID == "pane:inbox" {
+				hasInbox = true
+			}
+			if b.ID == "pane:close" {
+				hasClose = true
+			}
+		}
+		if !hasInbox || !hasClose {
+			t.Errorf("ModalPaneList width=%d: want pane:inbox=%v and pane:close=%v, buttons=%+v", w, hasInbox, hasClose, gP.Modal.Buttons)
+		}
+	}
+
+	// 5. ModalInbox desktop (120x36) & mobile (44x24 & 36x24): rows + all 5 action buttons fit cleanly!
+	st.Modal = &state.ModalState{
+		Kind:  state.ModalInbox,
+		Title: "Queued Messages",
+		Inbox: &state.InboxModalState{
+			Items: []state.QueuedInboxItem{
+				{
+					ID:               "q1",
+					Target:           "t1",
+					TargetLabel:      "ship-captain",
+					Sender:           "t7p",
+					SenderLabel:      "ship-dev",
+					Text:             "hello test world — wrapped preview line for ModalInbox verification",
+					QueuedAt:         now.Add(-20 * time.Second),
+					HoldReason:       "unsent slash command on prompt — manual admit required",
+					NeedsManualAdmit: true,
+				},
+				{
+					ID:          "q2",
+					Target:      "t1",
+					TargetLabel: "ship-captain",
+					Sender:      "t7q",
+					SenderLabel: "ship-reviewer",
+					Text:        "second queued item",
+					QueuedAt:    now.Add(-5 * time.Second),
+					HoldReason:  "queued behind earlier message",
+				},
+			},
+		},
+	}
+	for _, sz := range [][2]int{{120, 36}, {44, 24}, {36, 24}} {
+		sim.SetSize(sz[0], sz[1])
+		gInb := Render(sim, st, mapVT{}, cfg, pal, km, now)
+		if len(gInb.Modal.Rows) != 2 {
+			t.Errorf("ModalInbox %dx%d: expected 2 hit rows, got %d", sz[0], sz[1], len(gInb.Modal.Rows))
+		}
+		wantBtns := []string{"inbox:deliver", "inbox:deliver_all", "inbox:copy", "inbox:discard", "close"}
+		for _, wantID := range wantBtns {
+			found := false
+			for _, b := range gInb.Modal.Buttons {
+				if b.ID == wantID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("ModalInbox %dx%d: missing button %q in %+v", sz[0], sz[1], wantID, gInb.Modal.Buttons)
+			}
+		}
+	}
+
+	// 6. Empty ModalInbox renders cleanly with close chip.
+	st.QueuedCounts = nil
+	st.Modal = &state.ModalState{Kind: state.ModalInbox, Title: "Queued Messages", Inbox: &state.InboxModalState{}}
+	sim.SetSize(100, 30)
+	gEmpty := Render(sim, st, mapVT{}, cfg, pal, km, now)
+	if len(gEmpty.Modal.Rows) != 0 || len(gEmpty.Modal.Buttons) == 0 {
+		t.Errorf("expected empty ModalInbox with 0 rows and close button, got rows=%d btns=%+v", len(gEmpty.Modal.Rows), gEmpty.Modal.Buttons)
+	}
+	_ = p1
 }

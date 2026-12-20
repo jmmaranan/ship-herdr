@@ -86,6 +86,9 @@ func RenderModal(
 		return renderPickerModal(screen, full, m, pal)
 	case state.ModalReport:
 		return renderReportModal(screen, full, m, pal)
+	case state.ModalInbox:
+		mg = renderInboxModal(screen, full, st, m, isMobile, pal, now)
+		return 0, 0, false, mg
 	}
 	return 0, 0, false, ModalGeometry{}
 }

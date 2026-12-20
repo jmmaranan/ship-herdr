@@ -1124,6 +1124,14 @@ func drawSidebarWorkspaceRow(
 		lb.drawText(rightEdge-sw, sw, suffix, tcell.StyleDefault.Background(rowBg).Foreground(sufCol))
 		rightEdge -= sw + 1
 	}
+	if wsQ := st.WorkspaceQueuedCount(ws); wsQ > 0 {
+		qBadge := fmt.Sprintf("[✉ %d]", wsQ)
+		qw := runewidth.StringWidth(qBadge)
+		if qw > 0 && rightEdge-qw >= col+4 {
+			lb.drawText(rightEdge-qw, qw, qBadge, tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow).Bold(true))
+			rightEdge -= qw + 1
+		}
+	}
 
 	if st.WorkspaceGit != nil {
 		if g, ok := st.WorkspaceGit[ws.ID]; ok && g.IsRepo {
@@ -1292,6 +1300,14 @@ func drawSidebarTabRow(
 		lb.drawText(rightEdge-tw, tw, tag, tcell.StyleDefault.Background(rowBg).Foreground(tagColor))
 		rightEdge -= tw + 1
 	}
+	if tabQ := st.TabQueuedCount(tab); tabQ > 0 {
+		qBadge := fmt.Sprintf("[✉ %d]", tabQ)
+		qw := runewidth.StringWidth(qBadge)
+		if qw > 0 && rightEdge-qw >= col+3 {
+			lb.drawText(rightEdge-qw, qw, qBadge, tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow).Bold(true))
+			rightEdge -= qw + 1
+		}
+	}
 
 	avail := rightEdge - col
 	if avail > 0 {
@@ -1378,6 +1394,56 @@ func SidebarHerdPinRange(entry state.AgentEntry, iconStyle programs.IconStyle, w
 		return 0, 0
 	}
 	return relStart, pinW
+}
+
+// SidebarHerdInboxRange returns the relative horizontal offset and width of the clickable "[✉ N]"
+// queued-message badge on a HERD terminal row when the terminal has queued inbound messages.
+func SidebarHerdInboxRange(st *state.AppState, entry state.AgentEntry, iconStyle programs.IconStyle, width int, grouped, hasPinnedGroup, isMobile, isNavSelected bool, now time.Time) (relStart, badgeW int) {
+	if st == nil || width <= 8 || entry.TerminalAddr == "" {
+		return 0, 0
+	}
+	qCount := st.TerminalQueuedCount(entry.TerminalAddr)
+	if qCount <= 0 {
+		return 0, 0
+	}
+	pinOff, pinW := SidebarHerdPinRange(entry, iconStyle, width, grouped, hasPinnedGroup)
+	minLeft := pinOff + pinW + 2
+	trailReserve := 0
+	if (isMobile && width >= 16) || (!isMobile && (isNavSelected || entry.Active) && width >= 20) {
+		trailReserve = 3
+	}
+	contentEnd := width - trailReserve
+	statusTag := herdEntryStatusTag(entry, width, now)
+	tw := runewidth.StringWidth(statusTag)
+	rightEnd := contentEnd - 1
+	if tw > 0 {
+		rightEnd -= tw + 1
+	}
+	qBadge := fmt.Sprintf("[✉ %d]", qCount)
+	qw := runewidth.StringWidth(qBadge)
+	if qw <= 0 || rightEnd-qw <= minLeft {
+		return 0, 0
+	}
+	return rightEnd - qw, qw
+}
+
+func herdEntryStatusTag(entry state.AgentEntry, width int, now time.Time) string {
+	statusTag := formatShelfTag(entry, now)
+	if statusTag == "" {
+		if entry.PendingResume != nil {
+			if width >= 26 {
+				statusTag = "↻ resume"
+			} else {
+				statusTag = "↻"
+			}
+		} else if entry.Progress != nil && entry.Status == "working" {
+			statusTag = fmt.Sprintf("%d%%", *entry.Progress)
+		} else if entry.StatusMs > 0 {
+			elapsed := now.Sub(unixMilliSafe(entry.StatusMs))
+			statusTag = formatRelativeAge(elapsed)
+		}
+	}
+	return statusTag
 }
 
 func drawSidebarLowerRow(
@@ -1523,27 +1589,27 @@ func drawSidebarLowerRow(
 	}
 	contentEnd := endCol - trailReserve
 
-	statusTag := formatShelfTag(entry, now)
-	pendingResumeTag := false
-	if statusTag == "" {
-		if entry.PendingResume != nil {
-			pendingResumeTag = true
-			if width >= 26 {
-				statusTag = "↻ resume"
-			} else {
-				statusTag = "↻"
-			}
-		} else if entry.Progress != nil && entry.Status == "working" {
-			statusTag = fmt.Sprintf("%d%%", *entry.Progress)
-		} else if entry.StatusMs > 0 {
-			elapsed := now.Sub(unixMilliSafe(entry.StatusMs))
-			statusTag = formatRelativeAge(elapsed)
+	statusTag := herdEntryStatusTag(entry, width, now)
+	pendingResumeTag := formatShelfTag(entry, now) == "" && entry.PendingResume != nil
+	tw := runewidth.StringWidth(statusTag)
+	qBadge := ""
+	qw := 0
+	qStart := 0
+	if qCount := st.TerminalQueuedCount(entry.TerminalAddr); qCount > 0 {
+		herdGrouped := sidebarHerdIsGrouped(geom.SidebarLowerRows)
+		herdHasPinned := sidebarHerdHasPinnedGroup(geom.SidebarLowerRows)
+		if relStart, bw := SidebarHerdInboxRange(st, entry, iconStyle, width, herdGrouped, herdHasPinned, geom.IsMobile, isNavSelected, now); bw > 0 {
+			qBadge = fmt.Sprintf("[✉ %d]", qCount)
+			qw = bw
+			qStart = startCol + relStart
 		}
 	}
-	tw := runewidth.StringWidth(statusTag)
 	avail := contentEnd - col - tw - 1
 	if tw > 0 {
 		avail--
+	}
+	if qw > 0 {
+		avail = qStart - col - 1
 	}
 
 	label := entry.PaneName
@@ -1560,6 +1626,9 @@ func drawSidebarLowerRow(
 			lblStyle = lblStyle.Bold(true)
 		}
 		lb.drawText(col, avail, label, lblStyle)
+	}
+	if qw > 0 {
+		lb.drawText(qStart, qw, qBadge, tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow).Bold(true))
 	}
 	if tw > 0 && contentEnd-tw-1 >= col {
 		tagCol := pal.Overlay0

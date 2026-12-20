@@ -279,6 +279,8 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		}
 	case config.ActionOpenBoard:
 		a.openBoardModal()
+	case config.ActionOpenInbox:
+		a.openInboxModal("", true)
 	case config.ActionWorkspacePicker, config.ActionToggleSidebar:
 		a.toggleSpacesPanel(ctx, prevMode == state.ModeNavigate)
 	case config.ActionFocusHerd:

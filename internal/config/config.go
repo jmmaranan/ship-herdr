@@ -165,6 +165,7 @@ type KeysConfig struct {
 	OpenNotificationTarget []string              `toml:"open_notification_target"`
 	OpenNotifications      []string              `toml:"open_notifications,omitempty"` // deprecated alias migrated to open_board
 	OpenBoard              []string              `toml:"open_board"`
+	OpenInbox              []string              `toml:"open_inbox"`
 	WorkspacePicker        []string              `toml:"workspace_picker"`
 	FocusHerd              []string              `toml:"focus_herd"`
 	Goto                   []string              `toml:"goto"`
@@ -406,23 +407,16 @@ func Load(path string) (Config, *Keymap, []string) {
 			}
 			// Never let the new default ship_menu=["prefix+space"] silently steal an explicit user
 			// binding of prefix+space on another action or custom command (desktop SHIP pill stays clickable).
-			customClaimsSpace := false
-			if spaceBindings, err := parseBindingSpec("prefix+space", ActionNone, false, nil); err == nil && len(spaceBindings) == 1 {
-				want := spaceBindings[0]
-				for _, cc := range cfg.Keys.Commands {
-					for _, raw := range cc.Key {
-						if parsed, err := parseBindingSpec(strings.TrimSpace(raw), ActionNone, false, nil); err == nil {
-							for _, pb := range parsed {
-								if pb.Prefix == want.Prefix && pb.Combo == want.Combo {
-									customClaimsSpace = true
-								}
-							}
-						}
-					}
-				}
-			}
-			if customClaimsSpace || len(FindKeyConflicts(cfg.Keys, "ship_menu", "prefix+space")) > 0 {
+			if specClaimedByCustomCommands(cfg.Keys.Commands, "prefix+space") || len(FindKeyConflicts(cfg.Keys, "ship_menu", "prefix+space")) > 0 {
 				cfg.Keys.ShipMenu = nil
+			}
+		}
+
+		if !md.IsDefined("keys", "open_inbox") {
+			// Never let the default open_inbox=["prefix+shift+i"] steal an explicit user binding
+			// of prefix+shift+i on another action or custom command.
+			if specClaimedByCustomCommands(cfg.Keys.Commands, "prefix+shift+i") || len(FindKeyConflicts(cfg.Keys, "open_inbox", "prefix+shift+i")) > 0 {
+				cfg.Keys.OpenInbox = nil
 			}
 		}
 	}
@@ -758,6 +752,26 @@ func writeFileAtomic(path, tmpPattern string, data []byte, forcePrivate bool) er
 		return err
 	}
 	return nil
+}
+
+func specClaimedByCustomCommands(cmds []CustomCommandConfig, spec string) bool {
+	wantBindings, err := parseBindingSpec(spec, ActionNone, false, nil)
+	if err != nil || len(wantBindings) != 1 {
+		return false
+	}
+	want := wantBindings[0]
+	for _, cc := range cmds {
+		for _, raw := range cc.Key {
+			if parsed, err := parseBindingSpec(strings.TrimSpace(raw), ActionNone, false, nil); err == nil {
+				for _, pb := range parsed {
+					if pb.Prefix == want.Prefix && pb.Combo == want.Combo {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // Save writes cfg atomically to path using a unique temp file + Sync + Rename,

@@ -37,6 +37,13 @@ type PaneHeaderHit struct {
 	ArrowX int // screen X of the '▾' dropdown glyph for popover anchoring
 }
 
+// PaneInboxHit maps a clickable [✉ N] queued-message badge in a pane header to its terminal and rect.
+type PaneInboxHit struct {
+	PaneID       layout.PaneID
+	TerminalAddr string
+	Rect         layout.Rect
+}
+
 // ModalButtonHit maps an interactive button or chip inside a modal to its ID and screen rect.
 type ModalButtonHit struct {
 	ID   string
@@ -108,6 +115,7 @@ type ViewGeometry struct {
 
 	Panes          []layout.PaneRect
 	PaneHeaderHits []PaneHeaderHit
+	PaneInboxHits  []PaneInboxHit
 	SplitBorders   []layout.SplitBorder
 	PaneIndex      int
 	PaneCount      int
@@ -126,6 +134,7 @@ type ViewGeometry struct {
 	SidebarLowerRows        []state.SidebarRow
 	SidebarVisibleRows      []HitRow
 	SidebarAgentPinRects    []HitRow
+	SidebarAgentInboxRects  []HitRow
 	SidebarAgentMenuRects   []HitRow
 	SidebarAgentHasAbove    bool
 	SidebarAgentHasBelow    bool
@@ -135,6 +144,7 @@ type ViewGeometry struct {
 	StatusModeRect          layout.Rect
 	StatusShipRect          layout.Rect
 	StatusKeysRect          layout.Rect
+	StatusInboxRect         layout.Rect
 	StatusNotifRect         layout.Rect
 	StatusUpdateRect        layout.Rect
 	InboxButtonRect         layout.Rect
@@ -559,6 +569,18 @@ func ComputeGeometryWithConfigAt(w, h int, st *state.AppState, cfg config.Config
 						hitEndX = g.PaneCycleRect.X
 					}
 				}
+				if pane := tab.Panes[rawPanes[i].ID]; pane != nil {
+					if _, inboxRect := paneInboxBadgeLayout(st, pane, rawPanes[i], g.PaneCycleRect, true); !inboxRect.Empty() {
+						g.PaneInboxHits = append(g.PaneInboxHits, PaneInboxHit{
+							PaneID:       rawPanes[i].ID,
+							TerminalAddr: pane.TerminalAddr,
+							Rect:         inboxRect,
+						})
+						if inboxRect.X < hitEndX {
+							hitEndX = inboxRect.X
+						}
+					}
+				}
 				if rawPanes[i].IsFocused && r.W >= 8 && hitEndX > r.X+1 {
 					hitRect, arrowX := focusedPaneTitleHit(st, tab, tab.Panes[rawPanes[i].ID], rawPanes[i], g.PaneCycleRect, true, g.IsMobile, cfg, now)
 					if !hitRect.Empty() {
@@ -587,6 +609,18 @@ func ComputeGeometryWithConfigAt(w, h int, st *state.AppState, cfg config.Config
 								H: 1,
 							}
 							hitEndX = g.PaneCycleRect.X
+						}
+					}
+					if pane := tab.Panes[rawPanes[i].ID]; pane != nil {
+						if _, inboxRect := paneInboxBadgeLayout(st, pane, rawPanes[i], g.PaneCycleRect, false); !inboxRect.Empty() {
+							g.PaneInboxHits = append(g.PaneInboxHits, PaneInboxHit{
+								PaneID:       rawPanes[i].ID,
+								TerminalAddr: pane.TerminalAddr,
+								Rect:         inboxRect,
+							})
+							if inboxRect.X < hitEndX {
+								hitEndX = inboxRect.X
+							}
 						}
 					}
 					if rawPanes[i].IsFocused && hitEndX > r.X {
@@ -1079,6 +1113,13 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 					g.SidebarAgentMenuRects = append(g.SidebarAgentMenuRects, HitRow{
 						Index: rowIdx,
 						Rect:  layout.Rect{X: agRect.X + agRect.W - 3, Y: y, W: 3, H: hitH},
+					})
+				}
+				if inOff, inW := SidebarHerdInboxRange(st, rows[rowIdx].Entry, iconStyle, agRect.W, herdGrouped, herdHasPinnedGroup, g.IsMobile, isSelRow, time.Now()); inW > 0 {
+					g.SidebarAgentInboxRects = append(g.SidebarAgentInboxRects, HitRow{
+						Index: rowIdx,
+						Addr:  rows[rowIdx].Entry.TerminalAddr,
+						Rect:  layout.Rect{X: agRect.X + inOff, Y: y, W: inW, H: hitH},
 					})
 				}
 			}
@@ -2595,6 +2636,7 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	geom.StatusModeRect = layout.Rect{}
 	geom.StatusShipRect = layout.Rect{}
 	geom.StatusKeysRect = layout.Rect{}
+	geom.StatusInboxRect = layout.Rect{}
 	geom.StatusNotifRect = layout.Rect{}
 	geom.StatusUpdateRect = layout.Rect{}
 	bg := m3SurfaceBg(pal, pal.PanelBg, pal.Surface)
@@ -2747,6 +2789,23 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 		if col+sw < area.W {
 			lb.drawText(col, sw, syncText, tcell.StyleDefault.Background(pal.Yellow).Foreground(pal.AccentFg).Bold(true))
 			col += sw + 1
+		}
+	}
+
+	// Clickable [✉ N] queued-message badge whenever any pane has held/queued inbound messages.
+	if totalQ := st.TotalQueuedCount(); totalQ > 0 {
+		inboxText := fmt.Sprintf(" [✉ %d] ", totalQ)
+		iw := runewidth.StringWidth(inboxText)
+		if col+iw < area.W-4 {
+			inboxBg := pal.Yellow
+			inboxFg := pal.AccentFg
+			if st.Modal != nil && st.Modal.Kind == state.ModalInbox {
+				inboxBg = pal.Focus
+				inboxFg = pal.FocusFg
+			}
+			lb.drawText(col, iw, inboxText, tcell.StyleDefault.Background(inboxBg).Foreground(inboxFg).Bold(true))
+			geom.StatusInboxRect = layout.Rect{X: area.X + col, Y: area.Y, W: iw, H: 1}
+			col += iw + 1
 		}
 	}
 

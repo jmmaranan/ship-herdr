@@ -302,6 +302,7 @@ const (
 	ModalBoard
 	ModalPicker
 	ModalReport
+	ModalInbox
 )
 
 // InputAction identifies what a text input modal applies to on Enter.
@@ -446,6 +447,31 @@ type ReportModalState struct {
 	ScrollAnchorLine int // 1-based raw index into Lines to scroll to on first render (0 = none)
 }
 
+// QueuedInboxItem is the render-ready projection of one queued peer/CLI message for ModalInbox.
+type QueuedInboxItem struct {
+	ID               string
+	Target           string // terminal address (e.g. "t85")
+	TargetLabel      string // friendly pane/agent display label
+	Sender           string // raw sender terminal/caller
+	SenderLabel      string // friendly sender label
+	Text             string
+	QueuedAt         time.Time
+	Attempts         int
+	HoldReason       string
+	NeedsManualAdmit bool
+	SlashEscalated   bool
+	InFlight         bool
+}
+
+// InboxModalState stores UI state for the queued messages modal (ModalInbox).
+type InboxModalState struct {
+	FilterTarget  string // optional terminal addr filter ("" = all panes)
+	Items         []QueuedInboxItem
+	Selected      int
+	ListScroll    int
+	PreviewScroll int
+}
+
 // ModalState stores UI state for the currently open modal overlay.
 type ModalState struct {
 	Kind                   ModalKind
@@ -530,6 +556,9 @@ type ModalState struct {
 
 	// Sanitized Issue / Crash Report modal (ModalReport)
 	Report *ReportModalState
+
+	// Queued Messages / Pane Inbox modal (ModalInbox)
+	Inbox *InboxModalState
 
 	// Agent Board View modal (ModalBoard)
 	BoardCol          int
@@ -661,6 +690,7 @@ type AppState struct {
 	LastFocused        *PaneLocation
 
 	Terminals    map[string]*hc.Terminal
+	QueuedCounts map[string]int // terminal address -> queued ship-send message count (event-loop owned)
 	WorkspaceGit map[string]workspace.GitSummary
 	Machines     []hc.MachineView
 	Templates    []hc.TemplateInfo
@@ -858,4 +888,85 @@ func (s *AppState) FocusedPane() (*Workspace, *Tab, *Pane) {
 		return ws, nil, nil
 	}
 	return ws, tab, tab.Panes[tab.Layout.Focus]
+}
+
+// TerminalQueuedCount returns the number of queued inbound ship-send messages for addr.
+func (s *AppState) TerminalQueuedCount(addr string) int {
+	if s == nil || addr == "" || len(s.QueuedCounts) == 0 {
+		return 0
+	}
+	return s.QueuedCounts[addr]
+}
+
+// TabQueuedCount returns the total queued inbound messages across all panes in tab.
+func (s *AppState) TabQueuedCount(tab *Tab) int {
+	if s == nil || tab == nil || len(s.QueuedCounts) == 0 {
+		return 0
+	}
+	total := 0
+	var seenBuf [8]string
+	seen := seenBuf[:0]
+	for _, p := range tab.Panes {
+		if p == nil || p.TerminalAddr == "" {
+			continue
+		}
+		dup := false
+		for _, prev := range seen {
+			if prev == p.TerminalAddr {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		seen = append(seen, p.TerminalAddr)
+		total += s.QueuedCounts[p.TerminalAddr]
+	}
+	return total
+}
+
+// WorkspaceQueuedCount returns the total queued inbound messages across all tabs/panes in ws.
+func (s *AppState) WorkspaceQueuedCount(ws *Workspace) int {
+	if s == nil || ws == nil || len(s.QueuedCounts) == 0 {
+		return 0
+	}
+	total := 0
+	var seenBuf [16]string
+	seen := seenBuf[:0]
+	for _, tab := range ws.Tabs {
+		if tab == nil {
+			continue
+		}
+		for _, p := range tab.Panes {
+			if p == nil || p.TerminalAddr == "" {
+				continue
+			}
+			dup := false
+			for _, prev := range seen {
+				if prev == p.TerminalAddr {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			seen = append(seen, p.TerminalAddr)
+			total += s.QueuedCounts[p.TerminalAddr]
+		}
+	}
+	return total
+}
+
+// TotalQueuedCount returns the total queued inbound messages across all terminals.
+func (s *AppState) TotalQueuedCount() int {
+	if s == nil || len(s.QueuedCounts) == 0 {
+		return 0
+	}
+	total := 0
+	for _, n := range s.QueuedCounts {
+		total += n
+	}
+	return total
 }

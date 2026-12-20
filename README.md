@@ -153,7 +153,7 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 | `prefix h/j/k/l` | Focus pane left / down / up / right |
 | `prefix z` / `prefix Z` | Zoom pane or focused panel group (`SPACES/HERD`, `FILES/CHANGES`) / Zen mode |
 | `prefix [` / `prefix /` | Vim Copy Mode / Search scrollback |
-| `prefix i` / `prefix o` | Open **Agent Board View (Kanban)** / Jump to latest unread alert |
+| `prefix i` / `prefix I` / `prefix o` | Open **Agent Board View (Kanban)** / **Queued Messages Inbox** (`[✉ N]`) / Jump to latest unread alert |
 | `prefix s` | Live Settings & Theme Switcher |
 | `prefix q` | Detach (terminals keep running in `herdr-core`) |
 
@@ -178,6 +178,7 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 | `z` *(in SPACES / Files / Changes)* | Zoom / unzoom focused panel group full-width (drag border past min to collapse) |
 | `z` / `e` *(in HERD / Board)* | Cycle agent snooze (`+15m` / `+1h` / until change) / Toggle settle into shelf |
 | `H` / `/` *(in Changes drawer)* | Toggle **Working ↔ History** commit diff viewer / Filter commits |
+| `↵` / `d` / `a` / `c` / `x` *(in Queued Inbox)* | Deliver selected / Deliver all for pane / Copy text / Discard queued `ship send` message |
 
 </details>
 

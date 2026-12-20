@@ -1144,6 +1144,16 @@ func renderPaneListModal(
 					rightMeta = append(rightMeta, "focused")
 				}
 			}
+			if pane != nil {
+				if qCount := st.TerminalQueuedCount(pane.TerminalAddr); qCount > 0 {
+					qBadge := fmt.Sprintf("[✉ %d]", qCount)
+					qw := runewidth.StringWidth(qBadge)
+					if rightX-qw > col+8 {
+						drawText(screen, rightX-qw, textY, qw, qBadge, tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow).Bold(true))
+						rightX -= qw + 2
+					}
+				}
+			}
 			if len(rightMeta) > 0 {
 				metaStr := strings.Join(rightMeta, " · ")
 				mw := runewidth.StringWidth(metaStr)
@@ -1206,6 +1216,10 @@ func renderPaneListModal(
 		}
 		hasPendingResume := selPane != nil && selPane.PendingResume != nil
 		hasResumeMeta := selPane != nil && (selPane.PendingResume != nil || selPane.LastAgent != nil || hasTerminalResumeLabels(st.Terminals[selPane.TerminalAddr]))
+		selQueued := 0
+		if selPane != nil {
+			selQueued = st.TerminalQueuedCount(selPane.TerminalAddr)
+		}
 		resumeTone := ChipSuccess
 		if hasPendingResume && selPane.PendingResume.NeedsPick {
 			resumeTone = ChipIdle
@@ -1219,6 +1233,9 @@ func renderPaneListModal(
 		case inner.W >= 88:
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
+			}
+			if selQueued > 0 {
+				btns = append(btns, modalActionBtn{"pane:inbox", HotkeyChip{KeyHint: "I", Label: fmt.Sprintf("Queued messages (%d)", selQueued), HotkeyIdx: -1, Tone: ChipActive}})
 			}
 			if hasPendingResume {
 				btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Resume", HotkeyIdx: -1, Tone: resumeTone}})
@@ -1242,6 +1259,9 @@ func renderPaneListModal(
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Focus", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
+			if selQueued > 0 {
+				btns = append(btns, modalActionBtn{"pane:inbox", HotkeyChip{KeyHint: "I", Label: fmt.Sprintf("Queued (%d)", selQueued), HotkeyIdx: -1, Tone: ChipActive}})
+			}
 			if hasPendingResume {
 				btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Resume", HotkeyIdx: -1, Tone: resumeTone}})
 			}
@@ -1261,6 +1281,9 @@ func renderPaneListModal(
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
 			}
+			if selQueued > 0 {
+				btns = append(btns, modalActionBtn{"pane:inbox", HotkeyChip{KeyHint: "I", Label: fmt.Sprintf("✉ %d", selQueued), HotkeyIdx: -1, Tone: ChipActive}})
+			}
 			if hasPendingResume {
 				btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Resume", HotkeyIdx: -1, Tone: resumeTone}})
 			}
@@ -1275,6 +1298,9 @@ func renderPaneListModal(
 		default:
 			if hasPanes {
 				btns = append(btns, modalActionBtn{"pane:focus", HotkeyChip{KeyHint: "↵", Label: "Go", HotkeyIdx: -1, Tone: ChipPrimary}})
+			}
+			if selQueued > 0 {
+				btns = append(btns, modalActionBtn{"pane:inbox", HotkeyChip{KeyHint: "I", Label: fmt.Sprintf("✉%d", selQueued), HotkeyIdx: -1, Tone: ChipActive}})
 			}
 			if hasPendingResume {
 				btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Res", HotkeyIdx: -1, Tone: resumeTone}})

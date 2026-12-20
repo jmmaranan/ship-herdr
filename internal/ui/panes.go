@@ -837,6 +837,59 @@ func paneRightBadgeText(
 	return ""
 }
 
+// paneInboxBadgeLayout returns the clickable "[✉ N]" badge text and screen rect for a pane
+// header (both boxed and unboxed) when the pane's terminal has queued inbound ship-send messages.
+func paneInboxBadgeLayout(
+	st *state.AppState,
+	pane *state.Pane,
+	pr layout.PaneRect,
+	cycleRect layout.Rect,
+	boxed bool,
+) (badge string, rect layout.Rect) {
+	if st == nil || pane == nil || pane.TerminalAddr == "" {
+		return "", layout.Rect{}
+	}
+	qCount := st.TerminalQueuedCount(pane.TerminalAddr)
+	if qCount <= 0 {
+		return "", layout.Rect{}
+	}
+	r := pr.Rect
+	badge = fmt.Sprintf("[✉ %d]", qCount)
+	bw := runewidth.StringWidth(badge)
+	if bw <= 0 {
+		return "", layout.Rect{}
+	}
+	if boxed {
+		if r.W < 8 {
+			return "", layout.Rect{}
+		}
+		maxCol := r.W - 2
+		if pr.IsFocused && !cycleRect.Empty() && cycleRect.Y == r.Y && cycleRect.W > 0 {
+			cx := cycleRect.X - r.X
+			if cx >= 2 && cx+cycleRect.W <= r.W-1 {
+				maxCol = cx - 1
+			}
+		}
+		bx := maxCol - bw
+		if bx <= 9 {
+			return "", layout.Rect{}
+		}
+		return badge, layout.Rect{X: r.X + bx, Y: r.Y, W: bw, H: 1}
+	}
+	maxCol := r.W
+	if pr.IsFocused && !cycleRect.Empty() && cycleRect.Y == r.Y && cycleRect.W > 0 && cycleRect.W < maxCol {
+		maxCol -= cycleRect.W
+	}
+	bx := maxCol - bw - 1
+	if bx < 8 {
+		bx = maxCol - bw
+	}
+	if bx < 8 {
+		return "", layout.Rect{}
+	}
+	return badge, layout.Rect{X: r.X + bx, Y: r.Y, W: bw, H: 1}
+}
+
 // focusedPaneTitleHit computes the clickable rect around the focused pane's centered
 // "title ▾" segment and the exact screen X of the '▾' glyph for anchored popover placement.
 func focusedPaneTitleHit(
@@ -869,6 +922,11 @@ func focusedPaneTitleHit(
 				if cx >= leftCol && cx+cycleRect.W <= r.W-1 {
 					maxCol = cx - 1
 				}
+			}
+		}
+		if _, inboxRect := paneInboxBadgeLayout(st, pane, pr, cycleRect, true); !inboxRect.Empty() {
+			if ix := inboxRect.X - r.X; ix > leftCol && ix < maxCol {
+				maxCol = ix - 1
 			}
 		}
 		if leftCol+3 < maxCol {
@@ -922,6 +980,11 @@ func focusedPaneTitleHit(
 	maxCol := r.W
 	if pr.IsFocused && !cycleRect.Empty() && cycleRect.Y == r.Y && cycleRect.W > 0 && cycleRect.W < maxCol {
 		maxCol -= cycleRect.W
+	}
+	if _, inboxRect := paneInboxBadgeLayout(st, pane, pr, cycleRect, false); !inboxRect.Empty() {
+		if ix := inboxRect.X - r.X; ix > 2 && ix < maxCol {
+			maxCol = ix - 1
+		}
 	}
 	leftCol := 1
 	if 2 < maxCol {
@@ -1033,6 +1096,21 @@ func renderPaneBoxFrame(
 					drawHotkeyChipInto(&topLB, cx, HotkeyChip{Label: strings.TrimSpace(cycleBadge), HotkeyIdx: -1, Tone: ChipActive}, pal)
 					maxCol = cx - 1
 				}
+			}
+		}
+
+		// Reserve clickable [✉ N] queued-message badge right before cycle badge / "─┐".
+		if inboxBadge, inboxRect := paneInboxBadgeLayout(st, pane, pr, geom.PaneCycleRect, true); !inboxRect.Empty() {
+			ix := inboxRect.X - r.X
+			if ix >= leftCol && ix+inboxRect.W <= r.W-1 {
+				if ix-1 >= leftCol {
+					topLB.setRune(ix-1, ' ', padStyle)
+				}
+				topLB.drawText(ix, inboxRect.W, inboxBadge, tcell.StyleDefault.Background(paneBg).Foreground(pal.Yellow).Bold(true))
+				if ix+inboxRect.W < r.W-1 {
+					topLB.setRune(ix+inboxRect.W, ' ', padStyle)
+				}
+				maxCol = ix - 1
 			}
 		}
 
@@ -1201,6 +1279,17 @@ func renderPaneHeader(
 		}
 	}
 
+	// Reserve clickable [✉ N] queued-message badge right before cycle badge / right edge.
+	inboxBadge, inboxRect := paneInboxBadgeLayout(st, pane, pr, geom.PaneCycleRect, false)
+	if !inboxRect.Empty() {
+		if ix := inboxRect.X - pr.Rect.X; ix > 2 && ix < maxCol {
+			maxCol = ix - 1
+		} else {
+			inboxBadge = ""
+			inboxRect = layout.Rect{}
+		}
+	}
+
 	// Focus / broadcast bar indicator on the far left.
 	if broadcasting {
 		barCol := pal.Yellow
@@ -1294,6 +1383,10 @@ func renderPaneHeader(
 
 	if rw > 0 && maxCol-rw >= leftCol {
 		lb.drawText(maxCol-rw, rw, rightText, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+	}
+	if !inboxRect.Empty() && inboxBadge != "" {
+		ix := inboxRect.X - pr.Rect.X
+		lb.drawText(ix, inboxRect.W, inboxBadge, tcell.StyleDefault.Background(bg).Foreground(pal.Yellow).Bold(true))
 	}
 	if cycleW > 0 && cycleBadge != "" {
 		cx := geom.PaneCycleRect.X - pr.Rect.X

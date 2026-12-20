@@ -66,6 +66,8 @@ func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.handlePickerModalKey(m, ev)
 	case state.ModalReport:
 		a.handleReportModalKey(ctx, m, ev)
+	case state.ModalInbox:
+		a.handleInboxModalKey(ctx, m, ev)
 	}
 }
 
@@ -229,6 +231,10 @@ func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
 		closeMobileOverlays()
 		a.state.Mode = state.ModeNormal
 		a.openReportModal(ctx, false)
+	case "menu:inbox":
+		closeMobileOverlays()
+		a.state.Mode = state.ModeNormal
+		a.openInboxModal("", false)
 	}
 }
 

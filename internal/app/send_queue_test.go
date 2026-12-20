@@ -12,7 +12,10 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
+	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/ui"
 	"github.com/jmmaranan/ship-herdr/internal/vt"
 )
 
@@ -1320,5 +1323,314 @@ func TestSendQueueR96eEscalationDeescalatesAndCleanVTResolves(t *testing.T) {
 		if p2.holdReason != "" || !p2.cleanEmptyPrompt || p2.renderGen == p1.renderGen {
 			t.Fatalf("expected cache invalidation and cleanEmptyPrompt=true after VT redraw, got p1=%+v p2=%+v", p1, p2)
 		}
+	})
+}
+
+// Milestone 2: [✉ N] clickable badges (pane header, HERD sidebar, status bar + recomputeLayoutGeometry
+// preservation), prefix+shift+i, Command Palette, Ship Menu, Pane Menu, and ModalInbox actions
+// (Deliver, Deliver All, Copy, Discard, mouse click & wheel).
+func TestSendQueueMilestone2BadgesModalAndMenus(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newSendQueueTestApp(t)
+	a.screen.SetSize(120, 36)
+	q := a.ensureSendQueue()
+	q.quietWindow = 5 * time.Second
+	q.slashMenuTTL = 30 * time.Second
+
+	var mu sync.Mutex
+	var delivered []string
+	q.sendFn = func(_ context.Context, p hc.SendParams) (hc.SendResult, error) {
+		mu.Lock()
+		delivered = append(delivered, p.Text)
+		n := len(delivered)
+		mu.Unlock()
+		return hc.SendResult{Turn: uint64(10 + n), Started: boolPtr(true)}, nil
+	}
+
+	var copied string
+	a.reportCopyFn = func(s string) { copied = s }
+
+	// Hold 3 messages on focused t1 (slash menu open).
+	a.sendToFocused([]byte("/model\r"))
+	a.enqueueSendMessage(ctx, "t1", "first queued msg", "t7p", false, false)
+	a.enqueueSendMessage(ctx, "t1", "second queued msg", "t7q", false, false)
+	a.enqueueSendMessage(ctx, "t1", "third queued msg", "t85", false, false)
+	if a.state.TerminalQueuedCount("t1") != 3 || a.state.TotalQueuedCount() != 3 {
+		t.Fatalf("expected QueuedCounts synced to 3, got term=%d total=%d", a.state.TerminalQueuedCount("t1"), a.state.TotalQueuedCount())
+	}
+
+	// Render frame so hitboxes (PaneInboxHits, SidebarAgentInboxRects, StatusInboxRect) populate.
+	a.renderNow()
+	if len(a.geom.PaneInboxHits) != 1 || a.geom.PaneInboxHits[0].TerminalAddr != "t1" {
+		t.Fatalf("expected PaneInboxHits for t1, got %+v", a.geom.PaneInboxHits)
+	}
+	if a.geom.StatusInboxRect.Empty() {
+		t.Fatalf("expected StatusInboxRect populated")
+	}
+
+	// recomputeLayoutGeometry must preserve StatusInboxRect.
+	savedStatusRect := a.geom.StatusInboxRect
+	a.recomputeLayoutGeometry()
+	if a.geom.StatusInboxRect != savedStatusRect {
+		t.Fatalf("expected recomputeLayoutGeometry to preserve StatusInboxRect %+v, got %+v", savedStatusRect, a.geom.StatusInboxRect)
+	}
+
+	// 1. Clicking pane header [✉ 3] opens ModalInbox filtered to t1.
+	ph := a.geom.PaneInboxHits[0].Rect
+	a.handleMouse(ctx, tcell.NewEventMouse(ph.X+1, ph.Y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(ctx, tcell.NewEventMouse(ph.X+1, ph.Y, tcell.ButtonNone, tcell.ModNone))
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInbox || a.state.Modal.Inbox == nil || a.state.Modal.Inbox.FilterTarget != "t1" {
+		t.Fatalf("expected pane [✉ 3] click to open ModalInbox filtered to t1, got %+v", a.state.Modal)
+	}
+	if len(a.state.Modal.Inbox.Items) != 3 {
+		t.Fatalf("expected 3 items in ModalInbox, got %d", len(a.state.Modal.Inbox.Items))
+	}
+
+	// 2. Render ModalInbox, test mouse wheel & row click selection + Copy ('c' & button) + Discard ('x').
+	a.renderNow()
+	a.handleMouse(ctx, tcell.NewEventMouse(a.geom.Modal.Box.X+4, a.geom.Modal.Box.Y+3, tcell.WheelDown, tcell.ModNone))
+	if a.state.Modal.Inbox.Selected != 1 {
+		t.Fatalf("expected wheel down to select row 1, got %d", a.state.Modal.Inbox.Selected)
+	}
+	// Click row 2 directly, then click row 1 directly.
+	if len(a.geom.Modal.Rows) < 3 {
+		t.Fatalf("expected 3 clickable rows in ModalInbox, got %d", len(a.geom.Modal.Rows))
+	}
+	r2 := a.geom.Modal.Rows[2].Rect
+	a.handleMouse(ctx, tcell.NewEventMouse(r2.X+2, r2.Y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(ctx, tcell.NewEventMouse(r2.X+2, r2.Y, tcell.ButtonNone, tcell.ModNone))
+	if a.state.Modal.Inbox.Selected != 2 {
+		t.Fatalf("expected clicking row 2 to select index 2, got %d", a.state.Modal.Inbox.Selected)
+	}
+	r1 := a.geom.Modal.Rows[1].Rect
+	a.handleMouse(ctx, tcell.NewEventMouse(r1.X+2, r1.Y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(ctx, tcell.NewEventMouse(r1.X+2, r1.Y, tcell.ButtonNone, tcell.ModNone))
+	if a.state.Modal.Inbox.Selected != 1 {
+		t.Fatalf("expected clicking row 1 to select index 1, got %d", a.state.Modal.Inbox.Selected)
+	}
+	// Click [c] Copy button chip directly to verify mouse button dispatch.
+	var copyBtn ui.ModalButtonHit
+	for _, b := range a.geom.Modal.Buttons {
+		if b.ID == "inbox:copy" {
+			copyBtn = b
+			break
+		}
+	}
+	if copyBtn.Rect.Empty() {
+		t.Fatalf("missing inbox:copy button in ModalInbox: %+v", a.geom.Modal.Buttons)
+	}
+	a.handleMouse(ctx, tcell.NewEventMouse(copyBtn.Rect.X+1, copyBtn.Rect.Y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(ctx, tcell.NewEventMouse(copyBtn.Rect.X+1, copyBtn.Rect.Y, tcell.ButtonNone, tcell.ModNone))
+	if copied != "second queued msg" {
+		t.Fatalf("expected inbox:copy chip to copy second queued msg, got %q", copied)
+	}
+	// L1: Backspace and Delete must NOT discard a queued message accidentally; only explicit 'x' / Discard chip discards.
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyBackspace2, 0, tcell.ModNone))
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyDelete, 0, tcell.ModNone))
+	if a.state.TerminalQueuedCount("t1") != 3 || len(a.state.Modal.Inbox.Items) != 3 {
+		t.Fatalf("expected Backspace/Delete not to discard queued items, counts=%d modal=%d", a.state.TerminalQueuedCount("t1"), len(a.state.Modal.Inbox.Items))
+	}
+	// Discard selected ("second queued msg") via 'x'.
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'x', tcell.ModNone))
+	if a.state.TerminalQueuedCount("t1") != 2 || len(a.state.Modal.Inbox.Items) != 2 {
+		t.Fatalf("expected discard to leave 2 queued items, counts=%d modal=%d", a.state.TerminalQueuedCount("t1"), len(a.state.Modal.Inbox.Items))
+	}
+	// N1: inboxAdmitHint uses active keymap binding when bound and falls back to CLI hint when unbound.
+	if got := a.inboxAdmitHint("t1"); !strings.Contains(got, "prefix+shift+i") || !strings.Contains(got, "ship send --admit t1") {
+		t.Fatalf("expected bound inboxAdmitHint with prefix+shift+i, got %q", got)
+	}
+	savedKM := a.keymap
+	a.keymap = &config.Keymap{ByAction: map[config.Action][]string{}}
+	if got := a.inboxAdmitHint("t1"); got != "run: ship send --admit t1" {
+		t.Fatalf("expected unbound inboxAdmitHint fallback, got %q", got)
+	}
+	a.keymap = savedKM
+	// Close ModalInbox via Esc.
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+	if a.state.Modal != nil {
+		t.Fatalf("expected Esc to close ModalInbox")
+	}
+
+	// 3. Clicking StatusInboxRect toggles ModalInbox open and closed.
+	a.renderNow()
+	sr := a.geom.StatusInboxRect
+	a.handleMouse(ctx, tcell.NewEventMouse(sr.X+1, sr.Y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(ctx, tcell.NewEventMouse(sr.X+1, sr.Y, tcell.ButtonNone, tcell.ModNone))
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInbox {
+		t.Fatalf("expected StatusInboxRect click to open ModalInbox, got %+v", a.state.Modal)
+	}
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+
+	// 4. prefix+shift+i (ActionOpenInbox) toggles ModalInbox open & closed.
+	a.executeBinding(ctx, config.Binding{Action: config.ActionOpenInbox})
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInbox {
+		t.Fatalf("expected ActionOpenInbox to open ModalInbox, got %+v", a.state.Modal)
+	}
+	a.executeBinding(ctx, config.Binding{Action: config.ActionOpenInbox})
+	if a.state.Modal != nil {
+		t.Fatalf("expected second ActionOpenInbox to toggle ModalInbox closed")
+	}
+
+	// 5. Command Palette contains cmd:open_inbox and opens ModalInbox.
+	pItems := a.buildPaletteItems("inbox")
+	foundCmd := false
+	for _, it := range pItems {
+		if it.ID == "cmd:open_inbox" {
+			foundCmd = true
+			a.executePaletteItem(ctx, it)
+			break
+		}
+	}
+	if !foundCmd || a.state.Modal == nil || a.state.Modal.Kind != state.ModalInbox {
+		t.Fatalf("expected cmd:open_inbox in palette to open ModalInbox (found=%v modal=%+v)", foundCmd, a.state.Modal)
+	}
+	a.state.Modal = nil
+
+	// 6. Ship Menu (menu:inbox) opens ModalInbox.
+	a.openShipMenuModal()
+	shipItems := ui.BuildShipMenuItemsForViewport(a.state, false)
+	for i, it := range shipItems {
+		if it.ID == "menu:inbox" {
+			a.executeShipMenuItem(ctx, i)
+			break
+		}
+	}
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInbox {
+		t.Fatalf("expected Ship Menu menu:inbox to open ModalInbox, got %+v", a.state.Modal)
+	}
+	a.state.Modal = nil
+
+	// 7. Pane Menu (pane:inbox) opens ModalInbox filtered to selected pane.
+	a.openPaneListModal(0)
+	a.handlePaneListModalAction(ctx, a.state.Modal, "pane:inbox")
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInbox || a.state.Modal.Inbox.FilterTarget != "t1" {
+		t.Fatalf("expected Pane Menu pane:inbox to open ModalInbox for t1, got %+v", a.state.Modal)
+	}
+
+	// 8. Press 'a' (Deliver all for pane) -> clears slashMenuSuspected, closes modal (focused pane), delivers remaining 2 in FIFO order!
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'a', tcell.ModNone))
+	if a.state.Modal != nil {
+		t.Fatalf("expected Deliver All on focused pane to close ModalInbox")
+	}
+	drainPostedActions(t, a, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(delivered) == 2 && a.state.TotalQueuedCount() == 0
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if len(delivered) != 2 || delivered[0] != "first queued msg" || delivered[1] != "third queued msg" {
+		t.Fatalf("expected FIFO delivery [first queued msg, third queued msg], got %v", delivered)
+	}
+	if a.humanStateFor("t1").slashMenuSuspected {
+		t.Fatalf("expected Deliver All to clear slashMenuSuspected")
+	}
+}
+
+// r97c UX guard: inside ModalInbox, normal Deliver (Enter/d/click inbox:deliver) and Deliver All
+// (a/click inbox:deliver_all) refuse to paste while target PaneVT still shows "> /model" (or a
+// detached pane still has an unsent "/" draft), keeping ModalInbox open with a warning toast;
+// uppercase D / A force-deliver immediately.
+func TestSendQueueModalInboxSlashGuardAndForceDeliver(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newSendQueueTestApp(t)
+	a.screen.SetSize(120, 36)
+	q := a.ensureSendQueue()
+	q.quietWindow = 5 * time.Second
+	q.slashMenuTTL = 30 * time.Second
+
+	var mu sync.Mutex
+	var delivered []string
+	q.sendFn = func(_ context.Context, p hc.SendParams) (hc.SendResult, error) {
+		mu.Lock()
+		delivered = append(delivered, p.Text)
+		n := len(delivered)
+		mu.Unlock()
+		return hc.SendResult{Turn: uint64(20 + n), Started: boolPtr(true)}, nil
+	}
+
+	attachTestPaneVT(t, a, "t1", 80, 24, "Antigravity ready.\r\n> /model")
+	a.enqueueSendMessage(ctx, "t1", "first guarded msg", "t7p", false, false)
+	a.enqueueSendMessage(ctx, "t1", "second guarded msg", "t7q", false, false)
+	a.openInboxModal("t1", false)
+	a.renderNow()
+
+	// Enter, d, a, and clicking inbox:deliver / inbox:deliver_all must all be blocked while "> /model" is on PaneVT.
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'd', tcell.ModNone))
+	if a.state.Toast == nil || !a.state.Toast.IsError || !strings.Contains(a.state.Toast.Message, "press D to force deliver") {
+		t.Fatalf("expected warning toast mentioning 'press D to force deliver', got %+v", a.state.Toast)
+	}
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'a', tcell.ModNone))
+	if a.state.Toast == nil || !a.state.Toast.IsError || !strings.Contains(a.state.Toast.Message, "press A to force deliver all") {
+		t.Fatalf("expected warning toast mentioning 'press A to force deliver all', got %+v", a.state.Toast)
+	}
+	for _, btnID := range []string{"inbox:deliver", "inbox:deliver_all"} {
+		for _, b := range a.geom.Modal.Buttons {
+			if b.ID == btnID {
+				a.handleMouse(ctx, tcell.NewEventMouse(b.Rect.X+1, b.Rect.Y, tcell.Button1, tcell.ModNone))
+				a.handleMouse(ctx, tcell.NewEventMouse(b.Rect.X+1, b.Rect.Y, tcell.ButtonNone, tcell.ModNone))
+				break
+			}
+		}
+	}
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalInbox {
+		t.Fatalf("expected ModalInbox to stay open when slash guard blocks delivery")
+	}
+	if a.state.TerminalQueuedCount("t1") != 2 {
+		t.Fatalf("expected both messages retained while guarded, got %d", a.state.TerminalQueuedCount("t1"))
+	}
+	mu.Lock()
+	if len(delivered) != 0 {
+		t.Fatalf("expected 0 deliveries while guarded, got %v", delivered)
+	}
+	mu.Unlock()
+
+	// Uppercase D force-delivers the selected message immediately and closes ModalInbox (focused pane).
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'D', tcell.ModShift))
+	if a.state.Modal != nil {
+		t.Fatalf("expected uppercase D force deliver on focused pane to close ModalInbox")
+	}
+	drainPostedActions(t, a, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(delivered) == 1 && a.state.TerminalQueuedCount("t1") == 1
+	})
+
+	// Re-open ModalInbox and verify uppercase A force-delivers remaining message even while "> /model" is still on VT.
+	a.openInboxModal("t1", false)
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'A', tcell.ModShift))
+	if a.state.Modal != nil {
+		t.Fatalf("expected uppercase A force deliver all on focused pane to close ModalInbox")
+	}
+	drainPostedActions(t, a, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(delivered) == 2 && a.state.TerminalQueuedCount("t1") == 0
+	})
+	mu.Lock()
+	if len(delivered) != 2 || delivered[0] != "first guarded msg" || delivered[1] != "second guarded msg" {
+		t.Fatalf("unexpected force-delivered messages: %v", delivered)
+	}
+	mu.Unlock()
+
+	// Detached pane with unsent "/" draft also guards normal d/a until uppercase D/A is pressed.
+	a2, _ := newSendQueueTestApp(t)
+	q2 := a2.ensureSendQueue()
+	var calls2 atomic.Int32
+	q2.sendFn = func(_ context.Context, _ hc.SendParams) (hc.SendResult, error) {
+		calls2.Add(1)
+		return hc.SendResult{Turn: 2, Started: boolPtr(true)}, nil
+	}
+	a2.sendToFocused([]byte("/model"))
+	a2.enqueueSendMessage(ctx, "t1", "detached slash msg", "t7p", false, false)
+	a2.openInboxModal("t1", false)
+	a2.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'd', tcell.ModNone))
+	if calls2.Load() != 0 || a2.state.Modal == nil || a2.state.TerminalQueuedCount("t1") != 1 {
+		t.Fatalf("expected detached unsent '/' draft to block normal 'd' deliver")
+	}
+	a2.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'D', tcell.ModShift))
+	drainPostedActions(t, a2, 2*time.Second, func() bool {
+		return calls2.Load() == 1 && a2.state.TerminalQueuedCount("t1") == 0
 	})
 }

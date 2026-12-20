@@ -484,6 +484,8 @@ func (a *App) handlePaneListModalKey(ctx context.Context, m *state.ModalState, e
 			a.handlePaneListModalAction(ctx, m, "pane:resume")
 		case 'C':
 			a.handlePaneListModalAction(ctx, m, "pane:clear_resume")
+		case 'I', 'i':
+			a.handlePaneListModalAction(ctx, m, "pane:inbox")
 		case '!':
 			a.handlePaneListModalAction(ctx, m, "pane:break")
 		case 'd', 'x':
@@ -553,6 +555,12 @@ func (a *App) handlePaneListModalAction(ctx context.Context, m *state.ModalState
 				a.state.Modal = nil
 			}
 		}
+	case "pane:inbox":
+		target := ""
+		if pane := selectedPane(); pane != nil {
+			target = pane.TerminalAddr
+		}
+		a.openInboxModal(target, false)
 	case "pane:split_v":
 		focusSelected()
 		a.state.Modal = nil

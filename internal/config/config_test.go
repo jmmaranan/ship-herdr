@@ -694,3 +694,45 @@ func TestShipMenuDefaultZeroConflictsAndLegacyPaletteMigration(t *testing.T) {
 		t.Fatalf("expected explicit custom command prefix+space preserved, got %+v ok=%v", b, ok)
 	}
 }
+
+func TestOpenInboxDefaultZeroConflictsAndNoKeyTheft(t *testing.T) {
+	cfg := Default()
+	km, diags := BuildKeymap(cfg.Keys)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected default keymap diagnostics: %v", diags)
+	}
+	if conflicts := FindKeyConflicts(cfg.Keys, "open_inbox", "prefix+shift+i"); len(conflicts) != 0 {
+		t.Fatalf("expected 0 conflicts for default open_inbox=prefix+shift+i, got %+v", conflicts)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'I', tcell.ModShift)); !ok || b.Action != ActionOpenInbox {
+		t.Fatalf("expected prefix+shift+i -> ActionOpenInbox, got %+v ok=%v", b, ok)
+	}
+
+	dir := t.TempDir()
+
+	// Explicit built-in binding of prefix+shift+i must not be stolen by default open_inbox.
+	zoomIPath := filepath.Join(dir, "zoom_shift_i.toml")
+	if err := os.WriteFile(zoomIPath, []byte("[keys]\nzoom = [\"prefix+shift+i\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zoomCfg, zoomKM, zoomDiags := Load(zoomIPath)
+	if len(zoomDiags) != 0 || len(zoomCfg.Keys.OpenInbox) != 0 {
+		t.Fatalf("zoom_shift_i load: diags=%v open_inbox=%v", zoomDiags, zoomCfg.Keys.OpenInbox)
+	}
+	if b, ok := zoomKM.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'I', tcell.ModShift)); !ok || b.Action != ActionZoom {
+		t.Fatalf("expected explicit zoom=[prefix+shift+i] -> ActionZoom, got %+v ok=%v", b, ok)
+	}
+
+	// Explicit custom [[keys.command]] binding of prefix+shift+i must not be stolen either.
+	cmdIPath := filepath.Join(dir, "cmd_shift_i.toml")
+	if err := os.WriteFile(cmdIPath, []byte("[[keys.command]]\nkey = [\"prefix+shift+i\"]\ncommand = \"echo inbox\"\ntype = \"shell\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmdCfg, cmdKM, cmdDiags := Load(cmdIPath)
+	if len(cmdDiags) != 0 || len(cmdCfg.Keys.OpenInbox) != 0 {
+		t.Fatalf("cmd_shift_i load: diags=%v open_inbox=%v", cmdDiags, cmdCfg.Keys.OpenInbox)
+	}
+	if b, ok := cmdKM.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'I', tcell.ModShift)); !ok || b.Custom == nil || b.Custom.Command != "echo inbox" {
+		t.Fatalf("expected explicit custom command prefix+shift+i preserved, got %+v ok=%v", b, ok)
+	}
+}

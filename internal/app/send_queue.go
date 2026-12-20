@@ -13,6 +13,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/gdamore/tcell/v2"
+
+	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/control"
 	"github.com/jmmaranan/ship-herdr/internal/diag"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
@@ -1052,11 +1055,12 @@ func (a *App) maybeEscalateSlashHold(addr string) bool {
 	head.AttemptTurn = 0
 	delete(q.admitAll, addr)
 	a.state.SetToast(
-		fmt.Sprintf("Held message from %s for %s (%s) — run: ship send --admit %s",
-			sendSenderLabel(a.state, head.Sender), a.terminalDisplayLabel(addr), slashReason, addr),
+		fmt.Sprintf("Held message from %s for %s (%s) — %s",
+			sendSenderLabel(a.state, head.Sender), a.terminalDisplayLabel(addr), slashReason, a.inboxAdmitHint(addr)),
 		true,
 		5*time.Second,
 	)
+	a.syncQueuedState()
 	return true
 }
 
@@ -1082,6 +1086,7 @@ func (a *App) maybeDeescalateSlashHold(addr string) bool {
 	head.NeedsManualAdmit = false
 	head.SlashEscalated = false
 	head.HoldReason = ""
+	a.syncQueuedState()
 	return true
 }
 
@@ -1205,6 +1210,7 @@ func (a *App) enqueueSendMessage(
 		if len(q.queues[addr]) == 1 && !force && !immediate {
 			escalated = a.maybeEscalateSlashHold(addr)
 		}
+		a.syncQueuedState()
 		a.scheduleSendQueueWake()
 		if !escalated && (a.isHumanFocusedTerminal(addr) || a.activeSlashHoldReason(addr) != "" || (q.human[addr] != nil && q.human[addr].hasUnsentDraft)) {
 			a.state.SetToast(
@@ -1225,6 +1231,7 @@ func (a *App) enqueueSendMessage(
 	}
 
 	q.queues[addr] = append(q.queues[addr], msg)
+	a.syncQueuedState()
 	ch := make(chan sendAttemptOutcome, 1)
 	a.dispatchHeadSend(ctx, addr, immediate, ch)
 	return sendAttemptOutcome{
@@ -1279,6 +1286,7 @@ func (a *App) dispatchHeadSend(ctx context.Context, addr string, bypassHumanShie
 
 	msgID := msg.ID
 	q.inFlight[addr] = msgID
+	a.syncQueuedState()
 	parentCtx := a.bgCtx()
 	if parentCtx == nil && ctx != nil {
 		parentCtx = ctx
@@ -1407,8 +1415,8 @@ func (a *App) onSendAttemptFinished(
 		msg.AttemptAt = q.now()
 		delete(q.admitAll, addr)
 		a.state.SetToast(
-			fmt.Sprintf("Held message from %s (%s did not start working) — run: ship send --admit %s",
-				sendSenderLabel(a.state, msg.Sender), a.terminalDisplayLabel(addr), addr),
+			fmt.Sprintf("Held message from %s (%s did not start working) — %s",
+				sendSenderLabel(a.state, msg.Sender), a.terminalDisplayLabel(addr), a.inboxAdmitHint(addr)),
 			true,
 			5*time.Second,
 		)
@@ -1540,6 +1548,7 @@ func (a *App) tryDrainAllSendQueues(ctx context.Context) {
 // terminals waiting on a timed human hold (focused quiet window, slash-menu TTL, or draft TTL).
 // When no such hold is active, any existing timer is stopped.
 func (a *App) scheduleSendQueueWake() {
+	a.syncQueuedState()
 	if a.sendQ == nil || len(a.sendQ.queues) == 0 {
 		a.stopSendQueueTimer()
 		return
@@ -1674,6 +1683,7 @@ func (a *App) resolveLateStartIfApplicable(addr string, startedWorking bool, new
 		delete(a.sendQ.queues, addr)
 		delete(a.sendQ.admitAll, addr)
 	}
+	a.syncQueuedState()
 	a.logDiagError("send-queue", fmt.Sprintf("assumed late start delivered %s to %s", head.ID, addr), nil)
 	a.state.SetToast(
 		fmt.Sprintf("Delivered %s to %s (late turn start)", head.ID, a.terminalDisplayLabel(addr)),
@@ -1882,6 +1892,9 @@ func (a *App) discardQueuedMessage(target, id string) (int, error) {
 	if idx < 0 {
 		return len(list), fmt.Errorf("queued message %q not found for %s", id, addr)
 	}
+	if a.sendQ.inFlight[addr] == id {
+		return len(list), fmt.Errorf("queued message %q for %s is currently being delivered", id, addr)
+	}
 	list = append(list[:idx], list[idx+1:]...)
 	if len(list) == 0 {
 		delete(a.sendQ.queues, addr)
@@ -1889,6 +1902,7 @@ func (a *App) discardQueuedMessage(target, id string) (int, error) {
 	} else {
 		a.sendQ.queues[addr] = list
 	}
+	a.syncQueuedState()
 	a.scheduleSendQueueWake()
 	return len(list), nil
 }
@@ -1902,6 +1916,7 @@ func (a *App) clearQueuedMessages(target string, clearAll bool) (int, error) {
 		cleared := a.totalSendQueueCount()
 		a.sendQ.queues = make(map[string][]*QueuedMessage)
 		a.sendQ.admitAll = make(map[string]bool)
+		a.syncQueuedState()
 		a.stopSendQueueTimer()
 		return cleared, nil
 	}
@@ -1916,6 +1931,7 @@ func (a *App) clearQueuedMessages(target string, clearAll bool) (int, error) {
 	cleared := len(a.sendQ.queues[addr])
 	delete(a.sendQ.queues, addr)
 	delete(a.sendQ.admitAll, addr)
+	a.syncQueuedState()
 	a.scheduleSendQueueWake()
 	return cleared, nil
 }
@@ -2100,5 +2116,335 @@ func (a *App) handleSendControlRequest(appCtx, reqCtx context.Context, req contr
 		return init.resp
 	case <-appCtx.Done():
 		return control.Response{OK: false, Error: "ship stopped"}
+	}
+}
+
+// --- ModalInbox (Milestone 2: TUI Queued Messages Inbox & Badges) ---
+
+// inboxAdmitHint builds a live toast hint using the active open_inbox binding (if bound) plus the CLI fallback.
+func (a *App) inboxAdmitHint(addr string) string {
+	if a.keymap != nil {
+		if specs := a.keymap.ByAction[config.ActionOpenInbox]; len(specs) > 0 && strings.TrimSpace(specs[0]) != "" {
+			return fmt.Sprintf("press %s or run: ship send --admit %s", strings.TrimSpace(specs[0]), addr)
+		}
+	}
+	return fmt.Sprintf("run: ship send --admit %s", addr)
+}
+
+// syncQueuedState projects sendQueueManager counts onto AppState.QueuedCounts for pure UI badge
+// rendering and live-refreshes ModalInbox whenever it is open.
+func (a *App) syncQueuedState() {
+	if a.state == nil {
+		return
+	}
+	if a.sendQ == nil || len(a.sendQ.queues) == 0 {
+		a.state.QueuedCounts = nil
+	} else {
+		counts := make(map[string]int, len(a.sendQ.queues))
+		for addr, list := range a.sendQ.queues {
+			if len(list) > 0 {
+				counts[addr] = len(list)
+			}
+		}
+		if len(counts) == 0 {
+			a.state.QueuedCounts = nil
+		} else {
+			a.state.QueuedCounts = counts
+		}
+	}
+	if a.state.Modal != nil && a.state.Modal.Kind == state.ModalInbox {
+		a.refreshInboxModal()
+	}
+}
+
+func (a *App) buildInboxModalItems(filterTarget string) []state.QueuedInboxItem {
+	if a.sendQ == nil || len(a.sendQ.queues) == 0 {
+		return nil
+	}
+	var addrs []string
+	if filterTarget != "" {
+		if len(a.sendQ.queues[filterTarget]) > 0 {
+			addrs = []string{filterTarget}
+		}
+	} else {
+		addrs = make([]string, 0, len(a.sendQ.queues))
+		for addr, list := range a.sendQ.queues {
+			if len(list) > 0 {
+				addrs = append(addrs, addr)
+			}
+		}
+		sort.Strings(addrs)
+	}
+	var out []state.QueuedInboxItem
+	for _, addr := range addrs {
+		targetLabel := a.terminalDisplayLabel(addr)
+		inFlightID := a.sendQ.inFlight[addr]
+		for _, m := range a.sendQ.queues[addr] {
+			out = append(out, state.QueuedInboxItem{
+				ID:               m.ID,
+				Target:           m.Target,
+				TargetLabel:      targetLabel,
+				Sender:           m.Sender,
+				SenderLabel:      sendSenderLabel(a.state, m.Sender),
+				Text:             m.Text,
+				QueuedAt:         m.QueuedAt,
+				Attempts:         m.Attempts,
+				HoldReason:       m.HoldReason,
+				NeedsManualAdmit: m.NeedsManualAdmit,
+				SlashEscalated:   m.SlashEscalated,
+				InFlight:         inFlightID != "" && inFlightID == m.ID,
+			})
+		}
+	}
+	return out
+}
+
+func (a *App) openInboxModal(filterTarget string, toggleIfSame bool) {
+	filterTarget = strings.TrimSpace(filterTarget)
+	if filterTarget != "" {
+		if resolved, ok := a.state.ResolveTerminalAddress(filterTarget); ok {
+			filterTarget = resolved
+		}
+	}
+	if toggleIfSame && a.state.Modal != nil && a.state.Modal.Kind == state.ModalInbox &&
+		a.state.Modal.Inbox != nil && a.state.Modal.Inbox.FilterTarget == filterTarget {
+		a.state.Modal = nil
+		return
+	}
+	items := a.buildInboxModalItems(filterTarget)
+	if filterTarget != "" && len(items) == 0 && a.totalSendQueueCount() > 0 {
+		filterTarget = ""
+		items = a.buildInboxModalItems("")
+	}
+	a.state.Modal = &state.ModalState{
+		Kind:  state.ModalInbox,
+		Title: "Queued Messages",
+		Inbox: &state.InboxModalState{
+			FilterTarget: filterTarget,
+			Items:        items,
+		},
+	}
+}
+
+func (a *App) refreshInboxModal() {
+	if a.state == nil || a.state.Modal == nil || a.state.Modal.Kind != state.ModalInbox {
+		return
+	}
+	inbox := a.state.Modal.Inbox
+	if inbox == nil {
+		inbox = &state.InboxModalState{}
+		a.state.Modal.Inbox = inbox
+	}
+	prevID := ""
+	if inbox.Selected >= 0 && inbox.Selected < len(inbox.Items) {
+		prevID = inbox.Items[inbox.Selected].ID
+	}
+	items := a.buildInboxModalItems(inbox.FilterTarget)
+	inbox.Items = items
+	if len(items) == 0 {
+		inbox.Selected = 0
+		inbox.ListScroll = 0
+		inbox.PreviewScroll = 0
+		return
+	}
+	if prevID != "" {
+		for i, it := range items {
+			if it.ID == prevID {
+				inbox.Selected = i
+				return
+			}
+		}
+	}
+	if inbox.Selected >= len(items) {
+		inbox.Selected = len(items) - 1
+	}
+	if inbox.Selected < 0 {
+		inbox.Selected = 0
+	}
+	inbox.PreviewScroll = 0
+}
+
+func (a *App) scrollInboxModal(m *state.ModalState, delta int) {
+	if m == nil || m.Inbox == nil || len(m.Inbox.Items) == 0 || delta == 0 {
+		return
+	}
+	step := 1
+	if delta < 0 {
+		step = -1
+	}
+	inbox := m.Inbox
+	next := inbox.Selected + step
+	if next < 0 {
+		next = 0
+	}
+	if next >= len(inbox.Items) {
+		next = len(inbox.Items) - 1
+	}
+	if next != inbox.Selected {
+		inbox.Selected = next
+		inbox.PreviewScroll = 0
+	}
+}
+
+func (a *App) handleInboxModalKey(ctx context.Context, m *state.ModalState, ev *tcell.EventKey) {
+	if m == nil || m.Inbox == nil {
+		a.state.Modal = nil
+		return
+	}
+	inbox := m.Inbox
+	n := len(inbox.Items)
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = nil
+	case tcell.KeyUp, tcell.KeyCtrlP:
+		if n > 0 {
+			inbox.Selected = (inbox.Selected - 1 + n) % n
+			inbox.PreviewScroll = 0
+		}
+	case tcell.KeyDown, tcell.KeyCtrlN:
+		if n > 0 {
+			inbox.Selected = (inbox.Selected + 1) % n
+			inbox.PreviewScroll = 0
+		}
+	case tcell.KeyPgUp:
+		inbox.PreviewScroll -= 4
+		if inbox.PreviewScroll < 0 {
+			inbox.PreviewScroll = 0
+		}
+	case tcell.KeyPgDn:
+		inbox.PreviewScroll += 4
+	case tcell.KeyEnter:
+		a.handleInboxModalAction(ctx, m, "inbox:deliver")
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case 'q':
+			a.state.Modal = nil
+		case 'k':
+			if n > 0 {
+				inbox.Selected = (inbox.Selected - 1 + n) % n
+				inbox.PreviewScroll = 0
+			}
+		case 'j':
+			if n > 0 {
+				inbox.Selected = (inbox.Selected + 1) % n
+				inbox.PreviewScroll = 0
+			}
+		case 'd':
+			a.handleInboxModalAction(ctx, m, "inbox:deliver")
+		case 'D':
+			a.handleInboxModalAction(ctx, m, "inbox:force_deliver")
+		case 'a':
+			a.handleInboxModalAction(ctx, m, "inbox:deliver_all")
+		case 'A':
+			a.handleInboxModalAction(ctx, m, "inbox:force_deliver_all")
+		case 'c':
+			a.handleInboxModalAction(ctx, m, "inbox:copy")
+		case 'x':
+			a.handleInboxModalAction(ctx, m, "inbox:discard")
+		case 'f':
+			a.handleInboxModalAction(ctx, m, "inbox:show_all")
+		}
+	}
+}
+
+// inboxTargetHasActiveSlashPrompt reports whether addr still has a live unsent slash command
+// or picker overlay on its PaneVT (or an unsent "/" draft when detached without a live PaneVT).
+func (a *App) inboxTargetHasActiveSlashPrompt(addr string) bool {
+	if a.vtActiveSlashHold(addr) != "" {
+		return true
+	}
+	if a.findLivePaneVT(addr) == nil && a.sendQ != nil {
+		if hs := a.sendQ.human[addr]; hs != nil && hs.isSlashDraft() {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) handleInboxModalAction(ctx context.Context, m *state.ModalState, action string) {
+	if m == nil || m.Inbox == nil {
+		a.state.Modal = nil
+		return
+	}
+	inbox := m.Inbox
+	switch action {
+	case "inbox:close", "close":
+		a.state.Modal = nil
+		return
+	case "inbox:show_all":
+		if inbox.FilterTarget != "" {
+			inbox.FilterTarget = ""
+			a.refreshInboxModal()
+		} else if inbox.Selected >= 0 && inbox.Selected < len(inbox.Items) {
+			inbox.FilterTarget = inbox.Items[inbox.Selected].Target
+			a.refreshInboxModal()
+		}
+		return
+	}
+
+	if len(inbox.Items) == 0 {
+		return
+	}
+	if inbox.Selected < 0 || inbox.Selected >= len(inbox.Items) {
+		inbox.Selected = 0
+	}
+	item := inbox.Items[inbox.Selected]
+	_, _, fp := a.state.FocusedPane()
+	isFocused := fp != nil && fp.TerminalAddr == item.Target
+
+	switch action {
+	case "inbox:deliver", "inbox:force_deliver":
+		if action == "inbox:deliver" && a.inboxTargetHasActiveSlashPrompt(item.Target) {
+			a.state.SetToast(
+				fmt.Sprintf("Active slash command/picker open in %s — dismiss it first, or press D to force deliver",
+					a.terminalDisplayLabel(item.Target)),
+				true,
+				4*time.Second,
+			)
+			return
+		}
+		out, _ := a.admitQueuedMessages(ctx, item.Target, item.ID, false)
+		if !out.OK {
+			a.state.SetToast(out.Error, true, 3*time.Second)
+			return
+		}
+		if isFocused {
+			a.state.Modal = nil
+		} else {
+			a.refreshInboxModal()
+		}
+	case "inbox:deliver_all", "inbox:force_deliver_all":
+		if action == "inbox:deliver_all" && a.inboxTargetHasActiveSlashPrompt(item.Target) {
+			a.state.SetToast(
+				fmt.Sprintf("Active slash command/picker open in %s — dismiss it first, or press A to force deliver all",
+					a.terminalDisplayLabel(item.Target)),
+				true,
+				4*time.Second,
+			)
+			return
+		}
+		out, _ := a.admitQueuedMessages(ctx, item.Target, "", true)
+		if !out.OK {
+			a.state.SetToast(out.Error, true, 3*time.Second)
+			return
+		}
+		if isFocused {
+			a.state.Modal = nil
+		} else {
+			a.refreshInboxModal()
+		}
+	case "inbox:copy":
+		if err := a.copyReportText(item.Text); err != nil {
+			a.reportRuntimeError("clipboard", "Clipboard copy failed: "+err.Error(), err, 4*time.Second)
+			return
+		}
+		a.state.SetToast("Copied queued message to clipboard", false, 2*time.Second)
+	case "inbox:discard":
+		if _, err := a.discardQueuedMessage(item.Target, item.ID); err != nil {
+			a.state.SetToast(err.Error(), true, 3*time.Second)
+			return
+		}
+		a.state.SetToast("Discarded queued message "+item.ID, false, 2*time.Second)
+		a.refreshInboxModal()
 	}
 }

@@ -450,6 +450,8 @@ func modalString(k state.ModalKind) string {
 		return "board"
 	case state.ModalReport:
 		return "report"
+	case state.ModalInbox:
+		return "inbox"
 	default:
 		return ""
 	}

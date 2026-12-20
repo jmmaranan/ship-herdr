@@ -428,6 +428,20 @@ func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenu
 		updSub = "Up to date · check releases"
 	}
 
+	totalQ := 0
+	if st != nil {
+		totalQ = st.TotalQueuedCount()
+	}
+	inboxBadge := ""
+	inboxSub := "Inspect & deliver held ship send messages"
+	if totalQ == 1 {
+		inboxBadge = "[✉ 1]"
+		inboxSub = "1 queued message waiting"
+	} else if totalQ > 1 {
+		inboxBadge = fmt.Sprintf("[✉ %d]", totalQ)
+		inboxSub = fmt.Sprintf("%d queued messages waiting", totalQ)
+	}
+
 	if isMobile {
 		attnCount := 0
 		if st != nil {
@@ -445,6 +459,10 @@ func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenu
 			boardBadge = fmt.Sprintf("%d", attnCount)
 			boardDanger = true
 		}
+		mobInboxBadge := inboxBadge
+		if mobInboxBadge == "" {
+			mobInboxBadge = "›"
+		}
 		return []ShipMenuItem{
 			{ID: "menu:board", Label: "Agent Board", Sublabel: boardSub, Badge: boardBadge, BadgeDanger: boardDanger, Hotkey: '1'},
 			{ID: "menu:worktrees", Label: "Git Worktrees", Sublabel: "Create · Switch · Prune", Badge: "›", Hotkey: '2'},
@@ -454,6 +472,7 @@ func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenu
 			{ID: "menu:check_updates", Label: "Check Updates", Sublabel: updSub, Badge: updBadge, Hotkey: '6'},
 			{ID: "menu:detach", Label: "Detach Session", Sublabel: "Keep terminals running in hc", Badge: "›", Hotkey: '7'},
 			{ID: "menu:report_issue", Label: "Report Issue", Sublabel: "Diagnostics · Crash log · Bug report", Badge: "!", Hotkey: '8'},
+			{ID: "menu:inbox", Label: "Queued Inbox", Sublabel: inboxSub, Badge: mobInboxBadge, BadgeDanger: totalQ > 0, Hotkey: '9'},
 		}
 	}
 
@@ -469,6 +488,7 @@ func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenu
 		{ID: "menu:herd", Section: "NAVIGATE", Icon: "✦", Label: "Herd", Hotkey: '3'},
 		{ID: "menu:files", Section: "NAVIGATE", Icon: "⊞", Label: "Files", Hotkey: '4'},
 		{ID: "menu:changes", Section: "NAVIGATE", Icon: "⎇", Label: "Changes", Hotkey: '5'},
+		{ID: "menu:inbox", Section: "NAVIGATE", Icon: "✉", Label: "Queued Inbox", Badge: inboxBadge, BadgeDanger: totalQ > 0, Hotkey: 'i'},
 		{ID: "menu:new_tab", Section: "ACTIONS", Icon: "+", Label: "New Tab / Launch Agent", Hotkey: '6'},
 		{ID: "menu:new_space", Section: "ACTIONS", Icon: "＋", Label: "New Space", Hotkey: '7'},
 		{ID: "menu:run_cmd", Section: "ACTIONS", Icon: ">", Label: "Run Command", Hotkey: '8'},
@@ -1456,4 +1476,365 @@ func renderReportModal(
 		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
 	}
 	return curX, curY, showCursor, mg
+}
+
+func renderInboxModal(
+	screen tcell.Screen,
+	full layout.Rect,
+	st *state.AppState,
+	m *state.ModalState,
+	isMobile bool,
+	pal config.Palette,
+	now time.Time,
+) ModalGeometry {
+	inbox := m.Inbox
+	if inbox == nil {
+		inbox = &state.InboxModalState{}
+	}
+	items := inbox.Items
+
+	title := "Queued Messages"
+	if inbox.FilterTarget != "" {
+		title = fmt.Sprintf("Queued Messages — %s", state.MaskTargetIP(inbox.FilterTarget))
+	} else if len(items) > 0 {
+		title = fmt.Sprintf("Queued Messages [✉ %d]", len(items))
+	}
+
+	var box layout.Rect
+	if isMobile {
+		desiredH := maxInt(14, full.H-4)
+		if len(items) == 0 {
+			desiredH = 11
+		}
+		box = mobileModalRect(full, desiredH)
+	} else {
+		w := minInt(92, full.W-6)
+		if w < 38 {
+			w = maxInt(20, full.W-2)
+		}
+		h := minInt(28, full.H-4)
+		if len(items) == 0 {
+			h = minInt(12, full.H-4)
+		}
+		if h < 10 {
+			h = maxInt(6, full.H-2)
+		}
+		box = centeredRect(full, w, h)
+	}
+
+	footerWide := "↑/↓ select  ↵/d deliver (D force)  a all (A force)  c copy  x discard  esc close"
+	footerCompact := "↑/↓ · ↵/d deliver (D/A force) · c copy · x drop · esc"
+	if len(items) == 0 {
+		footerWide = "esc close"
+		footerCompact = "esc close"
+	}
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, footerWide, footerCompact), pal)
+	if inner.Empty() || inner.W <= 4 || inner.H <= 2 {
+		return mg
+	}
+
+	bg := modalBodyBg(pal)
+	actionBarH, actionRuleY, actionBarY := modalFooterBarLayout(inner, 6)
+	contentBottom := inner.Y + inner.H
+	if actionBarH > 0 {
+		contentBottom = actionRuleY
+	}
+	contentW := maxInt(1, inner.W-4)
+	compact := isMobile || inner.W < 62
+
+	y := inner.Y
+	// Header subtitle line (count / filter info).
+	if y < contentBottom {
+		var sub string
+		if len(items) == 0 {
+			if inbox.FilterTarget != "" {
+				sub = fmt.Sprintf("No queued messages for %s · press f for all panes", state.MaskTargetIP(inbox.FilterTarget))
+			} else {
+				sub = "0 queued messages across all panes"
+			}
+		} else {
+			panes := make(map[string]struct{}, len(items))
+			for _, it := range items {
+				panes[it.Target] = struct{}{}
+			}
+			if inbox.FilterTarget != "" {
+				sub = fmt.Sprintf("%d queued for %s · [f] show all panes", len(items), state.MaskTargetIP(inbox.FilterTarget))
+			} else {
+				sub = fmt.Sprintf("%d queued across %d pane(s)", len(items), len(panes))
+			}
+		}
+		drawText(screen, inner.X+2, y, contentW, sub, tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1))
+		y++
+	}
+
+	if len(items) == 0 {
+		if y+1 < contentBottom {
+			y++
+			drawText(screen, inner.X+2, y, contentW, "No queued messages.", tcell.StyleDefault.Background(bg).Foreground(pal.Text).Bold(true))
+			y++
+		}
+		if y < contentBottom {
+			hintLines := wrapPlainText("Inbound ship send messages held by active typing, /menus, or busy agents appear here.", contentW)
+			for _, hl := range hintLines {
+				if y >= contentBottom {
+					break
+				}
+				drawText(screen, inner.X+2, y, contentW, hl, tcell.StyleDefault.Background(bg).Foreground(pal.Subtext0))
+				y++
+			}
+		}
+		if actionBarH > 0 {
+			var btns []modalActionBtn
+			if inbox.FilterTarget != "" && st != nil && st.TotalQueuedCount() > 0 {
+				btns = append(btns, modalActionBtn{"inbox:show_all", HotkeyChip{KeyHint: "f", Label: "Show All", HotkeyIdx: -1, Tone: ChipActive, Compact: compact}})
+			}
+			btns = append(btns, modalCloseBtn())
+			drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
+		}
+		return mg
+	}
+
+	// Clamp selection & scroll.
+	sel := inbox.Selected
+	if sel < 0 {
+		sel = 0
+	}
+	if sel >= len(items) {
+		sel = len(items) - 1
+	}
+	inbox.Selected = sel
+
+	availH := contentBottom - y
+	if availH < 2 {
+		availH = 2
+	}
+	// Allocate top list height (~42% of available height, bounded so preview always gets >= 4 rows when possible).
+	listH := minInt(len(items), maxInt(2, (availH*42)/100))
+	if availH >= 10 && listH < 3 {
+		listH = minInt(len(items), 3)
+	}
+	if availH-listH < 4 && availH >= 6 {
+		listH = availH - 4
+	}
+	if listH < 1 {
+		listH = 1
+	}
+	mg.ListH = listH
+
+	if inbox.ListScroll > sel {
+		inbox.ListScroll = sel
+	}
+	if sel >= inbox.ListScroll+listH {
+		inbox.ListScroll = sel - listH + 1
+	}
+	maxListScroll := len(items) - listH
+	if maxListScroll < 0 {
+		maxListScroll = 0
+	}
+	if inbox.ListScroll > maxListScroll {
+		inbox.ListScroll = maxListScroll
+	}
+	if inbox.ListScroll < 0 {
+		inbox.ListScroll = 0
+	}
+
+	// 1. Scrollable queued-message list.
+	for row := 0; row < listH && inbox.ListScroll+row < len(items); row++ {
+		idx := inbox.ListScroll + row
+		it := items[idx]
+		rowY := y + row
+		if rowY >= contentBottom {
+			break
+		}
+		isSel := idx == sel
+		rowBg := bg
+		rowFg := pal.Text
+		if isSel {
+			rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
+			rowFg = pal.Text
+		}
+		fillRect(screen, layout.Rect{X: inner.X + 2, Y: rowY, W: contentW, H: 1}, ' ', tcell.StyleDefault.Background(rowBg).Foreground(rowFg))
+		mg.Rows = append(mg.Rows, HitRow{
+			Index: idx,
+			Addr:  it.Target,
+			Rect:  layout.Rect{X: inner.X + 2, Y: rowY, W: contentW, H: 1},
+		})
+
+		col := inner.X + 2
+		rightEdge := inner.X + 2 + contentW
+		if isSel {
+			drawText(screen, col, rowY, 2, "▸ ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Focus).Bold(true))
+		} else {
+			drawText(screen, col, rowY, 2, "  ", tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+		}
+		col += 2
+
+		// Status badge on the right: age + manual-admit / sending tag.
+		age := ""
+		if !it.QueuedAt.IsZero() {
+			age = formatRelativeAge(now.Sub(it.QueuedAt))
+		}
+		rightTag := age
+		tagCol := pal.Overlay1
+		tagBold := false
+		if it.InFlight {
+			if rightTag != "" {
+				rightTag = "sending… · " + rightTag
+			} else {
+				rightTag = "sending…"
+			}
+			tagCol = pal.Accent
+			tagBold = true
+		} else if it.NeedsManualAdmit {
+			if rightTag != "" {
+				rightTag = "! admit · " + rightTag
+			} else {
+				rightTag = "! admit"
+			}
+			tagCol = pal.Peach
+			if tagCol == tcell.ColorDefault {
+				tagCol = pal.Yellow
+			}
+			tagBold = true
+		}
+		if tw := runewidth.StringWidth(rightTag); tw > 0 && rightEdge-tw > col+10 {
+			stTag := tcell.StyleDefault.Background(rowBg).Foreground(tagCol)
+			if tagBold {
+				stTag = stTag.Bold(true)
+			}
+			drawText(screen, rightEdge-tw, rowY, tw, rightTag, stTag)
+			rightEdge -= tw + 2
+		}
+
+		// Left summary: "✉ sender → target · holdReason"
+		sender := state.MaskTargetIP(it.SenderLabel)
+		if sender == "" {
+			sender = "peer"
+		}
+		target := state.MaskTargetIP(it.TargetLabel)
+		if target == "" {
+			target = state.MaskTargetIP(it.Target)
+		}
+		iconCol := pal.Yellow
+		if it.NeedsManualAdmit && pal.Peach != tcell.ColorDefault {
+			iconCol = pal.Peach
+		}
+		drawText(screen, col, rowY, 2, "✉ ", tcell.StyleDefault.Background(rowBg).Foreground(iconCol).Bold(true))
+		col += 2
+
+		hdr := fmt.Sprintf("%s → %s", sender, target)
+		if it.HoldReason != "" && rightEdge-col > runewidth.StringWidth(hdr)+6 {
+			hdr += " · " + it.HoldReason
+		}
+		lblStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
+		if isSel {
+			lblStyle = lblStyle.Bold(true)
+		}
+		if avail := rightEdge - col; avail > 0 {
+			drawText(screen, col, rowY, avail, hdr, lblStyle)
+		}
+	}
+	y += listH
+
+	// 2. Divider + Selected message details & wrapped preview.
+	selItem := items[sel]
+	if y < contentBottom {
+		fillRect(screen, layout.Rect{X: inner.X + 2, Y: y, W: contentW, H: 1}, '─', tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+		y++
+	}
+	if y < contentBottom {
+		sender := state.MaskTargetIP(selItem.SenderLabel)
+		if sender == "" {
+			sender = "peer"
+		}
+		target := state.MaskTargetIP(selItem.TargetLabel)
+		if target == "" {
+			target = state.MaskTargetIP(selItem.Target)
+		}
+		age := "now"
+		if !selItem.QueuedAt.IsZero() {
+			age = formatRelativeAge(now.Sub(selItem.QueuedAt))
+		}
+		meta := fmt.Sprintf("From: %s  →  To: %s (%s)  ·  %s  ·  %s", sender, target, state.MaskTargetIP(selItem.Target), selItem.ID, age)
+		if compact {
+			meta = fmt.Sprintf("%s → %s · %s · %s", sender, target, selItem.ID, age)
+		}
+		drawText(screen, inner.X+2, y, contentW, meta, tcell.StyleDefault.Background(bg).Foreground(pal.Text).Bold(true))
+		y++
+	}
+	if y < contentBottom && selItem.HoldReason != "" {
+		holdCol := pal.Yellow
+		if selItem.NeedsManualAdmit && pal.Peach != tcell.ColorDefault {
+			holdCol = pal.Peach
+		}
+		holdLine := "Hold: " + selItem.HoldReason
+		drawText(screen, inner.X+2, y, contentW, holdLine, tcell.StyleDefault.Background(bg).Foreground(holdCol).Bold(selItem.NeedsManualAdmit))
+		y++
+	}
+	if y < contentBottom {
+		previewH := contentBottom - y
+		previewW := maxInt(8, contentW-2)
+		var wrapped []string
+		for _, rawLn := range strings.Split(strings.ReplaceAll(selItem.Text, "\r\n", "\n"), "\n") {
+			if rawLn == "" {
+				wrapped = append(wrapped, "")
+				continue
+			}
+			wrapped = append(wrapped, wrapPlainText(rawLn, previewW)...)
+		}
+		if len(wrapped) == 0 {
+			wrapped = []string{""}
+		}
+		maxPScroll := len(wrapped) - previewH
+		if maxPScroll < 0 {
+			maxPScroll = 0
+		}
+		if inbox.PreviewScroll > maxPScroll {
+			inbox.PreviewScroll = maxPScroll
+		}
+		if inbox.PreviewScroll < 0 {
+			inbox.PreviewScroll = 0
+		}
+		prevBg := pal.Surface0
+		fillRect(screen, layout.Rect{X: inner.X + 2, Y: y, W: contentW, H: previewH}, ' ', tcell.StyleDefault.Background(prevBg).Foreground(pal.Text))
+		for row := 0; row < previewH && inbox.PreviewScroll+row < len(wrapped); row++ {
+			drawText(screen, inner.X+3, y+row, previewW, wrapped[inbox.PreviewScroll+row], tcell.StyleDefault.Background(prevBg).Foreground(pal.Text))
+		}
+	}
+
+	// 3. Bottom action bar (responsive across desktop & mobile widths).
+	if actionBarH > 0 {
+		var btns []modalActionBtn
+		switch {
+		case inner.W >= 74:
+			btns = append(btns,
+				modalActionBtn{"inbox:deliver", HotkeyChip{KeyHint: "↵/d", Label: "Deliver", HotkeyIdx: -1, Tone: ChipSuccessFill}},
+				modalActionBtn{"inbox:deliver_all", HotkeyChip{KeyHint: "a", Label: "Deliver All", HotkeyIdx: -1, Tone: ChipActive}},
+				modalActionBtn{"inbox:copy", HotkeyChip{KeyHint: "c", Label: "Copy", HotkeyIdx: -1, Tone: ChipIdle}},
+				modalActionBtn{"inbox:discard", HotkeyChip{KeyHint: "x", Label: "Discard", HotkeyIdx: -1, Tone: ChipDanger}},
+			)
+			if inbox.FilterTarget != "" {
+				btns = append(btns, modalActionBtn{"inbox:show_all", HotkeyChip{KeyHint: "f", Label: "All", HotkeyIdx: -1, Tone: ChipIdle}})
+			}
+			btns = append(btns, modalCloseBtn())
+		case inner.W >= 48:
+			btns = append(btns,
+				modalActionBtn{"inbox:deliver", HotkeyChip{KeyHint: "↵", Label: "Deliver", HotkeyIdx: -1, Tone: ChipSuccessFill, Compact: true}},
+				modalActionBtn{"inbox:deliver_all", HotkeyChip{KeyHint: "a", Label: "All", HotkeyIdx: -1, Tone: ChipActive, Compact: true}},
+				modalActionBtn{"inbox:copy", HotkeyChip{KeyHint: "c", Label: "Copy", HotkeyIdx: -1, Tone: ChipIdle, Compact: true}},
+				modalActionBtn{"inbox:discard", HotkeyChip{KeyHint: "x", Label: "Discard", HotkeyIdx: -1, Tone: ChipDanger, Compact: true}},
+				modalCloseBtn(),
+			)
+		default:
+			btns = append(btns,
+				modalActionBtn{"inbox:deliver", HotkeyChip{KeyHint: "↵", Label: "Send", HotkeyIdx: -1, Tone: ChipSuccessFill, Compact: true}},
+				modalActionBtn{"inbox:deliver_all", HotkeyChip{KeyHint: "a", Label: "All", HotkeyIdx: -1, Tone: ChipActive, Compact: true}},
+				modalActionBtn{"inbox:copy", HotkeyChip{KeyHint: "c", Label: "Cp", HotkeyIdx: -1, Tone: ChipIdle, Compact: true}},
+				modalActionBtn{"inbox:discard", HotkeyChip{KeyHint: "x", Label: "Del", HotkeyIdx: -1, Tone: ChipDanger, Compact: true}},
+				modalCloseBtn(),
+			)
+		}
+		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
+	}
+	return mg
 }

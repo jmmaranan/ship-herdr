@@ -737,7 +737,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		return
 	}
 
-	// 5. Lower sidebar HERD rows: trailing ⋮ menu, ★/☆ pin toggle, or row tap to focus agent.
+	// 5. Lower sidebar HERD rows: trailing ⋮ menu, [✉ N] inbox badge, ★/☆ pin toggle, or row tap to focus agent.
 	for _, hit := range a.geom.SidebarAgentMenuRects {
 		if hit.Rect.Contains(x, y) && hit.Index >= 0 && hit.Index < len(a.geom.SidebarLowerRows) {
 			row := a.geom.SidebarLowerRows[hit.Index]
@@ -748,6 +748,13 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 				a.modalMouseDown = true
 				return
 			}
+		}
+	}
+	for _, hit := range a.geom.SidebarAgentInboxRects {
+		if hit.Rect.Contains(x, y) && hit.Addr != "" {
+			a.openInboxModal(hit.Addr, false)
+			a.modalMouseDown = true
+			return
 		}
 	}
 	for _, hit := range a.geom.SidebarAgentPinRects {
@@ -834,6 +841,12 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	// 5f. Status-bar `KEYS` button beside SHIP -> toggle Help / Keybindings modal.
 	if !a.geom.StatusKeysRect.Empty() && a.geom.StatusKeysRect.Contains(x, y) {
 		a.executeBinding(ctx, config.Binding{Action: config.ActionHelp})
+		a.modalMouseDown = true
+		return
+	}
+	// 5g. Status-bar `[✉ N]` queued-messages pill -> toggle Queued Messages Inbox modal.
+	if !a.geom.StatusInboxRect.Empty() && a.geom.StatusInboxRect.Contains(x, y) {
+		a.openInboxModal("", true)
 		a.modalMouseDown = true
 		return
 	}
@@ -1004,6 +1017,15 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 				splitDir:  sb.Dir,
 				splitArea: sb.Area,
 			}
+			return
+		}
+	}
+
+	// 7a. Click/tap a pane's `[✉ N]` queued-message badge -> open ModalInbox filtered on that pane.
+	for _, hit := range a.geom.PaneInboxHits {
+		if hit.Rect.Contains(x, y) && hit.TerminalAddr != "" {
+			a.openInboxModal(hit.TerminalAddr, false)
+			a.modalMouseDown = true
 			return
 		}
 	}
@@ -1935,6 +1957,9 @@ func (a *App) scrollModalBy(m *state.ModalState, delta int) {
 	case state.ModalReport:
 		a.scrollReportPreview(m, delta)
 		return
+	case state.ModalInbox:
+		a.scrollInboxModal(m, delta)
+		return
 	}
 	if count <= 0 {
 		return
@@ -2162,13 +2187,15 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			m.WorktreeFocusField = 1
 		case "tab:switch", "tab:new", "tab:rename", "tab:close":
 			a.handleTabListModalAction(ctx, m, b.ID)
-		case "pane:focus", "pane:resume", "pane:clear_resume", "pane:split_v", "pane:split_h", "pane:zoom", "pane:rename", "pane:break", "pane:close":
+		case "pane:focus", "pane:inbox", "pane:resume", "pane:clear_resume", "pane:split_v", "pane:split_h", "pane:zoom", "pane:rename", "pane:break", "pane:close":
 			a.handlePaneListModalAction(ctx, m, b.ID)
 		case "board:search", "board:shelved", "board:all", "board:focus", "board:resume", "board:yes", "board:no", "board:reply", "board:interrupt", "board:pin", "board:settle", "board:snooze":
 			a.handleBoardModalAction(ctx, m, b.ID)
 		default:
 			if strings.HasPrefix(b.ID, "report:") {
 				a.handleReportModalAction(ctx, m, b.ID)
+			} else if strings.HasPrefix(b.ID, "inbox:") {
+				a.handleInboxModalAction(ctx, m, b.ID)
 			} else if strings.HasPrefix(b.ID, "board:col:") {
 				a.handleBoardModalAction(ctx, m, b.ID)
 			} else if strings.HasPrefix(b.ID, "model:preset:") {
@@ -2242,6 +2269,13 @@ func (a *App) activateModalRow(ctx context.Context, m *state.ModalState, rowIdx 
 		if m.Report != nil && m.Report.PickingAgent {
 			m.Report.AgentSelected = rowIdx
 			a.launchSelectedTroubleshootAgent(ctx, m, rowIdx)
+		}
+	case state.ModalInbox:
+		if m.Inbox != nil && rowIdx >= 0 && rowIdx < len(m.Inbox.Items) {
+			if m.Inbox.Selected != rowIdx {
+				m.Inbox.Selected = rowIdx
+				m.Inbox.PreviewScroll = 0
+			}
 		}
 	case state.ModalMachines:
 		if m.Selected == rowIdx {

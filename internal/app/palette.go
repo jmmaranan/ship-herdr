@@ -43,7 +43,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 	var out []state.PaletteItem
 	// 1. All single-trigger actions from ActionCatalog.
 	for _, meta := range config.ActionCatalog() {
-		if meta.IsPrefix || meta.Indexed || meta.Action == config.ActionCommandPalette || meta.Action == config.ActionNone {
+		if meta.IsPrefix || meta.Indexed || meta.Action == config.ActionCommandPalette || meta.Action == config.ActionOpenInbox || meta.Action == config.ActionNone {
 			continue
 		}
 		cat := "Action"
@@ -67,8 +67,18 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		}
 	}
 
+	inboxShortcut := ""
+	if ls := a.keymap.ByAction[config.ActionOpenInbox]; len(ls) > 0 {
+		inboxShortcut = strings.Join(ls, " / ")
+	}
+	inboxLabel := "Queued messages / pane inbox"
+	if totalQ := a.totalSendQueueCount(); totalQ > 0 {
+		inboxLabel = fmt.Sprintf("Queued messages / pane inbox (%d)", totalQ)
+	}
+
 	// 2. Direct sidebar, pane & config helpers.
 	extras := []state.PaletteItem{
+		{ID: "cmd:open_inbox", Category: "Agent", Label: inboxLabel, Shortcut: inboxShortcut},
 		{ID: "cmd:join_pane", Category: "Pane", Label: "Join pane from another tab into current tab"},
 		{ID: "pane_layout:equalize", Category: "Pane", Label: "Pane layout: equalize split ratios", Value: layout.PresetEqualize},
 		{ID: "pane_layout:even-horizontal", Category: "Pane", Label: "Pane layout: even-horizontal (columns)", Value: layout.PresetEvenHorizontal},
@@ -332,6 +342,8 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		} else {
 			a.state.SetToast("Launched recipe "+rec.Name, false, 2*time.Second)
 		}
+	case it.ID == "cmd:open_inbox":
+		a.openInboxModal("", false)
 	case it.ID == "cmd:report_issue":
 		a.openReportModal(ctx, false)
 	case it.ID == "cmd:check_updates":
