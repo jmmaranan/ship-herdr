@@ -98,6 +98,7 @@ type PaneVT struct {
 	replStartMatch     int
 	replEndCarry       []byte
 	csiCarry           []byte
+	rep                repFilter
 
 	// Active mouse drag selection in absolute line coordinates (0..TotalLines-1).
 	SelActive   bool
@@ -234,6 +235,7 @@ func (p *PaneVT) Close() error {
 	p.syncActive = false
 	p.syncAtomic.Store(false)
 	p.syncCarry = nil
+	p.rep.reset()
 	p.clearFreezeLocked()
 	p.freezeCells = nil
 	p.contentGen++
@@ -777,7 +779,10 @@ func (p *PaneVT) applyToEmuLocked(data []byte) {
 		}
 		chunk := data[:nChunk]
 		data = data[nChunk:]
-		p.writeChunkToEmuLocked(emu, chunk, wasInAPCG)
+		chunk = p.rep.process(chunk, emu.Width(), emu.Height())
+		if len(chunk) > 0 {
+			p.writeChunkToEmuLocked(emu, chunk, wasInAPCG)
+		}
 		if p.gfx != nil && len(p.gfx.pendingDirect) > 0 {
 			if p.wt != nil {
 				p.wt.syncScrollback()
@@ -1694,6 +1699,7 @@ func (p *PaneVT) Clear() {
 	p.syncActive = false
 	p.syncAtomic.Store(false)
 	p.syncCarry = nil
+	p.rep.reset()
 	p.clearFreezeLocked()
 	p.freezeCells = nil
 	clearEmuScrollback(p.emu.Emulator)
