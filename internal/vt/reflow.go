@@ -3,6 +3,7 @@ package vt
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	xvt "charm.land/cvt"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -56,6 +57,10 @@ type wrapTracker struct {
 	wrapPendingY    int
 	wrapPendingX    int
 	suppressAltWrap bool
+
+	inReplacementPaint bool
+	nowFn              func() time.Time
+	rguard             resizeSBGuard
 }
 
 func newWrapTracker(
@@ -461,6 +466,7 @@ func (wt *wrapTracker) installHooks() {
 			wt.scrWrapped[i] = false
 		}
 		wt.wrapPending = false
+		wt.clearPostResizeGuard()
 		if wt.onAltScreen != nil {
 			wt.onAltScreen(false)
 		}
@@ -480,6 +486,7 @@ func (wt *wrapTracker) installHooks() {
 		}
 		if wt.inAlt {
 			if n == 3 {
+				wt.clearPostResizeGuard()
 				clearEmuScrollback(emu)
 				wt.sb.Clear()
 				wt.sbWrapped = wt.sbWrapped[:0]
@@ -496,6 +503,7 @@ func (wt *wrapTracker) installHooks() {
 		cx, cy := pos.X, pos.Y
 		switch n {
 		case 0: // erase below
+			wt.onPostResizeED0(cx, cy)
 			if cx == 0 && cy > 0 && cy < h {
 				wt.scrWrapped[cy-1] = false
 			}
@@ -518,9 +526,14 @@ func (wt *wrapTracker) installHooks() {
 				}
 				wt.scrWrapped[y] = false
 			}
+			wt.onPostResizeED2(pushed)
 			wt.seenSBLen += pushed
 			return false
 		case 3: // clear scrollback only (do NOT wipe visible screen)
+			if wt.onPostResizeED3() {
+				return true
+			}
+			wt.clearPostResizeGuard()
 			clearEmuScrollback(emu)
 			wt.sb.Clear()
 			wt.sbWrapped = wt.sbWrapped[:0]
@@ -792,6 +805,7 @@ func (wt *wrapTracker) clearAll() {
 	}
 	wt.seenSBLen = 0
 	wt.wrapPending = false
+	wt.clearPostResizeGuard()
 }
 
 // isRightMarginPos reports whether x on row is at the right-margin wrap position:
@@ -1000,6 +1014,7 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 			if curAfter := emu.CursorPosition(); curAfter.X != curX || curAfter.Y != curY || curX >= newW-1 {
 				_, _ = emu.WriteString(fmt.Sprintf("\x1b[%d;%dH", curY+1, curX+1))
 			}
+			wt.armPostResizeGuard()
 			if scrollOffset > sb.Len() {
 				return sb.Len()
 			}
@@ -1056,6 +1071,7 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 		if curAfter := emu.CursorPosition(); curAfter.X != newCurCol || curAfter.Y != newCurY || curX >= newW-1 {
 			_, _ = emu.WriteString(fmt.Sprintf("\x1b[%d;%dH", newCurY+1, newCurCol+1))
 		}
+		wt.armPostResizeGuard()
 		if scrollOffset <= 0 {
 			return 0
 		}
@@ -1459,6 +1475,7 @@ func (wt *wrapTracker) reflowResize(newW, newH int, scrollOffset int) (newScroll
 	if curAfter := emu.CursorPosition(); curAfter.X != newCurCol || curAfter.Y != newCurY || curX >= newW-1 {
 		_, _ = emu.WriteString(fmt.Sprintf("\x1b[%d;%dH", newCurY+1, newCurCol+1))
 	}
+	wt.armPostResizeGuard()
 
 	if scrollOffset <= 0 {
 		return 0

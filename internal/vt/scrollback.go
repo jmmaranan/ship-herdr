@@ -286,8 +286,21 @@ func (sb *compactScrollback) PushCompact(cl compactLine) {
 		return
 	}
 	if sb.count < sb.maxLines {
-		if sb.head == 0 && sb.count == len(sb.lines) {
-			sb.lines = append(sb.lines, cl)
+		if sb.count == len(sb.lines) {
+			if sb.head == 0 {
+				sb.lines = append(sb.lines, cl)
+			} else {
+				// Ring is full at its current slice length (< maxLines) after a DropFront;
+				// linearize into a larger backing slice before appending.
+				newCap := min(sb.maxLines, max(sb.count*2, sb.count+1))
+				next := make([]compactLine, sb.count+1, newCap)
+				tail := len(sb.lines) - sb.head
+				copy(next, sb.lines[sb.head:])
+				copy(next[tail:], sb.lines[:sb.head])
+				next[sb.count] = cl
+				sb.lines = next
+				sb.head = 0
+			}
 		} else {
 			idx := sb.head + sb.count
 			if idx >= len(sb.lines) {
@@ -304,6 +317,87 @@ func (sb *compactScrollback) PushCompact(cl compactLine) {
 	if sb.head >= len(sb.lines) {
 		sb.head = 0
 	}
+}
+
+// DropFront removes up to n oldest lines from the front of the scrollback ring,
+// zeroing dropped entries so their cell slices can be reclaimed immediately.
+func (sb *compactScrollback) DropFront(n int) int {
+	if sb == nil || n <= 0 || sb.count == 0 {
+		return 0
+	}
+	if n >= sb.count {
+		dropped := sb.count
+		sb.Clear()
+		return dropped
+	}
+	for i := 0; i < n; i++ {
+		sb.lines[sb.head] = compactLine{}
+		sb.head++
+		if sb.head >= len(sb.lines) {
+			sb.head = 0
+		}
+	}
+	sb.count -= n
+	return n
+}
+
+// TruncateTail keeps the oldest keep lines and drops any newer trailing lines.
+func (sb *compactScrollback) TruncateTail(keep int) int {
+	if sb == nil || keep >= sb.count {
+		return 0
+	}
+	if keep <= 0 {
+		dropped := sb.count
+		sb.Clear()
+		return dropped
+	}
+	dropped := sb.count - keep
+	for i := keep; i < sb.count; i++ {
+		idx := sb.head + i
+		if idx >= len(sb.lines) {
+			idx -= len(sb.lines)
+		}
+		sb.lines[idx] = compactLine{}
+	}
+	sb.count = keep
+	return dropped
+}
+
+// DeleteRange deletes n logical lines starting at index start, shifting newer lines left.
+func (sb *compactScrollback) DeleteRange(start, n int) int {
+	if sb == nil || n <= 0 || start < 0 || start >= sb.count {
+		return 0
+	}
+	if start+n > sb.count {
+		n = sb.count - start
+	}
+	if start == 0 {
+		return sb.DropFront(n)
+	}
+	if start+n == sb.count {
+		return sb.TruncateTail(start)
+	}
+	total := sb.count
+	for i := start; i < total-n; i++ {
+		dst := sb.head + i
+		if dst >= len(sb.lines) {
+			dst -= len(sb.lines)
+		}
+		src := sb.head + i + n
+		if src >= len(sb.lines) {
+			src -= len(sb.lines)
+		}
+		sb.lines[dst] = sb.lines[src]
+	}
+	for i := total - n; i < total; i++ {
+		idx := sb.head + i
+		if idx >= len(sb.lines) {
+			idx -= len(sb.lines)
+		}
+		sb.lines[idx] = compactLine{}
+	}
+	sb.count -= n
+	return n
 }
 
 func (sb *compactScrollback) PushUVLine(line uv.Line) {
