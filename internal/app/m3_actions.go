@@ -624,11 +624,12 @@ func (a *App) openWorkspaceRowActionsModal(wsIdx int) {
 		sub = "@" + ws.Machine
 	}
 	a.state.Modal = &state.ModalState{
-		Kind:          state.ModalRowActions,
-		Title:         ws.Name,
-		Prompt:        sub,
-		TargetWS:      wsIdx,
-		RowActionKind: "workspace",
+		Kind:            state.ModalRowActions,
+		Title:           ws.Name,
+		Prompt:          sub,
+		TargetWS:        wsIdx,
+		RowActionKind:   "workspace",
+		RowActionPinned: ws.Pinned,
 	}
 }
 
@@ -755,6 +756,17 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 		a.state.Mode = state.ModeNormal
 		a.state.MobileInboxOpen = false
 		a.recomputeAndSync(ctx)
+	case "row:ws_pin":
+		if pinned, ok := a.state.ToggleWorkspacePinned(m.TargetWS); ok {
+			ws := a.state.Workspaces[m.TargetWS]
+			a.recomputeAndSync(ctx)
+			a.ensureWorkspaceVisibleInSidebar(m.TargetWS)
+			if pinned {
+				a.state.SetToast("Pinned "+ws.Name, false, 1800*time.Millisecond)
+			} else {
+				a.state.SetToast("Unpinned "+ws.Name, false, 1800*time.Millisecond)
+			}
+		}
 	case "row:ws_new_tab":
 		a.state.SwitchWorkspace(m.TargetWS)
 		a.clearPanelZoom()

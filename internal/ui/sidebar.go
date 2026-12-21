@@ -830,10 +830,90 @@ func drawSidebarSpaceRow(
 	switch sr.Kind {
 	case state.SidebarSpaceRowMachineHeader:
 		drawSidebarMachineHeaderRow(lb, startCol, width, spaceRowIdx, sr, geom, st, cfg, pal)
+	case state.SidebarSpaceRowSectionHeader:
+		drawSidebarSectionHeaderRow(lb, startCol, width, spaceRowIdx, sr, geom, st, cfg, pal)
 	case state.SidebarSpaceRowTab:
 		drawSidebarTabRow(lb, startCol, width, spaceRowIdx, sr, st, cfg, pal, now, geom.IsMobile)
 	default:
 		drawSidebarWorkspaceRow(lb, startCol, width, spaceRowIdx, sr, st, cfg, pal, now, geom.IsMobile)
+	}
+}
+
+func drawSidebarSectionHeaderRow(
+	lb *lineBuf,
+	startCol, width, spaceRowIdx int,
+	sr state.SidebarSpaceRow,
+	geom ViewGeometry,
+	st *state.AppState,
+	cfg config.Config,
+	pal config.Palette,
+) {
+	endCol := startCol + width
+	gKey := sr.HeaderKey()
+	isNavSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == gKey
+	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
+	rowFg := pal.Subtext0
+	if isNavSelected {
+		rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
+		rowFg = pal.Text
+	} else if !sr.Collapsed {
+		rowFg = pal.Text
+	} else if EffectiveListRowStep(cfg, geom.IsMobile) == 1 && spaceRowIdx%2 == 1 && pal.AltRowBg != tcell.ColorDefault {
+		rowBg = pal.AltRowBg
+	}
+	rowStyle := tcell.StyleDefault.Background(rowBg).Foreground(rowFg)
+	lb.fillRange(startCol, width, " ", rowStyle)
+	if isNavSelected && startCol < endCol {
+		drawActiveBarInto(lb, startCol, pal.Focus)
+	}
+	col := startCol + 1
+	if width >= 10 {
+		col = startCol + 2
+	}
+	if sr.IsWorktreeClusterHeader && sr.Grouped && col+2 < endCol-4 {
+		col += 2
+	}
+	chevron := '▾'
+	if sr.Collapsed {
+		chevron = '▸'
+	}
+	chevCol := pal.Overlay1
+	if isNavSelected {
+		chevCol = pal.Focus
+	} else if !sr.Collapsed {
+		chevCol = pal.Subtext0
+	}
+	if col < endCol {
+		lb.setRune(col, chevron, tcell.StyleDefault.Background(rowBg).Foreground(chevCol))
+	}
+	col += 2
+
+	hdrCol := rowFg
+	switch {
+	case sr.IsPinned && col < endCol:
+		lb.setRune(col, '★', tcell.StyleDefault.Background(rowBg).Foreground(pal.Yellow))
+		col += 2
+		if !isNavSelected {
+			hdrCol = pal.Yellow
+		}
+	case sr.IsWorktreeClusterHeader && col < endCol:
+		lb.setRune(col, '⎇', tcell.StyleDefault.Background(rowBg).Foreground(pal.Accent))
+		col += 2
+		if !isNavSelected {
+			hdrCol = pal.Subtext0
+		}
+	default:
+		if !isNavSelected {
+			hdrCol = pal.Overlay1
+		}
+	}
+	hdrText := fmt.Sprintf("%s (%d)", sr.SectionTitle, sr.SectionCount)
+	hdrStyle := tcell.StyleDefault.Background(rowBg).Foreground(hdrCol)
+	if isNavSelected || !sr.Collapsed {
+		hdrStyle = hdrStyle.Bold(true)
+	}
+	if endCol-col-1 > 0 {
+		lb.drawText(col, endCol-col-1, hdrText, hdrStyle)
 	}
 }
 
@@ -965,7 +1045,7 @@ func drawSidebarSpaceSubRow(
 			parts = append(parts, br)
 		}
 	}
-	if ws.Machine != "" && !sr.Grouped {
+	if ws.Machine != "" && (sr.IsPinned || !sr.Grouped) {
 		_, compactM := st.MachineLabels(ws.Machine)
 		parts = append(parts, "@"+compactM)
 	} else if ws.Cwd != "" {
@@ -975,6 +1055,9 @@ func drawSidebarSpaceSubRow(
 	subOff := 4
 	if sr.Grouped && width >= 12 {
 		subOff = 6
+	}
+	if sr.IsWorktreeClusterChild && width >= 14 {
+		subOff++
 	}
 	if sub != "" && width > subOff+1 {
 		lb.drawText(startCol+subOff, width-subOff-1, sub, tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
@@ -1046,6 +1129,20 @@ func drawSidebarWorkspaceRow(
 		drawActiveBarInto(lb, startCol, pal.Accent)
 	}
 	chevronCol, indexCol, col := sidebarSpacePrefixCols(startCol, width, sr.Grouped)
+	if sr.IsWorktreeClusterChild && width >= 12 {
+		linkCol := chevronCol
+		if linkCol > startCol+1 {
+			lb.setRune(linkCol-1, '↳', tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay1))
+		}
+		// Keep indentation ultra-compact (1 cell) so narrow 24-28 col sidebars stay legible.
+		if chevronCol+1 < endCol-4 {
+			chevronCol++
+			if indexCol >= 0 {
+				indexCol++
+			}
+			col++
+		}
+	}
 	if sr.HasTabs && chevronCol < endCol {
 		chev := '▸'
 		if sr.Expanded {
@@ -1059,8 +1156,8 @@ func drawSidebarWorkspaceRow(
 		}
 		lb.setRune(chevronCol, chev, tcell.StyleDefault.Background(rowBg).Foreground(chevCol))
 	}
-	if indexCol >= 0 && idx < 9 {
-		lb.drawText(indexCol, 2, fmt.Sprintf("%d", idx+1), tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
+	if indexCol >= 0 && sr.VisualIndex >= 1 && sr.VisualIndex <= 9 {
+		lb.drawText(indexCol, 2, fmt.Sprintf("%d", sr.VisualIndex), tcell.StyleDefault.Background(rowBg).Foreground(pal.Overlay0))
 	}
 
 	wsStatus, unseen := st.WorkspaceStatus(ws)
@@ -1074,12 +1171,7 @@ func drawSidebarWorkspaceRow(
 	}
 	col += 2
 
-	isWorktree := false
-	if st.WorkspaceGit != nil {
-		if g, ok := st.WorkspaceGit[ws.ID]; ok && g.IsRepo && g.IsWorktree {
-			isWorktree = true
-		}
-	}
+	isWorktree, _ := st.WorkspaceWorktreeMeta(ws)
 	if isWorktree && col+2 < endCol {
 		wtCol := pal.Overlay1
 		if isActive || isSelected {
@@ -1091,7 +1183,7 @@ func drawSidebarWorkspaceRow(
 
 	suffix := ""
 	sufPendingResume := false
-	if ws.Machine != "" && !sr.Grouped {
+	if ws.Machine != "" && (sr.IsPinned || !sr.Grouped) {
 		_, compactM := st.MachineLabels(ws.Machine)
 		suffix = "@" + compactM
 	} else if len(ws.Tabs) > 1 {
@@ -1118,7 +1210,7 @@ func drawSidebarWorkspaceRow(
 		sufCol := pal.Overlay0
 		if sufPendingResume {
 			sufCol = pal.Yellow
-		} else if ws.Machine != "" && !sr.Grouped {
+		} else if ws.Machine != "" && (sr.IsPinned || !sr.Grouped) {
 			sufCol = pal.Mauve
 		}
 		lb.drawText(rightEdge-sw, sw, suffix, tcell.StyleDefault.Background(rowBg).Foreground(sufCol))
@@ -1257,6 +1349,9 @@ func drawSidebarTabRow(
 
 	// Align the tab's working/status indicator vertically with its parent workspace root entry.
 	_, _, col := sidebarSpacePrefixCols(startCol, width, sr.Grouped)
+	if sr.IsWorktreeClusterChild && width >= 12 && col+1 < endCol-4 {
+		col++
+	}
 
 	tabStatus, unseen := st.TabStatus(tab)
 	tabPendingResume := st.TabHasPendingResume(tab)

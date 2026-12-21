@@ -97,12 +97,29 @@ func FormatMachineLabel(name, target string) (fullLabel, compactLabel string) {
 	return name, name
 }
 
+const (
+	// SpacePinnedGroupKey is the collapse key for the SPACES `PINNED (N)` section header.
+	SpacePinnedGroupKey = "space-section:pinned"
+	// SpaceUnpinnedGroupKey is the collapse key for the local-only lower `SPACES (M)` section header
+	// shown when >= 1 workspace is pinned (enabling Focus Mode when collapsed).
+	SpaceUnpinnedGroupKey = "space-section:spaces"
+)
+
 // SpaceMachineGroupKey returns the collapse key used in SidebarCollapsedGroups for a SPACES machine section.
 func SpaceMachineGroupKey(machine string) string {
 	if machine == "" {
 		return "space-machine:local"
 	}
 	return "space-machine:" + machine
+}
+
+// SpaceWorktreeGroupKey returns the collapse key used in SidebarCollapsedGroups for an orphan
+// linked-worktree repo cluster header.
+func SpaceWorktreeGroupKey(machine, commonDir string) string {
+	if machine == "" {
+		return "space-wt:local:" + commonDir
+	}
+	return "space-wt:" + machine + ":" + commonDir
 }
 
 // HasRemoteMachines reports whether any remote machine is configured or referenced by a workspace/terminal.

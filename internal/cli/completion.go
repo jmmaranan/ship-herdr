@@ -212,7 +212,7 @@ _ship_completions() {
       ;;
     ws|workspace)
       if (( arg_pos == 1 )); then
-        COMPREPLY=( $(compgen -W "new select rename close --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "new select rename pin close --help" -- "$cur") )
       else
         case "${COMP_WORDS[sub_idx+1]}" in
           new)
@@ -221,6 +221,9 @@ _ship_completions() {
             else
               COMPREPLY=( $(compgen -d -- "$cur") )
             fi
+            ;;
+          pin)
+            COMPREPLY=( $(compgen -W "--off --unpin --help" -- "$cur") )
             ;;
           close)
             COMPREPLY=( $(compgen -W "--keep --help" -- "$cur") )
@@ -547,7 +550,7 @@ _ship() {
     'status:Show live TUI focus, mode, and hc connection status'
     'tab:Open a new tab in the active or target workspace'
     'split:Split a pane vertically or horizontally'
-    'ws:Manage workspaces (new, select, rename, close)'
+    'ws:Manage workspaces (new, select, rename, pin, close)'
     'workspace:Alias for ws'
     'focus:Focus a pane, terminal, workspace, tab, or alert'
     'rename:Rename a workspace, tab, pane, or agent'
@@ -642,7 +645,7 @@ _ship() {
           ;;
         ws|workspace)
           local -a ws_cmds
-          ws_cmds=('new:Create a new workspace' 'select:Switch workspace' 'rename:Rename workspace' 'close:Close workspace')
+          ws_cmds=('new:Create a new workspace' 'select:Switch workspace' 'rename:Rename workspace' 'pin:Pin or unpin workspace' 'close:Close workspace')
           if (( CURRENT == 2 )); then
             _describe -t ws-commands 'workspace action' ws_cmds
           else
@@ -660,6 +663,9 @@ _ship() {
                   '--json[Force JSON output]' \
                   '(-h --help)'{-h,--help}'[Show help]' \
                   '1:directory:_directories'
+                ;;
+              pin)
+                _arguments '(--off --unpin)'{--off,--unpin}'[Unpin workspace]' '(-h --help)'{-h,--help}'[Show help]'
                 ;;
               close)
                 _arguments '--keep[Leave terminals running in hc]' '(-h --help)'{-h,--help}'[Show help]'
@@ -1106,7 +1112,7 @@ complete -c ship -n '__fish_seen_subcommand_from split' -l down -d 'Split horizo
 complete -c ship -n '__fish_seen_subcommand_from split' -s p -l pane -r -a '(__ship_targets)' -d 'Target pane or terminal'
 
 # ws / workspace
-complete -c ship -n '__fish_seen_subcommand_from ws workspace; and not __fish_seen_subcommand_from new select rename close' -a 'new select rename close'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and not __fish_seen_subcommand_from new select rename pin close' -a 'new select rename pin close'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -s n -l name -r -d 'Workspace name'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l on -r -d 'Remote machine'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l machine -r -d 'Remote machine'
@@ -1118,6 +1124,8 @@ complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_s
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l raw -d 'Run literal command without agent wrapper'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l no-focus -d 'Keep current focus'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from new' -l focus -d 'Focus new workspace'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from pin' -l off -d 'Unpin workspace'
+complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from pin' -l unpin -d 'Unpin workspace'
 complete -c ship -n '__fish_seen_subcommand_from ws workspace; and __fish_seen_subcommand_from close' -l keep -d 'Leave terminals alive in hc'
 
 # focus / rename / close / zoom / broadcast

@@ -555,6 +555,17 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		a.syncWhereLabels()
 		return control.Response{OK: true, Data: map[string]any{"workspace": a.state.Workspaces[wsIdx].ID, "name": name}}
 
+	case "space.pin":
+		wsIdx, err := resolveWS("id")
+		if err != nil {
+			return control.Response{OK: false, Error: err.Error()}
+		}
+		pinned := argBool(args, "pinned", true)
+		a.state.SetWorkspacePinned(wsIdx, pinned)
+		a.recomputeAndSync(ctx)
+		ws := a.state.Workspaces[wsIdx]
+		return control.Response{OK: true, Data: map[string]any{"workspace": ws.ID, "name": ws.Name, "pinned": ws.Pinned}}
+
 	case "space.close":
 		wsIdx, err := resolveWS("id")
 		if err != nil {

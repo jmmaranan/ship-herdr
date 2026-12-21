@@ -14,21 +14,22 @@ const DocName = "ship-herdr"
 
 // PersistedDoc is the schema stored via herdr-core's doc.set / doc.get.
 type PersistedDoc struct {
-	SchemaVersion     int                  `json:"schema_version"`
-	ActiveWorkspace   int                  `json:"active_workspace"`
-	SidebarVisible    bool                 `json:"sidebar_visible"`
-	SidebarWidth      int                  `json:"sidebar_width"`
-	SidebarHeight     int                  `json:"sidebar_height,omitempty"`
-	SidebarSplitRatio float64              `json:"sidebar_split_ratio"`
-	SidebarPanelMode  string               `json:"sidebar_panel_mode,omitempty"`
-	PanelOrientation  string               `json:"panel_orientation,omitempty"`
-	PanelSwapped      *bool                `json:"panel_swapped,omitempty"`
-	DrawerOpen        *bool                `json:"drawer_open,omitempty"`
-	DrawerPanelMode   string               `json:"drawer_panel_mode,omitempty"`
-	DrawerWidth       int                  `json:"drawer_width,omitempty"`
-	DrawerHeight      int                  `json:"drawer_height,omitempty"`
-	DrawerSplitRatio  float64              `json:"drawer_split_ratio,omitempty"`
-	Workspaces        []PersistedWorkspace `json:"workspaces"`
+	SchemaVersion        int                  `json:"schema_version"`
+	ActiveWorkspace      int                  `json:"active_workspace"`
+	SidebarVisible       bool                 `json:"sidebar_visible"`
+	SidebarWidth         int                  `json:"sidebar_width"`
+	SidebarHeight        int                  `json:"sidebar_height,omitempty"`
+	SidebarSplitRatio    float64              `json:"sidebar_split_ratio"`
+	SidebarPanelMode     string               `json:"sidebar_panel_mode,omitempty"`
+	PanelOrientation     string               `json:"panel_orientation,omitempty"`
+	PanelSwapped         *bool                `json:"panel_swapped,omitempty"`
+	DrawerOpen           *bool                `json:"drawer_open,omitempty"`
+	DrawerPanelMode      string               `json:"drawer_panel_mode,omitempty"`
+	DrawerWidth          int                  `json:"drawer_width,omitempty"`
+	DrawerHeight         int                  `json:"drawer_height,omitempty"`
+	DrawerSplitRatio     float64              `json:"drawer_split_ratio,omitempty"`
+	SpacesGroupWorktrees *bool                `json:"spaces_group_worktrees,omitempty"`
+	Workspaces           []PersistedWorkspace `json:"workspaces"`
 }
 
 type PersistedWorkspace struct {
@@ -39,6 +40,9 @@ type PersistedWorkspace struct {
 	Cwd               string         `json:"cwd"`
 	Machine           string         `json:"machine,omitempty"`
 	SourceSpaceID     string         `json:"source_space_id,omitempty"`
+	Pinned            bool           `json:"pinned,omitempty"`
+	GitCommonDir      string         `json:"git_common_dir,omitempty"`
+	IsWorktree        bool           `json:"is_worktree,omitempty"`
 	ActiveTab         int            `json:"active_tab"`
 	Tabs              []PersistedTab `json:"tabs"`
 }
@@ -67,22 +71,24 @@ type PersistedPane struct {
 func (s *AppState) ExportDoc() PersistedDoc {
 	panelSwapped := s.PanelSwapped
 	drawerOpen := s.Drawer.Open
+	groupWorktrees := s.SpacesGroupWorktrees
 	doc := PersistedDoc{
-		SchemaVersion:     1,
-		ActiveWorkspace:   s.ActiveWorkspace,
-		SidebarVisible:    s.SidebarVisible,
-		SidebarWidth:      s.SidebarWidth,
-		SidebarHeight:     s.SidebarHeight,
-		SidebarSplitRatio: s.SidebarSplitRatio,
-		SidebarPanelMode:  s.SidebarPanelMode,
-		PanelOrientation:  s.PanelOrientation,
-		PanelSwapped:      &panelSwapped,
-		DrawerOpen:        &drawerOpen,
-		DrawerPanelMode:   s.Drawer.PanelMode,
-		DrawerWidth:       s.Drawer.Width,
-		DrawerHeight:      s.Drawer.Height,
-		DrawerSplitRatio:  s.Drawer.SplitRatio,
-		Workspaces:        make([]PersistedWorkspace, 0, len(s.Workspaces)),
+		SchemaVersion:        1,
+		ActiveWorkspace:      s.ActiveWorkspace,
+		SidebarVisible:       s.SidebarVisible,
+		SidebarWidth:         s.SidebarWidth,
+		SidebarHeight:        s.SidebarHeight,
+		SidebarSplitRatio:    s.SidebarSplitRatio,
+		SidebarPanelMode:     s.SidebarPanelMode,
+		PanelOrientation:     s.PanelOrientation,
+		PanelSwapped:         &panelSwapped,
+		DrawerOpen:           &drawerOpen,
+		DrawerPanelMode:      s.Drawer.PanelMode,
+		DrawerWidth:          s.Drawer.Width,
+		DrawerHeight:         s.Drawer.Height,
+		DrawerSplitRatio:     s.Drawer.SplitRatio,
+		SpacesGroupWorktrees: &groupWorktrees,
+		Workspaces:           make([]PersistedWorkspace, 0, len(s.Workspaces)),
 	}
 	for _, ws := range s.Workspaces {
 		pw := PersistedWorkspace{
@@ -93,6 +99,9 @@ func (s *AppState) ExportDoc() PersistedDoc {
 			Cwd:               ws.Cwd,
 			Machine:           ws.Machine,
 			SourceSpaceID:     ws.SourceSpaceID,
+			Pinned:            ws.Pinned,
+			GitCommonDir:      ws.GitCommonDir,
+			IsWorktree:        ws.IsWorktree,
 			ActiveTab:         ws.ActiveTab,
 			Tabs:              make([]PersistedTab, 0, len(ws.Tabs)),
 		}
@@ -201,6 +210,11 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 			if doc.DrawerSplitRatio >= 0.15 && doc.DrawerSplitRatio <= 0.85 {
 				s.Drawer.SplitRatio = doc.DrawerSplitRatio
 			}
+			if doc.SpacesGroupWorktrees != nil {
+				s.SpacesGroupWorktrees = *doc.SpacesGroupWorktrees
+			} else {
+				s.SpacesGroupWorktrees = true
+			}
 			s.SidebarVisible = doc.SidebarVisible
 
 			// Pre-seed idCounter past every restored workspace/tab ID before assigning any new IDs
@@ -223,6 +237,9 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 					Cwd:               pw.Cwd,
 					Machine:           pw.Machine,
 					SourceSpaceID:     pw.SourceSpaceID,
+					Pinned:            pw.Pinned,
+					GitCommonDir:      pw.GitCommonDir,
+					IsWorktree:        pw.IsWorktree,
 					ActiveTab:         pw.ActiveTab,
 				}
 				if ws.ID == "" || seenWSIDs[ws.ID] {

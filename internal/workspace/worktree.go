@@ -94,21 +94,151 @@ type PruneWorktreesResult struct {
 // DetectLocalIsWorktree reports whether dir sits inside a linked git worktree
 // (where `.git` is a regular gitfile rather than a directory) without forking git.
 func DetectLocalIsWorktree(dir string) bool {
+	isWT, _ := DetectLocalWorktreeMeta(dir)
+	return isWT
+}
+
+// DetectLocalWorktreeMeta inspects `.git` walking upward from dir with zero git subprocesses,
+// returning whether dir belongs to a linked worktree and its canonical git common directory path.
+func DetectLocalWorktreeMeta(dir string) (isWorktree bool, commonDir string) {
 	if strings.TrimSpace(dir) == "" {
-		return false
+		return false, ""
 	}
 	cur := filepath.Clean(dir)
 	for {
-		fi, err := os.Lstat(filepath.Join(cur, ".git"))
+		dotGit := filepath.Join(cur, ".git")
+		fi, err := os.Lstat(dotGit)
 		if err == nil {
-			return !fi.IsDir()
+			if fi.IsDir() {
+				return false, canonicalLocalPath(dotGit)
+			}
+			gitDir := readLocalGitFileDir(cur)
+			if gitDir == "" {
+				return true, ""
+			}
+			if cd := readLocalCommonDir(gitDir); cd != "" {
+				return true, canonicalLocalPath(cd)
+			}
+			return true, inferCommonDirFromWorktreeGitDir(gitDir)
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return false
+			return false, ""
 		}
 		cur = parent
 	}
+}
+
+func canonicalLocalPath(p string) string {
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return clean
+}
+
+func readBoundedRootFile(dir, name string, limit int64) (string, bool) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(name)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(data)), true
+}
+
+func readLocalGitFileDir(repoRoot string) string {
+	raw, ok := readBoundedRootFile(repoRoot, ".git", 4096)
+	if !ok {
+		return ""
+	}
+	line, _, _ := strings.Cut(raw, "\n")
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "gitdir:") {
+		return ""
+	}
+	target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+	if target == "" {
+		return ""
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(repoRoot, target)
+	}
+	return filepath.Clean(target)
+}
+
+func readLocalCommonDir(gitDir string) string {
+	raw, ok := readBoundedRootFile(gitDir, "commondir", 4096)
+	if !ok || raw == "" {
+		return ""
+	}
+	line, _, _ := strings.Cut(raw, "\n")
+	target := strings.TrimSpace(line)
+	if target == "" {
+		return ""
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(gitDir, target)
+	}
+	return filepath.Clean(target)
+}
+
+func inferCommonDirFromWorktreeGitDir(gitDir string) string {
+	clean := filepath.Clean(gitDir)
+	slash := filepath.ToSlash(clean)
+	if idx := strings.LastIndex(slash, "/worktrees/"); idx > 0 {
+		return canonicalLocalPath(filepath.FromSlash(slash[:idx]))
+	}
+	return canonicalLocalPath(clean)
+}
+
+// resolveRemoteGitMeta queries canonical git common-dir and worktree status on a remote
+// machine in a single `git --no-optional-locks rev-parse` invocation.
+func resolveRemoteGitMeta(ctx context.Context, ex Executor, machine, dir string, timeoutSec *float64) (isWorktree bool, commonDir string) {
+	if ex == nil || machine == "" || dir == "" {
+		return false, ""
+	}
+	res, err := ex.Exec(ctx, hc.ExecParams{
+		Argv:    []string{"git", "--no-optional-locks", "rev-parse", "--git-common-dir", "--git-dir"},
+		On:      machine,
+		Cwd:     dir,
+		Timeout: timeoutSec,
+	})
+	if err != nil || res.TimedOut || res.Code == nil || *res.Code != 0 {
+		return false, ""
+	}
+	out, err := decodeExecOutput(res.Stdout)
+	if err != nil {
+		return false, ""
+	}
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n")
+	if len(lines) < 2 {
+		return false, ""
+	}
+	normalizeRemote := func(p string) string {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return ""
+		}
+		if strings.HasPrefix(p, "/") {
+			return path.Clean(p)
+		}
+		return path.Clean(path.Join(dir, p))
+	}
+	common := normalizeRemote(lines[0])
+	gitDir := normalizeRemote(lines[1])
+	if common == "" {
+		return false, ""
+	}
+	return gitDir != "" && common != gitDir, common
 }
 
 // SanitizeBranchSlug converts a git branch name (e.g. "feat/auth_v2") into a

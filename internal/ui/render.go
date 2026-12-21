@@ -739,7 +739,7 @@ func sidebarSpaceRowHeight(rows []state.SidebarSpaceRow, idx, step int) int {
 	if step <= 1 || idx < 0 || idx >= len(rows) {
 		return 1
 	}
-	if rows[idx].Kind == state.SidebarSpaceRowTab || rows[idx].Kind == state.SidebarSpaceRowMachineHeader {
+	if rows[idx].Kind == state.SidebarSpaceRowTab || rows[idx].IsHeader() {
 		return 1
 	}
 	return step
@@ -1033,10 +1033,13 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 					})
 				}
 				if sr.HasTabs && wsRect.W >= 3 {
-					// Left chevron hitbox (accent bar + gap + optional machine indent + ▸) plus right `Nt` count badge.
+					// Left chevron hitbox (accent bar + gap + optional machine/worktree indent + ▸) plus right `Nt` count badge.
 					chevW := 3
 					if sr.Grouped && wsRect.W >= 8 {
 						chevW = 5
+					}
+					if sr.IsWorktreeClusterChild && wsRect.W >= 10 {
+						chevW++
 					}
 					g.WorkspaceToggleRects = append(g.WorkspaceToggleRects, HitRow{
 						Index: sr.WorkspaceIdx,
@@ -1044,7 +1047,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 					})
 					if sr.WorkspaceIdx >= 0 && sr.WorkspaceIdx < len(st.Workspaces) {
 						ws := st.Workspaces[sr.WorkspaceIdx]
-						if (ws.Machine == "" || sr.Grouped) && len(ws.Tabs) > 1 {
+						if (ws.Machine == "" || (sr.Grouped && !sr.IsPinned)) && len(ws.Tabs) > 1 {
 							sufW := runewidth.StringWidth(fmt.Sprintf("%dt", len(ws.Tabs)))
 							sx := wsRect.X + wsRect.W - 1 - menuReserve - sufW
 							if sx > wsRect.X+chevW && sufW > 0 {

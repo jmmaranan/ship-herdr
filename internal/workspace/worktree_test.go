@@ -205,14 +205,26 @@ func TestWorktreeLifecycleRealGit(t *testing.T) {
 		t.Errorf("expected .setup-ran created by setup_cmd: %v", err)
 	}
 
-	// 2. DetectLocalIsWorktree + InspectGitSummary.
+	// 2. DetectLocalIsWorktree / DetectLocalWorktreeMeta + InspectGitSummary.
 	mainSum, err := InspectGitSummary(ctx, LocalExecutor{}, "", repoDir)
-	if err != nil || !mainSum.IsRepo || mainSum.IsWorktree {
-		t.Errorf("main InspectGitSummary = (%+v, %v), want IsRepo=true IsWorktree=false", mainSum, err)
+	if err != nil || !mainSum.IsRepo || mainSum.IsWorktree || mainSum.CommonDir == "" {
+		t.Errorf("main InspectGitSummary = (%+v, %v), want IsRepo=true IsWorktree=false non-empty CommonDir", mainSum, err)
 	}
 	wtSum, err := InspectGitSummary(ctx, LocalExecutor{}, "", res.Path)
 	if err != nil || !wtSum.IsRepo || !wtSum.IsWorktree || wtSum.Branch != "feat/wt-test" {
 		t.Errorf("linked InspectGitSummary = (%+v, %v), want IsRepo=true IsWorktree=true branch=feat/wt-test", wtSum, err)
+	}
+	if wtSum.CommonDir != mainSum.CommonDir {
+		t.Errorf("linked CommonDir %q != main CommonDir %q", wtSum.CommonDir, mainSum.CommonDir)
+	}
+	// Subdirectory inside linked worktree resolves the exact same canonical CommonDir with zero git subprocesses.
+	subDir := filepath.Join(res.Path, "sub", "nested")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	subIsWT, subCommon := DetectLocalWorktreeMeta(subDir)
+	if !subIsWT || subCommon != mainSum.CommonDir {
+		t.Errorf("subdir DetectLocalWorktreeMeta = (%v, %q), want (true, %q)", subIsWT, subCommon, mainSum.CommonDir)
 	}
 
 	// 3. Dirty worktree shows DirtyCount in ListWorktrees and refuses RemoveWorktree without force.

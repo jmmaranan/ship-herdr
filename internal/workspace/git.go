@@ -441,6 +441,12 @@ func parseHunkRange(spec string, prefix byte) (start, count int, err error) {
 // with a short bounded timeout to populate tab-bar and sidebar git context badges.
 // Works over both LocalExecutor and remote SSH *hc.Client; returns IsRepo=false, nil outside git repos.
 func InspectGitSummary(ctx context.Context, ex Executor, machine, dir string) (GitSummary, error) {
+	return InspectGitSummaryCached(ctx, ex, machine, dir, false, "")
+}
+
+// InspectGitSummaryCached behaves like InspectGitSummary, but for remote machines skips the
+// extra `rev-parse --git-common-dir --git-dir` round-trip when knownCommonDir is already cached.
+func InspectGitSummaryCached(ctx context.Context, ex Executor, machine, dir string, knownIsWorktree bool, knownCommonDir string) (GitSummary, error) {
 	if dir == "" {
 		return GitSummary{IsRepo: false, UpdatedAt: time.Now()}, nil
 	}
@@ -484,7 +490,12 @@ func InspectGitSummary(ctx context.Context, ex Executor, machine, dir string) (G
 	}
 	info.IsRepo = true
 	if machine == "" {
-		info.IsWorktree = DetectLocalIsWorktree(dir)
+		info.IsWorktree, info.CommonDir = DetectLocalWorktreeMeta(dir)
+	} else if knownCommonDir != "" {
+		info.IsWorktree = knownIsWorktree
+		info.CommonDir = knownCommonDir
+	} else {
+		info.IsWorktree, info.CommonDir = resolveRemoteGitMeta(gctx, resolved, machine, dir, &timeoutSec)
 	}
 	return info.Summary(), nil
 }
@@ -547,7 +558,9 @@ func InspectRepo(ctx context.Context, exec Executor, machine, dir string) (GitRe
 	info.IsRepo = true
 	info.Root = repoRoot
 	if machine == "" {
-		info.IsWorktree = DetectLocalIsWorktree(repoRoot)
+		info.IsWorktree, info.CommonDir = DetectLocalWorktreeMeta(repoRoot)
+	} else {
+		info.IsWorktree, info.CommonDir = resolveRemoteGitMeta(ctx, ex, machine, repoRoot, nil)
 	}
 
 	// 3. Enrich files with unstaged and staged numstat counts.

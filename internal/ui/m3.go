@@ -105,8 +105,13 @@ func BuildRowActionItems(m *state.ModalState) []RowActionItem {
 		}
 		return items
 	case "workspace":
+		pinLbl := "Pin Space"
+		if m.RowActionPinned {
+			pinLbl = "Unpin Space"
+		}
 		return []RowActionItem{
 			{ID: "row:ws_switch", Label: "Switch Workspace", Sublabel: "Focus active tab in this space", Shortcut: "Enter"},
+			{ID: "row:ws_pin", Label: pinLbl, Sublabel: "Keep at top of SPACES in PINNED", Shortcut: "p"},
 			{ID: "row:ws_new_tab", Label: "New Tab / Agent", Sublabel: "Launch shell or agent in this space", Shortcut: "c"},
 			{ID: "row:ws_worktrees", Label: "Worktrees…", Sublabel: "List, create, or remove git worktrees", Shortcut: "w"},
 			{ID: "row:ws_rename", Label: "Rename Workspace", Sublabel: "Update display name", Shortcut: "r"},

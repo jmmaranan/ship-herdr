@@ -2,6 +2,7 @@ package state
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -741,7 +742,179 @@ func (s *AppState) MoveWorkspaceTo(from, to int) bool {
 	return true
 }
 
-// FocusLocation jumps directly to a specific workspace/tab/pane.
+// MoveWorkspaceBlockTo moves the contiguous block of workspace indices in group (preserving
+// their internal order) so the block lands at targetWS's position in s.Workspaces.
+// Used when dragging a clustered parent repository workspace together with its linked worktrees.
+func (s *AppState) MoveWorkspaceBlockTo(block []int, targetWS int) bool {
+	if s == nil || len(block) == 0 || targetWS < 0 || targetWS >= len(s.Workspaces) {
+		return false
+	}
+	inBlock := make(map[int]bool, len(block))
+	for _, idx := range block {
+		if idx < 0 || idx >= len(s.Workspaces) {
+			return false
+		}
+		inBlock[idx] = true
+	}
+	if inBlock[targetWS] {
+		return false
+	}
+	var moved []*Workspace
+	var rest []*Workspace
+	targetInRest := -1
+	for i, ws := range s.Workspaces {
+		if inBlock[i] {
+			moved = append(moved, ws)
+			continue
+		}
+		if i == targetWS {
+			targetInRest = len(rest)
+		}
+		rest = append(rest, ws)
+	}
+	if targetInRest < 0 || len(moved) == 0 {
+		return false
+	}
+	insertAt := targetInRest
+	// When dragging downward past targetWS, place the block immediately after targetWS.
+	if block[0] < targetWS {
+		insertAt = targetInRest + 1
+	}
+	activePtr := s.CurrentWorkspace()
+	var selPtr *Workspace
+	if s.SelectedWorkspace >= 0 && s.SelectedWorkspace < len(s.Workspaces) {
+		selPtr = s.Workspaces[s.SelectedWorkspace]
+	}
+	var lastPtr *Workspace
+	if s.LastFocused != nil && s.LastFocused.WorkspaceIdx >= 0 && s.LastFocused.WorkspaceIdx < len(s.Workspaces) {
+		lastPtr = s.Workspaces[s.LastFocused.WorkspaceIdx]
+	}
+	next := make([]*Workspace, 0, len(s.Workspaces))
+	next = append(next, rest[:insertAt]...)
+	next = append(next, moved...)
+	next = append(next, rest[insertAt:]...)
+	changed := false
+	for i := range next {
+		if next[i] != s.Workspaces[i] {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return false
+	}
+	s.Workspaces = next
+	for i, ws := range s.Workspaces {
+		if ws == activePtr {
+			s.ActiveWorkspace = i
+		}
+		if ws == selPtr {
+			s.SelectedWorkspace = i
+		}
+		if s.LastFocused != nil && ws == lastPtr {
+			s.LastFocused.WorkspaceIdx = i
+		}
+	}
+	s.StateDirty = true
+	return true
+}
+
+// SetWorkspacePinned sets ws.Pinned and marks state dirty if changed.
+func (s *AppState) SetWorkspacePinned(wsIdx int, pinned bool) bool {
+	if s == nil || wsIdx < 0 || wsIdx >= len(s.Workspaces) || s.Workspaces[wsIdx] == nil {
+		return false
+	}
+	ws := s.Workspaces[wsIdx]
+	if ws.Pinned == pinned {
+		return false
+	}
+	ws.Pinned = pinned
+	s.StateDirty = true
+	return true
+}
+
+// ToggleWorkspacePinned flips ws.Pinned and returns the new state and ok.
+func (s *AppState) ToggleWorkspacePinned(wsIdx int) (pinned bool, ok bool) {
+	if s == nil || wsIdx < 0 || wsIdx >= len(s.Workspaces) || s.Workspaces[wsIdx] == nil {
+		return false, false
+	}
+	ws := s.Workspaces[wsIdx]
+	ws.Pinned = !ws.Pinned
+	s.StateDirty = true
+	return ws.Pinned, true
+}
+
+// ToggleSpacesGroupWorktrees flips parent-repo worktree clustering in SPACES.
+func (s *AppState) ToggleSpacesGroupWorktrees() bool {
+	if s == nil {
+		return true
+	}
+	s.SpacesGroupWorktrees = !s.SpacesGroupWorktrees
+	s.StateDirty = true
+	return s.SpacesGroupWorktrees
+}
+
+// WorkspaceWorktreeMeta returns effective (isWorktree, commonDir) for ws, preferring live
+// WorkspaceGit metadata and falling back to persisted frame-1 cache fields.
+func (s *AppState) WorkspaceWorktreeMeta(ws *Workspace) (isWorktree bool, commonDir string) {
+	if s == nil || ws == nil {
+		return false, ""
+	}
+	isWorktree, commonDir = ws.IsWorktree, ws.GitCommonDir
+	if s.WorkspaceGit != nil {
+		if g, ok := s.WorkspaceGit[ws.ID]; ok {
+			if !g.IsRepo {
+				return false, ""
+			}
+			isWorktree = g.IsWorktree
+			if g.CommonDir != "" {
+				commonDir = g.CommonDir
+			}
+		}
+	}
+	return isWorktree, commonDir
+}
+
+func repoNameFromCommonDir(commonDir string) string {
+	clean := strings.TrimRight(strings.ReplaceAll(commonDir, "\\", "/"), "/")
+	if clean == "" {
+		return "repo"
+	}
+	base := path.Base(clean)
+	if base == ".git" {
+		parent := path.Base(path.Dir(clean))
+		if parent != "" && parent != "." && parent != "/" {
+			return parent
+		}
+	}
+	base = strings.TrimSuffix(base, ".git")
+	if base == "" || base == "." || base == "/" {
+		return "repo"
+	}
+	return base
+}
+
+func workspaceClusterKey(machine, commonDir string) string {
+	if commonDir == "" {
+		return ""
+	}
+	return machine + "\x00" + commonDir
+}
+
+// WorkspaceAtVisualIndex maps a 1-based visual quick-jump number (`1`..`9` in SPACES,
+// matching rendered top-to-bottom order with PINNED first) to a s.Workspaces index.
+func (s *AppState) WorkspaceAtVisualIndex(visual1Based int) (int, bool) {
+	if s == nil || visual1Based < 1 {
+		return -1, false
+	}
+	rows := s.SidebarSpaceRows()
+	for _, r := range rows {
+		if r.Kind == SidebarSpaceRowWorkspace && r.VisualIndex == visual1Based {
+			return r.WorkspaceIdx, true
+		}
+	}
+	return -1, false
+}
 func (s *AppState) FocusLocation(loc PaneLocation) bool {
 	if loc.WorkspaceIdx < 0 || loc.WorkspaceIdx >= len(s.Workspaces) {
 		return false
@@ -1066,15 +1239,18 @@ func (s *AppState) BuildLSSnapshot(liveTUI bool) control.LSSnapshot {
 
 	for wi, ws := range s.Workspaces {
 		wv := control.WorkspaceView{
-			Index:     wi + 1,
-			ID:        ws.ID,
-			SpaceID:   ws.SourceSpaceID,
-			Name:      ws.Name,
-			Cwd:       ws.Cwd,
-			Machine:   ws.Machine,
-			Active:    wi == s.ActiveWorkspace,
-			ActiveTab: ws.ActiveTab + 1,
-			Tabs:      make([]control.TabView, 0, len(ws.Tabs)),
+			Index:        wi + 1,
+			ID:           ws.ID,
+			SpaceID:      ws.SourceSpaceID,
+			Name:         ws.Name,
+			Cwd:          ws.Cwd,
+			Machine:      ws.Machine,
+			Pinned:       ws.Pinned,
+			GitCommonDir: ws.GitCommonDir,
+			IsWorktree:   ws.IsWorktree,
+			Active:       wi == s.ActiveWorkspace,
+			ActiveTab:    ws.ActiveTab + 1,
+			Tabs:         make([]control.TabView, 0, len(ws.Tabs)),
 		}
 		for ti, tab := range ws.Tabs {
 			tv := control.TabView{
@@ -1912,54 +2088,237 @@ func (s *AppState) ToggleWorkspaceExpanded(wsID string) bool {
 }
 
 // SidebarSpaceRows returns the flattened SPACES accordion rows.
-// When local-only, workspaces render flat with their expanded nested tabs.
-// When remote machines are configured or active, rows are grouped under collapsible
-// machine headers (LOCAL followed by each remote machine with masked IPv4 labels).
+//   - When >= 1 workspace is pinned, renders a collapsible `PINNED (N)` section at the top
+//     and moves pinned workspaces out of the lower section (local `SPACES (M)` or machine headers).
+//   - When SpacesGroupWorktrees is enabled and >= 2 unpinned workspaces share (Machine, CommonDir),
+//     clusters linked worktrees below their open main checkout (with compact `↳` prefix) or under
+//     a collapsible orphan repo header `⎇ <repo> (N)`.
+//   - VisualIndex (1-based) numbers rendered workspace rows top-to-bottom for `1..9` quick-jump.
 func (s *AppState) SidebarSpaceRows() []SidebarSpaceRow {
 	if s == nil || (len(s.Workspaces) == 0 && len(s.Machines) == 0) {
 		return nil
 	}
-	appendWorkspace := func(rows *[]SidebarSpaceRow, wi int, grouped bool) {
+	visualIdx := 0
+	appendWorkspace := func(rows *[]SidebarSpaceRow, wi int, grouped, inPinned, isWTChild bool, clusterKey string) {
 		ws := s.Workspaces[wi]
 		expanded := s.IsWorkspaceExpanded(ws.ID) && len(ws.Tabs) > 0
+		visualIdx++
 		*rows = append(*rows, SidebarSpaceRow{
-			Kind:         SidebarSpaceRowWorkspace,
-			WorkspaceIdx: wi,
-			TabIdx:       -1,
-			Expanded:     expanded,
-			HasTabs:      len(ws.Tabs) > 0,
-			Machine:      ws.Machine,
-			Grouped:      grouped,
+			Kind:                   SidebarSpaceRowWorkspace,
+			WorkspaceIdx:           wi,
+			TabIdx:                 -1,
+			VisualIndex:            visualIdx,
+			Expanded:               expanded,
+			HasTabs:                len(ws.Tabs) > 0,
+			Machine:                ws.Machine,
+			Grouped:                grouped,
+			IsPinned:               inPinned,
+			IsWorktreeClusterChild: isWTChild,
+			ClusterKey:             clusterKey,
 		})
 		if expanded {
 			for ti := range ws.Tabs {
 				*rows = append(*rows, SidebarSpaceRow{
-					Kind:         SidebarSpaceRowTab,
-					WorkspaceIdx: wi,
-					TabIdx:       ti,
-					IsLastTab:    ti == len(ws.Tabs)-1,
-					Machine:      ws.Machine,
-					Grouped:      grouped,
+					Kind:                   SidebarSpaceRowTab,
+					WorkspaceIdx:           wi,
+					TabIdx:                 ti,
+					IsLastTab:              ti == len(ws.Tabs)-1,
+					Machine:                ws.Machine,
+					Grouped:                grouped,
+					IsPinned:               inPinned,
+					IsWorktreeClusterChild: isWTChild,
+					ClusterKey:             clusterKey,
 				})
 			}
 		}
 	}
 
-	if !s.HasRemoteMachines() {
-		rows := make([]SidebarSpaceRow, 0, len(s.Workspaces)*2)
-		for wi := range s.Workspaces {
-			appendWorkspace(&rows, wi, false)
+	appendClustered := func(rows *[]SidebarSpaceRow, indices []int, grouped, inPinned bool) {
+		if len(indices) == 0 {
+			return
+		}
+		// Fast path (zero allocations): skip cluster maps when clustering is disabled,
+		// inside PINNED, or when no workspace in indices is a linked worktree with a CommonDir.
+		hasAnyWT := false
+		if s.SpacesGroupWorktrees && !inPinned && len(indices) >= 2 {
+			for _, wi := range indices {
+				isWT, cd := s.WorkspaceWorktreeMeta(s.Workspaces[wi])
+				if isWT && cd != "" {
+					hasAnyWT = true
+					break
+				}
+			}
+		}
+		if !hasAnyWT {
+			for _, wi := range indices {
+				appendWorkspace(rows, wi, grouped, inPinned, false, "")
+			}
+			return
+		}
+		type wtCluster struct {
+			machine   string
+			commonDir string
+			key       string
+			mainIdx   int // -1 if no main checkout is open
+			wtIdxs    []int
+		}
+		clusters := make(map[string]*wtCluster)
+		for _, wi := range indices {
+			ws := s.Workspaces[wi]
+			isWT, cd := s.WorkspaceWorktreeMeta(ws)
+			if cd == "" {
+				continue
+			}
+			key := workspaceClusterKey(ws.Machine, cd)
+			cl := clusters[key]
+			if cl == nil {
+				cl = &wtCluster{machine: ws.Machine, commonDir: cd, key: key, mainIdx: -1}
+				clusters[key] = cl
+			}
+			if !isWT {
+				if cl.mainIdx < 0 {
+					cl.mainIdx = wi
+				}
+				// Extra non-worktree spaces sharing CommonDir (e.g. monorepo subdirs or
+				// duplicate checkouts) remain standalone in their manual position.
+			} else {
+				cl.wtIdxs = append(cl.wtIdxs, wi)
+			}
+		}
+		emitted := make(map[string]bool, len(clusters))
+		for _, wi := range indices {
+			ws := s.Workspaces[wi]
+			isWT, cd := s.WorkspaceWorktreeMeta(ws)
+			key := workspaceClusterKey(ws.Machine, cd)
+			cl := clusters[key]
+			// Form a cluster only when >= 1 linked worktree is paired with an open main
+			// checkout OR >= 2 linked worktrees share CommonDir (orphan repo header).
+			isClustered := cl != nil && ((cl.mainIdx >= 0 && len(cl.wtIdxs) >= 1) || len(cl.wtIdxs) >= 2)
+			if !isClustered {
+				appendWorkspace(rows, wi, grouped, false, false, "")
+				continue
+			}
+			// Only the primary main checkout and linked worktrees join the cluster;
+			// extra non-worktree spaces sharing CommonDir stay standalone right where they are.
+			if !isWT && wi != cl.mainIdx {
+				appendWorkspace(rows, wi, grouped, false, false, "")
+				continue
+			}
+			if emitted[key] {
+				continue
+			}
+			emitted[key] = true
+			if cl.mainIdx >= 0 {
+				appendWorkspace(rows, cl.mainIdx, grouped, false, false, key)
+				for _, childIdx := range cl.wtIdxs {
+					appendWorkspace(rows, childIdx, grouped, false, true, key)
+				}
+			} else {
+				gKey := SpaceWorktreeGroupKey(cl.machine, cl.commonDir)
+				collapsed := s.SidebarCollapsedGroups != nil && s.SidebarCollapsedGroups[gKey]
+				*rows = append(*rows, SidebarSpaceRow{
+					Kind:                    SidebarSpaceRowSectionHeader,
+					WorkspaceIdx:            -1,
+					TabIdx:                  -1,
+					Machine:                 cl.machine,
+					Grouped:                 grouped,
+					Collapsed:               collapsed,
+					SectionKey:              gKey,
+					SectionTitle:            repoNameFromCommonDir(cl.commonDir),
+					SectionCount:            len(cl.wtIdxs),
+					IsWorktreeClusterHeader: true,
+					ClusterKey:              key,
+				})
+				if !collapsed {
+					for _, childIdx := range cl.wtIdxs {
+						appendWorkspace(rows, childIdx, grouped, false, true, key)
+					}
+				}
+			}
+		}
+	}
+
+	pinnedCount := 0
+	for _, ws := range s.Workspaces {
+		if ws != nil && ws.Pinned {
+			pinnedCount++
+		}
+	}
+	hasPinned := pinnedCount > 0
+	hasRemotes := s.HasRemoteMachines()
+	rows := make([]SidebarSpaceRow, 0, len(s.Workspaces)*2+4)
+
+	var unpinnedIdx []int
+	if !hasPinned {
+		if !hasRemotes {
+			// Fast path: 0 pinned and local-only (avoid allocating partition slices).
+			all := make([]int, len(s.Workspaces))
+			for i := range s.Workspaces {
+				all[i] = i
+			}
+			appendClustered(&rows, all, false, false)
+			return rows
+		}
+		unpinnedIdx = make([]int, len(s.Workspaces))
+		for i := range s.Workspaces {
+			unpinnedIdx[i] = i
+		}
+	} else {
+		pinnedIdx := make([]int, 0, pinnedCount)
+		unpinnedIdx = make([]int, 0, len(s.Workspaces)-pinnedCount)
+		for wi, ws := range s.Workspaces {
+			if ws != nil && ws.Pinned {
+				pinnedIdx = append(pinnedIdx, wi)
+			} else {
+				unpinnedIdx = append(unpinnedIdx, wi)
+			}
+		}
+		collapsed := s.SidebarCollapsedGroups != nil && s.SidebarCollapsedGroups[SpacePinnedGroupKey]
+		rows = append(rows, SidebarSpaceRow{
+			Kind:         SidebarSpaceRowSectionHeader,
+			WorkspaceIdx: -1,
+			TabIdx:       -1,
+			Collapsed:    collapsed,
+			Grouped:      true,
+			SectionKey:   SpacePinnedGroupKey,
+			SectionTitle: "PINNED",
+			SectionCount: len(pinnedIdx),
+			IsPinned:     true,
+		})
+		if !collapsed {
+			appendClustered(&rows, pinnedIdx, true, true)
+		}
+	}
+
+	if !hasRemotes {
+		if hasPinned && len(unpinnedIdx) > 0 {
+			collapsed := s.SidebarCollapsedGroups != nil && s.SidebarCollapsedGroups[SpaceUnpinnedGroupKey]
+			rows = append(rows, SidebarSpaceRow{
+				Kind:         SidebarSpaceRowSectionHeader,
+				WorkspaceIdx: -1,
+				TabIdx:       -1,
+				Collapsed:    collapsed,
+				Grouped:      true,
+				SectionKey:   SpaceUnpinnedGroupKey,
+				SectionTitle: "SPACES",
+				SectionCount: len(unpinnedIdx),
+			})
+			if !collapsed {
+				appendClustered(&rows, unpinnedIdx, true, false)
+			}
+		} else {
+			appendClustered(&rows, unpinnedIdx, false, false)
 		}
 		return rows
 	}
 
 	order := s.MachineOrder()
 	wsByMachine := make(map[string][]int, len(order))
-	for wi, ws := range s.Workspaces {
+	for _, wi := range unpinnedIdx {
+		ws := s.Workspaces[wi]
 		wsByMachine[ws.Machine] = append(wsByMachine[ws.Machine], wi)
 	}
 
-	rows := make([]SidebarSpaceRow, 0, len(s.Workspaces)*2+len(order))
 	for _, mName := range order {
 		indices := wsByMachine[mName]
 		gKey := SpaceMachineGroupKey(mName)
@@ -1979,13 +2338,12 @@ func (s *AppState) SidebarSpaceRows() []SidebarSpaceRow {
 			MachineCount: len(indices),
 			Collapsed:    collapsed,
 			Grouped:      true,
+			SectionKey:   gKey,
 		})
 		if collapsed {
 			continue
 		}
-		for _, wi := range indices {
-			appendWorkspace(&rows, wi, true)
-		}
+		appendClustered(&rows, indices, true, false)
 	}
 	return rows
 }
@@ -1998,14 +2356,14 @@ func (s *AppState) SelectedSpaceRowIndex(rows []SidebarSpaceRow) int {
 	}
 	if s.SelectedSpaceHeaderKey != "" {
 		for i, r := range rows {
-			if r.Kind == SidebarSpaceRowMachineHeader && SpaceMachineGroupKey(r.Machine) == s.SelectedSpaceHeaderKey {
+			if r.IsHeader() && r.HeaderKey() == s.SelectedSpaceHeaderKey {
 				return i
 			}
 		}
 	}
 	wsMatch := -1
 	for i, r := range rows {
-		if r.Kind == SidebarSpaceRowMachineHeader || r.WorkspaceIdx != s.SelectedWorkspace {
+		if r.IsHeader() || r.WorkspaceIdx != s.SelectedWorkspace {
 			continue
 		}
 		if r.Kind == SidebarSpaceRowWorkspace {
@@ -2038,8 +2396,8 @@ func (s *AppState) SelectSpaceRow(rows []SidebarSpaceRow, idx int) {
 		idx = len(rows) - 1
 	}
 	r := rows[idx]
-	if r.Kind == SidebarSpaceRowMachineHeader {
-		s.SelectedSpaceHeaderKey = SpaceMachineGroupKey(r.Machine)
+	if r.IsHeader() {
+		s.SelectedSpaceHeaderKey = r.HeaderKey()
 		s.SelectedSpaceTab = -1
 		return
 	}

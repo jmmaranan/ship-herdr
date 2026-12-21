@@ -89,6 +89,8 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		{ID: "pane_layout:rotate-splits", Category: "Pane", Label: "Pane layout: rotate-splits (flip axes)", Value: layout.PresetRotateSplits},
 		{ID: "cmd:flip_sort_dir", Category: "Sidebar", Label: "Flip sidebar sort direction (asc/desc)"},
 		{ID: "cmd:toggle_row_density", Category: "Sidebar", Label: "Toggle row spacing (comfortable / compact)"},
+		{ID: "cmd:pin_workspace", Category: "Workspace", Label: "Pin / unpin current workspace (SPACES PINNED)"},
+		{ID: "cmd:toggle_worktree_clustering", Category: "Sidebar", Label: "Toggle SPACES worktree clustering"},
 		{ID: "cmd:zoom_sidebar", Category: "Sidebar", Label: "Zoom / unzoom Spaces & HERD panel"},
 		{ID: "cmd:drawer_refresh", Category: "Drawer", Label: "Refresh Files & Changes drawer"},
 		{ID: "cmd:git_history", Category: "Drawer", Label: "Git history / recent commits"},
@@ -265,6 +267,25 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		a.cfg.SidebarSortDir = dir
 		a.recomputeAndSync(ctx)
 		a.state.SetToast(fmt.Sprintf("Sidebar sort: %s (%s)", a.state.SidebarSortBy, dir), false, 1500*time.Millisecond)
+	case it.ID == "cmd:pin_workspace":
+		if pinned, ok := a.state.ToggleWorkspacePinned(a.state.ActiveWorkspace); ok {
+			ws := a.state.Workspaces[a.state.ActiveWorkspace]
+			a.recomputeAndSync(ctx)
+			a.ensureWorkspaceVisibleInSidebar(a.state.ActiveWorkspace)
+			if pinned {
+				a.state.SetToast("Pinned "+ws.Name, false, 1800*time.Millisecond)
+			} else {
+				a.state.SetToast("Unpinned "+ws.Name, false, 1800*time.Millisecond)
+			}
+		}
+	case it.ID == "cmd:toggle_worktree_clustering":
+		on := a.state.ToggleSpacesGroupWorktrees()
+		a.recomputeAndSync(ctx)
+		if on {
+			a.state.SetToast("SPACES worktree clustering: on", false, 1800*time.Millisecond)
+		} else {
+			a.state.SetToast("SPACES worktree clustering: off", false, 1800*time.Millisecond)
+		}
 	case it.ID == "cmd:zoom_sidebar":
 		if a.geom.IsMobile {
 			a.state.SetToast("Panel zoom is available in desktop layout", false, 2*time.Second)

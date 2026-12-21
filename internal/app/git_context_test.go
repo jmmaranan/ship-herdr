@@ -116,6 +116,13 @@ func TestGitContextTickNoSkipAndUnfocusedZeroPoll(t *testing.T) {
 
 	a.gitExecFn = func(machine string) workspace.Executor {
 		return funcExecutor(func(_ context.Context, p hc.ExecParams) (hc.ExecResult, error) {
+			if len(p.Argv) >= 4 && p.Argv[2] == "rev-parse" {
+				code := int32(0)
+				return hc.ExecResult{
+					Code:   &code,
+					Stdout: base64.StdEncoding.EncodeToString([]byte(p.Cwd + "/.git\n" + p.Cwd + "/.git\n")),
+				}, nil
+			}
 			mu.Lock()
 			calls[p.Cwd]++
 			oidSeq++

@@ -604,7 +604,7 @@ func runSplit(ctx context.Context, args []string, opts GlobalOptions, stdout, st
 func runWorkspace(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
 	if len(args) == 0 || hasHelpFlag(args[:1]) {
-		fmt.Fprintln(stdout, "usage: ship ws <new|select|rename|close> [args...]")
+		fmt.Fprintln(stdout, "usage: ship ws <new|select|rename|pin|close> [args...]")
 		return 0
 	}
 	action := args[0]
@@ -767,6 +767,29 @@ func runWorkspace(ctx context.Context, args []string, opts GlobalOptions, stdout
 		fmt.Fprintln(stderr, "usage: ship ws rename [target] <name>")
 		return 2
 
+	case "pin":
+		if hasHelpFlag(rest) {
+			fmt.Fprintln(stdout, "usage: ship ws pin [target] [--off|--unpin]")
+			return 0
+		}
+		pinned := true
+		var target string
+		for _, a := range rest {
+			if a == "--off" || a == "--unpin" {
+				pinned = false
+			} else if strings.HasPrefix(a, "-") {
+				fmt.Fprintf(stderr, "ship ws pin: unknown flag %q\n", a)
+				return 2
+			} else if target == "" {
+				target = a
+			}
+		}
+		cmdArgs := map[string]any{"pinned": pinned}
+		if target != "" {
+			cmdArgs["id"] = target
+		}
+		return execDo(ctx, "space.pin", cmdArgs, opts, stdout, stderr)
+
 	case "close":
 		if hasHelpFlag(rest) {
 			fmt.Fprintln(stdout, "usage: ship ws close [target] [--keep]")
@@ -788,7 +811,7 @@ func runWorkspace(ctx context.Context, args []string, opts GlobalOptions, stdout
 		return execDo(ctx, "space.close", cmdArgs, opts, stdout, stderr)
 
 	default:
-		fmt.Fprintf(stderr, "ship ws: unknown subcommand %q (want new|select|rename|close)\n", action)
+		fmt.Fprintf(stderr, "ship ws: unknown subcommand %q (want new|select|rename|pin|close)\n", action)
 		return 2
 	}
 }
@@ -1427,8 +1450,22 @@ func runToast(ctx context.Context, args []string, opts GlobalOptions, stdout, st
 func runPin(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
 	if hasHelpFlag(args) {
-		fmt.Fprintln(stdout, "usage: ship pin [target] [--off]")
+		fmt.Fprintln(stdout, "usage: ship pin [ws <target>|<terminal>] [--off]")
 		return 0
+	}
+	for i, a := range args {
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		switch strings.ToLower(a) {
+		case "ws", "workspace", "space":
+			rest := make([]string, 0, len(args))
+			rest = append(rest, "pin")
+			rest = append(rest, args[:i]...)
+			rest = append(rest, args[i+1:]...)
+			return runWorkspace(ctx, rest, opts, stdout, stderr)
+		}
+		break
 	}
 	pinned := true
 	var target string
@@ -1947,6 +1984,10 @@ func formatLS(w io.Writer, snap control.LSSnapshot) {
 		if ws.Active {
 			mark = "▸"
 		}
+		pinMark := ""
+		if ws.Pinned {
+			pinMark = "★ "
+		}
 		loc := ws.Cwd
 		if ws.Machine != "" {
 			if loc != "" {
@@ -1956,9 +1997,9 @@ func formatLS(w io.Writer, snap control.LSSnapshot) {
 			}
 		}
 		if loc != "" {
-			fmt.Fprintf(w, "%s [%d] %s  (%s)\n", mark, ws.Index, ws.Name, loc)
+			fmt.Fprintf(w, "%s [%d] %s%s  (%s)\n", mark, ws.Index, pinMark, ws.Name, loc)
 		} else {
-			fmt.Fprintf(w, "%s [%d] %s\n", mark, ws.Index, ws.Name)
+			fmt.Fprintf(w, "%s [%d] %s%s\n", mark, ws.Index, pinMark, ws.Name)
 		}
 		for _, tab := range ws.Tabs {
 			tMark := " "
@@ -2202,6 +2243,12 @@ func formatDoResult(w io.Writer, command string, raw json.RawMessage) {
 		fmt.Fprintf(w, "workspace #%v: %v (%v)\n", m["index"], m["name"], m["workspace"])
 	case "space.rename":
 		fmt.Fprintf(w, "workspace %v renamed to %v\n", m["workspace"], m["name"])
+	case "space.pin":
+		if p, ok := m["pinned"].(bool); ok && !p {
+			fmt.Fprintf(w, "workspace %v (%v) unpinned\n", m["workspace"], m["name"])
+		} else {
+			fmt.Fprintf(w, "workspace %v (%v) pinned\n", m["workspace"], m["name"])
+		}
 	case "space.close":
 		fmt.Fprintf(w, "closed workspace %v (killed_terminals=%v)\n", m["closed"], m["killed_terminals"])
 	case "tab.select":
@@ -2301,7 +2348,7 @@ Usage:
   ship tab [flags] [agent|template|cmd ...]    Open a new tab (--name, --ws, --cwd, --task, --raw, --no-focus)
   ship split [flags] [agent|template|cmd ...]  Split a pane (-v|-h, --pane, --cwd, --task, --raw, --no-focus)
   ship pane <break|move|join|layout> [args...] Break, move, join panes or apply BSP layout presets
-  ship ws <new|select|rename|close> [args...]  Manage workspaces
+  ship ws <new|select|rename|pin|close> [args...]  Manage workspaces
   ship wt <ls|new|rm|prune> [args...]          Manage git worktrees (alias: ship worktree)
   ship focus <target>                          Focus addr, name, p<id>, ws:<x>, tab:<x>, next, prev, or alert
   ship rename <ws|tab|pane|agent> [target] <name> Rename workspace, tab, pane, or agent
@@ -2317,7 +2364,7 @@ Usage:
   ship recipe [list|run|save] [args...]        List, launch, or capture workspace layout recipes
   ship send [flags] <terminal> [text]          Send via managed FIFO queue & human shield (--list, --admit, --discard, --force, --immediate)
   ship toast <message> [--error] [--ms N]      Show a floating toast banner in the TUI
-  ship pin [target] [--off]                    Pin or unpin an agent (herdr.pinned)
+  ship pin [ws <target>|<terminal>] [--off]    Pin/unpin a workspace or agent
   ship unread [target] [--off|--read|--toggle] Mark an agent unread, read, or toggle (herdr.seen)
   ship do <command> [--arg val ... | '{json}'] Run any ship control command
   ship commands [--json]                       List all 'ship do' commands (works offline)

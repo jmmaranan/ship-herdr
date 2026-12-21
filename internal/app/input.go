@@ -319,7 +319,11 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 			a.recomputeAndSync(ctx)
 		}
 	case config.ActionSwitchWorkspace:
-		if a.state.SwitchWorkspace(b.Index) {
+		idx, ok := a.state.WorkspaceAtVisualIndex(b.Index + 1)
+		if !ok {
+			idx = b.Index
+		}
+		if a.state.SwitchWorkspace(idx) {
 			a.ensureWorkspaceVisibleInSidebar(a.state.ActiveWorkspace)
 			a.recomputeAndSync(ctx)
 		}
@@ -1172,9 +1176,14 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 		if a.state.SelectedSpaceHeaderKey != "" {
 			srows := spaceRows()
 			idx := a.state.SelectedSpaceRowIndex(srows)
-			if idx >= 0 && idx < len(srows) && srows[idx].Kind == state.SidebarSpaceRowMachineHeader {
+			if idx >= 0 && idx < len(srows) && srows[idx].IsHeader() {
 				sr := srows[idx]
-				a.activateSpaceMachineHeader(ctx, sr)
+				if sr.Kind == state.SidebarSpaceRowMachineHeader {
+					a.activateSpaceMachineHeader(ctx, sr)
+				} else {
+					a.state.ToggleSidebarGroupCollapse(sr.HeaderKey())
+					a.recomputeAndSync(ctx)
+				}
 				return
 			}
 		}
@@ -1274,9 +1283,46 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 					a.recomputeAndSync(ctx)
 				}
 			}
+		case 'p':
+			if a.state.NavigateSection == 1 {
+				a.togglePinFocusedAgent(true)
+			} else if a.state.SelectedSpaceHeaderKey == "" && a.state.SelectedWorkspace >= 0 && a.state.SelectedWorkspace < len(a.state.Workspaces) {
+				if pinned, ok := a.state.ToggleWorkspacePinned(a.state.SelectedWorkspace); ok {
+					ws := a.state.Workspaces[a.state.SelectedWorkspace]
+					a.recomputeAndSync(ctx)
+					a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+					if pinned {
+						a.state.SetToast("Pinned "+ws.Name, false, 1800*time.Millisecond)
+					} else {
+						a.state.SetToast("Unpinned "+ws.Name, false, 1800*time.Millisecond)
+					}
+				}
+			}
+		case 'w':
+			if a.state.NavigateSection == 0 {
+				on := a.state.ToggleSpacesGroupWorktrees()
+				a.recomputeAndSync(ctx)
+				a.ensureSelectedSpaceRowVisible()
+				if on {
+					a.state.SetToast("SPACES worktree clustering: on", false, 1800*time.Millisecond)
+				} else {
+					a.state.SetToast("SPACES worktree clustering: off", false, 1800*time.Millisecond)
+				}
+			}
 		case '*':
 			if a.state.NavigateSection == 1 {
 				a.togglePinFocusedAgent(true)
+			} else if a.state.SelectedSpaceHeaderKey == "" && a.state.SelectedWorkspace >= 0 && a.state.SelectedWorkspace < len(a.state.Workspaces) {
+				if pinned, ok := a.state.ToggleWorkspacePinned(a.state.SelectedWorkspace); ok {
+					ws := a.state.Workspaces[a.state.SelectedWorkspace]
+					a.recomputeAndSync(ctx)
+					a.ensureWorkspaceVisibleInSidebar(a.state.SelectedWorkspace)
+					if pinned {
+						a.state.SetToast("Pinned "+ws.Name, false, 1800*time.Millisecond)
+					} else {
+						a.state.SetToast("Unpinned "+ws.Name, false, 1800*time.Millisecond)
+					}
+				}
 			}
 		case 'n':
 			if a.state.NavigateSection == 1 {
@@ -1326,7 +1372,11 @@ func (a *App) handleNavigateModeKey(ctx context.Context, ev *tcell.EventKey) {
 				a.state.Modal = m
 			}
 		case '1', '2', '3', '4', '5', '6', '7', '8', '9':
-			idx := int(ev.Rune() - '1')
+			visualIdx := int(ev.Rune() - '0')
+			idx, ok := a.state.WorkspaceAtVisualIndex(visualIdx)
+			if !ok {
+				idx = visualIdx - 1
+			}
 			if a.state.SwitchWorkspace(idx) {
 				a.state.SelectedSpaceHeaderKey = ""
 				a.state.Mode = state.ModeNormal

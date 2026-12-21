@@ -222,6 +222,7 @@ type mouseDragState struct {
 	wsID            string
 	tabID           string
 	dragMachine     string
+	dragPinned      bool
 	moved           bool
 }
 

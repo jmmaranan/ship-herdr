@@ -801,6 +801,8 @@ func TestRemoteExecutorRoutingNeverTouchesLocalDisk(t *testing.T) {
 				return execOK([]byte("remote line 1\r\nremote line 2\r\n")), nil
 			case strings.HasPrefix(cmd, "wc -c "):
 				return execOK([]byte("4096 big.txt\n")), nil
+			case cmd == "git --no-optional-locks rev-parse --git-common-dir --git-dir":
+				return execOK([]byte(remoteRoot + "/.git\n" + remoteRoot + "/.git\n")), nil
 			case cmd == "git --no-optional-locks rev-parse --show-toplevel":
 				return execOK([]byte(remoteRoot + "\n")), nil
 			case cmd == "git --no-optional-locks status --porcelain=v2 --branch -z":
@@ -981,6 +983,9 @@ func TestInspectGitSummaryLocalDetachedNonRepoAndRemote(t *testing.T) {
 			if timedOutMode {
 				return hc.ExecResult{TimedOut: true}, nil
 			}
+			if len(p.Argv) >= 4 && p.Argv[2] == "rev-parse" {
+				return execOK([]byte("/remote-repo/.git\n/remote-repo/.git/worktrees/wt1\n")), nil
+			}
 			out := strings.Join([]string{
 				"# branch.oid 0123456789abcdef0123456789abcdef01234567",
 				"# branch.head release",
@@ -997,11 +1002,11 @@ func TestInspectGitSummaryLocalDetachedNonRepoAndRemote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InspectGitSummary remote: %v", err)
 	}
-	if !remSum.IsRepo || remSum.Branch != "release" || remSum.DirtyCount != 2 || remSum.Ahead != 3 || remSum.Behind != 1 {
+	if !remSum.IsRepo || !remSum.IsWorktree || remSum.CommonDir != "/remote-repo/.git" || remSum.Branch != "release" || remSum.DirtyCount != 2 || remSum.Ahead != 3 || remSum.Behind != 1 {
 		t.Fatalf("unexpected remote GitSummary: %+v", remSum)
 	}
-	if len(mock.calls) != 1 {
-		t.Fatalf("expected exactly 1 lightweight git call, got %d", len(mock.calls))
+	if len(mock.calls) != 2 {
+		t.Fatalf("expected 2 remote git calls (status + rev-parse common-dir), got %d", len(mock.calls))
 	}
 	call := mock.calls[0].params
 	if call.On != "prod" || call.Cwd != remoteDir || call.Timeout == nil || *call.Timeout <= 0 {
@@ -1010,6 +1015,10 @@ func TestInspectGitSummaryLocalDetachedNonRepoAndRemote(t *testing.T) {
 	wantArgv := []string{"git", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"}
 	if !reflect.DeepEqual(call.Argv, wantArgv) {
 		t.Fatalf("remote argv = %v, want %v", call.Argv, wantArgv)
+	}
+	wantMetaArgv := []string{"git", "--no-optional-locks", "rev-parse", "--git-common-dir", "--git-dir"}
+	if !reflect.DeepEqual(mock.calls[1].params.Argv, wantMetaArgv) {
+		t.Fatalf("remote meta argv = %v, want %v", mock.calls[1].params.Argv, wantMetaArgv)
 	}
 
 	// Timeout returns context.DeadlineExceeded.

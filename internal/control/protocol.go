@@ -77,15 +77,18 @@ type UnmountedTerminalView struct {
 }
 
 type WorkspaceView struct {
-	Index     int       `json:"index"` // 1-based display index
-	ID        string    `json:"id"`
-	SpaceID   string    `json:"space_id,omitempty"`
-	Name      string    `json:"name"`
-	Cwd       string    `json:"cwd,omitempty"`
-	Machine   string    `json:"machine,omitempty"`
-	Active    bool      `json:"active"`
-	ActiveTab int       `json:"active_tab"` // 1-based active tab index
-	Tabs      []TabView `json:"tabs"`
+	Index        int       `json:"index"` // 1-based display index
+	ID           string    `json:"id"`
+	SpaceID      string    `json:"space_id,omitempty"`
+	Name         string    `json:"name"`
+	Cwd          string    `json:"cwd,omitempty"`
+	Machine      string    `json:"machine,omitempty"`
+	Pinned       bool      `json:"pinned,omitempty"`
+	GitCommonDir string    `json:"git_common_dir,omitempty"`
+	IsWorktree   bool      `json:"is_worktree,omitempty"`
+	Active       bool      `json:"active"`
+	ActiveTab    int       `json:"active_tab"` // 1-based active tab index
+	Tabs         []TabView `json:"tabs"`
 }
 
 type TabView struct {
@@ -231,6 +234,14 @@ func BuiltinCommands() []CommandSpec {
 			Args: []CommandArg{
 				{Name: "name", Type: "string", Required: true, Description: "New workspace name"},
 				{Name: "id", Type: "string", Description: "Target workspace ID, name, or 1-based index (default: caller/active)"},
+			},
+		},
+		{
+			Name:        "space.pin",
+			Description: "Pin or unpin a workspace in the SPACES PINNED focus group",
+			Args: []CommandArg{
+				{Name: "id", Type: "string", Description: "Target workspace ID, name, or 1-based index (default: caller/active)"},
+				{Name: "pinned", Type: "bool", Description: "True to pin, false to unpin (default: true)"},
 			},
 		},
 		{

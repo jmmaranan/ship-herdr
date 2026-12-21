@@ -238,6 +238,7 @@ type FilePreview struct {
 type GitSummary struct {
 	IsRepo            bool
 	IsWorktree        bool
+	CommonDir         string
 	Branch            string
 	HeadOID           string
 	Detached          bool
@@ -254,6 +255,7 @@ type GitSummary struct {
 func (s GitSummary) EqualState(other GitSummary) bool {
 	return s.IsRepo == other.IsRepo &&
 		s.IsWorktree == other.IsWorktree &&
+		s.CommonDir == other.CommonDir &&
 		s.Branch == other.Branch &&
 		s.HeadOID == other.HeadOID &&
 		s.Detached == other.Detached &&
@@ -293,6 +295,7 @@ func (r GitRepoInfo) Summary() GitSummary {
 	return GitSummary{
 		IsRepo:            true,
 		IsWorktree:        r.IsWorktree,
+		CommonDir:         r.CommonDir,
 		Branch:            branch,
 		HeadOID:           r.HeadOID,
 		Detached:          r.Detached,

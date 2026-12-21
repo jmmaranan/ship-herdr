@@ -125,6 +125,9 @@ type Workspace struct {
 	Cwd               string
 	Machine           string // empty for local core; remote machine name otherwise
 	SourceSpaceID     string // optional herdr-app space ID for live name sync
+	Pinned            bool   // pinned into top PINNED focus group in SPACES
+	GitCommonDir      string // cached canonical git common-dir for frame-1 worktree clustering
+	IsWorktree        bool   // cached linked-worktree flag for frame-1 clustering
 	Tabs              []*Tab
 	ActiveTab         int
 	TabScroll         int  // first visible tab index in the tab bar when overflowing
@@ -193,22 +196,47 @@ const (
 	SidebarSpaceRowWorkspace SidebarSpaceRowKind = iota
 	SidebarSpaceRowTab
 	SidebarSpaceRowMachineHeader
+	SidebarSpaceRowSectionHeader
 )
 
 // SidebarSpaceRow is one renderable row in the SPACES accordion panel.
 type SidebarSpaceRow struct {
-	Kind         SidebarSpaceRowKind
-	WorkspaceIdx int
-	TabIdx       int // -1 for workspace/header rows; >= 0 for nested tab rows
-	Expanded     bool
-	HasTabs      bool
-	IsLastTab    bool
-	Machine      string // "" for local; remote machine name otherwise
-	MachineTitle string // formatted machine header title (e.g. "LOCAL" or "macos · a7f2.46")
-	MachineState string // "connected", "connecting", "disconnected"
-	MachineCount int    // workspace count in this machine section
-	Collapsed    bool   // true when machine section is collapsed
-	Grouped      bool   // true when SPACES is rendering under machine sections
+	Kind                    SidebarSpaceRowKind
+	WorkspaceIdx            int
+	TabIdx                  int // -1 for workspace/header rows; >= 0 for nested tab rows
+	VisualIndex             int // 1-based quick-jump display index for workspace rows (PINNED first)
+	Expanded                bool
+	HasTabs                 bool
+	IsLastTab               bool
+	Machine                 string // "" for local; remote machine name otherwise
+	MachineTitle            string // formatted machine header title (e.g. "LOCAL" or "macos · a7f2.46")
+	MachineState            string // "connected", "connecting", "disconnected"
+	MachineCount            int    // workspace count in this machine section
+	Collapsed               bool   // true when section/machine header is collapsed
+	Grouped                 bool   // true when SPACES is rendering under section/machine headers
+	SectionKey              string // collapse key for SidebarSpaceRowSectionHeader / machine header
+	SectionTitle            string // header title ("PINNED", "SPACES", or orphan repo name)
+	SectionCount            int    // item count shown in section header
+	IsPinned                bool   // true for workspace/tab rows inside PINNED (N)
+	IsWorktreeClusterChild  bool   // true for linked worktree rows clustered under a parent/repo header
+	IsWorktreeClusterHeader bool   // true for orphan worktree repo cluster headers
+	ClusterKey              string // canonical machine + NUL + commonDir when clustered
+}
+
+// IsHeader reports whether r is a non-workspace collapsible header row in SPACES.
+func (r SidebarSpaceRow) IsHeader() bool {
+	return r.Kind == SidebarSpaceRowMachineHeader || r.Kind == SidebarSpaceRowSectionHeader
+}
+
+// HeaderKey returns the collapse key in SidebarCollapsedGroups for header rows.
+func (r SidebarSpaceRow) HeaderKey() string {
+	if r.SectionKey != "" {
+		return r.SectionKey
+	}
+	if r.Kind == SidebarSpaceRowMachineHeader {
+		return SpaceMachineGroupKey(r.Machine)
+	}
+	return ""
 }
 
 // SidebarRowKind differentiates collapsible group headers from selectable entries
@@ -714,6 +742,7 @@ type AppState struct {
 	SidebarAttentionOnly   bool
 	SidebarCollapsedGroups map[string]bool
 	SidebarShelfExpanded   bool
+	SpacesGroupWorktrees   bool
 	SidebarWSScroll        int
 	SidebarAgentScroll     int
 	NavigateSection        int    // 0 = workspaces, 1 = agents/terminals
@@ -785,6 +814,7 @@ func NewAppState() *AppState {
 		SidebarSortBy:          "attention",
 		SidebarSortDir:         "desc",
 		SidebarCollapsedGroups: make(map[string]bool),
+		SpacesGroupWorktrees:   true,
 		LastActivityMs:         make(map[string]uint64),
 		TabBarVisible:          true,
 		StatusBarVisible:       true,

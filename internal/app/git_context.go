@@ -311,8 +311,18 @@ func (a *App) syncDrawerGitSummary(repo workspace.GitRepoInfo) {
 			summary.IsWorktree = true
 		}
 	}
+	if summary.CommonDir == "" {
+		if prev, ok := a.state.WorkspaceGit[ws.ID]; ok && prev.CommonDir != "" && summary.IsRepo {
+			summary.CommonDir = prev.CommonDir
+		}
+	}
 	summary.UpdatedAt = now
 	a.state.WorkspaceGit[ws.ID] = summary
+	if summary.IsRepo && summary.CommonDir != "" && (ws.GitCommonDir != summary.CommonDir || ws.IsWorktree != summary.IsWorktree) {
+		ws.GitCommonDir = summary.CommonDir
+		ws.IsWorktree = summary.IsWorktree
+		a.state.StateDirty = true
+	}
 	dir, machine := a.workspaceGitTarget(ws, true)
 	tr.lastTarget[ws.ID] = machine + "|" + dir
 	tr.lastAttempt[ws.ID] = now
@@ -346,17 +356,23 @@ func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown 
 	}
 
 	wsID := ws.ID
+	targetKey := machine + "|" + dir
+	knownIsWT, knownCommonDir := false, ""
+	if machine != "" && tr.lastTarget[wsID] == targetKey {
+		knownIsWT = ws.IsWorktree
+		knownCommonDir = ws.GitCommonDir
+	}
 	tr.inFlight[wsID] = true
 	tr.inFlightCount++
 	tr.gen[wsID]++
 	gen := tr.gen[wsID]
-	tr.lastTarget[wsID] = machine + "|" + dir
+	tr.lastTarget[wsID] = targetKey
 	tr.lastAttempt[wsID] = now
 
 	a.safeGo("git-poll", func() {
 		gctx, cancel := context.WithTimeout(a.bgCtx(), workspace.DefaultGitSummaryTimeout)
 		defer cancel()
-		summary, err := workspace.InspectGitSummary(gctx, ex, machine, dir)
+		summary, err := workspace.InspectGitSummaryCached(gctx, ex, machine, dir, knownIsWT, knownCommonDir)
 
 		a.post(func() {
 			curTr := a.ensureGitTracker()
@@ -393,7 +409,27 @@ func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown 
 			summary.UpdatedAt = curTr.now()
 			prev, hadPrev := a.state.WorkspaceGit[wsID]
 			a.state.WorkspaceGit[wsID] = summary
-			changed := !hadPrev || !prev.EqualState(summary)
+			metaChanged := false
+			for _, w := range a.state.Workspaces {
+				if w == nil || w.ID != wsID {
+					continue
+				}
+				if summary.IsRepo && summary.CommonDir != "" {
+					if w.GitCommonDir != summary.CommonDir || w.IsWorktree != summary.IsWorktree {
+						w.GitCommonDir = summary.CommonDir
+						w.IsWorktree = summary.IsWorktree
+						a.state.StateDirty = true
+						metaChanged = true
+					}
+				} else if !summary.IsRepo && (w.GitCommonDir != "" || w.IsWorktree) {
+					w.GitCommonDir = ""
+					w.IsWorktree = false
+					a.state.StateDirty = true
+					metaChanged = true
+				}
+				break
+			}
+			changed := !hadPrev || !prev.EqualState(summary) || metaChanged
 			if changed {
 				curTr.unchangedPolls[wsID] = 0
 				a.markDirty()

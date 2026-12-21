@@ -673,11 +673,17 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 			continue
 		}
 		sr := a.geom.SidebarSpaceRows[hit.Index]
-		if sr.Kind == state.SidebarSpaceRowMachineHeader {
-			a.state.SelectedSpaceHeaderKey = state.SpaceMachineGroupKey(sr.Machine)
+		if sr.IsHeader() {
+			gKey := sr.HeaderKey()
+			a.state.SelectedSpaceHeaderKey = gKey
 			a.state.SelectedSpaceTab = -1
 			focusSidebar(0)
-			a.activateSpaceMachineHeader(ctx, sr)
+			if sr.Kind == state.SidebarSpaceRowMachineHeader {
+				a.activateSpaceMachineHeader(ctx, sr)
+			} else {
+				a.state.ToggleSidebarGroupCollapse(gKey)
+				a.recomputeAndSync(ctx)
+			}
 			return
 		}
 		a.state.SelectedSpaceHeaderKey = ""
@@ -727,6 +733,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 					kind:        dragSpaceWorkspaceReorder,
 					wsID:        ws.ID,
 					dragMachine: sr.Machine,
+					dragPinned:  sr.IsPinned,
 					startCol:    x,
 					startRow:    y,
 					lastCol:     x,
@@ -1580,13 +1587,16 @@ func (a *App) updateSpaceWorkspaceReorderDrag(ctx context.Context, y int) {
 	}
 	var blocks []wsBlock
 	byWS := make(map[int]int, len(a.state.Workspaces))
-	// Only consider target workspaces on the same machine so dragging stays within a machine group.
+	// Only consider target workspaces in the same pinned/machine group so dragging stays clean.
 	for _, hit := range a.geom.SidebarSpaceVisibleRows {
 		if hit.Index < 0 || hit.Index >= len(a.geom.SidebarSpaceRows) {
 			continue
 		}
 		sr := a.geom.SidebarSpaceRows[hit.Index]
-		if sr.Kind == state.SidebarSpaceRowMachineHeader || sr.WorkspaceIdx < 0 || sr.Machine != a.drag.dragMachine {
+		if sr.IsHeader() || sr.WorkspaceIdx < 0 || sr.IsPinned != a.drag.dragPinned {
+			continue
+		}
+		if !a.drag.dragPinned && sr.Machine != a.drag.dragMachine {
 			continue
 		}
 		rowTop := hit.Rect.Y
@@ -1616,12 +1626,19 @@ func (a *App) updateSpaceWorkspaceReorderDrag(ctx context.Context, y int) {
 		a.drag.lastRow = y
 		return
 	}
+	curBlockIdx := -1
+	for bi, b := range blocks {
+		if b.wsIdx == curWSIdx {
+			curBlockIdx = bi
+			break
+		}
+	}
 	targetWS := -1
-	for _, b := range blocks {
+	for bi, b := range blocks {
 		if y >= b.topY && y <= b.botY {
-			if b.wsIdx > curWSIdx && y >= b.lastRowStartY {
+			if (curBlockIdx >= 0 && bi > curBlockIdx || curBlockIdx < 0 && b.wsIdx > curWSIdx) && y >= b.lastRowStartY {
 				targetWS = b.wsIdx
-			} else if b.wsIdx < curWSIdx && y <= b.firstRowEndY {
+			} else if (curBlockIdx >= 0 && bi < curBlockIdx || curBlockIdx < 0 && b.wsIdx < curWSIdx) && y <= b.firstRowEndY {
 				targetWS = b.wsIdx
 			}
 			break
@@ -1630,14 +1647,48 @@ func (a *App) updateSpaceWorkspaceReorderDrag(ctx context.Context, y int) {
 	if targetWS < 0 {
 		first := blocks[0]
 		last := blocks[len(blocks)-1]
-		if y < first.topY && first.wsIdx < curWSIdx {
+		if y < first.topY && (curBlockIdx > 0 || (curBlockIdx < 0 && first.wsIdx < curWSIdx)) {
 			targetWS = first.wsIdx
-		} else if y > last.botY && last.wsIdx > curWSIdx {
+		} else if y > last.botY && ((curBlockIdx >= 0 && curBlockIdx < len(blocks)-1) || (curBlockIdx < 0 && last.wsIdx > curWSIdx)) {
 			targetWS = last.wsIdx
 		}
 	}
 	if targetWS >= 0 && targetWS != curWSIdx {
-		if a.state.MoveWorkspaceTo(curWSIdx, targetWS) {
+		moved := false
+		// When dragging an unpinned clustered parent checkout, move its clustered worktrees with it.
+		if !a.drag.dragPinned && a.state.SpacesGroupWorktrees {
+			isWT, cd := a.state.WorkspaceWorktreeMeta(ws)
+			if !isWT && cd != "" {
+				// Only drag the primary main checkout (matching appendClustered) together with
+				// its unpinned linked worktrees; extra non-worktree spaces stay standalone.
+				primaryMainIdx := -1
+				var clusterBlock []int
+				for i, cand := range a.state.Workspaces {
+					if cand == nil || cand.Pinned || cand.Machine != ws.Machine {
+						continue
+					}
+					cIsWT, ccd := a.state.WorkspaceWorktreeMeta(cand)
+					if ccd != cd {
+						continue
+					}
+					if !cIsWT {
+						if primaryMainIdx < 0 {
+							primaryMainIdx = i
+							clusterBlock = append(clusterBlock, i)
+						}
+					} else {
+						clusterBlock = append(clusterBlock, i)
+					}
+				}
+				if primaryMainIdx == curWSIdx && len(clusterBlock) >= 2 {
+					moved = a.state.MoveWorkspaceBlockTo(clusterBlock, targetWS)
+				}
+			}
+		}
+		if !moved {
+			moved = a.state.MoveWorkspaceTo(curWSIdx, targetWS)
+		}
+		if moved {
 			a.drag.moved = true
 			a.ensureSelectedSpaceRowVisible()
 			a.recomputeLayoutGeometry()

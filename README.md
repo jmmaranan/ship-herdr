@@ -39,6 +39,7 @@ Running multiple shells and coding agents (Claude Code, Codex, Gemini, Antigravi
 - **Always-Visible Pane Headers & Anchored Menus:** Every pane shows `[status icon][agent icon]  title ▾  pane id` with focused-only `▾` dropdowns and anchored desktop popovers for Tabs, Panes, and `⋮` drawer/row menus.
 - **Git Worktrees (`ship wt`):** Create, switch, list, remove, and prune linked worktrees locally or over SSH with `sibling`, `dedicated` (XDG), or repo-confined `.ship.toml` layouts, untracked `copy_files`, and SHA-256 trusted `setup_cmd` hooks.
 - **HERD Triage & Agent Board:** Collapsible `★ PINNED` & `SHELVED` sections, live elapsed timers, inline quick triage (`y`/`n`/`r`/`R`/`c`/`u`/`*`/`e`/`z`), full-screen Kanban Agent Board (`prefix i`), and focus-aware desktop / OSC 9 / OSC 99 notifications.
+- **SPACES Focus Deck & Worktree Clustering:** Pin any workspace (`p`/`*` in `SPACES`, `⋮` row menu, Command Palette, or `ship ws pin`) into a collapsible `★ PINNED (N)` section at the top with Focus Mode when collapsing lower `SPACES (M)` / machine sections. `1`–`9` quick-jump follows top-to-bottom visual order (`PINNED` first); CLI/RPC `ship ws select <N>` stays in storage order for script stability. Linked git worktrees sharing `(Machine, CommonDir)` automatically cluster under their open main checkout with compact `↳ ⎇` prefixes (toggle via `w`).
 - **Scriptable CLI & Layout Recipes:** Control any running `ship` session over its Unix socket (`ship ls`, `tab`, `split`, `pane`, `ws`, `wt`, `recipe`, `do`), auto-JSON when piped, plus reusable `[[recipe]]` workspace templates in `config.toml`.
 - **Responsive Mobile Mode:** Auto-switches below 80 cols to borderless drawers, a `[≡][«][‹][tab ▾][›][+][»]` top bar, bottom island navigation, auto-zoomed panes with `[‹ x/y ›]` cycling, and touch-drag scrolling.
 - **Theming & Customization:** 12 built-in themes, live **Omarchy auto-theming** (`theme = "auto"`), customizable pastel focus accents, interactive Keybindings Editor (`prefix ?`), Vim Copy Mode (`prefix [`), SHIP quick menu (`prefix space`), and Fuzzy Command Palette (`prefix ctrl+p`).
@@ -248,6 +249,7 @@ ship panels [rotate|swap|--sidebar-mode ...]
 ship send t85 "Review ready"   # managed FIFO queue + human shield (--list, --admit, --discard, --force, --immediate)
 ship toast "Build passed"      # --error, --ms N
 ship pin t7 [--off]
+ship ws pin [target] [--off]
 ship unread t7 [--off|--toggle]
 ship do pane.split --direction down --focus false
 ship commands                  # list all 'ship do' commands offline

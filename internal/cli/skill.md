@@ -79,6 +79,7 @@ ship panels [rotate|swap|--sidebar-mode split|tabbed|--drawer-mode split|tabbed]
 ship toast "Build passed"    # floating toast banner (--error, --ms 4000)
 ship send t85 "Review ready" # managed FIFO queue + human shield (--list, --admit, --discard, --immediate, --force; use -- before flag-like text)
 ship pin t7                  # pin agent (--off to unpin)
+ship ws pin [target] [--off] # pin/unpin workspace into SPACES PINNED focus group (note: CLI/RPC indices stay in storage order)
 ship unread t7               # mark agent unread (--off / --read to mark read, --toggle to toggle)
 ship close pane --keep       # close pane/tab/ws (--keep leaves terminal alive in hc)
 ship completion zsh          # generate bash | zsh | fish shell completions
