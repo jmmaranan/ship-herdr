@@ -156,7 +156,7 @@ func (s *AppState) TabLeadPane(tab *Tab) (*Pane, *hc.Terminal, programs.Info) {
 	// 1. Prefer the first pane running an AI agent.
 	for _, pid := range ids {
 		p := tab.Panes[pid]
-		if p == nil {
+		if p == nil || p.IsWidget() || p.TerminalAddr == "" {
 			continue
 		}
 		t := s.Terminals[p.TerminalAddr]
@@ -167,11 +167,17 @@ func (s *AppState) TabLeadPane(tab *Tab) (*Pane, *hc.Terminal, programs.Info) {
 	}
 	// 2. Otherwise use the focused pane (or first pane).
 	if p := tab.Panes[tab.Layout.Focus]; p != nil {
+		if p.IsWidget() {
+			return p, nil, programs.Info{}
+		}
 		t := s.Terminals[p.TerminalAddr]
 		return p, t, programs.Resolve(t)
 	}
 	for _, pid := range ids {
 		if p := tab.Panes[pid]; p != nil {
+			if p.IsWidget() {
+				return p, nil, programs.Info{}
+			}
 			t := s.Terminals[p.TerminalAddr]
 			return p, t, programs.Resolve(t)
 		}
@@ -222,6 +228,12 @@ func (s *AppState) TabDisplayName(tab *Tab) string {
 	base := tab.Name
 	if !custom {
 		switch {
+		case lead != nil && lead.IsWidget():
+			if strings.TrimSpace(lead.CustomName) != "" {
+				base = strings.TrimSpace(lead.CustomName)
+			} else {
+				base = WidgetTitle(lead.Widget)
+			}
 		case TerminalCustomName(term, lead) != "":
 			base = TerminalCustomName(term, lead)
 		case term != nil && term.Name != nil && *term.Name != "":
@@ -532,6 +544,97 @@ func (s *AppState) SplitPaneWithFocus(wsIdx, tabIdx int, targetPane layout.PaneI
 	pane := &Pane{
 		ID:           newID,
 		TerminalAddr: termAddr,
+		LastKnownCwd: cwd,
+	}
+	tab.Panes[newID] = pane
+	if focus {
+		s.ActiveWorkspace = wsIdx
+		s.SelectedWorkspace = wsIdx
+		ws.ActiveTab = tabIdx
+		tab.Layout.SetFocus(newID)
+		s.RecordLastTerminalFocused()
+	}
+	s.StateDirty = true
+	return pane
+}
+
+// AddWidgetTabWithFocus adds a new tab hosting a single PaneWidget leaf to wsIdx.
+func (s *AppState) AddWidgetTabWithFocus(wsIdx int, name string, widget WidgetKind, focus bool) (*Tab, *Pane) {
+	if wsIdx < 0 || wsIdx >= len(s.Workspaces) {
+		return nil, nil
+	}
+	wk, ok := ParseWidgetKind(string(widget))
+	if !ok {
+		return nil, nil
+	}
+	ws := s.Workspaces[wsIdx]
+	trimmed := strings.TrimSpace(name)
+	tl, paneID := layout.NewTileLayout()
+	pane := &Pane{
+		ID:           paneID,
+		Kind:         PaneWidget,
+		Widget:       wk,
+		LastKnownCwd: ws.Cwd,
+	}
+	tab := &Tab{
+		ID:          s.nextID("tab"),
+		Name:        trimmed,
+		CustomName:  trimmed != "",
+		SourceTabID: s.newSharedID("ship-tb", ws.Machine),
+		Layout:      tl,
+		Panes:       map[layout.PaneID]*Pane{paneID: pane},
+	}
+	if focus {
+		s.recordLastFocused()
+	}
+	ws.Tabs = append(ws.Tabs, tab)
+	if focus {
+		ws.ActiveTab = len(ws.Tabs) - 1
+		ws.TabScrollManual = false
+		s.ActiveWorkspace = wsIdx
+		s.SelectedWorkspace = wsIdx
+	}
+	s.StateDirty = true
+	return tab, pane
+}
+
+// SplitWidgetPaneWithFocus splits targetPane in wsIdx/tabIdx in dir and inserts a PaneWidget leaf.
+func (s *AppState) SplitWidgetPaneWithFocus(wsIdx, tabIdx int, targetPane layout.PaneID, dir layout.SplitDir, widget WidgetKind, focus bool) *Pane {
+	if wsIdx < 0 || wsIdx >= len(s.Workspaces) {
+		return nil
+	}
+	wk, ok := ParseWidgetKind(string(widget))
+	if !ok {
+		return nil
+	}
+	ws := s.Workspaces[wsIdx]
+	if tabIdx < 0 || tabIdx >= len(ws.Tabs) {
+		return nil
+	}
+	tab := ws.Tabs[tabIdx]
+	if tab == nil || tab.Layout == nil {
+		return nil
+	}
+	if targetPane == 0 || !tab.Layout.Contains(targetPane) {
+		targetPane = tab.Layout.Focus
+	}
+	cur := tab.Panes[targetPane]
+	if focus {
+		s.recordLastFocused()
+	}
+	tab.Zoomed = false
+	newID := tab.Layout.SplitPane(targetPane, dir, 0.5)
+	if newID == 0 {
+		return nil
+	}
+	cwd := ws.Cwd
+	if cur != nil && cur.LastKnownCwd != "" {
+		cwd = cur.LastKnownCwd
+	}
+	pane := &Pane{
+		ID:           newID,
+		Kind:         PaneWidget,
+		Widget:       wk,
 		LastKnownCwd: cwd,
 	}
 	tab.Panes[newID] = pane
@@ -952,12 +1055,141 @@ func (s *AppState) recordLastFocused() {
 	if ws == nil || tab == nil || pane == nil {
 		return
 	}
-	s.LastFocused = &PaneLocation{
+	loc := &PaneLocation{
 		WorkspaceIdx: s.ActiveWorkspace,
 		TabIdx:       ws.ActiveTab,
 		PaneID:       pane.ID,
 		TerminalAddr: pane.TerminalAddr,
 	}
+	s.LastFocused = loc
+	if pane.IsTerminal() {
+		cp := *loc
+		s.LastTerminalPane = &cp
+	}
+}
+
+// RecordLastTerminalFocused updates LastTerminalPane when the currently focused pane is a terminal.
+func (s *AppState) RecordLastTerminalFocused() {
+	ws, tab, pane := s.FocusedPane()
+	if ws == nil || tab == nil || pane == nil || !pane.IsTerminal() {
+		return
+	}
+	s.LastTerminalPane = &PaneLocation{
+		WorkspaceIdx: s.ActiveWorkspace,
+		TabIdx:       ws.ActiveTab,
+		PaneID:       pane.ID,
+		TerminalAddr: pane.TerminalAddr,
+	}
+}
+
+// ResolveLastTerminalPane locates the last active PaneTerminal (or any live terminal pane
+// in the current tab, then current workspace, then across all workspaces as fallback) without changing focus.
+func (s *AppState) ResolveLastTerminalPane() (PaneLocation, *Pane, bool) {
+	if s.LastTerminalPane != nil {
+		t := *s.LastTerminalPane
+		if t.WorkspaceIdx >= 0 && t.WorkspaceIdx < len(s.Workspaces) {
+			ws := s.Workspaces[t.WorkspaceIdx]
+			if t.TabIdx >= 0 && t.TabIdx < len(ws.Tabs) {
+				tab := ws.Tabs[t.TabIdx]
+				if tab != nil && tab.Layout != nil && tab.Layout.Contains(t.PaneID) {
+					if p := tab.Panes[t.PaneID]; p != nil && p.IsTerminal() {
+						return t, p, true
+					}
+				}
+			}
+		}
+		if t.TerminalAddr != "" {
+			if loc, p, ok := s.FindPaneByTerminal(t.TerminalAddr); ok && p != nil && p.IsTerminal() {
+				return loc, p, true
+			}
+		}
+	}
+	if loc, p, ok := s.ResolveLastTerminalPaneInCurrentWorkspace(); ok {
+		return loc, p, true
+	}
+	// Fallback 3: any terminal pane in any workspace.
+	for wi, ws := range s.Workspaces {
+		for ti, tab := range ws.Tabs {
+			if tab == nil || tab.Layout == nil {
+				continue
+			}
+			for _, pid := range tab.Layout.PaneIDs() {
+				if p := tab.Panes[pid]; p != nil && p.IsTerminal() {
+					return PaneLocation{
+						WorkspaceIdx: wi,
+						TabIdx:       ti,
+						PaneID:       pid,
+						TerminalAddr: p.TerminalAddr,
+					}, p, true
+				}
+			}
+		}
+	}
+	return PaneLocation{}, nil, false
+}
+
+// ResolveLastTerminalPaneInCurrentWorkspace prefers LastTerminalPane when it lives in the
+// active workspace, then falls back to any terminal pane in the current tab, then current workspace.
+func (s *AppState) ResolveLastTerminalPaneInCurrentWorkspace() (PaneLocation, *Pane, bool) {
+	if s.LastTerminalPane != nil && s.LastTerminalPane.WorkspaceIdx == s.ActiveWorkspace {
+		t := *s.LastTerminalPane
+		if t.WorkspaceIdx >= 0 && t.WorkspaceIdx < len(s.Workspaces) {
+			ws := s.Workspaces[t.WorkspaceIdx]
+			if t.TabIdx >= 0 && t.TabIdx < len(ws.Tabs) {
+				tab := ws.Tabs[t.TabIdx]
+				if tab != nil && tab.Layout != nil && tab.Layout.Contains(t.PaneID) {
+					if p := tab.Panes[t.PaneID]; p != nil && p.IsTerminal() {
+						return t, p, true
+					}
+				}
+			}
+		}
+	}
+	// Fallback 1: any terminal pane in the current tab.
+	if ws, tab, _ := s.FocusedPane(); ws != nil && tab != nil && tab.Layout != nil {
+		for _, pid := range tab.Layout.PaneIDs() {
+			if p := tab.Panes[pid]; p != nil && p.IsTerminal() {
+				return PaneLocation{
+					WorkspaceIdx: s.ActiveWorkspace,
+					TabIdx:       ws.ActiveTab,
+					PaneID:       pid,
+					TerminalAddr: p.TerminalAddr,
+				}, p, true
+			}
+		}
+	}
+	// Fallback 2: any terminal pane in the current workspace.
+	if ws := s.CurrentWorkspace(); ws != nil {
+		for ti, tab := range ws.Tabs {
+			if tab == nil || tab.Layout == nil {
+				continue
+			}
+			for _, pid := range tab.Layout.PaneIDs() {
+				if p := tab.Panes[pid]; p != nil && p.IsTerminal() {
+					return PaneLocation{
+						WorkspaceIdx: s.ActiveWorkspace,
+						TabIdx:       ti,
+						PaneID:       pid,
+						TerminalAddr: p.TerminalAddr,
+					}, p, true
+				}
+			}
+		}
+	}
+	return PaneLocation{}, nil, false
+}
+
+// FocusLastTerminalPane returns focus to the last active PaneTerminal, preferring the
+// current workspace before falling back to other workspaces.
+func (s *AppState) FocusLastTerminalPane() bool {
+	if loc, _, ok := s.ResolveLastTerminalPaneInCurrentWorkspace(); ok {
+		return s.FocusLocation(loc)
+	}
+	loc, _, ok := s.ResolveLastTerminalPane()
+	if !ok {
+		return false
+	}
+	return s.FocusLocation(loc)
 }
 
 // MarkFocusedSeen clears unseen status markers and unread alerts on the currently focused pane.
@@ -976,10 +1208,13 @@ func (s *AppState) MarkFocusedSeen() {
 
 // FindPaneByTerminal finds the workspace/tab/pane bound to a herdr-core terminal address.
 func (s *AppState) FindPaneByTerminal(addr string) (PaneLocation, *Pane, bool) {
+	if addr == "" {
+		return PaneLocation{}, nil, false
+	}
 	for wi, ws := range s.Workspaces {
 		for ti, tab := range ws.Tabs {
 			for pid, pane := range tab.Panes {
-				if pane.TerminalAddr == addr {
+				if pane != nil && !pane.IsWidget() && pane.TerminalAddr == addr {
 					return PaneLocation{
 						WorkspaceIdx: wi,
 						TabIdx:       ti,
@@ -1270,6 +1505,21 @@ func (s *AppState) BuildLSSnapshot(liveTUI bool) control.LSSnapshot {
 			for _, pid := range ids {
 				p := tab.Panes[pid]
 				if p == nil {
+					continue
+				}
+				if p.IsWidget() {
+					wName := strings.TrimSpace(p.CustomName)
+					if wName == "" {
+						wName = WidgetTitle(p.Widget)
+					}
+					tv.Panes = append(tv.Panes, control.PaneView{
+						PaneID:  "p" + strconv.FormatUint(uint64(pid), 10),
+						Kind:    string(PaneWidget),
+						Widget:  string(p.Widget),
+						Name:    wName,
+						Focused: wi == s.ActiveWorkspace && ti == ws.ActiveTab && pid == tab.Layout.Focus,
+						Cwd:     p.LastKnownCwd,
+					})
 					continue
 				}
 				t := s.Terminals[p.TerminalAddr]
@@ -1870,7 +2120,36 @@ func (s *AppState) BuildLauncherItems(installed map[string]bool, query string) [
 		}
 	}
 
-	// 4. Uninstalled agents (show up to 2 when unfiltered, like herdr-app, or all matches when searching).
+	// 4. Built-in native widgets (opened inside PaneWidget leaves).
+	widgetSpecs := []struct {
+		kind WidgetKind
+		desc string
+	}{
+		{WidgetSpaces, "widget · workspace & tab tree"},
+		{WidgetHerd, "widget · agent fleet monitor"},
+		{WidgetFiles, "widget · file tree & preview"},
+		{WidgetChanges, "widget · git changes & history"},
+		{WidgetBoard, "widget · 4-column agent board"},
+	}
+	for _, ws := range widgetSpecs {
+		title := WidgetTitle(ws.kind)
+		if matches(title, string(ws.kind), ws.desc, "widget") {
+			items = append(items, LauncherItem{
+				Kind:        "widget",
+				Key:         "widget:" + string(ws.kind),
+				Name:        title,
+				Description: ws.desc,
+				Program: programs.Info{
+					Key:         "widget:" + string(ws.kind),
+					Name:        title,
+					UnicodeIcon: WidgetIcon(ws.kind),
+				},
+				Installed: true,
+			})
+		}
+	}
+
+	// 5. Uninstalled agents (show up to 2 when unfiltered, like herdr-app, or all matches when searching).
 	uninstalledShown := 0
 	for _, a := range uninstalled {
 		if q == "" && uninstalledShown >= 2 {

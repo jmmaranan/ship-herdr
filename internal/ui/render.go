@@ -115,7 +115,9 @@ type ViewGeometry struct {
 
 	Panes          []layout.PaneRect
 	PaneHeaderHits []PaneHeaderHit
+	PaneActionHits []PaneActionHit
 	PaneInboxHits  []PaneInboxHit
+	WidgetPanes    map[layout.PaneID]*WidgetPaneGeometry
 	SplitBorders   []layout.SplitBorder
 	PaneIndex      int
 	PaneCount      int
@@ -2048,6 +2050,8 @@ func Render(
 
 	var drawerCurX, drawerCurY int
 	var drawerCurVis bool
+	var widgetCurX, widgetCurY int
+	var widgetCurVis bool
 	overlayDrawer := geom.DrawerOpen && geom.DrawerDock == DockNone
 	if geom.MobileInboxOpen {
 		renderTabBar(screen, st, geom, cfg, pal, now)
@@ -2062,7 +2066,7 @@ func Render(
 		renderTabBar(screen, st, geom, cfg, pal, now)
 		clearTabBarGap()
 		if !overlayDrawer && !geom.TerminalArea.Empty() {
-			RenderPanesAt(screen, st, vts, geom, cfg, pal, now)
+			widgetCurX, widgetCurY, widgetCurVis = renderPanesIntoGeom(screen, st, vts, &geom, cfg, pal, now)
 		}
 		if geom.DrawerOpen && !geom.DrawerRect.Empty() {
 			vm := buildDrawerViewModel(st, cfg, geom.IsMobile, geom.DrawerDock)
@@ -2116,6 +2120,12 @@ func Render(
 		}
 	} else if geom.MobileInboxOpen || geom.PanelZoom != "" || (geom.DrawerOpen && geom.DrawerRect == geom.TerminalArea) || st.Mode == state.ModeCopy || st.Mode == state.ModeNavigate || st.Mode == state.ModeResize {
 		screen.HideCursor()
+	} else if _, _, fp := st.FocusedPane(); fp != nil && fp.IsWidget() {
+		if widgetCurVis {
+			screen.ShowCursor(widgetCurX, widgetCurY)
+		} else {
+			screen.HideCursor()
+		}
 	} else {
 		positionPaneCursor(screen, geom, vts)
 	}

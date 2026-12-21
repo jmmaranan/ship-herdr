@@ -143,7 +143,7 @@ func (a *App) reconnectLoop(ctx context.Context) {
 			continue
 		}
 
-		docRes, docErr := newClient.DocGet(attemptCtx, state.DocName, "")
+		docRes, docErr := newClient.DocGet(attemptCtx, state.EffectiveDocName(), "")
 		machines, _ := newClient.ListMachines(attemptCtx)
 		templates, _ := newClient.ListTemplates(attemptCtx)
 		herdrAppDocs := a.fetchAllHerdrAppDocs(attemptCtx, newClient, machines)

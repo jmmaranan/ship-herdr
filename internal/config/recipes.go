@@ -7,11 +7,38 @@ import (
 	"strings"
 )
 
+// ValidWidgetKinds returns the canonical built-in widget kinds allowed in PaneWidget leaves,
+// recipes, and `ship tab --widget` / `ship split --widget`.
+func ValidWidgetKinds() []string {
+	return []string{"spaces", "herd", "files", "changes", "board"}
+}
+
+// NormalizeWidgetKind validates and normalizes a widget kind string.
+func NormalizeWidgetKind(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "spaces":
+		return "spaces", true
+	case "herd":
+		return "herd", true
+	case "files":
+		return "files", true
+	case "changes":
+		return "changes", true
+	case "board":
+		return "board", true
+	default:
+		return "", false
+	}
+}
+
 // RecipePaneConfig describes one pane inside a workspace layout recipe tab.
 // Pane 0 creates the tab; subsequent panes split Target (0-based index of an
 // earlier pane in the same tab, defaulting to 0) along Split ("vertical"|"horizontal").
+// Widget ("spaces"|"herd"|"files"|"changes"|"board") creates a native PaneWidget leaf
+// and is mutually exclusive with Command/Agent/Model/Args/Task.
 type RecipePaneConfig struct {
 	Name    string   `toml:"name,omitempty" json:"name,omitempty"`
+	Widget  string   `toml:"widget,omitempty" json:"widget,omitempty"`
 	Command string   `toml:"command,omitempty" json:"command,omitempty"`
 	Agent   string   `toml:"agent,omitempty" json:"agent,omitempty"`
 	Model   string   `toml:"model,omitempty" json:"model,omitempty"`
@@ -60,6 +87,7 @@ func (r RecipeConfig) Normalize() RecipeConfig {
 			for pi, pane := range tab.Panes {
 				np := RecipePaneConfig{
 					Name:    strings.TrimSpace(pane.Name),
+					Widget:  strings.ToLower(strings.TrimSpace(pane.Widget)),
 					Command: strings.TrimSpace(pane.Command),
 					Agent:   strings.TrimSpace(pane.Agent),
 					Model:   strings.TrimSpace(pane.Model),
@@ -129,6 +157,14 @@ func (r RecipeConfig) Validate() error {
 			return fmt.Errorf("recipe %q tab %d must define at least one pane", r.Name, ti+1)
 		}
 		for pi, pane := range tab.Panes {
+			if w := strings.TrimSpace(pane.Widget); w != "" {
+				if _, ok := NormalizeWidgetKind(w); !ok {
+					return fmt.Errorf("recipe %q tab %d pane %d has invalid widget %q (want %s)", r.Name, ti+1, pi+1, pane.Widget, strings.Join(ValidWidgetKinds(), "|"))
+				}
+				if strings.TrimSpace(pane.Agent) != "" || strings.TrimSpace(pane.Command) != "" || strings.TrimSpace(pane.Model) != "" || strings.TrimSpace(pane.Task) != "" || len(pane.Args) > 0 {
+					return fmt.Errorf("recipe %q tab %d pane %d cannot combine widget %q with agent, command, model, args, or task", r.Name, ti+1, pi+1, pane.Widget)
+				}
+			}
 			if pi == 0 {
 				continue
 			}

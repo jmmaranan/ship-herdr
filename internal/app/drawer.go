@@ -31,14 +31,39 @@ func decodeExecOutput(encoded string) string {
 	return encoded
 }
 
+func (a *App) targetTerminalPane() (state.PaneLocation, *state.Pane, bool) {
+	ws, _, pane := a.state.FocusedPane()
+	if pane != nil && pane.IsTerminal() && pane.TerminalAddr != "" {
+		return state.PaneLocation{
+			WorkspaceIdx: a.state.ActiveWorkspace,
+			TabIdx:       ws.ActiveTab,
+			PaneID:       pane.ID,
+			TerminalAddr: pane.TerminalAddr,
+		}, pane, true
+	}
+	return a.state.ResolveLastTerminalPaneInCurrentWorkspace()
+}
+
 func (a *App) drawerTarget() (rootDir, machine string) {
 	ws, _, pane := a.state.FocusedPane()
 	if ws != nil {
 		machine = ws.Machine
 	}
+	// When a widget pane is focused, resolve the directory from the last active terminal
+	// in this workspace so clicking between terminal and Files/Changes never flips rootDir.
+	if pane != nil && pane.IsWidget() {
+		if _, tp, ok := a.state.ResolveLastTerminalPaneInCurrentWorkspace(); ok && tp != nil {
+			if t := a.state.Terminals[tp.TerminalAddr]; t != nil {
+				rootDir = strings.TrimSpace(t.EffectiveCwd())
+			}
+			if rootDir == "" {
+				rootDir = strings.TrimSpace(tp.LastKnownCwd)
+			}
+		}
+	}
 	// Prefer the focused pane's live CWD (so `cd` into a repo or subfolder updates Code live),
 	// falling back to the workspace directory and InitialCwd.
-	if pane != nil {
+	if rootDir == "" && pane != nil {
 		if t := a.state.Terminals[pane.TerminalAddr]; t != nil {
 			rootDir = strings.TrimSpace(t.EffectiveCwd())
 		}
@@ -265,7 +290,7 @@ func (a *App) closeDrawer(ctx context.Context) {
 }
 
 func (a *App) syncDrawerWorkspace(ctx context.Context) {
-	if !a.state.Drawer.Open {
+	if !a.state.Drawer.Open && !a.hasVisibleFilesOrChangesWidget() {
 		return
 	}
 	rootDir, machine := a.drawerTarget()
@@ -416,13 +441,13 @@ func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
 // status surfaces: even on the FILES tab in tabbed mode, the drawer renders both the
 // CHANGES (N) tab badge in its header and per-file git status markers (M/?/A) in the tree.
 func (a *App) isDrawerChangesVisible() bool {
-	return a.state != nil && a.state.Drawer.Open
+	return a.state != nil && (a.state.Drawer.Open || a.hasVisibleFilesOrChangesWidget())
 }
 
 // syncDrawerChangesIfStale triggers a quiet CHANGES refresh whenever WorkspaceGit for
 // the active workspace has diverged from the drawer's last InspectRepo snapshot.
 func (a *App) syncDrawerChangesIfStale(ctx context.Context) {
-	if a.state == nil || !a.state.Drawer.Open {
+	if a.state == nil || (!a.state.Drawer.Open && !a.hasVisibleFilesOrChangesWidget()) {
 		return
 	}
 	ws := a.state.CurrentWorkspace()
@@ -1371,13 +1396,16 @@ func (a *App) insertDrawerAgentRef(ctx context.Context) {
 		a.state.SetToast("No file selected", true, 1800*time.Millisecond)
 		return
 	}
-	_, _, pane := a.state.FocusedPane()
-	if pane == nil {
-		a.state.SetToast("No active terminal pane", true, 1800*time.Millisecond)
+	loc, pane, ok := a.targetTerminalPane()
+	if !ok || pane == nil {
+		a.state.SetToast("No terminal in this workspace", true, 1800*time.Millisecond)
 		return
 	}
 	ref := workspace.FormatAgentRef(relPath, line, 0)
 	a.bracketPasteToPane(pane.ID, ref+" ")
+	if _, _, fp := a.state.FocusedPane(); fp != nil && fp.IsWidget() {
+		a.state.FocusLocation(loc)
+	}
 	a.state.Mode = state.ModeNormal
 	if a.geom.IsMobile {
 		a.state.Drawer.Open = false
@@ -1468,9 +1496,9 @@ func (a *App) putDrawerFileToPane(ctx context.Context) {
 		a.state.SetToast("No workspace directory loaded", true, 2*time.Second)
 		return
 	}
-	_, _, pane := a.state.FocusedPane()
-	if pane == nil || pane.TerminalAddr == "" {
-		a.state.SetToast("No active terminal pane", true, 2*time.Second)
+	loc, pane, ok := a.targetTerminalPane()
+	if !ok || pane == nil || pane.TerminalAddr == "" {
+		a.state.SetToast("No terminal in this workspace", true, 2*time.Second)
 		return
 	}
 	c := a.currentClient()
@@ -1501,6 +1529,9 @@ func (a *App) putDrawerFileToPane(ctx context.Context) {
 				a.reportRuntimeError("put", "Send file failed: "+err.Error(), err, 3500*time.Millisecond)
 			} else {
 				a.bracketPasteToPane(paneID, formatPutPastePath(res.Path)+" ")
+				if _, _, fp := a.state.FocusedPane(); fp != nil && fp.IsWidget() {
+					a.state.FocusLocation(loc)
+				}
 				a.state.Mode = state.ModeNormal
 				if a.geom.IsMobile {
 					a.state.Drawer.Open = false
@@ -1516,9 +1547,9 @@ func (a *App) putDrawerFileToPane(ctx context.Context) {
 
 // openPutFileModal opens a path input dialog to upload any local file to the focused pane via hc terminal.put.
 func (a *App) openPutFileModal() {
-	_, _, pane := a.state.FocusedPane()
-	if pane == nil || pane.TerminalAddr == "" {
-		a.state.SetToast("No active terminal pane", true, 2200*time.Millisecond)
+	_, pane, ok := a.targetTerminalPane()
+	if !ok || pane == nil || pane.TerminalAddr == "" {
+		a.state.SetToast("No terminal in this workspace", true, 2200*time.Millisecond)
 		return
 	}
 	name := pane.TerminalAddr

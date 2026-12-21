@@ -97,6 +97,33 @@ func (a *App) launchItem(ctx context.Context, item state.LauncherItem, target st
 		a.launchTemplateAsync(ctx, item.Name, target, taskPrompt)
 		return
 	}
+	if item.Kind == "widget" {
+		raw := strings.TrimPrefix(item.Key, "widget:")
+		wk, ok := state.ParseWidgetKind(raw)
+		if !ok {
+			a.state.SetToast("Unknown widget: "+raw, true, 3*time.Second)
+			return
+		}
+		ws, tab, cur := a.state.FocusedPane()
+		if ws == nil {
+			a.state.SetToast("Open a workspace first", true, 3*time.Second)
+			return
+		}
+		switch target {
+		case "split-v":
+			if tab != nil && cur != nil {
+				a.state.SplitWidgetPaneWithFocus(a.state.ActiveWorkspace, ws.ActiveTab, cur.ID, layout.SplitVertical, wk, true)
+			}
+		case "split-h":
+			if tab != nil && cur != nil {
+				a.state.SplitWidgetPaneWithFocus(a.state.ActiveWorkspace, ws.ActiveTab, cur.ID, layout.SplitHorizontal, wk, true)
+			}
+		default:
+			a.state.AddWidgetTabWithFocus(a.state.ActiveWorkspace, "", wk, true)
+		}
+		a.recomputeAndSync(ctx)
+		return
+	}
 	machine := ""
 	if ws := a.state.CurrentWorkspace(); ws != nil {
 		machine = ws.Machine

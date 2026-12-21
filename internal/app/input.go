@@ -133,6 +133,12 @@ func (a *App) handlePastedText(text string) bool {
 		a.rebuildDrawerTreeEntries()
 		return true
 	}
+	if a.state.Mode == state.ModeNormal {
+		if wp := a.focusedWidgetPane(); wp != nil {
+			clean := strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", "")
+			return a.handleWidgetPanePaste(wp, clean)
+		}
+	}
 	// Bracketed paste to focused terminal.
 	payload := append([]byte("\x1b[200~"), []byte(text)...)
 	payload = append(payload, []byte("\x1b[201~")...)
@@ -185,11 +191,21 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		return true
 	}
 
-	// 3. Normal mode: check prefix trigger, then direct bindings, else forward to terminal.
+	// 3. Normal mode: check prefix trigger, then focused PaneWidget, then direct bindings, else forward to terminal.
 	if a.keymap.MatchesPrefix(ev) {
 		_ = a.flushPendingKeys()
 		a.enterPrefixMode()
 		return true
+	}
+	if wp := a.focusedWidgetPane(); wp != nil {
+		_ = a.flushPendingKeys()
+		if !a.widgetPaneHasActiveTextInput(wp) {
+			if b, ok := a.keymap.MatchDirect(ev); ok {
+				a.executeBinding(ctx, b)
+				return true
+			}
+		}
+		return a.handleWidgetPaneKey(ctx, wp, ev)
 	}
 	if b, ok := a.keymap.MatchDirect(ev); ok {
 		_ = a.flushPendingKeys()
@@ -581,6 +597,10 @@ func (a *App) executeBindingWithPrevMode(ctx context.Context, b config.Binding, 
 		}
 	case config.ActionKeepToggle:
 		if _, _, pane := a.state.FocusedPane(); pane != nil {
+			if pane.IsWidget() || pane.TerminalAddr == "" {
+				a.state.SetToast("Cannot toggle keep on a widget pane", true, 2*time.Second)
+				return
+			}
 			if c := a.currentClient(); c != nil {
 				nextKeep := true
 				if t := a.state.Terminals[pane.TerminalAddr]; t != nil {
@@ -1422,7 +1442,7 @@ func (a *App) handleResizeModeKey(ctx context.Context, ev *tcell.EventKey) {
 
 func (a *App) enterCopyMode() {
 	_, _, pane := a.state.FocusedPane()
-	if pane == nil {
+	if pane == nil || pane.IsWidget() {
 		return
 	}
 	pvt := a.PaneVT(pane.ID)

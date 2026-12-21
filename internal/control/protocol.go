@@ -104,6 +104,8 @@ type TabView struct {
 
 type PaneView struct {
 	PaneID         string             `json:"pane_id"`
+	Kind           string             `json:"kind,omitempty"`
+	Widget         string             `json:"widget,omitempty"`
 	Terminal       string             `json:"terminal"`
 	Name           string             `json:"name,omitempty"`
 	TermName       string             `json:"term_name,omitempty"`
@@ -259,6 +261,7 @@ func BuiltinCommands() []CommandSpec {
 				{Name: "space", Type: "string", Description: "Target workspace name, ID, or 1-based index"},
 				{Name: "name", Type: "string", Description: "Explicit tab name (empty = auto-inherit from agent/title)"},
 				{Name: "folder", Type: "string", Description: "Working directory override"},
+				{Name: "widget", Type: "string", Description: "Native widget pane kind (spaces|herd|files|changes|board); mutually exclusive with argv/model/task/wrap_agent"},
 				{Name: "argv", Type: "string[]", Description: "Command/agent argv to run instead of default shell"},
 				{Name: "model", Type: "string", Description: "Optional model ID passed via --model to launched agent"},
 				{Name: "task", Type: "string", Description: "Optional initial prompt passed to launched agent/template"},
@@ -314,6 +317,7 @@ func BuiltinCommands() []CommandSpec {
 				{Name: "pane", Type: "string", Description: "Target pane ID (e.g. p3) or terminal address"},
 				{Name: "terminal", Type: "string", Description: "Target terminal address or name"},
 				{Name: "folder", Type: "string", Description: "Working directory override"},
+				{Name: "widget", Type: "string", Description: "Native widget pane kind (spaces|herd|files|changes|board); mutually exclusive with argv/model/task/wrap_agent"},
 				{Name: "argv", Type: "string[]", Description: "Command/agent argv to run"},
 				{Name: "model", Type: "string", Description: "Optional model ID passed via --model to launched agent"},
 				{Name: "task", Type: "string", Description: "Optional initial prompt passed to launched agent/template"},

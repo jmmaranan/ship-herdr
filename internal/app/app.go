@@ -855,7 +855,7 @@ func (a *App) bootstrap(ctx context.Context) error {
 	a.state.EventSeq = sub.Initial.Seq
 
 	// Load persisted layout documents: ship-herdr + herdr-app (local & remote machines).
-	docRes, err := c.DocGet(ctx, state.DocName, "")
+	docRes, err := c.DocGet(ctx, state.EffectiveDocName(), "")
 	if err == nil {
 		a.state.DocVersion = docRes.Version
 	}
@@ -1138,6 +1138,21 @@ func (a *App) recomputeLayoutGeometry() {
 	if !a.geom.CodeRailRect.Empty() && a.geom.CodeRailRect == prevGeom.CodeRailRect {
 		a.geom.CodeRailButtons = prevGeom.CodeRailButtons
 	}
+	if len(a.geom.Panes) > 0 && len(a.geom.Panes) == len(prevGeom.Panes) {
+		same := true
+		for i := range a.geom.Panes {
+			if a.geom.Panes[i].ID != prevGeom.Panes[i].ID ||
+				a.geom.Panes[i].Rect != prevGeom.Panes[i].Rect ||
+				a.geom.Panes[i].IsFocused != prevGeom.Panes[i].IsFocused {
+				same = false
+				break
+			}
+		}
+		if same {
+			a.geom.WidgetPanes = prevGeom.WidgetPanes
+			a.geom.PaneActionHits = prevGeom.PaneActionHits
+		}
+	}
 	a.scheduleSnoozeWake()
 }
 
@@ -1155,6 +1170,11 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 	if tab == nil {
 		return
 	}
+	if a.state.Mode == state.ModeNormal && tab.Layout != nil {
+		if fp := tab.Panes[tab.Layout.Focus]; fp != nil && fp.IsTerminal() {
+			a.state.RecordLastTerminalFocused()
+		}
+	}
 
 	visible := make(map[layout.PaneID]struct{}, len(a.geom.Panes))
 	for _, pr := range a.geom.Panes {
@@ -1164,7 +1184,7 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 	// Iterate in deterministic slice order so side-by-side panes sync in consistent order.
 	for _, pr := range a.geom.Panes {
 		pane := tab.Panes[pr.ID]
-		if pane == nil || pane.TerminalAddr == "" {
+		if pane == nil || pane.IsWidget() || pane.TerminalAddr == "" {
 			continue
 		}
 		cols := maxInt(1, pr.Inner.W)
@@ -1273,7 +1293,7 @@ func (a *App) sendToFocused(data []byte) bool {
 		return false
 	}
 	_, tab, pane := a.state.FocusedPane()
-	if pane == nil {
+	if pane == nil || pane.IsWidget() {
 		return false
 	}
 	if tab != nil && tab.Broadcast && !tab.Zoomed && len(a.geom.Panes) > 1 {

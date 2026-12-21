@@ -99,12 +99,14 @@ func renderMirroredDrawer(
 	}
 
 	dock := vm.Dock
-	if dock == DockNone && !vm.Mobile {
+	if vm.EmbedInPane {
+		dock = DockNone
+	} else if dock == DockNone && !vm.Mobile {
 		dock = DockRight
 	}
 
 	boxed, padX := false, 0
-	if !vm.Mobile {
+	if !vm.Mobile && !vm.EmbedInPane {
 		boxed, padX = panelBoxInsets(rect)
 	}
 	inner := rect

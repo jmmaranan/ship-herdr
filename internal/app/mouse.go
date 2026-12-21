@@ -270,6 +270,11 @@ func (a *App) tryForwardPaneMousePress(ctx context.Context, x, y int, btn tcell.
 		if !pr.Inner.Contains(x, y) {
 			continue
 		}
+		if tab := a.state.CurrentTab(); tab != nil {
+			if pane := tab.Panes[pr.ID]; pane != nil && pane.IsWidget() {
+				return false, false
+			}
+		}
 		pvt := a.PaneVT(pr.ID)
 		if pvt == nil || pvt.IsScrolled() || !pvt.MouseTrackingEnabled() {
 			return false, false
@@ -331,6 +336,11 @@ func (a *App) tryForwardPaneMouseHover(x, y int, mods tcell.ModMask) {
 		if !pr.Inner.Contains(x, y) {
 			continue
 		}
+		if tab := a.state.CurrentTab(); tab != nil {
+			if pane := tab.Panes[pr.ID]; pane != nil && pane.IsWidget() {
+				return
+			}
+		}
 		pvt := a.PaneVT(pr.ID)
 		if pvt == nil || pvt.IsScrolled() || !pvt.MouseAnyMotionEnabled() {
 			a.mouseHoverPane = 0
@@ -361,6 +371,11 @@ func (a *App) tryForwardPaneMouseWheel(x, y int, firstDir, horiz bool, mods tcel
 	for _, pr := range a.geom.Panes {
 		if !pr.Inner.Contains(x, y) {
 			continue
+		}
+		if tab := a.state.CurrentTab(); tab != nil {
+			if pane := tab.Panes[pr.ID]; pane != nil && pane.IsWidget() {
+				return false
+			}
 		}
 		pvt := a.PaneVT(pr.ID)
 		if pvt == nil || pvt.IsScrolled() {
@@ -1042,6 +1057,13 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	}
 
 	// 7b. Click/tap focused pane's title / '▾' arrow -> open Pane List / Menu modal near '▾'.
+	for _, hit := range a.geom.PaneActionHits {
+		if hit.Rect.Contains(x, y) {
+			a.handlePaneActionClick(ctx, hit)
+			return
+		}
+	}
+
 	for _, hit := range a.geom.PaneHeaderHits {
 		if hit.Rect.Contains(x, y) {
 			a.openPaneListModal(hit.PaneID)
@@ -1059,6 +1081,12 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 					a.state.MarkFocusedSeen()
 					a.state.StateDirty = true
 					a.recomputeAndSync(ctx)
+				}
+				if pane := tab.Panes[pr.ID]; pane != nil && pane.IsWidget() {
+					if pr.Inner.Contains(x, y) {
+						a.handleWidgetPaneMouse(ctx, pane, x, y, tcell.Button1, mods)
+					}
+					return
 				}
 			}
 			if pr.Inner.Contains(x, y) {
@@ -1889,6 +1917,11 @@ func (a *App) handleMouseWheel(x, y int, up bool, mods tcell.ModMask) bool {
 	for _, pr := range a.geom.Panes {
 		if !pr.Inner.Contains(x, y) {
 			continue
+		}
+		if tab := a.state.CurrentTab(); tab != nil {
+			if pane := tab.Panes[pr.ID]; pane != nil && pane.IsWidget() {
+				return a.handleWidgetPaneWheel(pane, x, y, up)
+			}
 		}
 		pvt := a.PaneVT(pr.ID)
 		if pvt == nil {

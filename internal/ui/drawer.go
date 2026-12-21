@@ -39,6 +39,7 @@ const (
 // without coupling package ui to internal/state.
 type DrawerViewModel struct {
 	PanelMode        string        // "split" (mirrored FILES + CHANGES), "tabbed", or "" (legacy tabbed+stacked)
+	EmbedInPane      bool          // true when rendered inside a PaneWidget frame (no outer box/resize handle)
 	PanelFocused     bool          // true when the Code panel holds keyboard focus (ModeDrawer)
 	PanelZoomed      bool          // true when the Code panel is desktop group-zoomed full-width
 	SplitRatio       float64       // FILES vs CHANGES split ratio in split mode (0.15..0.85)

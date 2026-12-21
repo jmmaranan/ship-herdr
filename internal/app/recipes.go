@@ -105,51 +105,96 @@ func (a *App) LaunchRecipeWithTask(ctx context.Context, recipe config.RecipeConf
 		}
 		tabName := expandRecipeLabel(tabSpec.Name, globalTask, 28)
 		p0Spec := tabSpec.Panes[0]
-		allowDefault0 := globalTask != "" && !hasExplicitPlaceholder && !defaultTaskApplied
-		p0Cwd, p0Argv, p0Line, usedDefault0 := resolveRecipePaneCommandWithTask(p0Spec, baseCwd, machine, globalTask, allowDefault0)
-		if usedDefault0 {
-			defaultTaskApplied = true
-		}
-
 		tabID := a.state.NewSharedTabID(machine)
 		if !here && ti == 0 {
 			spaceID = a.state.NewSharedSpaceID(machine)
-		}
-
-		term0, err := a.spawnTerminalFor(ctx, p0Cwd, machine, spaceID, tabID, p0Argv, p0Line, cols, rows)
-		if err != nil {
-			return fmt.Errorf("recipe %q tab %d pane 1: %w", norm.Name, ti+1, err)
 		}
 
 		var (
 			tab       *state.Tab
 			pane0     *state.Pane
 			curTabIdx int
+			p0Cwd     string
 		)
-		if !here && ti == 0 {
-			wsName := norm.Name
-			var ws *state.Workspace
-			ws, tab, pane0 = a.state.AddWorkspaceWithFocus(wsName, baseCwd, machine, term0.Address, true)
-			if ws != nil {
-				ws.SourceSpaceID = spaceID
+		if p0Spec.Widget != "" {
+			wk, ok := state.ParseWidgetKind(p0Spec.Widget)
+			if !ok {
+				return fmt.Errorf("recipe %q tab %d pane 1: invalid widget %q", norm.Name, ti+1, p0Spec.Widget)
 			}
-			if tab != nil {
-				tab.SourceTabID = tabID
-				if tabName != "" {
-					tab.Name = tabName
-					tab.CustomName = true
+			p0Cwd = strings.TrimSpace(p0Spec.Cwd)
+			if p0Cwd == "" {
+				p0Cwd = baseCwd
+			}
+			if !here && ti == 0 {
+				var ws *state.Workspace
+				ws, tab, pane0 = a.state.AddWorkspaceWithFocus(norm.Name, baseCwd, machine, "", true)
+				if ws != nil {
+					ws.SourceSpaceID = spaceID
+				}
+				if pane0 != nil {
+					pane0.Kind = state.PaneWidget
+					pane0.Widget = wk
+					pane0.TerminalAddr = ""
+				}
+				if tab != nil {
+					tab.SourceTabID = tabID
+					if tabName != "" {
+						tab.Name = tabName
+						tab.CustomName = true
+					}
+				}
+				wsIdx = a.state.ActiveWorkspace
+				curTabIdx = 0
+			} else {
+				focusTab := firstTabIdx < 0
+				tab, pane0 = a.state.AddWidgetTabWithFocus(wsIdx, tabName, wk, focusTab)
+				if tab != nil {
+					tab.SourceTabID = tabID
+				}
+				if wsIdx >= 0 && wsIdx < len(a.state.Workspaces) {
+					curTabIdx = len(a.state.Workspaces[wsIdx].Tabs) - 1
 				}
 			}
-			wsIdx = a.state.ActiveWorkspace
-			curTabIdx = 0
 		} else {
-			focusTab := firstTabIdx < 0
-			tab, pane0 = a.state.AddTabWithFocus(wsIdx, tabName, term0.Address, focusTab)
-			if tab != nil {
-				tab.SourceTabID = tabID
+			allowDefault0 := globalTask != "" && !hasExplicitPlaceholder && !defaultTaskApplied
+			var p0Argv []string
+			var p0Line string
+			var usedDefault0 bool
+			p0Cwd, p0Argv, p0Line, usedDefault0 = resolveRecipePaneCommandWithTask(p0Spec, baseCwd, machine, globalTask, allowDefault0)
+			if usedDefault0 {
+				defaultTaskApplied = true
 			}
-			if wsIdx >= 0 && wsIdx < len(a.state.Workspaces) {
-				curTabIdx = len(a.state.Workspaces[wsIdx].Tabs) - 1
+
+			term0, err := a.spawnTerminalFor(ctx, p0Cwd, machine, spaceID, tabID, p0Argv, p0Line, cols, rows)
+			if err != nil {
+				return fmt.Errorf("recipe %q tab %d pane 1: %w", norm.Name, ti+1, err)
+			}
+
+			if !here && ti == 0 {
+				wsName := norm.Name
+				var ws *state.Workspace
+				ws, tab, pane0 = a.state.AddWorkspaceWithFocus(wsName, baseCwd, machine, term0.Address, true)
+				if ws != nil {
+					ws.SourceSpaceID = spaceID
+				}
+				if tab != nil {
+					tab.SourceTabID = tabID
+					if tabName != "" {
+						tab.Name = tabName
+						tab.CustomName = true
+					}
+				}
+				wsIdx = a.state.ActiveWorkspace
+				curTabIdx = 0
+			} else {
+				focusTab := firstTabIdx < 0
+				tab, pane0 = a.state.AddTabWithFocus(wsIdx, tabName, term0.Address, focusTab)
+				if tab != nil {
+					tab.SourceTabID = tabID
+				}
+				if wsIdx >= 0 && wsIdx < len(a.state.Workspaces) {
+					curTabIdx = len(a.state.Workspaces[wsIdx].Tabs) - 1
+				}
 			}
 		}
 
@@ -178,17 +223,33 @@ func (a *App) LaunchRecipeWithTask(ctx context.Context, recipe config.RecipeConf
 			if pSpec.Split == "horizontal" {
 				dir = layout.SplitHorizontal
 			}
-			allowDefaultN := globalTask != "" && !hasExplicitPlaceholder && !defaultTaskApplied
-			pCwd, pArgv, pLine, usedDefaultN := resolveRecipePaneCommandWithTask(pSpec, baseCwd, machine, globalTask, allowDefaultN)
-			if usedDefaultN {
-				defaultTaskApplied = true
+			var newPane *state.Pane
+			var pCwd string
+			if pSpec.Widget != "" {
+				wk, ok := state.ParseWidgetKind(pSpec.Widget)
+				if !ok {
+					return fmt.Errorf("recipe %q tab %d pane %d: invalid widget %q", norm.Name, ti+1, pi+1, pSpec.Widget)
+				}
+				pCwd = strings.TrimSpace(pSpec.Cwd)
+				if pCwd == "" {
+					pCwd = baseCwd
+				}
+				newPane = a.state.SplitWidgetPaneWithFocus(wsIdx, curTabIdx, targetPaneID, dir, wk, false)
+			} else {
+				allowDefaultN := globalTask != "" && !hasExplicitPlaceholder && !defaultTaskApplied
+				var pArgv []string
+				var pLine string
+				var usedDefaultN bool
+				pCwd, pArgv, pLine, usedDefaultN = resolveRecipePaneCommandWithTask(pSpec, baseCwd, machine, globalTask, allowDefaultN)
+				if usedDefaultN {
+					defaultTaskApplied = true
+				}
+				termN, err := a.spawnTerminalFor(ctx, pCwd, machine, spaceID, tab.SourceTabID, pArgv, pLine, cols, rows)
+				if err != nil {
+					return fmt.Errorf("recipe %q tab %d pane %d: %w", norm.Name, ti+1, pi+1, err)
+				}
+				newPane = a.state.SplitPaneWithFocus(wsIdx, curTabIdx, targetPaneID, dir, termN.Address, false)
 			}
-			termN, err := a.spawnTerminalFor(ctx, pCwd, machine, spaceID, tab.SourceTabID, pArgv, pLine, cols, rows)
-			if err != nil {
-				return fmt.Errorf("recipe %q tab %d pane %d: %w", norm.Name, ti+1, pi+1, err)
-			}
-
-			newPane := a.state.SplitPaneWithFocus(wsIdx, curTabIdx, targetPaneID, dir, termN.Address, false)
 			if newPane == nil {
 				return fmt.Errorf("recipe %q tab %d pane %d: split failed", norm.Name, ti+1, pi+1)
 			}
@@ -321,6 +382,13 @@ func (a *App) capturePaneConfig(ws *state.Workspace, tab *state.Tab, pid layout.
 	}
 	cfg := config.RecipePaneConfig{
 		Name: pane.CustomName,
+	}
+	if pane.IsWidget() {
+		cfg.Widget = string(pane.Widget)
+		if cwd := strings.TrimSpace(pane.LastKnownCwd); cwd != "" && cwd != ws.Cwd {
+			cfg.Cwd = cwd
+		}
+		return cfg
 	}
 	cwd := strings.TrimSpace(pane.LastKnownCwd)
 	if term := a.state.Terminals[pane.TerminalAddr]; term != nil {

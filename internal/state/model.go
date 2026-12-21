@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/programs"
@@ -87,9 +88,89 @@ type PendingAgentResume struct {
 	LabelOnly bool // true when synthesized solely from hc labels without saved LastAgent
 }
 
-// Pane binds a BSP layout leaf to a herdr-core terminal address.
+// PaneKind identifies whether a BSP layout leaf hosts a herdr-core terminal or a native widget.
+type PaneKind string
+
+const (
+	PaneTerminal PaneKind = "terminal"
+	PaneWidget   PaneKind = "widget"
+)
+
+// WidgetKind identifies the native UI widget hosted inside a PaneWidget leaf.
+type WidgetKind string
+
+const (
+	WidgetSpaces  WidgetKind = "spaces"
+	WidgetHerd    WidgetKind = "herd"
+	WidgetFiles   WidgetKind = "files"
+	WidgetChanges WidgetKind = "changes"
+	WidgetBoard   WidgetKind = "board"
+)
+
+// ParseWidgetKind validates and returns the canonical WidgetKind for raw.
+func ParseWidgetKind(raw string) (WidgetKind, bool) {
+	norm, ok := config.NormalizeWidgetKind(raw)
+	if !ok {
+		return "", false
+	}
+	return WidgetKind(norm), true
+}
+
+// WidgetTitle returns the human-readable title shown in a PaneWidget's frame header and tab label.
+func WidgetTitle(w WidgetKind) string {
+	switch w {
+	case WidgetSpaces:
+		return "Spaces"
+	case WidgetHerd:
+		return "Herd"
+	case WidgetFiles:
+		return "Files"
+	case WidgetChanges:
+		return "Changes"
+	case WidgetBoard:
+		return "Board"
+	default:
+		return "Widget"
+	}
+}
+
+// WidgetIcon returns the compact single-cell glyph for a PaneWidget header.
+func WidgetIcon(w WidgetKind) rune {
+	switch w {
+	case WidgetSpaces:
+		return '▤'
+	case WidgetHerd:
+		return '✦'
+	case WidgetFiles:
+		return '⊞'
+	case WidgetChanges:
+		return '⎇'
+	case WidgetBoard:
+		return '▦'
+	default:
+		return '◈'
+	}
+}
+
+// BoardWidgetState holds independent UI state for a docked/tiled WidgetBoard pane
+// so it does not collide with ModalBoard state.
+type BoardWidgetState struct {
+	Col          int
+	SearchActive bool
+	Query        string
+	Sel          [4]int
+	SelAddr      [4]string
+	Scroll       [4]int
+	ShowShelved  bool
+	ShowAll      bool
+}
+
+// Pane binds a BSP layout leaf to a herdr-core terminal address (PaneTerminal)
+// or a built-in native UI widget (PaneWidget).
 type Pane struct {
 	ID                        layout.PaneID
+	Kind                      PaneKind
+	Widget                    WidgetKind
 	TerminalAddr              string
 	CustomName                string
 	SeenSeq                   uint64
@@ -99,6 +180,24 @@ type Pane struct {
 	PendingResume             *PendingAgentResume
 	AgentSeenLive             bool // runtime-only: true once an agent was observed running in this pane since startup/restart
 	AwaitingRestartForeground bool // runtime-only: true after a restarted event until the first foreground event arrives
+}
+
+// EffectiveKind returns the pane's kind, treating empty legacy values as PaneTerminal.
+func (p *Pane) EffectiveKind() PaneKind {
+	if p != nil && p.Kind == PaneWidget && p.Widget != "" {
+		return PaneWidget
+	}
+	return PaneTerminal
+}
+
+// IsWidget reports whether p hosts a built-in native widget rather than a terminal.
+func (p *Pane) IsWidget() bool {
+	return p != nil && p.EffectiveKind() == PaneWidget
+}
+
+// IsTerminal reports whether p hosts a herdr-core terminal.
+func (p *Pane) IsTerminal() bool {
+	return p != nil && !p.IsWidget()
 }
 
 // Tab contains a BSP layout and its pane records.
@@ -716,6 +815,8 @@ type AppState struct {
 	SelectedSpaceTab   int // -1 = workspace row selected; >= 0 = nested tab index under SelectedWorkspace
 	ExpandedWorkspaces map[string]bool
 	LastFocused        *PaneLocation
+	LastTerminalPane   *PaneLocation
+	WidgetBoard        *BoardWidgetState
 
 	Terminals    map[string]*hc.Terminal
 	QueuedCounts map[string]int // terminal address -> queued ship-send message count (event-loop owned)
@@ -793,6 +894,7 @@ func NewAppState() *AppState {
 	return &AppState{
 		SelectedSpaceTab:   -1,
 		ExpandedWorkspaces: make(map[string]bool),
+		WidgetBoard:        &BoardWidgetState{},
 		Terminals:          make(map[string]*hc.Terminal),
 		WorkspaceGit:       make(map[string]workspace.GitSummary),
 		LayoutMode:         "auto",

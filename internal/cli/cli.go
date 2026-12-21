@@ -338,7 +338,7 @@ func headlessLS(ctx context.Context, opts GlobalOptions) (control.LSSnapshot, er
 	if err != nil {
 		return control.LSSnapshot{}, err
 	}
-	docRes, _ := client.DocGet(cctx, state.DocName, "")
+	docRes, _ := client.DocGet(cctx, state.EffectiveDocName(), "")
 	machines, _ := client.ListMachines(cctx)
 	haDocs := make(map[string]json.RawMessage)
 	if ha, err := client.DocGet(cctx, state.HerdrAppDocName, ""); err == nil && len(ha.Value) > 0 && string(ha.Value) != "null" {
@@ -381,14 +381,17 @@ func runStatus(ctx context.Context, args []string, opts GlobalOptions, stdout, s
 func runTab(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
 	if hasHelpFlag(args) {
-		fmt.Fprintln(stdout, "usage: ship tab [--name NAME] [--ws WS] [--cwd DIR] [--task PROMPT] [--raw] [--no-focus] [--json] [agent|template|cmd ...]")
+		fmt.Fprintln(stdout, "usage: ship tab [new] [--name NAME] [--ws WS] [--cwd DIR] [--widget WIDGET] [--task PROMPT] [--raw] [--no-focus] [--json] [agent|template|cmd ...]")
 		return 0
 	}
+	if len(args) > 0 && args[0] == "new" {
+		args = args[1:]
+	}
 	var (
-		name, ws, cwd, model, task string
-		rawFlag                    bool
-		focus                      = true
-		pos                        []string
+		name, ws, cwd, model, task, widget string
+		rawFlag                            bool
+		focus                              = true
+		pos                                []string
 	)
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -441,6 +444,15 @@ func runTab(ctx context.Context, args []string, opts GlobalOptions, stdout, stde
 			model, i = val, next
 		case strings.HasPrefix(a, "--model="):
 			model = strings.TrimPrefix(a, "--model=")
+		case a == "--widget":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintln(stderr, "ship tab: --widget requires a value")
+				return 2
+			}
+			widget, i = val, next
+		case strings.HasPrefix(a, "--widget="):
+			widget = strings.TrimPrefix(a, "--widget=")
 		case a == "--task":
 			val, next, ok := takeVal(args, i)
 			if !ok {
@@ -468,6 +480,28 @@ func runTab(ctx context.Context, args []string, opts GlobalOptions, stdout, stde
 		}
 	}
 
+	if widget != "" {
+		if len(pos) > 0 || model != "" || task != "" || rawFlag {
+			fmt.Fprintln(stderr, "ship tab: --widget cannot be combined with command, agent, --model, --task, or --raw")
+			return 2
+		}
+		normWidget, ok := config.NormalizeWidgetKind(widget)
+		if !ok {
+			fmt.Fprintf(stderr, "ship tab: invalid widget %q (want %s)\n", widget, strings.Join(config.ValidWidgetKinds(), "|"))
+			return 2
+		}
+		cmdArgs := map[string]any{"focus": focus, "widget": normWidget}
+		if name != "" {
+			cmdArgs["name"] = name
+		}
+		if ws != "" {
+			cmdArgs["space"] = ws
+		}
+		if cwd != "" {
+			cmdArgs["folder"] = absIfLocal(cwd)
+		}
+		return execDo(ctx, "tab.new", cmdArgs, opts, stdout, stderr)
+	}
 	argv, resolvedTask, wrapAgent := resolveLaunchArgv(pos, task, rawFlag)
 	cmdArgs := map[string]any{"focus": focus}
 	if name != "" {
@@ -497,15 +531,15 @@ func runTab(ctx context.Context, args []string, opts GlobalOptions, stdout, stde
 func runSplit(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
 	if hasLongHelpFlag(args) {
-		fmt.Fprintln(stdout, "usage: ship split [-v|-h|--right|--down] [--pane P] [--cwd DIR] [--model MODEL] [--task PROMPT] [--raw] [--no-focus] [--json] [agent|template|cmd ...]")
+		fmt.Fprintln(stdout, "usage: ship split [-v|-h|--right|--down] [--pane P] [--cwd DIR] [--widget WIDGET] [--model MODEL] [--task PROMPT] [--raw] [--no-focus] [--json] [agent|template|cmd ...]")
 		return 0
 	}
 	var (
-		dir                    = "vertical"
-		pane, cwd, model, task string
-		rawFlag                bool
-		focus                  = true
-		pos                    []string
+		dir                            = "vertical"
+		pane, cwd, model, task, widget string
+		rawFlag                        bool
+		focus                          = true
+		pos                            []string
 	)
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -551,6 +585,15 @@ func runSplit(ctx context.Context, args []string, opts GlobalOptions, stdout, st
 			model, i = val, next
 		case strings.HasPrefix(a, "--model="):
 			model = strings.TrimPrefix(a, "--model=")
+		case a == "--widget":
+			val, next, ok := takeVal(args, i)
+			if !ok {
+				fmt.Fprintln(stderr, "ship split: --widget requires a value")
+				return 2
+			}
+			widget, i = val, next
+		case strings.HasPrefix(a, "--widget="):
+			widget = strings.TrimPrefix(a, "--widget=")
 		case a == "--task":
 			val, next, ok := takeVal(args, i)
 			if !ok {
@@ -578,6 +621,25 @@ func runSplit(ctx context.Context, args []string, opts GlobalOptions, stdout, st
 		}
 	}
 
+	if widget != "" {
+		if len(pos) > 0 || model != "" || task != "" || rawFlag {
+			fmt.Fprintln(stderr, "ship split: --widget cannot be combined with command, agent, --model, --task, or --raw")
+			return 2
+		}
+		normWidget, ok := config.NormalizeWidgetKind(widget)
+		if !ok {
+			fmt.Fprintf(stderr, "ship split: invalid widget %q (want %s)\n", widget, strings.Join(config.ValidWidgetKinds(), "|"))
+			return 2
+		}
+		cmdArgs := map[string]any{"direction": dir, "focus": focus, "widget": normWidget}
+		if pane != "" {
+			cmdArgs["pane"] = pane
+		}
+		if cwd != "" {
+			cmdArgs["folder"] = absIfLocal(cwd)
+		}
+		return execDo(ctx, "pane.split", cmdArgs, opts, stdout, stderr)
+	}
 	argv, resolvedTask, wrapAgent := resolveLaunchArgv(pos, task, rawFlag)
 	cmdArgs := map[string]any{"direction": dir, "focus": focus}
 	if pane != "" {

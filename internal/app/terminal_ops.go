@@ -50,7 +50,7 @@ func (a *App) syncSeenLabels() {
 	looking := make(map[string]bool)
 	if tab != nil {
 		for _, pr := range a.geom.Panes {
-			if p := tab.Panes[pr.ID]; p != nil && p.TerminalAddr != "" {
+			if p := tab.Panes[pr.ID]; p != nil && !p.IsWidget() && p.TerminalAddr != "" {
 				looking[p.TerminalAddr] = true
 			}
 		}
@@ -125,7 +125,7 @@ func (a *App) syncWhereLabels() {
 		for ti, tab := range ws.Tabs {
 			place := state.WhereLabelForTab(ws, ti)
 			for _, pane := range tab.Panes {
-				if pane != nil && pane.TerminalAddr != "" {
+				if pane != nil && !pane.IsWidget() && pane.TerminalAddr != "" {
 					want[pane.TerminalAddr] = place
 				}
 			}
@@ -583,13 +583,14 @@ func (a *App) persistDocSync(ctx context.Context) {
 }
 
 func (a *App) persistDocSnapshot(ctx context.Context, c *hc.Client, doc state.PersistedDoc, version uint64) (uint64, error) {
-	newVer, err := c.DocSet(ctx, state.DocName, doc, version, "")
+	docName := state.EffectiveDocName()
+	newVer, err := c.DocSet(ctx, docName, doc, version, "")
 	if err != nil {
 		// Retry once on optimistic concurrency conflict.
 		var rpcErr *hc.RPCError
 		if errors.As(err, &rpcErr) && rpcErr.Data.Kind == "conflict" {
-			if cur, gerr := c.DocGet(ctx, state.DocName, ""); gerr == nil {
-				if nv, serr := c.DocSet(ctx, state.DocName, doc, cur.Version, ""); serr == nil {
+			if cur, gerr := c.DocGet(ctx, docName, ""); gerr == nil {
+				if nv, serr := c.DocSet(ctx, docName, doc, cur.Version, ""); serr == nil {
 					return nv, nil
 				}
 			}

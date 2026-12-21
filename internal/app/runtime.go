@@ -118,6 +118,9 @@ func (a *App) evictIdleBackgroundRuntimes(now time.Time) {
 }
 
 func (a *App) ensureAttached(ctx context.Context, paneID layout.PaneID, addr string, cols, rows int, focused, canResize bool) {
+	if addr == "" {
+		return
+	}
 	c := a.currentClient()
 	t := a.state.Terminals[addr]
 	canAttach := c != nil && a.state.CoreConnected && (t == nil || (t.IsLive() && !t.IsLost()))

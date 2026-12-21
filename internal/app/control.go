@@ -1755,6 +1755,38 @@ func (a *App) ctrlTabNew(ctx context.Context, args map[string]any, hasCaller boo
 		}
 	}
 	focus := argBool(args, "focus", true)
+	tabName := strings.TrimSpace(argString(args, "name"))
+	if rawWidget := strings.TrimSpace(argString(args, "widget")); rawWidget != "" {
+		wk, ok := state.ParseWidgetKind(rawWidget)
+		if !ok {
+			return control.Response{OK: false, Error: fmt.Sprintf("invalid widget %q (want %s)", rawWidget, strings.Join(config.ValidWidgetKinds(), "|"))}
+		}
+		if len(argStringSlice(args, "argv")) > 0 || strings.TrimSpace(argString(args, "model")) != "" || strings.TrimSpace(argString(args, "task")) != "" || argBool(args, "wrap_agent", false) {
+			return control.Response{OK: false, Error: "widget tabs cannot be combined with argv, model, task, or wrap_agent"}
+		}
+		tab, pane := a.state.AddWidgetTabWithFocus(wsIdx, tabName, wk, focus)
+		if tab == nil || pane == nil {
+			return control.Response{OK: false, Error: "failed to create widget tab"}
+		}
+		tab.SourceTabID = a.state.NewSharedTabID(ws.Machine)
+		if cwd != "" && cwd != ws.Cwd {
+			pane.LastKnownCwd = cwd
+		}
+		if focus {
+			a.recomputeAndSync(ctx)
+		}
+		return control.Response{
+			OK: true,
+			Data: map[string]any{
+				"workspace": ws.ID,
+				"tab":       tab.ID,
+				"pane":      fmt.Sprintf("p%d", pane.ID),
+				"kind":      string(state.PaneWidget),
+				"widget":    string(wk),
+				"focused":   focus,
+			},
+		}
+	}
 	argv, argvErr := buildControlArgv(args, ws.Machine)
 	if argvErr != nil {
 		return control.Response{OK: false, Error: argvErr.Error()}
@@ -1767,7 +1799,6 @@ func (a *App) ctrlTabNew(ctx context.Context, args map[string]any, hasCaller boo
 	if err != nil {
 		return control.Response{OK: false, Error: "spawn tab terminal failed: " + err.Error()}
 	}
-	tabName := strings.TrimSpace(argString(args, "name"))
 	tab, pane := a.state.AddTabWithFocus(wsIdx, tabName, t.Address, focus)
 	if tab != nil {
 		tab.SourceTabID = tabID
@@ -1839,6 +1870,37 @@ func (a *App) ctrlPaneSplit(
 		rows = maxInt(4, dh/2)
 	}
 	focus := argBool(args, "focus", true)
+	if rawWidget := strings.TrimSpace(argString(args, "widget")); rawWidget != "" {
+		wk, ok := state.ParseWidgetKind(rawWidget)
+		if !ok {
+			return control.Response{OK: false, Error: fmt.Sprintf("invalid widget %q (want %s)", rawWidget, strings.Join(config.ValidWidgetKinds(), "|"))}
+		}
+		if len(argStringSlice(args, "argv")) > 0 || strings.TrimSpace(argString(args, "model")) != "" || strings.TrimSpace(argString(args, "task")) != "" || argBool(args, "wrap_agent", false) {
+			return control.Response{OK: false, Error: "widget splits cannot be combined with argv, model, task, or wrap_agent"}
+		}
+		newPane := a.state.SplitWidgetPaneWithFocus(loc.WorkspaceIdx, loc.TabIdx, targetPane.ID, dir, wk, focus)
+		if newPane == nil {
+			return control.Response{OK: false, Error: "failed to split widget pane"}
+		}
+		if cwd != "" {
+			newPane.LastKnownCwd = cwd
+		}
+		if focus || (loc.WorkspaceIdx == a.state.ActiveWorkspace && loc.TabIdx == ws.ActiveTab) {
+			a.recomputeAndSync(ctx)
+		}
+		return control.Response{
+			OK: true,
+			Data: map[string]any{
+				"workspace": ws.ID,
+				"tab":       tab.ID,
+				"pane":      fmt.Sprintf("p%d", newPane.ID),
+				"kind":      string(state.PaneWidget),
+				"widget":    string(wk),
+				"direction": string(dir),
+				"focused":   focus,
+			},
+		}
+	}
 	argv, argvErr := buildControlArgv(args, ws.Machine)
 	if argvErr != nil {
 		return control.Response{OK: false, Error: argvErr.Error()}
@@ -2012,6 +2074,9 @@ func (a *App) resolveTerminalTarget(args map[string]any, hasCaller bool, callerP
 			return addr, nil
 		}
 		if _, p, ok := a.state.ResolvePaneTarget(raw); ok && p != nil {
+			if p.IsWidget() {
+				return "", fmt.Errorf("pane p%d is a %s widget (not a terminal)", p.ID, p.Widget)
+			}
 			return p.TerminalAddr, nil
 		}
 		return "", fmt.Errorf("terminal %q not found", raw)

@@ -207,10 +207,22 @@ func RenderPanesAt(
 	pal config.Palette,
 	now time.Time,
 ) {
+	renderPanesIntoGeom(screen, st, vts, &geom, cfg, pal, now)
+}
+
+func renderPanesIntoGeom(
+	screen tcell.Screen,
+	st *state.AppState,
+	vts VTProvider,
+	geom *ViewGeometry,
+	cfg config.Config,
+	pal config.Palette,
+	now time.Time,
+) (curX, curY int, curVisible bool) {
 	tab := st.CurrentTab()
 	if tab == nil {
 		renderEmptyState(screen, geom.TerminalArea, pal)
-		return
+		return 0, 0, false
 	}
 
 	var cache *PaneRenderCache
@@ -229,10 +241,13 @@ func RenderPanesAt(
 	for _, pr := range geom.Panes {
 		pane := tab.Panes[pr.ID]
 		var pvt *vt.PaneVT
-		if vts != nil {
+		if vts != nil && (pane == nil || !pane.IsWidget()) {
 			pvt = vts.PaneVT(pr.ID)
 		}
-		renderSinglePane(screen, st, tab, pane, pr, pvt, cache, gfxTracker, geom, multiPane, cfg, pal, now)
+		cx, cy, cv := renderSinglePane(screen, st, tab, pane, pr, pvt, cache, gfxTracker, geom, multiPane, cfg, pal, now)
+		if pr.IsFocused && cv {
+			curX, curY, curVisible = cx, cy, true
+		}
 	}
 	if cache != nil {
 		cache.evictOldestIfNeeded()
@@ -250,6 +265,7 @@ func RenderPanesAt(
 		}
 	}
 	drawSplitBorders(screen, geom.SplitBorders, pal, boxedPanes)
+	return curX, curY, curVisible
 }
 
 func renderEmptyState(screen tcell.Screen, area layout.Rect, pal config.Palette) {
@@ -294,14 +310,14 @@ func renderSinglePane(
 	pvt *vt.PaneVT,
 	cache *PaneRenderCache,
 	gfxTracker HostGraphicsTracker,
-	geom ViewGeometry,
+	geom *ViewGeometry,
 	multiPane bool,
 	cfg config.Config,
 	pal config.Palette,
 	now time.Time,
-) {
+) (int, int, bool) {
 	if pr.Rect.Empty() {
-		return
+		return 0, 0, false
 	}
 	content := pr.Inner
 
@@ -320,7 +336,11 @@ func renderSinglePane(
 	}
 
 	if content.Empty() {
-		return
+		return 0, 0, false
+	}
+
+	if pane != nil && pane.IsWidget() {
+		return renderWidgetPaneContent(screen, st, pane, pr, geom, cfg, pal, now)
 	}
 
 	paneBg := pal.SurfaceLowest
@@ -341,7 +361,7 @@ func renderSinglePane(
 			}
 		}
 		drawText(screen, content.X+1, content.Y+content.H/2, content.W-2, msg, defaultCellStyle.Foreground(pal.Overlay1))
-		return
+		return 0, 0, false
 	}
 
 	// Copy mode overrides selection, highlights search matches, and previews link under cursor.
@@ -412,7 +432,7 @@ func renderSinglePane(
 					screen.Put(content.X+vx, screenY, cc.str, cc.style)
 				}
 			}
-			return
+			return 0, 0, false
 		}
 	}
 
@@ -725,6 +745,7 @@ func renderSinglePane(
 	}
 
 	_ = multiPane
+	return 0, 0, false
 }
 
 // buildPaneTitleInfo builds the pane display title, status word (for the left-aligned
@@ -735,6 +756,10 @@ func buildPaneTitleInfo(
 	pane *state.Pane,
 	isFocused, broadcasting, isMobile bool,
 ) (prog programs.Info, title string, word string, addr string) {
+	if pane != nil && pane.IsWidget() {
+		title = widgetPaneTitle(pane, tab, isFocused, isMobile)
+		return programs.Info{UnicodeIcon: state.WidgetIcon(pane.Widget), Name: state.WidgetTitle(pane.Widget)}, title, "", ""
+	}
 	word, _, _, _ = st.TerminalStatus(pane.TerminalAddr)
 	t := st.Terminals[pane.TerminalAddr]
 	prog = programs.Resolve(t)
@@ -797,7 +822,7 @@ func paneRightBadgeText(
 	isMobile bool,
 	now time.Time,
 ) string {
-	if maxRightW < 3 {
+	if pane == nil || pane.IsWidget() || maxRightW < 3 {
 		return ""
 	}
 	var workAge, modelTag string
@@ -846,7 +871,7 @@ func paneInboxBadgeLayout(
 	cycleRect layout.Rect,
 	boxed bool,
 ) (badge string, rect layout.Rect) {
-	if st == nil || pane == nil || pane.TerminalAddr == "" {
+	if st == nil || pane == nil || pane.IsWidget() || pane.TerminalAddr == "" {
 		return "", layout.Rect{}
 	}
 	qCount := st.TerminalQueuedCount(pane.TerminalAddr)
@@ -1041,7 +1066,7 @@ func renderPaneBoxFrame(
 	pane *state.Pane,
 	pr layout.PaneRect,
 	pvt *vt.PaneVT,
-	geom ViewGeometry,
+	geom *ViewGeometry,
 	multiPane bool,
 	padX int,
 	cfg config.Config,
@@ -1120,8 +1145,21 @@ func renderPaneBoxFrame(
 			dot, dotColor = '↻', pal.Yellow
 		}
 
-		// Left-aligned: [stat icon][agent icon].
-		if leftCol+3 < maxCol {
+		// Left-aligned: [stat icon][agent icon] for terminals, or [widget icon] for PaneWidget.
+		if pane.IsWidget() {
+			if leftCol+2 < maxCol {
+				topLB.setRune(leftCol, ' ', padStyle)
+				leftCol++
+				iconCol := pal.Accent
+				if paneFocused && pal.Focus != tcell.ColorDefault {
+					iconCol = pal.Focus
+				}
+				topLB.setRune(leftCol, state.WidgetIcon(pane.Widget), tcell.StyleDefault.Background(paneBg).Foreground(iconCol))
+				leftCol++
+				topLB.setRune(leftCol, ' ', padStyle)
+				leftCol++
+			}
+		} else if leftCol+3 < maxCol {
 			topLB.setRune(leftCol, ' ', padStyle)
 			leftCol++
 			topLB.setRune(leftCol, dot, tcell.StyleDefault.Background(paneBg).Foreground(dotColor))
@@ -1140,8 +1178,19 @@ func renderPaneBoxFrame(
 			leftCol++
 		}
 
-		// Right-aligned: working timer, model tag, and pane ID.
-		rightText := paneRightBadgeText(st, pane, word, title, addr, maxCol-leftCol-8, geom.IsMobile, now)
+		// Right-aligned: widget action controls (⤢ ⋮ ×) for PaneWidget, or working timer/model/ID for terminals.
+		var rightText string
+		var widgetBtns string
+		var widgetBtnStart int
+		if pane.IsWidget() {
+			widgetBtns, widgetBtnStart = widgetPaneHeaderButtons(pane, tab, pr, true, geom)
+			if widgetBtns != "" {
+				rightText = widgetBtns
+				_ = widgetBtnStart
+			}
+		} else {
+			rightText = paneRightBadgeText(st, pane, word, title, addr, maxCol-leftCol-8, geom.IsMobile, now)
+		}
 		rw := runewidth.StringWidth(rightText)
 		titleLimit := maxCol
 		if rw > 0 {
@@ -1198,7 +1247,11 @@ func renderPaneBoxFrame(
 			}
 		}
 		if rw > 0 {
-			topLB.drawText(maxCol-rw, rw, rightText, tcell.StyleDefault.Background(paneBg).Foreground(pal.Overlay1))
+			rCol := maxCol - rw
+			if pane.IsWidget() && widgetBtnStart > 0 {
+				rCol = widgetBtnStart - r.X
+			}
+			topLB.drawText(rCol, rw, rightText, tcell.StyleDefault.Background(paneBg).Foreground(pal.Overlay1))
 		}
 	}
 	topLB.flush(screen, r.X, r.Y)
@@ -1229,7 +1282,7 @@ func renderPaneHeader(
 	pane *state.Pane,
 	pr layout.PaneRect,
 	pvt *vt.PaneVT,
-	geom ViewGeometry,
+	geom *ViewGeometry,
 	cfg config.Config,
 	pal config.Palette,
 	now time.Time,
@@ -1313,8 +1366,17 @@ func renderPaneHeader(
 		dot, dotColor = '↻', pal.Yellow
 	}
 
-	// Left-aligned: [stat icon][agent icon].
-	if leftCol+2 <= maxCol {
+	// Left-aligned: [stat icon][agent icon] for terminals, or [widget icon] for PaneWidget.
+	if pane.IsWidget() {
+		if leftCol+2 <= maxCol {
+			iconCol := pal.Accent
+			if paneFocused && pal.Focus != tcell.ColorDefault {
+				iconCol = pal.Focus
+			}
+			lb.setRune(leftCol, state.WidgetIcon(pane.Widget), tcell.StyleDefault.Background(bg).Foreground(iconCol))
+			leftCol += 2
+		}
+	} else if leftCol+2 <= maxCol {
 		lb.setRune(leftCol, dot, tcell.StyleDefault.Background(bg).Foreground(dotColor))
 		leftCol += 2
 		if icon := prog.Icon(programs.IconStyle(cfg.IconStyle)); icon != 0 && leftCol+2 <= maxCol {
@@ -1327,8 +1389,13 @@ func renderPaneHeader(
 		}
 	}
 
-	// Right-aligned: working timer, model tag, and pane ID.
-	rightText := paneRightBadgeText(st, pane, word, title, addr, maxCol-leftCol-6, geom.IsMobile, now)
+	// Right-aligned: widget action controls (⤢ ⋮ ×) for PaneWidget, or working timer/model/ID for terminals.
+	rightText := ""
+	if pane.IsWidget() {
+		rightText, _ = widgetPaneHeaderButtons(pane, tab, pr, false, geom)
+	} else {
+		rightText = paneRightBadgeText(st, pane, word, title, addr, maxCol-leftCol-6, geom.IsMobile, now)
+	}
 	rw := runewidth.StringWidth(rightText)
 	titleLimit := maxCol
 	if rw > 0 {

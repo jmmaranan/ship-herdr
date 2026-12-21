@@ -2,6 +2,7 @@ package state
 
 import (
 	"encoding/json"
+	"os"
 	"sort"
 	"strings"
 
@@ -9,8 +10,18 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 )
 
-// DocName is the herdr-core document key used to persist ship-herdr's layout & workspaces.
+// DocName is the default herdr-core document key used to persist ship-herdr's layout & workspaces.
 const DocName = "ship-herdr"
+
+// EffectiveDocName returns the herdr-core document key for persistence, honoring
+// the SHIP_DOC_NAME environment override so side-by-side dogfood builds never clobber
+// the active default layout document.
+func EffectiveDocName() string {
+	if env := strings.TrimSpace(os.Getenv("SHIP_DOC_NAME")); env != "" {
+		return env
+	}
+	return DocName
+}
 
 // PersistedDoc is the schema stored via herdr-core's doc.set / doc.get.
 type PersistedDoc struct {
@@ -61,6 +72,8 @@ type PersistedTab struct {
 
 type PersistedPane struct {
 	ID           layout.PaneID          `json:"id"`
+	Kind         PaneKind               `json:"kind,omitempty"`
+	Widget       WidgetKind             `json:"widget,omitempty"`
 	TerminalAddr string                 `json:"terminal_addr"`
 	CustomName   string                 `json:"custom_name,omitempty"`
 	LastKnownCwd string                 `json:"last_known_cwd,omitempty"`
@@ -123,13 +136,20 @@ func (s *AppState) ExportDoc() PersistedDoc {
 			}
 			for _, pid := range tab.Layout.PaneIDs() {
 				if pane := tab.Panes[pid]; pane != nil {
-					pt.Panes = append(pt.Panes, PersistedPane{
+					pp := PersistedPane{
 						ID:           pane.ID,
 						TerminalAddr: pane.TerminalAddr,
 						CustomName:   pane.CustomName,
 						LastKnownCwd: pane.LastKnownCwd,
 						LastAgent:    pane.LastAgent.Clone(),
-					})
+					}
+					if pane.IsWidget() {
+						pp.Kind = PaneWidget
+						pp.Widget = pane.Widget
+						pp.TerminalAddr = ""
+						pp.LastAgent = nil
+					}
+					pt.Panes = append(pt.Panes, pp)
 				}
 			}
 			pw.Tabs = append(pw.Tabs, pt)
@@ -176,7 +196,7 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 	// 1. Restore saved ship-herdr document (if present).
 	if len(shipRaw) > 0 && string(shipRaw) != "null" {
 		var doc PersistedDoc
-		if err := json.Unmarshal(shipRaw, &doc); err == nil && doc.SchemaVersion == 1 {
+		if err := json.Unmarshal(shipRaw, &doc); err == nil && (doc.SchemaVersion == 1 || doc.SchemaVersion == 2) {
 			if doc.SidebarWidth >= 14 && doc.SidebarWidth <= 80 {
 				s.SidebarWidth = doc.SidebarWidth
 			}
@@ -254,12 +274,30 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 					panes := make(map[layout.PaneID]*Pane)
 					for _, pp := range pt.Panes {
 						layout.SyncPaneID(pp.ID)
+						if pp.Kind == PaneWidget {
+							wk, ok := ParseWidgetKind(string(pp.Widget))
+							if !ok {
+								continue
+							}
+							panes[pp.ID] = &Pane{
+								ID:           pp.ID,
+								Kind:         PaneWidget,
+								Widget:       wk,
+								CustomName:   pp.CustomName,
+								LastKnownCwd: pp.LastKnownCwd,
+							}
+							continue
+						}
+						if pp.Kind != "" && pp.Kind != PaneTerminal {
+							continue
+						}
 						if t, alive := liveSet[pp.TerminalAddr]; !alive || mounted[pp.TerminalAddr] || (t.Labels != nil && t.Labels["ship.detached"] == "1") {
 							continue
 						}
 						mounted[pp.TerminalAddr] = true
 						panes[pp.ID] = &Pane{
 							ID:           pp.ID,
+							Kind:         PaneTerminal,
 							TerminalAddr: pp.TerminalAddr,
 							CustomName:   pp.CustomName,
 							LastKnownCwd: pp.LastKnownCwd,
@@ -295,7 +333,7 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 					if sourceTabID == "" {
 						for _, pid := range tl.PaneIDs() {
 							p := panes[pid]
-							if p == nil {
+							if p == nil || p.IsWidget() || p.TerminalAddr == "" {
 								continue
 							}
 							if tbID := meta.tabIDByAddr[p.TerminalAddr]; tbID != "" {
@@ -313,7 +351,7 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 					if ws.SourceSpaceID == "" {
 						for _, pid := range tl.PaneIDs() {
 							p := panes[pid]
-							if p == nil {
+							if p == nil || p.IsWidget() || p.TerminalAddr == "" {
 								continue
 							}
 							if spID := meta.spaceIDByAddr[p.TerminalAddr]; spID != "" {
@@ -356,7 +394,7 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 						if tabName == "" {
 							for _, pid := range tl.PaneIDs() {
 								p := panes[pid]
-								if p == nil {
+								if p == nil || p.IsWidget() || p.TerminalAddr == "" {
 									continue
 								}
 								if haName := meta.tabNameByAddr[p.TerminalAddr]; haName != "" {

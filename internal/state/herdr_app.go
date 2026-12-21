@@ -322,7 +322,7 @@ func (s *AppState) SyncHerdrAppNames(machine string, raw json.RawMessage) bool {
 			// clobbering any name already explicitly set inside ship-herdr.
 			for _, pid := range tab.Layout.PaneIDs() {
 				pane := tab.Panes[pid]
-				if pane == nil {
+				if pane == nil || pane.IsWidget() || pane.TerminalAddr == "" {
 					continue
 				}
 				if tbID := meta.tabIDByAddr[pane.TerminalAddr]; tbID != "" {
@@ -347,7 +347,7 @@ func (s *AppState) SyncHerdrAppNames(machine string, raw json.RawMessage) bool {
 		if ws.SourceSpaceID == "" {
 			for _, tab := range ws.Tabs {
 				for _, pid := range tab.Layout.PaneIDs() {
-					if pane := tab.Panes[pid]; pane != nil {
+					if pane := tab.Panes[pid]; pane != nil && !pane.IsWidget() && pane.TerminalAddr != "" {
 						if spID := meta.spaceIDByAddr[pane.TerminalAddr]; spID != "" {
 							ws.SourceSpaceID = spID
 							break
@@ -411,7 +411,7 @@ func (s *AppState) PruneHerdrAppClosedTabs(machine string, raw json.RawMessage) 
 				// If any terminal in this tab was simply moved to another tab in herdr-app, re-link instead of closing.
 				movedTo := ""
 				for _, pid := range tab.Layout.PaneIDs() {
-					if p := tab.Panes[pid]; p != nil {
+					if p := tab.Panes[pid]; p != nil && !p.IsWidget() && p.TerminalAddr != "" {
 						if newTB := meta.tabIDByAddr[p.TerminalAddr]; newTB != "" {
 							movedTo = newTB
 							break
@@ -420,6 +420,29 @@ func (s *AppState) PruneHerdrAppClosedTabs(machine string, raw json.RawMessage) 
 				}
 				if movedTo != "" {
 					tab.SourceTabID = movedTo
+					continue
+				}
+				// Never close a tab containing native PaneWidget leaves solely because herdr-app dropped it;
+				// prune any dead/closed terminal siblings and keep the widget remainder.
+				hasWidget := false
+				for _, pid := range tab.Layout.PaneIDs() {
+					if p := tab.Panes[pid]; p != nil && p.IsWidget() {
+						hasWidget = true
+						break
+					}
+				}
+				if hasWidget {
+					for _, pid := range tab.Layout.PaneIDs() {
+						p := tab.Panes[pid]
+						if p == nil || p.IsWidget() || tab.Layout.PaneCount() <= 1 {
+							continue
+						}
+						tab.Layout.ClosePane(pid)
+						delete(tab.Panes, pid)
+						tab.Zoomed = false
+						disposed = append(disposed, pid)
+						s.StateDirty = true
+					}
 					continue
 				}
 				// Preserve the very last tab of the very last workspace so ship never empties out completely.
@@ -436,7 +459,7 @@ func (s *AppState) PruneHerdrAppClosedTabs(machine string, raw json.RawMessage) 
 			if tab.Layout != nil && tab.Layout.PaneCount() > 1 {
 				for _, pid := range tab.Layout.PaneIDs() {
 					p := tab.Panes[pid]
-					if p == nil || tab.Layout.PaneCount() <= 1 {
+					if p == nil || p.IsWidget() || tab.Layout.PaneCount() <= 1 {
 						continue
 					}
 					if meta.tabIDByAddr[p.TerminalAddr] != "" {
@@ -772,6 +795,9 @@ func (s *AppState) ReconcileAfterReconnect(live []hc.Terminal, herdrAppByMachine
 			}
 			for _, pid := range tab.Layout.PaneIDs() {
 				p := tab.Panes[pid]
+				if p != nil && p.IsWidget() {
+					continue
+				}
 				if p == nil || liveSet[p.TerminalAddr] == nil {
 					delete(tab.Panes, pid)
 					if tab.Layout.PaneCount() == 1 {

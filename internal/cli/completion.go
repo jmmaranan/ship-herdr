@@ -197,15 +197,19 @@ _ship_completions() {
       COMPREPLY=( $(compgen -W "--json --text --session --socket --control-socket --help" -- "$cur") )
       ;;
     tab)
-      if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "--name -n --ws --space --cwd --folder --model --task --raw --no-focus --focus --json --help" -- "$cur") )
+      if [[ "$prev" == "--widget" ]]; then
+        COMPREPLY=( $(compgen -W "spaces herd files changes board" -- "$cur") )
+      elif [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--name -n --ws --space --cwd --folder --widget --model --task --raw --no-focus --focus --json --help" -- "$cur") )
       else
         COMPREPLY=( $(compgen -W "$agents" -- "$cur") )
       fi
       ;;
     split)
-      if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "-v -h --vertical --horizontal --right --down --pane -p --cwd --folder --model --task --raw --no-focus --focus --json --help" -- "$cur") )
+      if [[ "$prev" == "--widget" ]]; then
+        COMPREPLY=( $(compgen -W "spaces herd files changes board" -- "$cur") )
+      elif [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "-v -h --vertical --horizontal --right --down --pane -p --cwd --folder --widget --model --task --raw --no-focus --focus --json --help" -- "$cur") )
       else
         COMPREPLY=( $(compgen -W "$agents" -- "$cur") )
       fi
@@ -619,6 +623,7 @@ _ship() {
             '(-n --name)'{-n,--name}'[Explicit tab name]:name:' \
             '(--ws --space)'{--ws,--space}'[Target workspace]:workspace:' \
             '(--cwd --folder)'{--cwd,--folder}'[Working directory]:dir:_directories' \
+            '--widget[Open a native widget pane]:widget:(spaces herd files changes board)' \
             '--model[Model ID for launched agent]:model:' \
             '--task[Initial prompt for launched agent]:prompt:' \
             '--raw[Run command without agent wrapper]' \
@@ -634,6 +639,7 @@ _ship() {
             '(-h --horizontal --down)'{-h,--horizontal,--down}'[Split horizontally (stacked)]' \
             '(-p --pane)'{-p,--pane}'[Target pane or terminal]:target:_ship_targets' \
             '(--cwd --folder)'{--cwd,--folder}'[Working directory]:dir:_directories' \
+            '--widget[Open a native widget pane]:widget:(spaces herd files changes board)' \
             '--model[Model ID for launched agent]:model:' \
             '--task[Initial prompt for launched agent]:prompt:' \
             '--raw[Run command without agent wrapper]' \
@@ -1099,6 +1105,7 @@ complete -c ship -n '__fish_seen_subcommand_from tab' -l ws -r -d 'Target worksp
 complete -c ship -n '__fish_seen_subcommand_from tab' -l space -r -d 'Target workspace'
 complete -c ship -n '__fish_seen_subcommand_from tab split' -l cwd -r -a '(__fish_complete_directories)' -d 'Working directory'
 complete -c ship -n '__fish_seen_subcommand_from tab split' -l folder -r -a '(__fish_complete_directories)' -d 'Working directory'
+complete -c ship -n '__fish_seen_subcommand_from tab split' -l widget -r -a 'spaces herd files changes board' -d 'Open a native widget pane'
 complete -c ship -n '__fish_seen_subcommand_from tab split' -l model -r -d 'Model ID for launched agent'
 complete -c ship -n '__fish_seen_subcommand_from tab split' -l task -r -d 'Initial prompt for launched agent'
 complete -c ship -n '__fish_seen_subcommand_from tab split' -l raw -d 'Run literal command without agent wrapper'

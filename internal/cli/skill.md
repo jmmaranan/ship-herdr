@@ -38,6 +38,8 @@ ship tab --name "Tests" --no-focus
 ship tab --no-focus --model opus claude "Audit the auth middleware"
 ship split -v --no-focus --model gpt-5.4 codex "Check edge cases in internal/vt"
 ship split -h htop
+ship tab [new] --widget board --no-focus        # native widget tab (spaces|herd|files|changes|board)
+ship split -v --widget changes --no-focus       # native widget split (no hc terminal spawned)
   ship ws new ~/code/api --name api --no-focus
   ship wt ls                                      # list git worktrees + linked ship workspaces
   ship wt new feat/auth --no-focus claude "Add OAuth" # create worktree (sibling|dedicated) + open workspace

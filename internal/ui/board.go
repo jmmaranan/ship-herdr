@@ -125,15 +125,36 @@ func renderBoardModal(
 	inner, mg := drawBox(screen, box, title, footer, pal)
 	mg.BoardShownAddr = shownAddr
 	mg.DesktopCtrl = !isMobile
+	bg := modalBodyBg(pal)
+	curX, curY, curVisible, mg := renderBoardIntoRect(screen, inner, bg, st, m, cfg, isMobile, full.W >= 84, true, mg, cols, shelvedCount, matchedCount, totalCount, activeCol, resolvedSel, shownAddr, pal, now)
+	return curX, curY, curVisible, mg
+}
+
+func renderBoardIntoRect(
+	screen tcell.Screen,
+	inner layout.Rect,
+	bg tcell.Color,
+	st *state.AppState,
+	m *state.ModalState,
+	cfg config.Config,
+	isMobile bool,
+	wideBoard bool,
+	showClose bool,
+	mg ModalGeometry,
+	cols [4]state.BoardColumn,
+	shelvedCount, matchedCount, totalCount, activeCol int,
+	resolvedSel [4]int,
+	shownAddr [4]string,
+	pal config.Palette,
+	now time.Time,
+) (int, int, bool, ModalGeometry) {
 	if inner.Empty() || inner.H < 5 {
-		if !inner.Empty() {
+		if !inner.Empty() && showClose {
 			drawModalActionBar(screen, inner, -1, inner.Y+inner.H-1, pal, &mg, []modalActionBtn{modalCloseBtn()})
 		}
 		return 0, 0, false, mg
 	}
 
-	bg := modalBodyBg(pal)
-	wideBoard := full.W >= 84
 	iconStyle := programs.IconStyle(cfg.IconStyle)
 	if iconStyle == "" {
 		iconStyle = programs.IconStyleUnicode
@@ -759,8 +780,12 @@ func renderBoardModal(
 				}
 			}
 		}
-		btns = append(btns, modalCloseBtn())
-		drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
+		if showClose {
+			btns = append(btns, modalCloseBtn())
+		}
+		if len(btns) > 0 {
+			drawModalActionBar(screen, inner, actionRuleY, actionBarY, pal, &mg, btns)
+		}
 	}
 
 	return curX, curY, curVisible, mg
