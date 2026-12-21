@@ -1154,6 +1154,7 @@ func (a *App) recomputeLayoutGeometry() {
 		a.geom.StatusModeRect = prevGeom.StatusModeRect
 		a.geom.StatusShipRect = prevGeom.StatusShipRect
 		a.geom.StatusKeysRect = prevGeom.StatusKeysRect
+		a.geom.StatusWidgetHits = prevGeom.StatusWidgetHits
 		a.geom.StatusInboxRect = prevGeom.StatusInboxRect
 		a.geom.StatusNotifRect = prevGeom.StatusNotifRect
 		a.geom.StatusUpdateRect = prevGeom.StatusUpdateRect

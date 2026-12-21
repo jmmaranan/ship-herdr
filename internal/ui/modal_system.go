@@ -487,12 +487,40 @@ func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenu
 			tabBadge = truncateRunewidth(st.TabDisplayName(tab), 12)
 		}
 	}
+	var spacesBadge, herdBadge, filesBadge, changesBadge string
+	if st != nil {
+		sideOpen := st.SidebarVisible && !st.ZenMode
+		sideSplit := EffectiveSidebarPanelMode(st, false) == "split"
+		if st.FocusedDockPane == state.DockSpacesPaneID {
+			spacesBadge = "focus"
+		} else if sideOpen && (sideSplit || st.SidebarActiveTab == 0) {
+			spacesBadge = "open"
+		}
+		if st.FocusedDockPane == state.DockHerdPaneID {
+			herdBadge = "focus"
+		} else if sideOpen && (sideSplit || st.SidebarActiveTab == 1) {
+			herdBadge = "open"
+		}
+		if st.FocusedDockPane == state.DockFilesPaneID {
+			filesBadge = "focus"
+		} else if st.Drawer.Open && !st.ZenMode && (EffectiveDrawerPanelMode(st, false) == "split" || st.Drawer.Tab == int(DrawerTabFiles)) {
+			filesBadge = "open"
+		}
+		if st.FocusedDockPane == state.DockChangesPaneID {
+			changesBadge = "focus"
+		} else if st.Drawer.Open && !st.ZenMode && (EffectiveDrawerPanelMode(st, false) == "split" || st.Drawer.Tab == int(DrawerTabChanges)) {
+			changesBadge = "open"
+		}
+		if boardBadge == "" && st.Modal != nil && st.Modal.Kind == state.ModalBoard {
+			boardBadge = "open"
+		}
+	}
 	return []ShipMenuItem{
 		{ID: "menu:active_tab", Section: "NAVIGATE", Icon: "↩", Label: "Back to Tab", Badge: tabBadge, Hotkey: '1'},
-		{ID: "menu:spaces", Section: "NAVIGATE", Icon: "▤", Label: "Spaces", Hotkey: '2'},
-		{ID: "menu:herd", Section: "NAVIGATE", Icon: "✦", Label: "Herd", Hotkey: '3'},
-		{ID: "menu:files", Section: "NAVIGATE", Icon: "⊞", Label: "Files", Hotkey: '4'},
-		{ID: "menu:changes", Section: "NAVIGATE", Icon: "⎇", Label: "Changes", Hotkey: '5'},
+		{ID: "menu:spaces", Section: "NAVIGATE", Icon: "▤", Label: "Spaces", Badge: spacesBadge, Hotkey: '2'},
+		{ID: "menu:herd", Section: "NAVIGATE", Icon: "✦", Label: "Herd", Badge: herdBadge, Hotkey: '3'},
+		{ID: "menu:files", Section: "NAVIGATE", Icon: "⊞", Label: "Files", Badge: filesBadge, Hotkey: '4'},
+		{ID: "menu:changes", Section: "NAVIGATE", Icon: "⎇", Label: "Changes", Badge: changesBadge, Hotkey: '5'},
 		{ID: "menu:board", Section: "NAVIGATE", Icon: "▦", Label: "Agent Board", Badge: boardBadge, BadgeDanger: boardDanger, Hotkey: '6'},
 		{ID: "menu:inbox", Section: "NAVIGATE", Icon: "✉", Label: "Queued Inbox", Badge: inboxBadge, BadgeDanger: totalQ > 0, Hotkey: 'i'},
 		{ID: "menu:new_tab", Section: "ACTIONS", Icon: "+", Label: "New Tab / Launch Agent", Hotkey: '7'},

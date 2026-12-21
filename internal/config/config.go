@@ -163,11 +163,14 @@ type KeysConfig struct {
 	Detach                 []string              `toml:"detach"`
 	ReloadConfig           []string              `toml:"reload_config"`
 	OpenNotificationTarget []string              `toml:"open_notification_target"`
-	OpenNotifications      []string              `toml:"open_notifications,omitempty"` // deprecated alias migrated to open_board
-	OpenBoard              []string              `toml:"open_board"`
+	OpenNotifications      []string              `toml:"open_notifications,omitempty"` // deprecated alias migrated to toggle_board
+	OpenBoard              []string              `toml:"open_board,omitempty"`         // deprecated alias migrated to toggle_board
+	ToggleBoard            []string              `toml:"toggle_board"`
 	OpenInbox              []string              `toml:"open_inbox"`
-	WorkspacePicker        []string              `toml:"workspace_picker"`
-	FocusHerd              []string              `toml:"focus_herd"`
+	WorkspacePicker        []string              `toml:"workspace_picker,omitempty"` // deprecated alias migrated to toggle_spaces
+	ToggleSpaces           []string              `toml:"toggle_spaces"`
+	FocusHerd              []string              `toml:"focus_herd,omitempty"` // deprecated alias migrated to toggle_herd
+	ToggleHerd             []string              `toml:"toggle_herd"`
 	Goto                   []string              `toml:"goto"`
 	NewWorkspace           []string              `toml:"new_workspace"`
 	RenameWorkspace        []string              `toml:"rename_workspace"`
@@ -192,6 +195,7 @@ type KeysConfig struct {
 	ClosePane              []string              `toml:"close_pane"`
 	BreakPane              []string              `toml:"break_pane"`
 	MovePane               []string              `toml:"move_pane"`
+	PaneMenu               []string              `toml:"pane_menu"`
 	CyclePaneLayout        []string              `toml:"cycle_pane_layout"`
 	FocusPaneLeft          []string              `toml:"focus_pane_left"`
 	FocusPaneDown          []string              `toml:"focus_pane_down"`
@@ -345,27 +349,46 @@ func Load(path string) (Config, *Keymap, []string) {
 		diags = append(diags, fmt.Sprintf("parse config %s: %v", path, err))
 		cfg = Default()
 	} else {
-		// Migrate legacy `keys.open_notifications` (retired Alert Inbox) onto `keys.open_board`.
-		// If only `open_notifications` was defined, replace the default; if both were defined
-		// (e.g. a config saved by a dev build), merge deduped specs so `prefix+i` is preserved.
-		if md.IsDefined("keys", "open_notifications") && len(cfg.Keys.OpenNotifications) > 0 {
-			if !md.IsDefined("keys", "open_board") {
-				cfg.Keys.OpenBoard = cfg.Keys.OpenNotifications
-			} else {
-				seen := make(map[string]bool, len(cfg.Keys.OpenBoard))
-				for _, s := range cfg.Keys.OpenBoard {
-					seen[strings.ToLower(strings.TrimSpace(s))] = true
+		// Migrate legacy 0.3.x keybind aliases onto canonical toggle_board, toggle_spaces, and toggle_herd.
+		// Treat a defined legacy key as authoritative even when empty (explicit unbind `= []`).
+		migrateLegacyAlias := func(legacySpecs []string, legacyDefined bool, dst *[]string, dstDefined *bool) {
+			if !legacyDefined {
+				return
+			}
+			if !*dstDefined {
+				if len(legacySpecs) == 0 {
+					*dst = []string{}
+				} else {
+					*dst = append([]string(nil), legacySpecs...)
 				}
-				for _, s := range cfg.Keys.OpenNotifications {
-					norm := strings.ToLower(strings.TrimSpace(s))
-					if norm != "" && !seen[norm] {
-						cfg.Keys.OpenBoard = append(cfg.Keys.OpenBoard, s)
-						seen[norm] = true
-					}
+				*dstDefined = true
+				return
+			}
+			seen := make(map[string]bool, len(*dst))
+			for _, s := range *dst {
+				seen[strings.ToLower(strings.TrimSpace(s))] = true
+			}
+			for _, s := range legacySpecs {
+				norm := strings.ToLower(strings.TrimSpace(s))
+				if norm != "" && !seen[norm] {
+					*dst = append(*dst, s)
+					seen[norm] = true
 				}
 			}
 		}
+		boardDefined := md.IsDefined("keys", "toggle_board")
+		migrateLegacyAlias(cfg.Keys.OpenBoard, md.IsDefined("keys", "open_board"), &cfg.Keys.ToggleBoard, &boardDefined)
+		migrateLegacyAlias(cfg.Keys.OpenNotifications, md.IsDefined("keys", "open_notifications"), &cfg.Keys.ToggleBoard, &boardDefined)
 		cfg.Keys.OpenNotifications = nil
+		cfg.Keys.OpenBoard = nil
+
+		spacesDefined := md.IsDefined("keys", "toggle_spaces")
+		migrateLegacyAlias(cfg.Keys.WorkspacePicker, md.IsDefined("keys", "workspace_picker"), &cfg.Keys.ToggleSpaces, &spacesDefined)
+		cfg.Keys.WorkspacePicker = nil
+
+		herdDefined := md.IsDefined("keys", "toggle_herd")
+		migrateLegacyAlias(cfg.Keys.FocusHerd, md.IsDefined("keys", "focus_herd"), &cfg.Keys.ToggleHerd, &herdDefined)
+		cfg.Keys.FocusHerd = nil
 
 		// Migrate legacy `keys.open_templates` (retired Templates modal) onto `keys.open_launcher`.
 		// If only `open_templates` was defined, drop the default `prefix+t` alias before merging
@@ -417,6 +440,14 @@ func Load(path string) (Config, *Keymap, []string) {
 			// of prefix+shift+i on another action or custom command.
 			if specClaimedByCustomCommands(cfg.Keys.Commands, "prefix+shift+i") || len(FindKeyConflicts(cfg.Keys, "open_inbox", "prefix+shift+i")) > 0 {
 				cfg.Keys.OpenInbox = nil
+			}
+		}
+
+		if !md.IsDefined("keys", "pane_menu") {
+			// Never let the default pane_menu=["prefix+."] steal an explicit user binding
+			// of prefix+. on another action or custom command.
+			if specClaimedByCustomCommands(cfg.Keys.Commands, "prefix+.") || len(FindKeyConflicts(cfg.Keys, "pane_menu", "prefix+.")) > 0 {
+				cfg.Keys.PaneMenu = nil
 			}
 		}
 	}

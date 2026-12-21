@@ -866,6 +866,35 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		a.modalMouseDown = true
 		return
 	}
+	// 5f2. Status-bar persistent 1-click core widget restore/toggle chips (desktop).
+	for _, hit := range a.geom.StatusWidgetHits {
+		if hit.Rect.Contains(x, y) {
+			if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
+				if hit.Kind == state.WidgetBoard && a.state.Modal.Kind == state.ModalBoard {
+					a.state.Modal = nil
+				}
+				return
+			}
+			switch hit.Kind {
+			case state.WidgetSpaces:
+				a.toggleSpacesPanel(ctx, a.state.IsSidebarFocused() && a.state.NavigateSection == 0)
+			case state.WidgetHerd:
+				a.toggleHerdPanel(ctx, a.state.IsSidebarFocused() && a.state.NavigateSection == 1)
+			case state.WidgetFiles:
+				a.openDrawerTab(ctx, ui.DrawerTabFiles, a.state.IsDrawerFocused() && a.state.Drawer.Tab == int(ui.DrawerTabFiles))
+			case state.WidgetChanges:
+				a.openDrawerTab(ctx, ui.DrawerTabChanges, a.state.IsDrawerFocused() && a.state.Drawer.Tab == int(ui.DrawerTabChanges))
+			case state.WidgetBoard:
+				if a.state.Modal != nil && a.state.Modal.Kind == state.ModalBoard {
+					a.state.Modal = nil
+				} else {
+					a.openBoardModal()
+					a.modalMouseDown = true
+				}
+			}
+			return
+		}
+	}
 	// 5g. Status-bar `[✉ N]` queued-messages pill -> toggle Queued Messages Inbox modal.
 	if !a.geom.StatusInboxRect.Empty() && a.geom.StatusInboxRect.Contains(x, y) {
 		a.openInboxModal("", true)

@@ -48,6 +48,7 @@ const (
 	ActionClosePane
 	ActionBreakPane
 	ActionMovePane
+	ActionPaneMenu
 	ActionCyclePaneLayout
 	ActionFocusPaneLeft
 	ActionFocusPaneDown
@@ -163,10 +164,11 @@ func DefaultKeyBindings() KeysConfig {
 		Detach:                 []string{"prefix+q"},
 		ReloadConfig:           []string{"prefix+shift+r"},
 		OpenNotificationTarget: []string{"prefix+o"},
-		OpenBoard:              []string{"prefix+i"},
+		OpenBoard:              nil,
+		ToggleBoard:            []string{"prefix+i"},
 		OpenInbox:              []string{"prefix+shift+i"},
-		WorkspacePicker:        []string{"prefix+w"},
-		FocusHerd:              []string{"prefix+a"},
+		ToggleSpaces:           []string{"prefix+w"},
+		ToggleHerd:             []string{"prefix+a"},
 		Goto:                   []string{"prefix+g"},
 		NewWorkspace:           []string{"prefix+shift+n"},
 		RenameWorkspace:        []string{"prefix+shift+w"},
@@ -183,6 +185,7 @@ func DefaultKeyBindings() KeysConfig {
 		ClosePane:              []string{"prefix+x"},
 		BreakPane:              []string{"prefix+!"},
 		MovePane:               []string{"prefix+shift+m"},
+		PaneMenu:               []string{"prefix+."},
 		CyclePaneLayout:        []string{"prefix+shift+e"},
 		FocusPaneLeft:          []string{"prefix+h", "prefix+left"},
 		FocusPaneDown:          []string{"prefix+j", "prefix+down"},
@@ -277,14 +280,24 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("detach", ActionDetach, cfg.Detach, false)
 	addList("reload_config", ActionReloadConfig, cfg.ReloadConfig, false)
 	addList("open_notification_target", ActionOpenNotificationTarget, cfg.OpenNotificationTarget, false)
-	if len(cfg.OpenBoard) > 0 {
+	if len(cfg.ToggleBoard) > 0 {
+		addList("toggle_board", ActionOpenBoard, cfg.ToggleBoard, false)
+	} else if len(cfg.OpenBoard) > 0 {
 		addList("open_board", ActionOpenBoard, cfg.OpenBoard, false)
 	} else if len(cfg.OpenNotifications) > 0 {
 		addList("open_notifications", ActionOpenBoard, cfg.OpenNotifications, false)
 	}
 	addList("open_inbox", ActionOpenInbox, cfg.OpenInbox, false)
-	addList("workspace_picker", ActionWorkspacePicker, cfg.WorkspacePicker, false)
-	addList("focus_herd", ActionFocusHerd, cfg.FocusHerd, false)
+	if len(cfg.ToggleSpaces) > 0 {
+		addList("toggle_spaces", ActionWorkspacePicker, cfg.ToggleSpaces, false)
+	} else if len(cfg.WorkspacePicker) > 0 {
+		addList("workspace_picker", ActionWorkspacePicker, cfg.WorkspacePicker, false)
+	}
+	if len(cfg.ToggleHerd) > 0 {
+		addList("toggle_herd", ActionFocusHerd, cfg.ToggleHerd, false)
+	} else if len(cfg.FocusHerd) > 0 {
+		addList("focus_herd", ActionFocusHerd, cfg.FocusHerd, false)
+	}
 	addList("goto", ActionOpenNavigator, cfg.Goto, false)
 	addList("new_workspace", ActionNewWorkspace, cfg.NewWorkspace, false)
 	addList("rename_workspace", ActionRenameWorkspace, cfg.RenameWorkspace, false)
@@ -309,6 +322,7 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("close_pane", ActionClosePane, cfg.ClosePane, false)
 	addList("break_pane", ActionBreakPane, cfg.BreakPane, false)
 	addList("move_pane", ActionMovePane, cfg.MovePane, false)
+	addList("pane_menu", ActionPaneMenu, cfg.PaneMenu, false)
 	addList("cycle_pane_layout", ActionCyclePaneLayout, cfg.CyclePaneLayout, false)
 	addList("focus_pane_left", ActionFocusPaneLeft, cfg.FocusPaneLeft, false)
 	addList("focus_pane_down", ActionFocusPaneDown, cfg.FocusPaneDown, false)
@@ -624,7 +638,7 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionDetach, Field: "detach", Group: "global", Label: "detach (terminals keep running)"},
 		{Action: ActionReloadConfig, Field: "reload_config", Group: "global", Label: "reload config"},
 		{Action: ActionOpenNotificationTarget, Field: "open_notification_target", Group: "global", Label: "jump to latest notification"},
-		{Action: ActionOpenBoard, Field: "open_board", Group: "global", Label: "agent board view (kanban)"},
+		{Action: ActionOpenBoard, Field: "toggle_board", Group: "global", Label: "toggle agent board (kanban)"},
 		{Action: ActionOpenInbox, Field: "open_inbox", Group: "global", Label: "queued messages / pane inbox"},
 		{Action: ActionOpenMachines, Field: "open_machines", Group: "global", Label: "machines (local & SSH)"},
 		{Action: ActionOpenWorktrees, Field: "open_worktrees", Group: "global", Label: "git worktrees"},
@@ -655,6 +669,7 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionClosePane, Field: "close_pane", Group: "panes & sidebar", Label: "close pane"},
 		{Action: ActionBreakPane, Field: "break_pane", Group: "panes & sidebar", Label: "break pane into new tab"},
 		{Action: ActionMovePane, Field: "move_pane", Group: "panes & sidebar", Label: "move pane to tab / workspace"},
+		{Action: ActionPaneMenu, Field: "pane_menu", Group: "panes & sidebar", Label: "pane / dock menu (⋮)"},
 		{Action: ActionCyclePaneLayout, Field: "cycle_pane_layout", Group: "panes & sidebar", Label: "cycle pane layout presets"},
 		{Action: ActionRenamePane, Field: "rename_pane", Group: "panes & sidebar", Label: "rename pane"},
 		{Action: ActionFocusPaneLeft, Field: "focus_pane_left", Group: "panes & sidebar", Label: "focus pane left"},
@@ -672,8 +687,8 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionZenMode, Field: "zen_mode", Group: "panes & sidebar", Label: "zen mode (focus terminal only)"},
 		{Action: ActionToggleBroadcast, Field: "toggle_broadcast", Group: "panes & sidebar", Label: "toggle broadcast / sync tab panes"},
 		{Action: ActionEnterResizeMode, Field: "resize_mode", Group: "panes & sidebar", Label: "interactive resize mode"},
-		{Action: ActionWorkspacePicker, Field: "workspace_picker", Group: "panes & sidebar", Label: "focus / toggle Spaces & HERD panel"},
-		{Action: ActionFocusHerd, Field: "focus_herd", Group: "panes & sidebar", Label: "focus / toggle HERD (agents) panel"},
+		{Action: ActionWorkspacePicker, Field: "toggle_spaces", Group: "panes & sidebar", Label: "focus / toggle Spaces panel"},
+		{Action: ActionFocusHerd, Field: "toggle_herd", Group: "panes & sidebar", Label: "focus / toggle Herd (agents) panel"},
 		{Action: ActionCycleSidebarGroup, Field: "sidebar_group", Group: "panes & sidebar", Label: "cycle sidebar grouping"},
 		{Action: ActionCycleSidebarSort, Field: "sidebar_sort", Group: "panes & sidebar", Label: "cycle sidebar sort & order"},
 		{Action: ActionToggleSidebarAttention, Field: "sidebar_attention_filter", Group: "panes & sidebar", Label: "toggle attention-only filter"},
@@ -714,14 +729,14 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.ReloadConfig
 	case "open_notification_target":
 		return &keys.OpenNotificationTarget
-	case "open_board", "open_notifications":
-		return &keys.OpenBoard
+	case "toggle_board", "open_board", "open_notifications":
+		return &keys.ToggleBoard
 	case "open_inbox":
 		return &keys.OpenInbox
-	case "workspace_picker":
-		return &keys.WorkspacePicker
-	case "focus_herd":
-		return &keys.FocusHerd
+	case "toggle_spaces", "workspace_picker":
+		return &keys.ToggleSpaces
+	case "toggle_herd", "focus_herd":
+		return &keys.ToggleHerd
 	case "goto":
 		return &keys.Goto
 	case "new_workspace":
@@ -770,6 +785,8 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.BreakPane
 	case "move_pane":
 		return &keys.MovePane
+	case "pane_menu":
+		return &keys.PaneMenu
 	case "cycle_pane_layout":
 		return &keys.CyclePaneLayout
 	case "focus_pane_left":

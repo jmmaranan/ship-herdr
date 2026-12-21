@@ -56,6 +56,13 @@ ship recipe save fullstack --desc "Agent + tests"
 - `ship split` defaults to vertical (`-v` / side-by-side); pass `-h` for a
   horizontal (stacked) split. When run from inside a `ship` pane, it splits
   your pane (`$HC_TERMINAL_ID`) unless `--pane <p|addr>` overrides it.
+- Set `SHIP_DOC_NAME=<name>` (default `ship-herdr`) to isolate layout
+  persistence when running a dev/v0.4 build alongside a stable `ship` session.
+- In the TUI, spatial `prefix+h/j/k/l` crosses seamlessly between tab panes and
+  outer pinned docks (`SPACES`, `HERD`, `FILES`, `CHANGES`); `prefix+.`
+  (`pane_menu`) opens the `⋮` menu for the focused pane, tab widget, or dock;
+  `toggle_spaces`, `toggle_herd`, `toggle_files`, `toggle_changes`, and
+  `toggle_board` remap core widget restore toggles in `[keys]`.
 
 ## Focus, panels, triage, and notify
 

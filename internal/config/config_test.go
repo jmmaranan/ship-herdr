@@ -327,6 +327,116 @@ func TestLegacyOpenNotificationsMigratesToOpenBoard(t *testing.T) {
 	}
 }
 
+func TestM1CToggleAliasesAndPaneMenuConflictSafety(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Legacy 0.3.x workspace_picker + focus_herd + open_board migrate cleanly onto toggle_* with zero conflicts.
+	legacyPath := filepath.Join(dir, "legacy.toml")
+	legacyRaw := "[keys]\nworkspace_picker = [\"prefix+alt+w\"]\nfocus_herd = [\"prefix+alt+a\"]\nopen_board = [\"prefix+alt+b\"]\n"
+	if err := os.WriteFile(legacyPath, []byte(legacyRaw), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	cfg, km, diags := Load(legacyPath)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected legacy load diags: %v", diags)
+	}
+	if len(cfg.Keys.WorkspacePicker) != 0 || len(cfg.Keys.FocusHerd) != 0 || len(cfg.Keys.OpenBoard) != 0 {
+		t.Fatalf("expected legacy alias slices cleared after migration: wp=%v fh=%v ob=%v",
+			cfg.Keys.WorkspacePicker, cfg.Keys.FocusHerd, cfg.Keys.OpenBoard)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'w', tcell.ModAlt)); !ok || b.Action != ActionWorkspacePicker {
+		t.Fatalf("expected migrated prefix+alt+w -> ActionWorkspacePicker, got %+v ok=%v", b, ok)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'a', tcell.ModAlt)); !ok || b.Action != ActionFocusHerd {
+		t.Fatalf("expected migrated prefix+alt+a -> ActionFocusHerd, got %+v ok=%v", b, ok)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'b', tcell.ModAlt)); !ok || b.Action != ActionOpenBoard {
+		t.Fatalf("expected migrated prefix+alt+b -> ActionOpenBoard, got %+v ok=%v", b, ok)
+	}
+	if b, ok := km.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, '.', tcell.ModNone)); !ok || b.Action != ActionPaneMenu {
+		t.Fatalf("expected default prefix+. -> ActionPaneMenu, got %+v ok=%v", b, ok)
+	}
+
+	// 2. Canonical toggle_* keys override defaults cleanly without conflicts.
+	canonPath := filepath.Join(dir, "canon.toml")
+	canonRaw := "[keys]\ntoggle_spaces = [\"prefix+alt+1\"]\ntoggle_herd = [\"prefix+alt+2\"]\ntoggle_board = [\"prefix+alt+3\"]\n"
+	if err := os.WriteFile(canonPath, []byte(canonRaw), 0o600); err != nil {
+		t.Fatalf("write canon config: %v", err)
+	}
+	_, kmCanon, diagsCanon := Load(canonPath)
+	if len(diagsCanon) != 0 {
+		t.Fatalf("unexpected canon load diags: %v", diagsCanon)
+	}
+	if _, ok := kmCanon.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, 'w', tcell.ModNone)); ok {
+		t.Fatalf("expected default prefix+w replaced when toggle_spaces explicitly configured")
+	}
+	if b, ok := kmCanon.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, '1', tcell.ModAlt)); !ok || b.Action != ActionWorkspacePicker {
+		t.Fatalf("expected prefix+alt+1 -> ActionWorkspacePicker, got %+v ok=%v", b, ok)
+	}
+
+	// 3. Explicit user binding of prefix+. suppresses default pane_menu without conflict.
+	conflictPath := filepath.Join(dir, "conflict.toml")
+	conflictRaw := "[keys]\nnext_tab = [\"prefix+.\"]\n"
+	if err := os.WriteFile(conflictPath, []byte(conflictRaw), 0o600); err != nil {
+		t.Fatalf("write conflict config: %v", err)
+	}
+	cfgConf, kmConf, diagsConf := Load(conflictPath)
+	if len(diagsConf) != 0 || len(cfgConf.Keys.PaneMenu) != 0 {
+		t.Fatalf("expected default pane_menu dropped on conflict: diags=%v pane_menu=%v", diagsConf, cfgConf.Keys.PaneMenu)
+	}
+	if b, ok := kmConf.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, '.', tcell.ModNone)); !ok || b.Action != ActionNextTab {
+		t.Fatalf("expected user binding prefix+. -> ActionNextTab preserved, got %+v ok=%v", b, ok)
+	}
+
+	// 4. M1: explicit 0.3.x unbinds (`= []`) suppress toggle_* defaults and survive Load -> Save -> Load.
+	unbindPath := filepath.Join(dir, "unbind.toml")
+	unbindRaw := "[keys]\nworkspace_picker = []\nfocus_herd = []\nopen_board = []\n"
+	if err := os.WriteFile(unbindPath, []byte(unbindRaw), 0o600); err != nil {
+		t.Fatalf("write unbind config: %v", err)
+	}
+	cfgUnbind, kmUnbind, diagsUnbind := Load(unbindPath)
+	if len(diagsUnbind) != 0 {
+		t.Fatalf("unexpected unbind load diags: %v", diagsUnbind)
+	}
+	for _, r := range []rune{'w', 'a', 'i'} {
+		if b, ok := kmUnbind.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone)); ok {
+			t.Fatalf("expected prefix+%c unbound after legacy = [], got %+v", r, b)
+		}
+	}
+	if err := Save(unbindPath, cfgUnbind); err != nil {
+		t.Fatalf("save migrated unbind config: %v", err)
+	}
+	_, kmRT, diagsRT := Load(unbindPath)
+	if len(diagsRT) != 0 {
+		t.Fatalf("unexpected round-trip load diags: %v", diagsRT)
+	}
+	for _, r := range []rune{'w', 'a', 'i'} {
+		if b, ok := kmRT.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone)); ok {
+			t.Fatalf("expected prefix+%c still unbound after Save->Load round-trip, got %+v", r, b)
+		}
+	}
+
+	// 5. M1: legacy unbind + custom command on the same key must keep the custom command active with zero diags.
+	cmdPath := filepath.Join(dir, "unbind_cmd.toml")
+	cmdRaw := "[keys]\nworkspace_picker = []\nopen_board = []\n\n[[keys.command]]\nkey = [\"prefix+w\"]\ncommand = \"echo w\"\ndescription = \"custom w\"\n\n[[keys.command]]\nkey = [\"prefix+i\"]\ncommand = \"echo i\"\ndescription = \"custom i\"\n"
+	if err := os.WriteFile(cmdPath, []byte(cmdRaw), 0o600); err != nil {
+		t.Fatalf("write unbind_cmd config: %v", err)
+	}
+	_, kmCmd, diagsCmd := Load(cmdPath)
+	if len(diagsCmd) != 0 {
+		t.Fatalf("unexpected unbind_cmd load diags: %v", diagsCmd)
+	}
+	for _, tc := range []struct {
+		r    rune
+		desc string
+	}{{'w', "custom w"}, {'i', "custom i"}} {
+		b, ok := kmCmd.MatchPrefix(tcell.NewEventKey(tcell.KeyRune, tc.r, tcell.ModNone))
+		if !ok || b.Custom == nil || b.Custom.Description != tc.desc {
+			t.Fatalf("expected custom command %q on prefix+%c, got %+v ok=%v", tc.desc, tc.r, b, ok)
+		}
+	}
+}
+
 func TestLegacyOpenTemplatesMigratesToOpenLauncher(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")

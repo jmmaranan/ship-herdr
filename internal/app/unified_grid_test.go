@@ -6,9 +6,11 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
+	"github.com/jmmaranan/ship-herdr/internal/config"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/state"
+	"github.com/jmmaranan/ship-herdr/internal/ui"
 )
 
 func TestUnifiedRootGridSpatialFocusAndModes(t *testing.T) {
@@ -290,5 +292,140 @@ func TestM1BLeaveDockFocusMatrixAndInvariants(t *testing.T) {
 			t.Fatalf("mobile Esc after prefix+%c must close inbox and clear dock focus: open=%v dock=%v mode=%v",
 				r, a.state.MobileInboxOpen, a.state.FocusedDockPane, a.state.Mode)
 		}
+	}
+
+	// 11. L4: custom non-prefix direct bindings pressed inside a focused dock return focus to terminal.
+	a.screen.SetSize(120, 36)
+	a.state.SidebarVisible = true
+	a.renderNow()
+	customKeys := config.DefaultKeyBindings()
+	customKeys.NextTab = []string{"alt+n"}
+	customKeys.CyclePaneNext = []string{"alt+o"}
+	customKM, diags := config.BuildKeymap(customKeys)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected keymap diags: %v", diags)
+	}
+	origKM := a.keymap
+	a.keymap = customKM
+	t.Cleanup(func() { a.keymap = origKM })
+
+	ws.ActiveTab = 0
+	focusDock(state.DockSpacesPaneID)
+	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'n', tcell.ModAlt))
+	if ws.ActiveTab != 1 || a.state.FocusedDockPane != 0 || a.state.Mode != state.ModeNormal {
+		t.Fatalf("direct alt+n in SPACES must switch tab and leave dock: tab=%d dock=%v mode=%v",
+			ws.ActiveTab, a.state.FocusedDockPane, a.state.Mode)
+	}
+	ws.ActiveTab = 0
+	tab0.Layout.SetFocus(p1ID)
+	focusDock(state.DockSpacesPaneID)
+	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'o', tcell.ModAlt))
+	if tab0.Layout.Focus != p2.ID || a.state.FocusedDockPane != 0 || a.state.Mode != state.ModeNormal {
+		t.Fatalf("direct alt+o in SPACES must cycle pane and leave dock: focus=%v want=%v dock=%v mode=%v",
+			tab0.Layout.Focus, p2.ID, a.state.FocusedDockPane, a.state.Mode)
+	}
+}
+
+func TestM1CWidgetRestoreChipsPaneMenuAndShipMenuBadges(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newOfflineDesktopTestApp(t, 140, 36)
+	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/repo"}
+	ws := a.state.CurrentWorkspace()
+	tab := ws.Tabs[0]
+	tab.Panes[tab.Layout.Focus].TerminalAddr = "t1"
+	a.state.SidebarVisible = false
+	a.state.Drawer.Open = false
+	a.renderNow()
+
+	// 1. Desktop status bar populates all 5 persistent toggle chips and preserves them across recomputeLayoutGeometry.
+	if len(a.geom.StatusWidgetHits) != 5 {
+		t.Fatalf("expected 5 desktop StatusWidgetHits, got %+v", a.geom.StatusWidgetHits)
+	}
+	savedHits := append([]ui.WidgetToggleHit(nil), a.geom.StatusWidgetHits...)
+	a.recomputeLayoutGeometry()
+	if len(a.geom.StatusWidgetHits) != len(savedHits) {
+		t.Fatalf("expected recomputeLayoutGeometry to preserve StatusWidgetHits: got %d want %d",
+			len(a.geom.StatusWidgetHits), len(savedHits))
+	}
+
+	clickChip := func(kind state.WidgetKind) {
+		for _, h := range a.geom.StatusWidgetHits {
+			if h.Kind == kind {
+				a.handleMouse(ctx, tcell.NewEventMouse(h.Rect.X+1, h.Rect.Y, tcell.Button1, tcell.ModNone))
+				a.handleMouse(ctx, tcell.NewEventMouse(h.Rect.X+1, h.Rect.Y, tcell.ButtonNone, tcell.ModNone))
+				a.renderNow()
+				return
+			}
+		}
+		t.Fatalf("status widget chip %q not found in %+v", kind, a.geom.StatusWidgetHits)
+	}
+
+	// 2. Clicking closed Spaces / Files / Changes / Board chips restores/opens them in 1 click.
+	a.state.SidebarPanelMode = "tabbed"
+	a.state.SidebarActiveTab = 0
+	clickChip(state.WidgetSpaces)
+	if !a.state.SidebarVisible || a.state.FocusedDockPane != state.DockSpacesPaneID {
+		t.Fatalf("clicking Spaces chip must open & focus Spaces: vis=%v dock=%v", a.state.SidebarVisible, a.state.FocusedDockPane)
+	}
+	items := ui.BuildShipMenuItemsForViewport(a.state, false)
+	if items[1].Badge != "focus" || items[2].Badge != "" {
+		t.Fatalf("expected tabbed SHIP menu Spaces='focus' Herd='', got spaces=%+v herd=%+v", items[1], items[2])
+	}
+	a.state.ClearDockFocus()
+	itemsUnfocused := ui.BuildShipMenuItemsForViewport(a.state, false)
+	if itemsUnfocused[1].Badge != "open" || itemsUnfocused[2].Badge != "" {
+		t.Fatalf("expected tabbed SHIP menu Spaces='open' Herd='', got spaces=%+v herd=%+v", itemsUnfocused[1], itemsUnfocused[2])
+	}
+	clickChip(state.WidgetFiles)
+	if !a.state.Drawer.Open || a.state.FocusedDockPane != state.DockFilesPaneID {
+		t.Fatalf("clicking Files chip must open & focus Files: open=%v dock=%v", a.state.Drawer.Open, a.state.FocusedDockPane)
+	}
+	// L1: clicking non-Board widget chip while another modal is open must be ignored.
+	a.state.Drawer.Open = false
+	a.state.Modal = &state.ModalState{Kind: state.ModalHelp, Title: "Help"}
+	clickChip(state.WidgetFiles)
+	if a.state.Drawer.Open || a.state.Modal == nil || a.state.Modal.Kind != state.ModalHelp {
+		t.Fatalf("clicking Files chip under open Help modal must be a no-op: drawer=%v modal=%+v", a.state.Drawer.Open, a.state.Modal)
+	}
+	a.state.Modal = nil
+	clickChip(state.WidgetBoard)
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalBoard {
+		t.Fatalf("clicking Board chip must open ModalBoard, got %+v", a.state.Modal)
+	}
+	clickChip(state.WidgetBoard)
+	if a.state.Modal != nil {
+		t.Fatalf("clicking Board chip again must close ModalBoard, got %+v", a.state.Modal)
+	}
+
+	// 3. prefix+. opens context-aware ⋮ menu for focused dock or terminal pane.
+	sendPrefixDot := func() {
+		a.handleKey(ctx, tcell.NewEventKey(tcell.KeyCtrlB, 0, tcell.ModCtrl))
+		a.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, '.', tcell.ModNone))
+	}
+	a.state.FocusDockPane(state.DockSpacesPaneID)
+	sendPrefixDot()
+	if a.state.Modal == nil || a.state.Modal.RowActionKind != "left_drawer" || !a.state.IsSidebarFocused() {
+		t.Fatalf("prefix+. in Spaces must open left_drawer menu keeping dock focus: modal=%+v dock=%v", a.state.Modal, a.state.FocusedDockPane)
+	}
+	a.state.Modal = nil
+	a.state.Drawer.Open = true
+	a.state.FocusDockPane(state.DockFilesPaneID)
+	sendPrefixDot()
+	if a.state.Modal == nil || a.state.Modal.RowActionKind != "right_drawer" || !a.state.IsDrawerFocused() {
+		t.Fatalf("prefix+. in Files must open right_drawer menu keeping dock focus: modal=%+v dock=%v", a.state.Modal, a.state.FocusedDockPane)
+	}
+	a.state.Modal = nil
+	a.state.ClearDockFocus()
+	sendPrefixDot()
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalPaneList || !a.state.Modal.HasAnchor {
+		t.Fatalf("prefix+. in terminal pane must open anchored ModalPaneList, got %+v", a.state.Modal)
+	}
+	a.state.Modal = nil
+
+	// 4. Mobile omits desktop StatusWidgetHits.
+	a.screen.SetSize(60, 30)
+	a.renderNow()
+	if len(a.geom.StatusWidgetHits) != 0 {
+		t.Fatalf("expected mobile to omit StatusWidgetHits, got %+v", a.geom.StatusWidgetHits)
 	}
 }

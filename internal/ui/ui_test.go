@@ -5849,3 +5849,54 @@ func TestTabZoomRectAndDesktopShipMenuBoard(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusBarWidgetChipsPreserveRightStatusAndAlerts(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim init: %v", err)
+	}
+	defer sim.Fini()
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteByName("catppuccin")
+
+	st := state.NewAppState()
+	st.ShipVersion = "0.3.17"
+	st.CoreConnected = false
+	st.Reconnecting = true
+	st.ReconnectAttempt = 3
+	st.Update = &state.UpdateNotice{HasUpdate: true, LatestVersion: "0.4.0"}
+	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/repo"}
+	st.Terminals["t2"] = &hc.Terminal{Address: "t2", State: "live", Cwd: "/srv/repo"}
+	st.Terminals["t3"] = &hc.Terminal{Address: "t3", State: "live", Cwd: "/srv/repo", Status: &hc.Status{State: "blocked"}}
+	st.AddWorkspace("repo", "/srv/repo", "", "t1")
+	tab := st.CurrentTab()
+	st.SplitFocusedPane(layout.SplitVertical, "t2")
+	tab.Broadcast = true
+	st.Notifications = []state.Notification{{
+		Target:  state.PaneLocation{TerminalAddr: "t3"},
+		Summary: "t3: blocked",
+		Read:    false,
+	}}
+	st.QueuedCounts = map[string]int{"t1": 2}
+
+	for _, w := range []int{80, 86, 90, 100, 109, 120} {
+		sim.SetSize(w, 30)
+		g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
+		var row strings.Builder
+		for x := 0; x < w; x++ {
+			r, _, _, _ := sim.GetContent(x, g.StatusBarRect.Y)
+			row.WriteRune(r)
+		}
+		line := row.String()
+		for _, want := range []string{"hc reconnecting (#3)…", "↑0.4.0", "ship 0.3.17", "SYNC (2)", "[✉ 2]"} {
+			if !strings.Contains(line, want) {
+				t.Errorf("W=%d: status bar missing %q:\n%q", w, want, line)
+			}
+		}
+		if w >= 100 && !strings.Contains(line, "t3") {
+			t.Errorf("W=%d: status bar missing unread alert summary:\n%q", w, line)
+		}
+	}
+}

@@ -195,7 +195,9 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		_ = a.flushPendingKeys()
 		if !a.dockPaneHasActiveTextInput() {
 			if b, ok := a.keymap.MatchDirect(ev); ok {
-				a.executeBinding(ctx, b)
+				prevDock := a.state.FocusedDockPane
+				a.returnFocusToTerminal()
+				a.dispatchBindingWithPrevDock(ctx, b, state.ModeNormal, prevDock)
 				return true
 			}
 		}
@@ -263,9 +265,13 @@ func (a *App) handlePrefixKey(ctx context.Context, ev *tcell.EventKey) {
 		return
 	}
 	if b, ok := a.keymap.MatchPrefix(ev); ok {
-		a.executeBindingWithPrevDock(ctx, b, prevMode, prevDock)
+		a.dispatchBindingWithPrevDock(ctx, b, prevMode, prevDock)
 	}
-	// Keep underlying dock focus on a zoomed dock widget when a modal-only prefix binding opens.
+}
+
+func (a *App) dispatchBindingWithPrevDock(ctx context.Context, b config.Binding, prevMode state.InputMode, prevDock layout.PaneID) {
+	a.executeBindingWithPrevDock(ctx, b, prevMode, prevDock)
+	// Keep underlying dock focus on a zoomed dock widget when a modal-only binding opens.
 	if pz := a.state.EffectivePanelZoom(); pz != "" && a.state.FocusedDockPane == 0 && prevDock != 0 {
 		if (pz == "sidebar" && (prevDock == state.DockSpacesPaneID || prevDock == state.DockHerdPaneID)) ||
 			(pz == "drawer" && (prevDock == state.DockFilesPaneID || prevDock == state.DockChangesPaneID)) {
@@ -468,6 +474,32 @@ func (a *App) executeBindingWithPrevDock(ctx context.Context, b config.Binding, 
 		a.breakFocusedPane(ctx)
 	case config.ActionMovePane:
 		a.openPaneTransferModal("move")
+	case config.ActionPaneMenu:
+		if prevSidebar && a.state.SidebarVisible && !a.state.ZenMode {
+			a.state.FocusDockPane(prevDock)
+			a.openLeftDrawerMenuModal()
+			if !a.geom.IsMobile && !a.geom.SidebarRect.Empty() {
+				a.anchorModalDesktop(a.geom.SidebarRect.X+a.geom.SidebarRect.W-2, a.geom.SidebarRect.Y+1)
+			}
+			return
+		}
+		if prevDrawer && a.state.Drawer.Open && !a.state.ZenMode {
+			a.state.FocusDockPane(prevDock)
+			a.openRightDrawerMenuModal()
+			if !a.geom.IsMobile && !a.geom.DrawerRect.Empty() {
+				a.anchorModalDesktop(a.geom.DrawerRect.X+a.geom.DrawerRect.W-2, a.geom.DrawerRect.Y+1)
+			}
+			return
+		}
+		a.openPaneListModal(0)
+		if !a.geom.IsMobile {
+			for _, pr := range a.geom.Panes {
+				if !state.IsDockPaneID(pr.ID) && pr.IsFocused {
+					a.anchorModalDesktop(pr.Rect.X+2, pr.Rect.Y)
+					break
+				}
+			}
+		}
 	case config.ActionCyclePaneLayout:
 		a.cycleFocusedPaneLayout(ctx)
 	case config.ActionFocusPaneLeft:
