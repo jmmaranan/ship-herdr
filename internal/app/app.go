@@ -303,60 +303,64 @@ type App struct {
 	postClosed bool
 	postWake   chan struct{}
 
-	renderWake          chan struct{}
-	resizeWake          chan struct{}
-	dirty               atomic.Bool
-	reconnecting        atomic.Bool
-	persistInFlight     bool
-	quit                bool
-	prefixPrevMode      state.InputMode
-	drag                mouseDragState
-	mouseCapPane        layout.PaneID
-	mouseCapBtn         int
-	mouseCapRect        layout.Rect
-	mouseCapLastCol     int
-	mouseCapLastRow     int
-	mouseCapLastMods    tcell.ModMask
-	mouseCapSwallow     bool
-	mouseHoverPane      layout.PaneID
-	mouseHoverCol       int
-	mouseHoverRow       int
-	mouseHoverMods      tcell.ModMask
-	mouseMotionEnabled  bool
-	mouseSendFn         func(layout.PaneID, []byte) // optional test hook overriding stream.SendInput
-	lastClickAt         time.Time
-	lastClickPane       layout.PaneID
-	lastClickRow        int
-	lastClickCol        int
-	lastClickCount      int
-	modalMouseDown      bool
-	modalDragActive     bool
-	modalDragModal      *state.ModalState
-	modalDragLastY      int
-	modalDragMoved      bool
-	modalDragHitIdx     int
-	modalDragHitAddr    string
-	snoozeTimer         *time.Timer
-	snoozeTimerDue      time.Time
-	snoozeTimerGen      uint64
-	sendQ               *sendQueueManager
-	pasteBuf            strings.Builder
-	inPaste             bool
-	lastSaveAt          time.Time
-	paneCache           ui.PaneRenderCache
-	gfxMgr              *hostGraphicsManager
-	gfxTestSink         io.Writer
-	directPlaced        map[hostDirectKey]placedDirectState
-	failedFirstTasks    map[string]string
-	outputWatches       map[string]outputWatchEntry
-	outputWatchSeq      uint64
-	pendingSquadPanes   []state.SquadPaneSpec
-	cliPromptSeq        uint64
-	cliPromptWaiters    map[uint64]chan cliPromptResult
-	procInspectFn       func(uint32) (uint32, []string, bool) // optional test hook overriding inspectLocalProcess
-	clearResumeLabelsFn func(string)                          // optional test hook overriding clearResumeLabelsAsync
-	staggerResumeFn     func([]string)                        // optional test hook observing auto-resume dispatches
-	resumeOwnerCache    map[string]resumeOwnerVerdict
+	renderWake           chan struct{}
+	resizeWake           chan struct{}
+	dirty                atomic.Bool
+	reconnecting         atomic.Bool
+	persistInFlight      bool
+	quit                 bool
+	prefixPrevMode       state.InputMode
+	prefixPrevDock       layout.PaneID
+	panelZoomSaved       bool
+	panelZoomPrevSidebar bool
+	panelZoomPrevDrawer  bool
+	drag                 mouseDragState
+	mouseCapPane         layout.PaneID
+	mouseCapBtn          int
+	mouseCapRect         layout.Rect
+	mouseCapLastCol      int
+	mouseCapLastRow      int
+	mouseCapLastMods     tcell.ModMask
+	mouseCapSwallow      bool
+	mouseHoverPane       layout.PaneID
+	mouseHoverCol        int
+	mouseHoverRow        int
+	mouseHoverMods       tcell.ModMask
+	mouseMotionEnabled   bool
+	mouseSendFn          func(layout.PaneID, []byte) // optional test hook overriding stream.SendInput
+	lastClickAt          time.Time
+	lastClickPane        layout.PaneID
+	lastClickRow         int
+	lastClickCol         int
+	lastClickCount       int
+	modalMouseDown       bool
+	modalDragActive      bool
+	modalDragModal       *state.ModalState
+	modalDragLastY       int
+	modalDragMoved       bool
+	modalDragHitIdx      int
+	modalDragHitAddr     string
+	snoozeTimer          *time.Timer
+	snoozeTimerDue       time.Time
+	snoozeTimerGen       uint64
+	sendQ                *sendQueueManager
+	pasteBuf             strings.Builder
+	inPaste              bool
+	lastSaveAt           time.Time
+	paneCache            ui.PaneRenderCache
+	gfxMgr               *hostGraphicsManager
+	gfxTestSink          io.Writer
+	directPlaced         map[hostDirectKey]placedDirectState
+	failedFirstTasks     map[string]string
+	outputWatches        map[string]outputWatchEntry
+	outputWatchSeq       uint64
+	pendingSquadPanes    []state.SquadPaneSpec
+	cliPromptSeq         uint64
+	cliPromptWaiters     map[uint64]chan cliPromptResult
+	procInspectFn        func(uint32) (uint32, []string, bool) // optional test hook overriding inspectLocalProcess
+	clearResumeLabelsFn  func(string)                          // optional test hook overriding clearResumeLabelsAsync
+	staggerResumeFn      func([]string)                        // optional test hook observing auto-resume dispatches
+	resumeOwnerCache     map[string]resumeOwnerVerdict
 }
 
 type outputWatchEntry struct {
@@ -1073,22 +1077,49 @@ func (a *App) scheduleDebouncedResize() {
 	}
 }
 
+func (a *App) returnFocusToTerminal() {
+	a.state.Mode = state.ModeNormal
+	a.state.ClearDockFocus()
+}
+
 func (a *App) enforcePanelZoomInvariant() {
-	if a.state.PanelZoom == "" || (a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone) {
+	pz := a.state.EffectivePanelZoom()
+	if pz == "" || (a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone) {
 		return
 	}
 	if a.state.Mode == state.ModePrefix {
 		return
 	}
-	if (a.state.PanelZoom == "sidebar" && a.state.Mode == state.ModeNavigate) ||
-		(a.state.PanelZoom == "drawer" && a.state.Mode == state.ModeDrawer) {
+	if (pz == "sidebar" && a.state.IsSidebarFocused()) ||
+		(pz == "drawer" && a.state.IsDrawerFocused()) {
 		return
 	}
 	a.clearPanelZoom()
 }
 
+func (a *App) enforceDockFocusInvariant() {
+	dock := a.state.FocusedDockPane
+	if dock == 0 || a.screen == nil {
+		return
+	}
+	w, h := a.screen.Size()
+	isMobile := ui.IsMobileViewport(w, h, a.state.LayoutMode)
+	isSidebar := dock == state.DockSpacesPaneID || dock == state.DockHerdPaneID
+	isDrawer := dock == state.DockFilesPaneID || dock == state.DockChangesPaneID
+	if isMobile {
+		if (isSidebar && !a.state.MobileInboxOpen) || (isDrawer && !a.state.Drawer.Open) {
+			a.state.ClearDockFocus()
+		}
+		return
+	}
+	if a.state.ZenMode || (isSidebar && !a.state.SidebarVisible) || (isDrawer && !a.state.Drawer.Open) {
+		a.state.ClearDockFocus()
+	}
+}
+
 func (a *App) renderNow() {
 	a.enforcePanelZoomInvariant()
+	a.enforceDockFocusInvariant()
 	a.sweepOrphanedCLIPrompts()
 	a.applyPendingGraphicsEvictions()
 	a.geom = ui.Render(a.screen, a.state, a, a.cfg, a.palette, a.keymap, time.Now())
@@ -1106,13 +1137,14 @@ func (a *App) renderNow() {
 // (used during live mouse border drags so borders track at 60fps and send one Resize on mouse-up).
 func (a *App) recomputeLayoutGeometry() {
 	a.enforcePanelZoomInvariant()
+	a.enforceDockFocusInvariant()
 	prevGeom := a.geom
 	w, h := a.screen.Size()
 	a.geom = ui.ComputeGeometryWithConfig(w, h, a.state, a.cfg)
 	if !a.geom.IsMobile && a.state.MobileInboxOpen {
 		a.state.MobileInboxOpen = false
-		if a.state.Mode == state.ModeNavigate {
-			a.state.Mode = state.ModeNormal
+		if a.state.IsSidebarFocused() {
+			a.state.ClearDockFocus()
 		}
 		a.geom = ui.ComputeGeometryWithConfig(w, h, a.state, a.cfg)
 	}
@@ -1189,7 +1221,7 @@ func (a *App) recomputeAndSync(ctx context.Context) {
 		}
 		cols := maxInt(1, pr.Inner.W)
 		rows := maxInt(1, pr.Inner.H)
-		paneFocused := a.windowFocused && pr.IsFocused && a.state.Mode != state.ModeNavigate && a.state.Mode != state.ModeDrawer
+		paneFocused := a.windowFocused && pr.IsFocused && a.state.FocusedDockPane == 0
 		// Allow pushing viewport resizes for all visible panes whenever our OS window is focused
 		// (including right when Spaces/Code drawer toggles open and takes keyboard focus, and for
 		// unfocused split panes), while still protecting other viewers when ship's window is unfocused.
@@ -1296,7 +1328,7 @@ func (a *App) sendToFocused(data []byte) bool {
 	if pane == nil || pane.IsWidget() {
 		return false
 	}
-	if tab != nil && tab.Broadcast && !tab.Zoomed && len(a.geom.Panes) > 1 {
+	if tab != nil && tab.Broadcast && !tab.Zoomed && tab.Layout != nil && tab.Layout.PaneCount() > 1 {
 		return a.sendToVisibleTabPanes(data)
 	}
 	if pane.TerminalAddr != "" {

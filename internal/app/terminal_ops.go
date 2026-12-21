@@ -872,7 +872,7 @@ func (a *App) bracketPasteToPane(paneID layout.PaneID, text string) {
 	}
 	payload := append([]byte("\x1b[200~"), []byte(text)...)
 	payload = append(payload, []byte("\x1b[201~")...)
-	if tab := a.state.CurrentTab(); tab != nil && tab.Broadcast && !tab.Zoomed && len(a.geom.Panes) > 1 {
+	if tab := a.state.CurrentTab(); tab != nil && tab.Broadcast && !tab.Zoomed && tab.Layout != nil && tab.Layout.PaneCount() > 1 {
 		a.sendToVisibleTabPanes(payload)
 		return
 	}
@@ -911,7 +911,7 @@ func (a *App) splitFocused(ctx context.Context, dir layout.SplitDir, argv []stri
 	}
 	cols, rows := 80, 24
 	for _, pr := range a.geom.Panes {
-		if pr.IsFocused {
+		if pr.IsFocused && !state.IsDockPaneID(pr.ID) {
 			if dir == layout.SplitVertical {
 				cols = maxInt(10, pr.Inner.W/2)
 				rows = maxInt(4, pr.Inner.H)

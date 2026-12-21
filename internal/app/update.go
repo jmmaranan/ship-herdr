@@ -344,7 +344,7 @@ func (a *App) runUpdateCommandInTab(ctx context.Context, u *state.UpdateNotice) 
 			tab.SourceTabID = tabID
 		}
 	}
-	a.state.Mode = state.ModeNormal
+	a.returnFocusToTerminal()
 	a.syncWhereLabels()
 	a.recomputeAndSync(ctx)
 	a.state.SetToast("Running update in new tab…", false, 2500*time.Millisecond)

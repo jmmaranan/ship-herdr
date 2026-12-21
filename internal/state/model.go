@@ -14,29 +14,25 @@ import (
 )
 
 // InputMode represents the top-level modal input state of the TUI.
+// Focus on outer pinned dock widgets (Spaces, Herd, Files, Changes) uses ModeNormal
+// with AppState.FocusedDockPane set to the corresponding Dock*PaneID.
 type InputMode int
 
 const (
 	ModeNormal InputMode = iota
 	ModePrefix
-	ModeNavigate
 	ModeResize
 	ModeCopy
-	ModeDrawer
 )
 
 func (m InputMode) String() string {
 	switch m {
 	case ModePrefix:
 		return "PREFIX"
-	case ModeNavigate:
-		return "NAVIGATE"
 	case ModeResize:
 		return "RESIZE"
 	case ModeCopy:
 		return "COPY"
-	case ModeDrawer:
-		return "DRAWER"
 	default:
 		return "NORMAL"
 	}
@@ -149,6 +145,52 @@ func WidgetIcon(w WidgetKind) rune {
 		return '▦'
 	default:
 		return '◈'
+	}
+}
+
+// Reserved high-bit PaneIDs for outer pinned dock widgets in the unified root spatial grid.
+// These never collide with allocated or persisted tab PaneIDs.
+const (
+	DockSpacesPaneID  layout.PaneID = layout.DockPaneIDBase + 1
+	DockHerdPaneID    layout.PaneID = layout.DockPaneIDBase + 2
+	DockFilesPaneID   layout.PaneID = layout.DockPaneIDBase + 3
+	DockChangesPaneID layout.PaneID = layout.DockPaneIDBase + 4
+)
+
+// IsDockPaneID reports whether id refers to an outer pinned dock PaneWidget leaf.
+func IsDockPaneID(id layout.PaneID) bool {
+	return id >= DockSpacesPaneID && id <= DockChangesPaneID
+}
+
+// DockWidgetKind returns the WidgetKind for an outer pinned dock PaneID.
+func DockWidgetKind(id layout.PaneID) (WidgetKind, bool) {
+	switch id {
+	case DockSpacesPaneID:
+		return WidgetSpaces, true
+	case DockHerdPaneID:
+		return WidgetHerd, true
+	case DockFilesPaneID:
+		return WidgetFiles, true
+	case DockChangesPaneID:
+		return WidgetChanges, true
+	default:
+		return "", false
+	}
+}
+
+// DockPaneIDForWidget returns the outer pinned dock PaneID for a dockable WidgetKind.
+func DockPaneIDForWidget(w WidgetKind) (layout.PaneID, bool) {
+	switch w {
+	case WidgetSpaces:
+		return DockSpacesPaneID, true
+	case WidgetHerd:
+		return DockHerdPaneID, true
+	case WidgetFiles:
+		return DockFilesPaneID, true
+	case WidgetChanges:
+		return DockChangesPaneID, true
+	default:
+		return 0, false
 	}
 }
 
@@ -853,15 +895,13 @@ type AppState struct {
 	LastActivityMs         map[string]uint64
 	TabBarVisible          bool
 	StatusBarVisible       bool
-	ZenMode                bool   // hides Spaces & Code panels + zooms splits for distraction-free focus
-	ZenPrevSidebar         bool   // saved SidebarVisible before entering ZenMode
-	ZenPrevDrawer          bool   // saved Drawer.Open before entering ZenMode
-	ZenPrevZoomed          bool   // saved Tab.Zoomed before entering ZenMode
-	ZenZoomedTabID         string // Tab.ID whose Zoomed state was toggled by ZenMode
-	PanelZoom              string // "", "sidebar", or "drawer" (desktop full-width group zoom)
-	PanelZoomSaved         bool   // true when PanelZoomPrev* holds pre-zoom panel visibility
-	PanelZoomPrevSidebar   bool   // saved SidebarVisible before entering PanelZoom
-	PanelZoomPrevDrawer    bool   // saved Drawer.Open before entering PanelZoom
+	ZenMode                bool          // hides Spaces & Code panels + zooms splits for distraction-free focus
+	ZenPrevSidebar         bool          // saved SidebarVisible before entering ZenMode
+	ZenPrevDrawer          bool          // saved Drawer.Open before entering ZenMode
+	ZenPrevZoomed          bool          // saved Tab.Zoomed before entering ZenMode
+	ZenZoomedTabID         string        // Tab.ID whose Zoomed state was toggled by ZenMode
+	FocusedDockPane        layout.PaneID // 0 = active tab pane focused; Dock*PaneID = outer pinned dock widget focused
+	ZoomedPaneID           layout.PaneID // 0 = unzoomed; outer Dock*PaneID zoomed full-screen (tab zoom lives on Tab.Zoomed)
 
 	Mode     InputMode
 	CopyMode *CopyModeState

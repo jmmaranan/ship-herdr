@@ -638,12 +638,12 @@ func TestPaneMouseForwardingModalReleaseAndShiftWheelBypass(t *testing.T) {
 	sent = nil
 	a.handleTcellEvent(context.Background(), tcell.NewEventKey(tcell.KeyCtrlB, 0, tcell.ModCtrl))
 	a.handleTcellEvent(context.Background(), tcell.NewEventKey(tcell.KeyRune, 'a', tcell.ModNone))
-	if a.state.Mode != state.ModeNavigate || a.mouseCapBtn != -1 || len(sent) != 1 || sent[0] != "\x1b[<0;4;3m" {
+	if !a.state.IsSidebarFocused() || a.mouseCapBtn != -1 || len(sent) != 1 || sent[0] != "\x1b[<0;4;3m" {
 		t.Fatalf("prefix+a mid-drag: mode=%v capBtn=%d sent=%q", a.state.Mode, a.mouseCapBtn, sent)
 	}
 	sent = nil
 	a.handleMouse(context.Background(), tcell.NewEventMouse(x+2, y+1, tcell.Button1, tcell.ModNone))
-	if a.state.Mode != state.ModeNavigate || a.drag.kind != dragNone || a.mouseCapBtn != -1 || len(sent) != 0 {
+	if !a.state.IsSidebarFocused() || a.drag.kind != dragNone || a.mouseCapBtn != -1 || len(sent) != 0 {
 		t.Fatalf("held motion after prefix+a must be swallowed, got mode=%v drag=%v capBtn=%d sent=%q", a.state.Mode, a.drag.kind, a.mouseCapBtn, sent)
 	}
 	a.handleMouse(context.Background(), tcell.NewEventMouse(x+2, y+1, tcell.ButtonNone, tcell.ModNone))

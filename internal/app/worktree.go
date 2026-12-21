@@ -748,7 +748,7 @@ func (a *App) openSelectedWorktree(ctx context.Context, m *state.ModalState) {
 		return
 	}
 	a.state.Modal = nil
-	a.state.Mode = state.ModeNormal
+	a.returnFocusToTerminal()
 	a.state.MobileInboxOpen = false
 
 	if it.WorkspaceIdx >= 0 && it.WorkspaceIdx < len(a.state.Workspaces) {

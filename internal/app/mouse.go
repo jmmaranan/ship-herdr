@@ -245,14 +245,14 @@ func (a *App) cancelPaneMouseCapture() {
 }
 
 func (a *App) panesOverlayBlocked() bool {
-	return a.geom.MobileInboxOpen || a.geom.PanelZoom != "" || (a.geom.DrawerOpen && a.geom.DrawerDock == ui.DockNone)
+	return a.geom.MobileInboxOpen || a.state.EffectivePanelZoom() != "" || (a.geom.DrawerOpen && a.geom.DrawerDock == ui.DockNone)
 }
 
 func (a *App) tryForwardPaneMousePress(ctx context.Context, x, y int, btn tcell.ButtonMask, mods tcell.ModMask) (handled bool, uiChanged bool) {
 	if mods&tcell.ModShift != 0 || a.panesOverlayBlocked() {
 		return false, false
 	}
-	if a.state.Mode != state.ModeNormal && a.state.Mode != state.ModeNavigate && a.state.Mode != state.ModeDrawer {
+	if a.state.Mode != state.ModeNormal {
 		return false, false
 	}
 	var xtermBtn int
@@ -267,7 +267,7 @@ func (a *App) tryForwardPaneMousePress(ctx context.Context, x, y int, btn tcell.
 		return false, false
 	}
 	for _, pr := range a.geom.Panes {
-		if !pr.Inner.Contains(x, y) {
+		if state.IsDockPaneID(pr.ID) || !pr.Inner.Contains(x, y) {
 			continue
 		}
 		if tab := a.state.CurrentTab(); tab != nil {
@@ -289,8 +289,8 @@ func (a *App) tryForwardPaneMousePress(ctx context.Context, x, y int, btn tcell.
 				return false, false
 			}
 		}
-		if a.state.Mode != state.ModeNormal {
-			a.state.Mode = state.ModeNormal
+		if a.state.FocusedDockPane != 0 {
+			a.state.ClearDockFocus()
 			a.recomputeAndSync(ctx)
 			uiChanged = true
 		}
@@ -333,7 +333,7 @@ func (a *App) tryForwardPaneMouseHover(x, y int, mods tcell.ModMask) {
 		return
 	}
 	for _, pr := range a.geom.Panes {
-		if !pr.Inner.Contains(x, y) {
+		if state.IsDockPaneID(pr.ID) || !pr.Inner.Contains(x, y) {
 			continue
 		}
 		if tab := a.state.CurrentTab(); tab != nil {
@@ -369,7 +369,7 @@ func (a *App) tryForwardPaneMouseWheel(x, y int, firstDir, horiz bool, mods tcel
 		return false
 	}
 	for _, pr := range a.geom.Panes {
-		if !pr.Inner.Contains(x, y) {
+		if state.IsDockPaneID(pr.ID) || !pr.Inner.Contains(x, y) {
 			continue
 		}
 		if tab := a.state.CurrentTab(); tab != nil {
@@ -461,7 +461,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	}
 
 	focusSidebar := func(section int) {
-		a.state.Mode = state.ModeNavigate
+		a.state.FocusDockPane(state.DockSpacesPaneID)
 		if section == 0 || section == 1 {
 			a.state.NavigateSection = section
 			if ui.EffectiveSidebarPanelMode(a.state, a.geom.IsMobile) == "tabbed" {
@@ -479,7 +479,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 
 	// 0. Persistent Spaces (SPACES/HERD) panel focus-first toggle button (mobile Inbox or desktop sidebar).
 	if !a.geom.InboxButtonRect.Empty() && a.geom.InboxButtonRect.Contains(x, y) {
-		a.toggleSpacesPanel(ctx, a.state.Mode == state.ModeNavigate)
+		a.toggleSpacesPanel(ctx, a.state.IsSidebarFocused())
 		return
 	}
 
@@ -566,15 +566,15 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		a.clearPanelZoom()
 		if a.geom.IsMobile {
 			a.state.MobileInboxOpen = false
-			if a.state.Mode == state.ModeNavigate {
-				a.state.Mode = state.ModeNormal
+			if a.state.IsSidebarFocused() {
+				a.state.ClearDockFocus()
 			}
 		} else {
 			a.state.SidebarVisible = false
 			a.cfg.SidebarVisible = false
 			a.state.StateDirty = true
-			if a.state.Mode == state.ModeNavigate {
-				a.state.Mode = state.ModeNormal
+			if a.state.IsSidebarFocused() {
+				a.state.ClearDockFocus()
 			}
 		}
 		a.recomputeAndSync(ctx)
@@ -652,7 +652,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 
 	// 3. Sidebar `+` new workspace button.
 	if a.geom.NewWSRect.Contains(x, y) {
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		a.executeBinding(ctx, config.Binding{Action: config.ActionNewWorkspace})
 		a.modalMouseDown = true
@@ -709,7 +709,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 			a.state.SelectedSpaceTab = sr.TabIdx
 			a.ensureSelectedSpaceRowVisible()
 			if a.geom.MobileInboxOpen {
-				a.state.Mode = state.ModeNormal
+				a.returnFocusToTerminal()
 				a.state.MobileInboxOpen = false
 			} else {
 				focusSidebar(0)
@@ -736,7 +736,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		a.state.SelectedSpaceTab = -1
 		a.ensureSelectedSpaceRowVisible()
 		if a.geom.MobileInboxOpen {
-			a.state.Mode = state.ModeNormal
+			a.returnFocusToTerminal()
 			a.state.MobileInboxOpen = false
 		} else {
 			focusSidebar(0)
@@ -815,7 +815,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 				})
 			}
 			if a.geom.MobileInboxOpen {
-				a.state.Mode = state.ModeNormal
+				a.returnFocusToTerminal()
 				a.state.MobileInboxOpen = false
 			} else {
 				focusSidebar(1)
@@ -827,7 +827,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 
 	// 5b. Catch-all click anywhere else inside Spaces (SPACES/HERD headers or empty body): focus that section!
 	if !a.geom.SidebarRect.Empty() && a.geom.SidebarRect.Contains(x, y) {
-		wasNav := a.state.Mode == state.ModeNavigate
+		wasNav := a.state.IsSidebarFocused()
 		switch {
 		case a.geom.SidebarAgentRect.Contains(x, y) || a.geom.SidebarAgentHeaderRect.Contains(x, y):
 			focusSidebar(1)
@@ -900,7 +900,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	}
 	if !a.geom.TabPrevRect.Empty() && a.geom.TabPrevRect.Contains(x, y) {
 		if ws := a.state.CurrentWorkspace(); ws != nil && ws.ActiveTab > 0 {
-			a.state.Mode = state.ModeNormal
+			a.returnFocusToTerminal()
 			a.state.MobileInboxOpen = false
 			if a.geom.IsMobile {
 				a.state.Drawer.Open = false
@@ -913,7 +913,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	}
 	if !a.geom.TabNextRect.Empty() && a.geom.TabNextRect.Contains(x, y) {
 		if ws := a.state.CurrentWorkspace(); ws != nil && ws.ActiveTab+1 < len(ws.Tabs) {
-			a.state.Mode = state.ModeNormal
+			a.returnFocusToTerminal()
 			a.state.MobileInboxOpen = false
 			if a.geom.IsMobile {
 				a.state.Drawer.Open = false
@@ -958,7 +958,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 				a.modalMouseDown = true
 				return
 			}
-			a.state.Mode = state.ModeNormal
+			a.returnFocusToTerminal()
 			a.state.MobileInboxOpen = false
 			a.state.SwitchTab(hit.TabIdx)
 			a.recomputeAndSync(ctx)
@@ -979,7 +979,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		}
 	}
 	if a.geom.NewTabRect.Contains(x, y) {
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		if a.geom.IsMobile {
 			a.state.Drawer.Open = false
@@ -1005,8 +1005,8 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	}
 
 	// Clicking outside Spaces and Code returns keyboard focus to panes while leaving desktop panels docked.
-	if a.state.Mode == state.ModeDrawer || a.state.Mode == state.ModeNavigate {
-		a.state.Mode = state.ModeNormal
+	if a.state.FocusedDockPane != 0 {
+		a.state.ClearDockFocus()
 		a.recomputeAndSync(ctx)
 	}
 
@@ -1025,26 +1025,55 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		return
 	}
 
-	// 7. Split divider drag.
+	// 7. Unified split divider drag across tab BSP splits and outer pinned dock boundaries.
 	for _, sb := range a.geom.SplitBorders {
-		if sb.Dir == layout.SplitVertical && x == sb.Pos && y >= sb.Area.Y && y < sb.Area.Y+sb.Area.H {
+		hit := (sb.Dir == layout.SplitVertical && x == sb.Pos && y >= sb.Area.Y && y < sb.Area.Y+sb.Area.H) ||
+			(sb.Dir == layout.SplitHorizontal && y == sb.Pos && x >= sb.Area.X && x < sb.Area.X+sb.Area.W)
+		if !hit {
+			continue
+		}
+		switch sb.Source {
+		case "dock:sidebar":
+			if sb.Dir == layout.SplitVertical {
+				prevW := a.state.SidebarWidth
+				if prevW < sidebarMinWidth {
+					prevW = 30
+				}
+				a.drag = mouseDragState{kind: dragSidebarWidth, preCollapseSize: prevW}
+			} else {
+				prevH := a.state.SidebarHeight
+				if prevH < sidebarMinHeight {
+					prevH = 10
+				}
+				a.drag = mouseDragState{kind: dragSidebarHeight, preCollapseSize: prevH}
+			}
+		case "dock:drawer":
+			if sb.Dir == layout.SplitVertical {
+				prevW := a.state.Drawer.Width
+				if prevW < drawerMinWidth {
+					prevW = 44
+				}
+				a.drag = mouseDragState{kind: dragDrawerWidth, preCollapseSize: prevW}
+			} else {
+				prevH := a.state.Drawer.Height
+				if prevH < drawerMinHeight {
+					prevH = 14
+				}
+				a.drag = mouseDragState{kind: dragDrawerHeight, preCollapseSize: prevH}
+			}
+		case "dock:sidebar-split":
+			a.drag = mouseDragState{kind: dragSidebarDivider}
+		case "dock:drawer-split":
+			a.drag = mouseDragState{kind: dragDrawerDivider}
+		default:
 			a.drag = mouseDragState{
 				kind:      dragSplitBorder,
 				splitPath: sb.Path,
 				splitDir:  sb.Dir,
 				splitArea: sb.Area,
 			}
-			return
 		}
-		if sb.Dir == layout.SplitHorizontal && y == sb.Pos && x >= sb.Area.X && x < sb.Area.X+sb.Area.W {
-			a.drag = mouseDragState{
-				kind:      dragSplitBorder,
-				splitPath: sb.Path,
-				splitDir:  sb.Dir,
-				splitArea: sb.Area,
-			}
-			return
-		}
+		return
 	}
 
 	// 7a. Click/tap a pane's `[✉ N]` queued-message badge -> open ModalInbox filtered on that pane.
@@ -1076,6 +1105,11 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	// 8. Click inside a pane -> focus, Ctrl/Alt+Click link open, or single/double/triple-click selection.
 	for _, pr := range a.geom.Panes {
 		if pr.Rect.Contains(x, y) {
+			if state.IsDockPaneID(pr.ID) {
+				a.state.FocusDockPane(pr.ID)
+				a.recomputeAndSync(ctx)
+				return
+			}
 			if tab := a.state.CurrentTab(); tab != nil {
 				if tab.Layout.SetFocus(pr.ID) {
 					a.state.MarkFocusedSeen()
@@ -1201,8 +1235,8 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 			a.clearPanelZoom()
 			a.state.SidebarVisible = false
 			a.cfg.SidebarVisible = false
-			if a.state.Mode == state.ModeNavigate {
-				a.state.Mode = state.ModeNormal
+			if a.state.IsSidebarFocused() {
+				a.state.ClearDockFocus()
 			}
 			a.state.StateDirty = true
 			a.drag = mouseDragState{kind: dragCancelled}
@@ -1245,8 +1279,8 @@ func (a *App) updateMouseDrag(ctx context.Context, x, y int) {
 			a.clearPanelZoom()
 			a.state.SidebarVisible = false
 			a.cfg.SidebarVisible = false
-			if a.state.Mode == state.ModeNavigate {
-				a.state.Mode = state.ModeNormal
+			if a.state.IsSidebarFocused() {
+				a.state.ClearDockFocus()
 			}
 			a.state.StateDirty = true
 			a.drag = mouseDragState{kind: dragCancelled}
@@ -1915,7 +1949,7 @@ func (a *App) handleMouseWheel(x, y int, up bool, mods tcell.ModMask) bool {
 	}
 
 	for _, pr := range a.geom.Panes {
-		if !pr.Inner.Contains(x, y) {
+		if state.IsDockPaneID(pr.ID) || !pr.Inner.Contains(x, y) {
 			continue
 		}
 		if tab := a.state.CurrentTab(); tab != nil {

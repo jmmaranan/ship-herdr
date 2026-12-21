@@ -73,8 +73,21 @@ func TestRenderFullFrameAndModals(t *testing.T) {
 	st.SidebarPanelMode = "split"
 	geom := Render(sim, st, vts, cfg, pal, km, time.Now())
 
-	if len(geom.Panes) != 2 || len(geom.SplitBorders) != 1 {
-		t.Fatalf("expected 2 panes and 1 split border, got %d / %d", len(geom.Panes), len(geom.SplitBorders))
+	tabPanes := 0
+	for _, p := range geom.Panes {
+		if !state.IsDockPaneID(p.ID) {
+			tabPanes++
+		}
+	}
+	tabSplits := 0
+	for _, sb := range geom.SplitBorders {
+		if sb.Source == "" {
+			tabSplits++
+		}
+	}
+	if tabPanes != 2 || tabSplits != 1 {
+		t.Fatalf("expected 2 tab panes and 1 tab split border, got %d / %d (total %d / %d)",
+			tabPanes, tabSplits, len(geom.Panes), len(geom.SplitBorders))
 	}
 	txt := screenText(sim)
 	for _, want := range []string{"SPACES", "HERD", "AGENTS", "LEFT PANE READY", "RIGHT PANE BLOCKED", "hc 0.1.22"} {
@@ -517,7 +530,7 @@ func TestSidebarScrollingGroupHeadersStatusMsgAndTabOverflow(t *testing.T) {
 	// Verify status line displays ship version beside hc version AND live HERD sort/group/filter indicator when HERD is focused.
 	sim.SetSize(140, 30)
 	st.ShipVersion = "0.1.2"
-	st.Mode = state.ModeNavigate
+	st.FocusedDockPane = state.DockSpacesPaneID
 	st.NavigateSection = 1
 	st.SidebarGroupBy = "type"
 	st.SidebarSortBy = "updated"
@@ -629,8 +642,21 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 		t.Fatalf("desktop geometry invalid: mobile=%v sidebar=%+v codeRail=%+v spacesBtn=%+v codeBtn=%+v",
 			deskGeom.IsMobile, deskGeom.SidebarRect, deskGeom.CodeRailRect, deskGeom.InboxButtonRect, deskGeom.DrawerButtonRect)
 	}
-	if len(deskGeom.Panes) != 3 || len(deskGeom.SplitBorders) != 2 {
-		t.Fatalf("desktop expected 3 panes and 2 split borders, got %d / %d", len(deskGeom.Panes), len(deskGeom.SplitBorders))
+	tabPanes := 0
+	for _, p := range deskGeom.Panes {
+		if !state.IsDockPaneID(p.ID) {
+			tabPanes++
+		}
+	}
+	tabSplits := 0
+	for _, sb := range deskGeom.SplitBorders {
+		if sb.Source == "" {
+			tabSplits++
+		}
+	}
+	if tabPanes != 3 || tabSplits != 2 {
+		t.Fatalf("desktop expected 3 tab panes and 2 tab split borders, got %d / %d (total %d / %d)",
+			tabPanes, tabSplits, len(deskGeom.Panes), len(deskGeom.SplitBorders))
 	}
 
 	// 3. Phone (45x30): unpinned sidebar, non-destructive single-pane auto-zoom, [1/3] badge, ▤•1 button, compact status bar with SHIP + hc versions.
@@ -664,7 +690,7 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 
 	// 4. Full-screen Mobile Spaces/Herd panel on 45x30 renders borderless with bottom island bar acting as tabs.
 	st.MobileInboxOpen = true
-	st.Mode = state.ModeNavigate
+	st.FocusedDockPane = state.DockSpacesPaneID
 	st.NavigateSection = 0
 	st.SidebarActiveTab = 0
 	inboxGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
@@ -703,7 +729,7 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 
 	// Mobile Drawer mode uses M3 Connected Button Group (Files / Changes).
 	st.MobileInboxOpen = false
-	st.Mode = state.ModeDrawer
+	st.FocusedDockPane = state.DockFilesPaneID
 	st.Drawer.Open = true
 	st.Drawer.Tab = int(DrawerTabFiles)
 	Render(sim, st, vts, cfg, pal, km, time.Now())
@@ -758,9 +784,21 @@ func TestResponsiveMobileLayoutInboxDrawerAutoZoomCompactBarsAndModals(t *testin
 	// 6. Resize back to Desktop (120x40): all 3 split panes & pinned sidebar return intact!
 	sim.SetSize(120, 40)
 	backGeom := Render(sim, st, vts, cfg, pal, km, time.Now())
-	if backGeom.IsMobile || backGeom.SidebarRect.Empty() || len(backGeom.Panes) != 3 || len(backGeom.SplitBorders) != 2 || tab0.Zoomed {
-		t.Fatalf("desktop restore failed: mobile=%v sidebar=%+v panes=%d borders=%d zoomed=%v",
-			backGeom.IsMobile, backGeom.SidebarRect, len(backGeom.Panes), len(backGeom.SplitBorders), tab0.Zoomed)
+	backTabPanes := 0
+	for _, pr := range backGeom.Panes {
+		if !state.IsDockPaneID(pr.ID) {
+			backTabPanes++
+		}
+	}
+	backTabBorders := 0
+	for _, sb := range backGeom.SplitBorders {
+		if sb.Source == "" {
+			backTabBorders++
+		}
+	}
+	if backGeom.IsMobile || backGeom.SidebarRect.Empty() || backTabPanes != 3 || backTabBorders != 2 || tab0.Zoomed {
+		t.Fatalf("desktop restore failed: mobile=%v sidebar=%+v tabPanes=%d tabBorders=%d zoomed=%v",
+			backGeom.IsMobile, backGeom.SidebarRect, backTabPanes, backTabBorders, tab0.Zoomed)
 	}
 }
 
@@ -895,7 +933,7 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 		Branch: "main",
 		Files:  []workspace.ChangedFile{{Path: "main.go", WorktreeStatus: "M", Unstaged: true, Additions: 2, Deletions: 1}},
 	}
-	st.Mode = state.ModeDrawer
+	st.FocusedDockPane = state.DockFilesPaneID
 
 	// Desktop 120x36: mirrored FILES+CHANGES split panel full-height on right, single DrawerButtonRect.
 	st.Drawer.PanelMode = "split"
@@ -1035,7 +1073,7 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 	}
 
 	// 1. Code focused (ModeDrawer): Code border uses pal.Focus; Spaces border stays M3 OutlineVariant.
-	st.Mode = state.ModeDrawer
+	st.FocusedDockPane = state.DockFilesPaneID
 	gCodeF := Render(sim, st, mapVT{}, cfg, palCoral, km, time.Now())
 	if fg, _ := cellFgBg(gCodeF.Drawer.ResizeX, gCodeF.DrawerRect.Y+2); fg != palCoral.Focus {
 		t.Fatalf("Code border fg=%v, want pal.Focus (%v)", fg, palCoral.Focus)
@@ -1045,7 +1083,7 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 	}
 
 	// 2. Spaces focused (ModeNavigate): Spaces border uses pal.Focus; Code border stays M3 OutlineVariant.
-	st.Mode = state.ModeNavigate
+	st.FocusedDockPane = state.DockSpacesPaneID
 	gSpacesF := Render(sim, st, mapVT{}, cfg, palCoral, km, time.Now())
 	if fg, _ := cellFgBg(gSpacesF.SidebarResizeX, gSpacesF.SidebarRect.Y+2); fg != palCoral.Focus {
 		t.Fatalf("Spaces border fg=%v, want pal.Focus (%v)", fg, palCoral.Focus)
@@ -1054,7 +1092,8 @@ func TestRenderIntegratedFilesAndChangesDrawer(t *testing.T) {
 		t.Fatalf("unfocused Code border fg=%v, want OutlineVariant (%v)", fg, palCoral.OutlineVariant)
 	}
 
-	// 3. Center terminal focused (ModeNormal): active tab pill and focused pane header follow pal.Focus; side borders stay OutlineVariant.
+	// 3. Center terminal focused (ModeNormal, no dock focus): active tab pill and focused pane header follow pal.Focus; side borders stay OutlineVariant.
+	st.ClearDockFocus()
 	st.Mode = state.ModeNormal
 	gTermF := Render(sim, st, mapVT{}, cfg, palCoral, km, time.Now())
 	if len(gTermF.TabHits) == 0 {
@@ -1205,7 +1244,7 @@ func TestRenderSidebarPinnedElapsedBroadcastAndNotificationsModal(t *testing.T) 
 	tab.Broadcast = true
 
 	// 1. Focused in HERD -> PINNED (1) section, compact elapsed times (4m, 2h) instead of status words, and Broadcast SYNC (2) & [SYNC].
-	st.Mode = state.ModeNavigate
+	st.FocusedDockPane = state.DockSpacesPaneID
 	st.NavigateSection = 1
 	st.SidebarActiveTab = 1
 	rows, _ := st.SidebarLowerRows()
@@ -2156,7 +2195,7 @@ func TestM3DesignSystemDesktopRailMobileNavTilesAndSheets(t *testing.T) {
 
 	// 3. Mobile HERD: 2-line list tiles with OSC 7501 subtitle + trailing ★/☆ & ⋮ buttons, NO Approve/Deny bar!
 	st.MobileInboxOpen = true
-	st.Mode = state.ModeNavigate
+	st.FocusedDockPane = state.DockSpacesPaneID
 	st.SidebarActiveTab = 1
 	st.NavigateSection = 1
 	gHerd := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
@@ -2573,11 +2612,20 @@ func TestFocusedPaneBoxBordersPaddingAndMobileWrapAction(t *testing.T) {
 	sim.SetSize(130, 36)
 	st.Mode = state.ModeNormal
 	g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
-	if len(g.Panes) != 2 {
-		t.Fatalf("expected 2 split panes, got %d", len(g.Panes))
+	tabPanes := 0
+	for _, p := range g.Panes {
+		if !state.IsDockPaneID(p.ID) {
+			tabPanes++
+		}
+	}
+	if tabPanes != 2 {
+		t.Fatalf("expected 2 split panes, got %d (total %d)", tabPanes, len(g.Panes))
 	}
 	var focusedPane, unfocusedPane layout.PaneRect
 	for _, p := range g.Panes {
+		if state.IsDockPaneID(p.ID) {
+			continue
+		}
 		if p.IsFocused {
 			focusedPane = p
 		} else {
@@ -2598,26 +2646,32 @@ func TestFocusedPaneBoxBordersPaddingAndMobileWrapAction(t *testing.T) {
 	assertBoxFrame("unfocused Spaces panel", boxBelowHeader(g.SidebarRect), pal.OutlineVariant)
 	assertBoxFrame("unfocused Files panel", boxBelowHeader(g.DrawerRect), pal.OutlineVariant)
 	// Confirm 1-col split gutter between boxed Ship panes is clean space (no redundant third │ line).
-	if len(g.SplitBorders) == 1 {
-		sb := g.SplitBorders[0]
+	var tabBorders []layout.SplitBorder
+	for _, sb := range g.SplitBorders {
+		if sb.Source == "" {
+			tabBorders = append(tabBorders, sb)
+		}
+	}
+	if len(tabBorders) == 1 {
+		sb := tabBorders[0]
 		if ch, _ := cellAt(sb.Pos, sb.Area.Y+2); ch != ' ' {
 			t.Errorf("expected clean 1-col gutter between boxed split panes, got %q", ch)
 		}
 	}
 
 	// 2. Focus Spaces/Herd -> Sidebar box lights up with pal.Focus; Ship pane becomes muted.
-	st.Mode = state.ModeNavigate
+	st.FocusedDockPane = state.DockSpacesPaneID
 	gSpaces := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	assertBoxFrame("focused Spaces/Herd panel", boxBelowHeader(gSpaces.SidebarRect), pal.Focus)
 	assertBoxFrame("unfocused Files panel", boxBelowHeader(gSpaces.DrawerRect), pal.OutlineVariant)
 	for _, p := range gSpaces.Panes {
-		if p.IsFocused {
+		if !state.IsDockPaneID(p.ID) && p.ID == st.CurrentTab().Layout.Focus {
 			assertBoxFrame("active Ship pane while Spaces focused", p.Rect, pal.Overlay1)
 		}
 	}
 
 	// 3. Focus Files/Changes -> Drawer box lights up with pal.Focus; Sidebar becomes muted.
-	st.Mode = state.ModeDrawer
+	st.FocusedDockPane = state.DockFilesPaneID
 	gFiles := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	assertBoxFrame("focused Files/Changes panel", boxBelowHeader(gFiles.DrawerRect), pal.Focus)
 	assertBoxFrame("unfocused Spaces panel", boxBelowHeader(gFiles.SidebarRect), pal.OutlineVariant)
@@ -2662,10 +2716,16 @@ func TestFocusedPaneBoxBordersPaddingAndMobileWrapAction(t *testing.T) {
 	}
 	sim.SetSize(120, 34)
 	gStack := Render(sim, stV, mapVT{}, cfg, pal, km, time.Now())
-	if len(gStack.Panes) != 2 {
-		t.Fatalf("expected 2 stacked panes, got %d", len(gStack.Panes))
+	var stackPanes []layout.PaneRect
+	for _, pr := range gStack.Panes {
+		if !state.IsDockPaneID(pr.ID) {
+			stackPanes = append(stackPanes, pr)
+		}
 	}
-	topP, botP := gStack.Panes[0], gStack.Panes[1]
+	if len(stackPanes) != 2 {
+		t.Fatalf("expected 2 stacked panes, got %d", len(stackPanes))
+	}
+	topP, botP := stackPanes[0], stackPanes[1]
 	if topP.Rect.Y > botP.Rect.Y {
 		topP, botP = botP, topP
 	}
@@ -2684,11 +2744,23 @@ func TestFocusedPaneBoxBordersPaddingAndMobileWrapAction(t *testing.T) {
 	for _, totalH := range []int{8, 9} { // TabBar(1) + StatusBar(1) -> TerminalArea.H == 6 or 7
 		sim.SetSize(100, totalH)
 		gShort := Render(sim, stV, mapVT{}, cfg, pal, km, time.Now())
-		if len(gShort.Panes) != 2 || len(gShort.SplitBorders) != 1 {
-			t.Fatalf("H=%d: expected 2 panes and 1 split border, got %d / %d", totalH, len(gShort.Panes), len(gShort.SplitBorders))
+		var shortPanes []layout.PaneRect
+		for _, pr := range gShort.Panes {
+			if !state.IsDockPaneID(pr.ID) {
+				shortPanes = append(shortPanes, pr)
+			}
 		}
-		sb := gShort.SplitBorders[0]
-		for _, p := range gShort.Panes {
+		var shortBorders []layout.SplitBorder
+		for _, sb := range gShort.SplitBorders {
+			if sb.Source == "" {
+				shortBorders = append(shortBorders, sb)
+			}
+		}
+		if len(shortPanes) != 2 || len(shortBorders) != 1 {
+			t.Fatalf("H=%d: expected 2 panes and 1 split border, got %d / %d", totalH, len(shortPanes), len(shortBorders))
+		}
+		sb := shortBorders[0]
+		for _, p := range shortPanes {
 			if sb.Pos >= p.Rect.Y && sb.Pos < p.Rect.Y+p.Rect.H {
 				t.Errorf("H=%d: non-boxed split border Pos=%d must not overlap pane rect %+v (inner=%+v)", totalH, sb.Pos, p.Rect, p.Inner)
 			}
@@ -2792,7 +2864,7 @@ func TestZeroDangleActiveBarAndFilesPreviewBreathingGaps(t *testing.T) {
 		{Name: "go.mod", RelPath: "go.mod", Depth: 0},
 	}
 	st.Drawer.FileSelected = 0
-	st.Mode = state.ModeDrawer
+	st.FocusedDockPane = state.DockFilesPaneID
 
 	// 1. Split FILES pane: zero-dangle cell-background accent bar + vertical/horizontal breathing gaps.
 	g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
@@ -2964,7 +3036,7 @@ func TestMachineGroupingSpacesHerdAndTabBarPill(t *testing.T) {
 
 	// Selecting a SPACES machine header must not double-highlight SelectedWorkspace or emit its desktop ⋮ hitbox.
 	st.Modal = nil
-	st.Mode = state.ModeNavigate
+	st.FocusedDockPane = state.DockSpacesPaneID
 	st.NavigateSection = 0
 	st.SelectedWorkspace = 0
 	st.SelectedSpaceTab = -1
@@ -5437,9 +5509,9 @@ func TestDesktopShipPillAndPanelGroupZoomGeometry(t *testing.T) {
 	}
 	st.Modal = nil
 
-	// 2. Sidebar panel group zoom occupies full width and omits drawer + panes + resize edges.
-	st.PanelZoom = "sidebar"
-	st.Mode = state.ModeNavigate
+	// 2. Sidebar panel group zoom occupies full width and exposes only the zoomed dock PaneRect.
+	st.ZoomedPaneID = state.DockSpacesPaneID
+	st.FocusedDockPane = state.DockSpacesPaneID
 	st.NavigateSection = 0
 	gSideZoom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if gSideZoom.PanelZoom != "sidebar" {
@@ -5449,9 +5521,9 @@ func TestDesktopShipPillAndPanelGroupZoomGeometry(t *testing.T) {
 		t.Fatalf("expected full-width zoomed sidebar with no resize edge, got rect=%+v rx=%d ry=%d",
 			gSideZoom.SidebarRect, gSideZoom.SidebarResizeX, gSideZoom.SidebarResizeY)
 	}
-	if gSideZoom.DrawerOpen || !gSideZoom.MainRect.Empty() || !gSideZoom.TerminalArea.Empty() || len(gSideZoom.Panes) != 0 {
-		t.Fatalf("expected drawer/main/panes hidden during sidebar zoom: drawerOpen=%v main=%+v term=%+v panes=%d",
-			gSideZoom.DrawerOpen, gSideZoom.MainRect, gSideZoom.TerminalArea, len(gSideZoom.Panes))
+	if gSideZoom.DrawerOpen || !gSideZoom.MainRect.Empty() || !gSideZoom.TerminalArea.Empty() || len(gSideZoom.Panes) != 1 || gSideZoom.Panes[0].ID != state.DockSpacesPaneID {
+		t.Fatalf("expected drawer/main hidden and only zoomed dock pane during sidebar zoom: drawerOpen=%v main=%+v term=%+v panes=%+v",
+			gSideZoom.DrawerOpen, gSideZoom.MainRect, gSideZoom.TerminalArea, gSideZoom.Panes)
 	}
 	if gSideZoom.SidebarZoomRect.Empty() {
 		t.Fatalf("expected zoomed sidebar to keep clickable SidebarZoomRect")
@@ -5461,9 +5533,9 @@ func TestDesktopShipPillAndPanelGroupZoomGeometry(t *testing.T) {
 		t.Errorf("expected SPACES ZOOM badge and unzoom glyph ⤡:\n%s", txtSide)
 	}
 
-	// 3. Drawer panel group zoom occupies full width and omits sidebar + panes + resize edges.
-	st.PanelZoom = "drawer"
-	st.Mode = state.ModeDrawer
+	// 3. Drawer panel group zoom occupies full width and exposes only the zoomed dock PaneRect.
+	st.ZoomedPaneID = state.DockChangesPaneID
+	st.FocusedDockPane = state.DockChangesPaneID
 	st.Drawer.Tab = int(DrawerTabChanges)
 	gDrawZoom := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 	if gDrawZoom.PanelZoom != "drawer" {
@@ -5473,9 +5545,9 @@ func TestDesktopShipPillAndPanelGroupZoomGeometry(t *testing.T) {
 		t.Fatalf("expected full-width zoomed drawer with no resize edge, got open=%v rect=%+v rx=%d ry=%d",
 			gDrawZoom.DrawerOpen, gDrawZoom.DrawerRect, gDrawZoom.Drawer.ResizeX, gDrawZoom.Drawer.ResizeY)
 	}
-	if !gDrawZoom.SidebarRect.Empty() || !gDrawZoom.MainRect.Empty() || !gDrawZoom.TerminalArea.Empty() || len(gDrawZoom.Panes) != 0 {
-		t.Fatalf("expected sidebar/main/panes hidden during drawer zoom: sidebar=%+v main=%+v term=%+v panes=%d",
-			gDrawZoom.SidebarRect, gDrawZoom.MainRect, gDrawZoom.TerminalArea, len(gDrawZoom.Panes))
+	if !gDrawZoom.SidebarRect.Empty() || !gDrawZoom.MainRect.Empty() || !gDrawZoom.TerminalArea.Empty() || len(gDrawZoom.Panes) != 1 || gDrawZoom.Panes[0].ID != state.DockChangesPaneID {
+		t.Fatalf("expected sidebar/main hidden and only zoomed dock pane during drawer zoom: sidebar=%+v main=%+v term=%+v panes=%+v",
+			gDrawZoom.SidebarRect, gDrawZoom.MainRect, gDrawZoom.TerminalArea, gDrawZoom.Panes)
 	}
 	txtDraw := screenText(sim)
 	if !strings.Contains(txtDraw, "CHANGES ZOOM") || !strings.Contains(txtDraw, "⤡") {

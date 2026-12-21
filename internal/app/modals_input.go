@@ -142,11 +142,11 @@ func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
 	case "menu:active_tab":
 		closeMobileOverlays()
 		a.clearPanelZoom()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MarkFocusedSeen()
 		a.recomputeAndSync(ctx)
 	case "menu:spaces":
-		if a.state.PanelZoom == "drawer" {
+		if a.state.EffectivePanelZoom() == "drawer" {
 			a.clearPanelZoom()
 		}
 		if a.geom.IsMobile {
@@ -157,16 +157,14 @@ func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
 			a.state.SidebarVisible = true
 			a.cfg.SidebarVisible = true
 		}
-		a.state.Mode = state.ModeNavigate
-		a.state.NavigateSection = 0
-		a.state.SidebarActiveTab = 0
+		a.state.FocusDockPane(state.DockSpacesPaneID)
 		if a.state.SelectedWorkspace < 0 || a.state.SelectedWorkspace >= len(a.state.Workspaces) {
 			a.state.SelectedWorkspace = a.state.ActiveWorkspace
 		}
 		a.state.SelectedSpaceTab = -1
 		a.recomputeAndSync(ctx)
 	case "menu:herd":
-		if a.state.PanelZoom == "drawer" {
+		if a.state.EffectivePanelZoom() == "drawer" {
 			a.clearPanelZoom()
 		}
 		if a.geom.IsMobile {
@@ -177,9 +175,7 @@ func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
 			a.state.SidebarVisible = true
 			a.cfg.SidebarVisible = true
 		}
-		a.state.Mode = state.ModeNavigate
-		a.state.NavigateSection = 1
-		a.state.SidebarActiveTab = 1
+		a.state.FocusDockPane(state.DockHerdPaneID)
 		a.recomputeAndSync(ctx)
 	case "menu:files":
 		a.state.MobileInboxOpen = false
@@ -189,26 +185,26 @@ func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
 		a.openDrawerTab(ctx, ui.DrawerTabChanges, false)
 	case "menu:new_tab":
 		closeMobileOverlays()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.openLauncher(ctx)
 	case "menu:palette":
 		closeMobileOverlays()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.executeBinding(ctx, config.Binding{Action: config.ActionCommandPalette})
 	case "menu:board", "menu:alerts":
 		closeMobileOverlays()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.openBoardModal()
 	case "menu:worktrees":
 		closeMobileOverlays()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.executeBinding(ctx, config.Binding{Action: config.ActionOpenWorktrees})
 	case "menu:copy_mode":
 		closeMobileOverlays()
 		a.executeBinding(ctx, config.Binding{Action: config.ActionCopyMode})
 	case "menu:settings":
 		closeMobileOverlays()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.executeBinding(ctx, config.Binding{Action: config.ActionSettings})
 	case "menu:detach":
 		a.state.Modal = &state.ModalState{
@@ -219,21 +215,21 @@ func (a *App) executeShipMenuItem(ctx context.Context, idx int) {
 		}
 	case "menu:new_space":
 		closeMobileOverlays()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.executeBinding(ctx, config.Binding{Action: config.ActionNewWorkspace})
 	case "menu:run_cmd":
 		closeMobileOverlays()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.executeBinding(ctx, config.Binding{Action: config.ActionRunCommand})
 	case "menu:check_updates":
 		a.checkForUpdates(ctx, true, true)
 	case "menu:report_issue":
 		closeMobileOverlays()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.openReportModal(ctx, false)
 	case "menu:inbox":
 		closeMobileOverlays()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.openInboxModal("", false)
 	}
 }
@@ -1188,7 +1184,7 @@ func (a *App) activateSpaceMachineHeader(ctx context.Context, sr state.SidebarSp
 	}
 	// Connected remote machine with 0 open workspaces: open a workspace directly on it.
 	a.state.SelectedSpaceHeaderKey = ""
-	a.state.Mode = state.ModeNormal
+	a.returnFocusToTerminal()
 	a.state.MobileInboxOpen = false
 	a.createWorkspace(ctx, "", sr.Machine)
 }

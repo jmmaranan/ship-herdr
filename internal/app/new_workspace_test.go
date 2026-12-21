@@ -402,7 +402,7 @@ func TestSpacesMachineHeaderKeyGuardsAndConnectingState(t *testing.T) {
 	}
 	st.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/local"}
 	st.AddWorkspace("local-app", "/srv/local", "", "t1")
-	st.Mode = state.ModeNavigate
+	st.FocusedDockPane = state.DockSpacesPaneID
 	st.NavigateSection = 0
 	st.SelectedWorkspace = 0
 	st.SelectedSpaceHeaderKey = state.SpaceMachineGroupKey("macos")

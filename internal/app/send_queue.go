@@ -248,13 +248,13 @@ func (a *App) stopSendQueueTimer() {
 // isHumanFocusedTerminal reports whether addr is the terminal pane currently receiving direct
 // human keyboard input inside the focused ship window.
 func (a *App) isHumanFocusedTerminal(addr string) bool {
-	if addr == "" || !a.windowFocused || a.state.Mode != state.ModeNormal {
+	if addr == "" || !a.windowFocused || a.state.Mode != state.ModeNormal || a.state.FocusedDockPane != 0 {
 		return false
 	}
 	if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
 		return false
 	}
-	if a.geom.MobileInboxOpen || a.geom.PanelZoom != "" || (a.geom.DrawerOpen && a.geom.DrawerDock == ui.DockNone) {
+	if a.geom.MobileInboxOpen || a.state.EffectivePanelZoom() != "" || (a.geom.DrawerOpen && a.geom.DrawerDock == ui.DockNone) {
 		return false
 	}
 	_, _, fp := a.state.FocusedPane()

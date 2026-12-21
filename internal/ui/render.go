@@ -306,9 +306,11 @@ func ComputeGeometryWithConfigAt(w, h int, st *state.AppState, cfg config.Config
 	}
 
 	// Desktop full-width panel group zoom ("sidebar" for SPACES/HERD or "drawer" for FILES/CHANGES).
-	// Leaves MainRect, TabBarRect, TerminalArea, and Panes empty so terminal panes and the other panel hide cleanly.
-	if !g.IsMobile && ((st.PanelZoom == "sidebar" && st.SidebarVisible) || (st.PanelZoom == "drawer" && st.Drawer.Open)) {
-		g.PanelZoom = st.PanelZoom
+	// Leaves MainRect, TabBarRect, and TerminalArea empty so terminal panes and the other panel hide cleanly,
+	// while exposing the zoomed dock widget as the sole PaneRect in g.Panes.
+	panelZoom := st.EffectivePanelZoom()
+	if !g.IsMobile && ((panelZoom == "sidebar" && st.SidebarVisible) || (panelZoom == "drawer" && st.Drawer.Open)) {
+		g.PanelZoom = panelZoom
 		topPad := 0
 		if !g.PanelVertical && bodyH >= 8 {
 			topPad = 1
@@ -343,6 +345,12 @@ func ComputeGeometryWithConfigAt(w, h int, st *state.AppState, cfg config.Config
 			g.DrawerDock = dock
 			g.DrawerRect = fullArea
 		}
+		g.Panes = []layout.PaneRect{{
+			ID:        st.ZoomedPaneID,
+			Rect:      fullArea,
+			Inner:     fullArea,
+			IsFocused: true,
+		}}
 		return g
 	}
 
@@ -647,6 +655,120 @@ func ComputeGeometryWithConfigAt(w, h int, st *state.AppState, cfg config.Config
 		}
 		g.Panes = rawPanes
 		g.SplitBorders = tab.Layout.SplitsWithGap(g.TerminalArea, effectiveZoom, 1, hGap)
+	}
+
+	// Unified root spatial grid: append outer pinned dock widgets and their split borders
+	// into the single flat g.Panes + g.SplitBorders slices (desktop only, honored under ZenMode).
+	if !g.IsMobile {
+		fullBody := layout.Rect{X: 0, Y: 0, W: w, H: bodyH}
+		if !g.SidebarRect.Empty() {
+			sbMode := EffectiveSidebarPanelMode(st, false)
+			if sbMode == "split" && !g.SidebarWSRect.Empty() && !g.SidebarAgentRect.Empty() {
+				wsBox := g.SidebarWSBoxRect
+				if wsBox.Empty() {
+					wsBox = g.SidebarWSRect
+				}
+				agBox := g.SidebarAgentBoxRect
+				if agBox.Empty() {
+					agBox = g.SidebarAgentRect
+				}
+				g.Panes = append(g.Panes,
+					layout.PaneRect{ID: state.DockSpacesPaneID, Rect: wsBox, Inner: g.SidebarWSRect, IsFocused: st.FocusedDockPane == state.DockSpacesPaneID},
+					layout.PaneRect{ID: state.DockHerdPaneID, Rect: agBox, Inner: g.SidebarAgentRect, IsFocused: st.FocusedDockPane == state.DockHerdPaneID},
+				)
+				if !g.SidebarDividerRect.Empty() {
+					divDir := layout.SplitHorizontal
+					divPos := g.SidebarDividerRect.Y
+					if g.SidebarDividerVertical {
+						divDir = layout.SplitVertical
+						divPos = g.SidebarDividerRect.X
+					}
+					g.SplitBorders = append(g.SplitBorders, layout.SplitBorder{
+						Pos:    divPos,
+						Dir:    divDir,
+						Ratio:  st.SidebarSplitRatio,
+						Area:   g.SidebarRect,
+						Source: "dock:sidebar-split",
+					})
+				}
+			} else {
+				dockID := state.DockSpacesPaneID
+				if st.SidebarActiveTab == 1 {
+					dockID = state.DockHerdPaneID
+				}
+				g.Panes = append(g.Panes, layout.PaneRect{
+					ID:        dockID,
+					Rect:      g.SidebarRect,
+					Inner:     g.SidebarRect,
+					IsFocused: st.FocusedDockPane == state.DockSpacesPaneID || st.FocusedDockPane == state.DockHerdPaneID,
+				})
+			}
+			if g.SidebarResizeX >= 0 {
+				g.SplitBorders = append(g.SplitBorders, layout.SplitBorder{
+					Pos:    g.SidebarResizeX,
+					Dir:    layout.SplitVertical,
+					Area:   fullBody,
+					Source: "dock:sidebar",
+				})
+			} else if g.SidebarResizeY >= 0 {
+				g.SplitBorders = append(g.SplitBorders, layout.SplitBorder{
+					Pos:    g.SidebarResizeY,
+					Dir:    layout.SplitHorizontal,
+					Area:   fullBody,
+					Source: "dock:sidebar",
+				})
+			}
+		}
+		if g.DrawerOpen && !g.DrawerRect.Empty() && g.DrawerDock != DockNone {
+			drMode := EffectiveDrawerPanelMode(st, false)
+			if drMode == "split" && g.DrawerRect.H >= 8 {
+				ratio := st.Drawer.SplitRatio
+				if ratio < 0.15 || ratio > 0.85 {
+					ratio = 0.55
+				}
+				fH := int(math.Round(float64(g.DrawerRect.H) * ratio))
+				if fH < 3 {
+					fH = 3
+				}
+				if fH > g.DrawerRect.H-3 {
+					fH = g.DrawerRect.H - 3
+				}
+				fRect := layout.Rect{X: g.DrawerRect.X, Y: g.DrawerRect.Y, W: g.DrawerRect.W, H: fH}
+				cRect := layout.Rect{X: g.DrawerRect.X, Y: g.DrawerRect.Y + fH, W: g.DrawerRect.W, H: g.DrawerRect.H - fH}
+				g.Panes = append(g.Panes,
+					layout.PaneRect{ID: state.DockFilesPaneID, Rect: fRect, Inner: fRect, IsFocused: st.FocusedDockPane == state.DockFilesPaneID},
+					layout.PaneRect{ID: state.DockChangesPaneID, Rect: cRect, Inner: cRect, IsFocused: st.FocusedDockPane == state.DockChangesPaneID},
+				)
+				g.SplitBorders = append(g.SplitBorders, layout.SplitBorder{
+					Pos:    cRect.Y,
+					Dir:    layout.SplitHorizontal,
+					Ratio:  ratio,
+					Area:   g.DrawerRect,
+					Source: "dock:drawer-split",
+				})
+			} else {
+				dockID := state.DockFilesPaneID
+				if st.Drawer.Tab == int(DrawerTabChanges) {
+					dockID = state.DockChangesPaneID
+				}
+				g.Panes = append(g.Panes, layout.PaneRect{
+					ID:        dockID,
+					Rect:      g.DrawerRect,
+					Inner:     g.DrawerRect,
+					IsFocused: st.FocusedDockPane == state.DockFilesPaneID || st.FocusedDockPane == state.DockChangesPaneID,
+				})
+			}
+			switch g.DrawerDock {
+			case DockRight:
+				g.SplitBorders = append(g.SplitBorders, layout.SplitBorder{Pos: g.DrawerRect.X, Dir: layout.SplitVertical, Area: fullBody, Source: "dock:drawer"})
+			case DockLeft:
+				g.SplitBorders = append(g.SplitBorders, layout.SplitBorder{Pos: g.DrawerRect.X + g.DrawerRect.W - 1, Dir: layout.SplitVertical, Area: fullBody, Source: "dock:drawer"})
+			case DockTop:
+				g.SplitBorders = append(g.SplitBorders, layout.SplitBorder{Pos: g.DrawerRect.Y + g.DrawerRect.H - 1, Dir: layout.SplitHorizontal, Area: fullBody, Source: "dock:drawer"})
+			case DockBottom:
+				g.SplitBorders = append(g.SplitBorders, layout.SplitBorder{Pos: g.DrawerRect.Y, Dir: layout.SplitHorizontal, Area: fullBody, Source: "dock:drawer"})
+			}
+		}
 	}
 
 	return g
@@ -1025,7 +1147,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 					Index: sr.WorkspaceIdx,
 					Rect:  rowRect,
 				})
-				isSelWS := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == "" && sr.WorkspaceIdx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
+				isSelWS := st.IsSidebarFocused() && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == "" && sr.WorkspaceIdx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
 				menuReserve := 0
 				if (g.IsMobile && wsRect.W >= 16) || (!g.IsMobile && isSelWS && wsRect.W >= 22) {
 					menuReserve = 3
@@ -1106,7 +1228,7 @@ func (g *ViewGeometry) computeSidebarLayout(st *state.AppState, cfg config.Confi
 					Index: rows[rowIdx].EntryIndex,
 					Rect:  r,
 				})
-				isSelRow := st.Mode == state.ModeNavigate && st.NavigateSection == 1 && rowIdx == st.SelectedAgentRow
+				isSelRow := st.IsSidebarFocused() && st.NavigateSection == 1 && rowIdx == st.SelectedAgentRow
 				// Preserve leading status/agent icon pin hitbox on both desktop and mobile.
 				if pinOff, pinW := SidebarHerdPinRange(rows[rowIdx].Entry, iconStyle, agRect.W, herdGrouped, herdHasPinnedGroup); pinW > 0 {
 					g.SidebarAgentPinRects = append(g.SidebarAgentPinRects, HitRow{
@@ -2112,13 +2234,13 @@ func Render(
 		} else {
 			screen.HideCursor()
 		}
-	} else if st.Mode == state.ModeDrawer && geom.DrawerOpen {
+	} else if st.IsDrawerFocused() && geom.DrawerOpen {
 		if drawerCurVis {
 			screen.ShowCursor(drawerCurX, drawerCurY)
 		} else {
 			screen.HideCursor()
 		}
-	} else if geom.MobileInboxOpen || geom.PanelZoom != "" || (geom.DrawerOpen && geom.DrawerRect == geom.TerminalArea) || st.Mode == state.ModeCopy || st.Mode == state.ModeNavigate || st.Mode == state.ModeResize {
+	} else if geom.MobileInboxOpen || geom.PanelZoom != "" || (geom.DrawerOpen && geom.DrawerRect == geom.TerminalArea) || st.Mode == state.ModeCopy || st.IsSidebarFocused() || st.Mode == state.ModeResize {
 		screen.HideCursor()
 	} else if _, _, fp := st.FocusedPane(); fp != nil && fp.IsWidget() {
 		if widgetCurVis {
@@ -2152,7 +2274,7 @@ func positionPaneCursor(screen tcell.Screen, geom ViewGeometry, vts VTProvider) 
 		return
 	}
 	for _, pr := range geom.Panes {
-		if !pr.IsFocused {
+		if !pr.IsFocused || state.IsDockPaneID(pr.ID) {
 			continue
 		}
 		pvt := vts.PaneVT(pr.ID)
@@ -2186,8 +2308,8 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 
 	compactBtns := geom.IsMobile || area.W < 64
 	swappedBtns := !geom.IsMobile && geom.PanelSwapped
-	spacesFocused := geom.MobileInboxOpen || st.Mode == state.ModeNavigate
-	codeFocused := geom.DrawerOpen && st.Mode == state.ModeDrawer
+	spacesFocused := geom.MobileInboxOpen || st.IsSidebarFocused()
+	codeFocused := geom.DrawerOpen && st.IsDrawerFocused()
 	centerFocused := !spacesFocused && !codeFocused
 
 	if geom.IsMobile && !geom.MobileNavRect.Empty() {
@@ -2618,8 +2740,8 @@ func buildDrawerViewModel(st *state.AppState, cfg config.Config, mobile bool, do
 	}
 	return DrawerViewModel{
 		PanelMode:           panelMode,
-		PanelFocused:        st.Mode == state.ModeDrawer,
-		PanelZoomed:         !mobile && st.PanelZoom == "drawer",
+		PanelFocused:        st.IsDrawerFocused(),
+		PanelZoomed:         !mobile && st.EffectivePanelZoom() == "drawer",
 		SplitRatio:          splitRatio,
 		Dock:                dock,
 		RowStep:             rowStep,
@@ -2704,22 +2826,6 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 		modeBg = pal.Accent
 		modeFg = pal.AccentFg
 		modeText = " PREFIX "
-	case state.ModeNavigate:
-		modeBg = pal.Focus
-		modeFg = pal.FocusFg
-		if st.NavigateSection == 1 {
-			if geom.PanelZoom == "sidebar" {
-				modeText = " HERD ZOOM "
-			} else {
-				modeText = " HERD "
-			}
-		} else {
-			if geom.PanelZoom == "sidebar" {
-				modeText = " SPACES ZOOM "
-			} else {
-				modeText = " SPACES "
-			}
-		}
 	case state.ModeResize:
 		modeBg = pal.Peach
 		modeFg = pal.AccentFg
@@ -2728,24 +2834,40 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 		modeBg = pal.Yellow
 		modeFg = pal.AccentFg
 		modeText = " COPY "
-	case state.ModeDrawer:
-		modeBg = pal.Focus
-		modeFg = pal.FocusFg
-		if st.Drawer.Tab == int(DrawerTabChanges) {
-			if geom.PanelZoom == "drawer" {
-				modeText = " CHANGES ZOOM "
-			} else {
-				modeText = " CHANGES "
-			}
-		} else {
-			if geom.PanelZoom == "drawer" {
-				modeText = " FILES ZOOM "
-			} else {
-				modeText = " FILES "
-			}
-		}
 	default:
-		if geom.MobileInboxOpen {
+		if st.IsSidebarFocused() {
+			modeBg = pal.Focus
+			modeFg = pal.FocusFg
+			if st.NavigateSection == 1 {
+				if geom.PanelZoom == "sidebar" {
+					modeText = " HERD ZOOM "
+				} else {
+					modeText = " HERD "
+				}
+			} else {
+				if geom.PanelZoom == "sidebar" {
+					modeText = " SPACES ZOOM "
+				} else {
+					modeText = " SPACES "
+				}
+			}
+		} else if st.IsDrawerFocused() {
+			modeBg = pal.Focus
+			modeFg = pal.FocusFg
+			if st.Drawer.Tab == int(DrawerTabChanges) {
+				if geom.PanelZoom == "drawer" {
+					modeText = " CHANGES ZOOM "
+				} else {
+					modeText = " CHANGES "
+				}
+			} else {
+				if geom.PanelZoom == "drawer" {
+					modeText = " FILES ZOOM "
+				} else {
+					modeText = " FILES "
+				}
+			}
+		} else if geom.MobileInboxOpen {
 			modeBg = pal.Focus
 			modeFg = pal.FocusFg
 			if st.NavigateSection == 1 {
@@ -2824,10 +2946,11 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	}
 
 	// High-visibility broadcast warning badge whenever active tab is syncing input across >=2 visible panes.
-	if tab := st.CurrentTab(); tab != nil && tab.Broadcast && !tab.Zoomed && len(geom.Panes) > 1 {
-		syncText := fmt.Sprintf(" SYNC (%d) ", len(geom.Panes))
+	if tab := st.CurrentTab(); tab != nil && tab.Broadcast && !tab.Zoomed && tab.Layout != nil && tab.Layout.PaneCount() > 1 {
+		n := tab.Layout.PaneCount()
+		syncText := fmt.Sprintf(" SYNC (%d) ", n)
 		if narrow {
-			syncText = fmt.Sprintf(" ⇄%d ", len(geom.Panes))
+			syncText = fmt.Sprintf(" ⇄%d ", n)
 		}
 		sw := runewidth.StringWidth(syncText)
 		if col+sw < area.W {

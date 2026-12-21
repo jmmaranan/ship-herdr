@@ -129,14 +129,14 @@ func renderWidgetSpaces(
 		SidebarSpaceRows: rows,
 	}
 	// Highlight active selection when focused in ModeNormal.
-	savedMode := st.Mode
+	savedDock := st.FocusedDockPane
 	savedSec := st.NavigateSection
-	if paneFocused && st.Mode == state.ModeNormal {
-		st.Mode = state.ModeNavigate
+	if paneFocused && st.Mode == state.ModeNormal && st.FocusedDockPane == 0 {
+		st.FocusedDockPane = state.DockSpacesPaneID
 		st.NavigateSection = 0
 	}
 	defer func() {
-		st.Mode = savedMode
+		st.FocusedDockPane = savedDock
 		st.NavigateSection = savedSec
 	}()
 
@@ -235,14 +235,14 @@ func renderWidgetHerd(
 		SidebarLowerRows: rows,
 		AgentEntries:     entries,
 	}
-	savedMode := st.Mode
+	savedDock := st.FocusedDockPane
 	savedSec := st.NavigateSection
-	if paneFocused && st.Mode == state.ModeNormal {
-		st.Mode = state.ModeNavigate
+	if paneFocused && st.Mode == state.ModeNormal && st.FocusedDockPane == 0 {
+		st.FocusedDockPane = state.DockHerdPaneID
 		st.NavigateSection = 1
 	}
 	defer func() {
-		st.Mode = savedMode
+		st.FocusedDockPane = savedDock
 		st.NavigateSection = savedSec
 	}()
 
@@ -299,7 +299,7 @@ func renderWidgetDrawer(
 	vm.PanelMode = "tabbed"
 	vm.EmbedInPane = true
 	vm.Tab = tab
-	vm.PanelFocused = paneFocused && st.Mode == state.ModeNormal
+	vm.PanelFocused = paneFocused && st.Mode == state.ModeNormal && st.FocusedDockPane == 0
 	vm.PanelZoomed = false
 	curX, curY, curVis, dGeom := RenderDrawer(screen, area, pal, vm)
 	wg.Drawer = dGeom

@@ -8,6 +8,10 @@ import (
 // PaneID uniquely identifies a pane across all workspaces and tabs.
 type PaneID uint32
 
+// DockPaneIDBase reserves high-bit PaneIDs for outer pinned dock PaneWidget leaves
+// so they never collide with allocated or persisted tab PaneIDs.
+const DockPaneIDBase PaneID = 0x80000000
+
 var nextPaneID atomic.Uint32
 
 // AllocPaneID allocates a new globally unique PaneID.
@@ -16,7 +20,11 @@ func AllocPaneID() PaneID {
 }
 
 // SyncPaneID ensures future allocated IDs stay strictly above maxSeen (used after restore).
+// Reserved high-bit dock PaneIDs (>= DockPaneIDBase) are ignored.
 func SyncPaneID(maxSeen PaneID) {
+	if maxSeen >= DockPaneIDBase {
+		return
+	}
 	for {
 		cur := nextPaneID.Load()
 		if uint32(maxSeen) <= cur {
@@ -118,12 +126,15 @@ type PaneRect struct {
 }
 
 // SplitBorder describes a divider line between two sibling subtrees (for rendering & mouse drag).
+// Source is empty for active-tab BSP splits, or a dock identifier ("dock:sidebar", "dock:drawer",
+// "dock:sidebar-split", "dock:drawer-split") for outer pinned dock boundaries.
 type SplitBorder struct {
-	Pos   int      // X for SplitVertical, Y for SplitHorizontal
-	Dir   SplitDir // orientation of the split
-	Ratio float64
-	Area  Rect   // total bounding area of this split node
-	Path  []bool // path from root: false = First, true = Second
+	Pos    int      // X for SplitVertical, Y for SplitHorizontal
+	Dir    SplitDir // orientation of the split
+	Ratio  float64
+	Area   Rect   // total bounding area of this split node
+	Path   []bool // path from root: false = First, true = Second
+	Source string // "" = tab BSP split, or "dock:*"
 }
 
 // TileLayout is a BSP tiling layout with focus and previous-focus tracking.
@@ -539,9 +550,15 @@ func (l *TileLayout) SetSplitRatio(path []bool, ratio float64) bool {
 // FindNeighbor returns the nearest pane in direction dir from l.Focus within area.
 func (l *TileLayout) FindNeighbor(area Rect, dir NavDir) (PaneID, bool) {
 	panes := l.ComputePanes(area, false)
+	return FindNeighborInRects(panes, l.Focus, dir)
+}
+
+// FindNeighborInRects returns the nearest pane ID in direction dir from focusID
+// across any flat slice of visible PaneRects (active tab panes + outer pinned dock widgets).
+func FindNeighborInRects(panes []PaneRect, focusID PaneID, dir NavDir) (PaneID, bool) {
 	var cur *PaneRect
 	for i := range panes {
-		if panes[i].ID == l.Focus {
+		if panes[i].ID == focusID {
 			cur = &panes[i]
 			break
 		}

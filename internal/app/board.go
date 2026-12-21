@@ -151,7 +151,7 @@ func (a *App) selectedBoardEntry(m *state.ModalState) (entry state.AgentEntry, c
 
 func (a *App) focusBoardEntry(ctx context.Context, e state.AgentEntry) {
 	a.state.Modal = nil
-	a.state.Mode = state.ModeNormal
+	a.returnFocusToTerminal()
 	a.state.MobileInboxOpen = false
 	if e.TerminalAddr != "" {
 		a.state.MarkTerminalNotificationsRead(e.TerminalAddr)

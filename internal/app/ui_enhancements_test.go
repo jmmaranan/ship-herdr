@@ -10,6 +10,7 @@ import (
 
 	"github.com/jmmaranan/ship-herdr/internal/control"
 	"github.com/jmmaranan/ship-herdr/internal/hc"
+	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/state"
 	"github.com/jmmaranan/ship-herdr/internal/ui"
 )
@@ -88,20 +89,19 @@ func TestPanelGroupZoomSidebarDrawerControlAndGraphics(t *testing.T) {
 	a.state.Drawer.Open = true
 	a.renderNow()
 
-	// 1. Bare 'z' in SPACES toggles sidebar group zoom; Esc unzooms while staying in ModeNavigate.
-	a.state.Mode = state.ModeNavigate
-	a.state.NavigateSection = 0
+	// 1. Bare 'z' in SPACES toggles sidebar group zoom; Esc unzooms while staying focused on sidebar dock.
+	a.state.FocusDockPane(state.DockSpacesPaneID)
 	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'z', tcell.ModNone))
 	a.renderNow()
-	if a.state.PanelZoom != "sidebar" || a.geom.PanelZoom != "sidebar" || a.geom.SidebarRect.W != 120 || len(a.geom.Panes) != 0 {
-		t.Fatalf("expected SPACES 'z' to zoom sidebar full-width, got state=%q geom=%q rect=%+v panes=%d",
-			a.state.PanelZoom, a.geom.PanelZoom, a.geom.SidebarRect, len(a.geom.Panes))
+	if a.state.EffectivePanelZoom() != "sidebar" || a.geom.PanelZoom != "sidebar" || a.geom.SidebarRect.W != 120 || len(a.geom.Panes) != 1 || a.geom.Panes[0].ID != state.DockSpacesPaneID {
+		t.Fatalf("expected SPACES 'z' to zoom sidebar full-width, got state=%q geom=%q rect=%+v panes=%+v",
+			a.state.EffectivePanelZoom(), a.geom.PanelZoom, a.geom.SidebarRect, a.geom.Panes)
 	}
 	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
 	a.renderNow()
-	if a.state.PanelZoom != "" || a.state.Mode != state.ModeNavigate || !a.geom.DrawerOpen || len(a.geom.Panes) == 0 {
-		t.Fatalf("expected Esc to unzoom sidebar and restore layout while keeping ModeNavigate: pz=%q mode=%v drawer=%v panes=%d",
-			a.state.PanelZoom, a.state.Mode, a.geom.DrawerOpen, len(a.geom.Panes))
+	if a.state.EffectivePanelZoom() != "" || !a.state.IsSidebarFocused() || !a.geom.DrawerOpen || len(a.geom.Panes) == 0 {
+		t.Fatalf("expected Esc to unzoom sidebar and restore layout while keeping sidebar focus: pz=%q dock=%v drawer=%v panes=%d",
+			a.state.EffectivePanelZoom(), a.state.FocusedDockPane, a.geom.DrawerOpen, len(a.geom.Panes))
 	}
 
 	// 2. Bare 'z' in HERD keeps snooze behavior (must NOT hijack snooze), while prefix+z zooms HERD!
@@ -109,14 +109,14 @@ func TestPanelGroupZoomSidebarDrawerControlAndGraphics(t *testing.T) {
 	a.state.SidebarActiveTab = 1
 	a.renderNow()
 	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'z', tcell.ModNone))
-	if a.state.PanelZoom != "" {
-		t.Fatalf("bare 'z' in HERD must preserve snooze and not zoom panel, got PanelZoom=%q", a.state.PanelZoom)
+	if a.state.EffectivePanelZoom() != "" {
+		t.Fatalf("bare 'z' in HERD must preserve snooze and not zoom panel, got PanelZoom=%q", a.state.EffectivePanelZoom())
 	}
 	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyCtrlB, 0, tcell.ModCtrl))
 	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'z', tcell.ModNone))
 	a.renderNow()
-	if a.state.PanelZoom != "sidebar" || a.geom.PanelZoom != "sidebar" {
-		t.Fatalf("expected prefix+z in HERD to zoom sidebar, got state=%q geom=%q", a.state.PanelZoom, a.geom.PanelZoom)
+	if a.state.EffectivePanelZoom() != "sidebar" || a.geom.PanelZoom != "sidebar" {
+		t.Fatalf("expected prefix+z in HERD to zoom sidebar, got state=%q geom=%q", a.state.EffectivePanelZoom(), a.geom.PanelZoom)
 	}
 	// Clicking SidebarZoomRect unzooms.
 	if a.geom.SidebarZoomRect.Empty() {
@@ -125,19 +125,18 @@ func TestPanelGroupZoomSidebarDrawerControlAndGraphics(t *testing.T) {
 	a.handleMouse(ctx, tcell.NewEventMouse(a.geom.SidebarZoomRect.X+1, a.geom.SidebarZoomRect.Y, tcell.Button1, tcell.ModNone))
 	a.handleMouse(ctx, tcell.NewEventMouse(a.geom.SidebarZoomRect.X+1, a.geom.SidebarZoomRect.Y, tcell.ButtonNone, tcell.ModNone))
 	a.renderNow()
-	if a.state.PanelZoom != "" {
-		t.Fatalf("expected clicking SidebarZoomRect to unzoom, got %q", a.state.PanelZoom)
+	if a.state.EffectivePanelZoom() != "" {
+		t.Fatalf("expected clicking SidebarZoomRect to unzoom, got %q", a.state.EffectivePanelZoom())
 	}
 
 	// 3. Drawer zoom via bare 'z', header 'zoom' button click, and Enter/focus clearing.
-	a.state.Mode = state.ModeDrawer
-	a.state.Drawer.Tab = int(ui.DrawerTabFiles)
+	a.state.FocusDockPane(state.DockFilesPaneID)
 	a.renderNow()
 	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'z', tcell.ModNone))
 	a.renderNow()
-	if a.state.PanelZoom != "drawer" || a.geom.PanelZoom != "drawer" || a.geom.DrawerRect.W != 120 || !a.geom.SidebarRect.Empty() {
+	if a.state.EffectivePanelZoom() != "drawer" || a.geom.PanelZoom != "drawer" || a.geom.DrawerRect.W != 120 || !a.geom.SidebarRect.Empty() {
 		t.Fatalf("expected drawer 'z' to zoom drawer full-width, got state=%q geom=%q rect=%+v sb=%+v",
-			a.state.PanelZoom, a.geom.PanelZoom, a.geom.DrawerRect, a.geom.SidebarRect)
+			a.state.EffectivePanelZoom(), a.geom.PanelZoom, a.geom.DrawerRect, a.geom.SidebarRect)
 	}
 	var zoomBtn ui.ModalButtonHit
 	for _, b := range a.geom.Drawer.Buttons {
@@ -152,9 +151,9 @@ func TestPanelGroupZoomSidebarDrawerControlAndGraphics(t *testing.T) {
 	a.handleMouse(ctx, tcell.NewEventMouse(zoomBtn.Rect.X+1, zoomBtn.Rect.Y, tcell.Button1, tcell.ModNone))
 	a.handleMouse(ctx, tcell.NewEventMouse(zoomBtn.Rect.X+1, zoomBtn.Rect.Y, tcell.ButtonNone, tcell.ModNone))
 	a.renderNow()
-	if a.state.PanelZoom != "" || a.geom.SidebarRect.Empty() {
+	if a.state.EffectivePanelZoom() != "" || a.geom.SidebarRect.Empty() {
 		t.Fatalf("expected clicking drawer zoom button to unzoom and restore sidebar: pz=%q sb=%+v",
-			a.state.PanelZoom, a.geom.SidebarRect)
+			a.state.EffectivePanelZoom(), a.geom.SidebarRect)
 	}
 
 	// 4. Control RPC pane.zoom --target sidebar|drawer|pane + StatusSnapshot.PanelZoom.
@@ -174,8 +173,8 @@ func TestPanelGroupZoomSidebarDrawerControlAndGraphics(t *testing.T) {
 		Command: "pane.zoom",
 		Args:    map[string]any{"target": "drawer", "mode": "on"},
 	})
-	if !resp.OK || a.state.PanelZoom != "drawer" {
-		t.Fatalf("pane.zoom drawer on failed: resp=%+v pz=%q", resp, a.state.PanelZoom)
+	if !resp.OK || a.state.EffectivePanelZoom() != "drawer" {
+		t.Fatalf("pane.zoom drawer on failed: resp=%+v pz=%q", resp, a.state.EffectivePanelZoom())
 	}
 	// Focusing a pane via pane.focus clears PanelZoom cleanly.
 	focusResp := a.handleControlDo(ctx, control.Request{
@@ -183,9 +182,9 @@ func TestPanelGroupZoomSidebarDrawerControlAndGraphics(t *testing.T) {
 		Command: "pane.focus",
 		Args:    map[string]any{"terminal": "t1"},
 	})
-	if !focusResp.OK || a.state.PanelZoom != "" || a.state.Mode != state.ModeNormal {
-		t.Fatalf("expected pane.focus to clear PanelZoom and return to ModeNormal: resp=%+v pz=%q mode=%v",
-			focusResp, a.state.PanelZoom, a.state.Mode)
+	if !focusResp.OK || a.state.EffectivePanelZoom() != "" || a.state.Mode != state.ModeNormal || a.state.FocusedDockPane != 0 {
+		t.Fatalf("expected pane.focus to clear PanelZoom and return to ModeNormal: resp=%+v pz=%q mode=%v dock=%v",
+			focusResp, a.state.EffectivePanelZoom(), a.state.Mode, a.state.FocusedDockPane)
 	}
 	// Invalid target returns an error.
 	badResp := a.handleControlDo(ctx, control.Request{
@@ -208,10 +207,16 @@ func TestPanelGroupZoomSidebarDrawerControlAndGraphics(t *testing.T) {
 	vt1 := attachTestPaneForGraphics(ga, p1.ID, "t1")
 	t.Cleanup(func() { vt1.Close() })
 	ga.renderNow()
-	if len(ga.geom.Panes) != 1 {
-		t.Fatalf("expected 1 visible pane before panel zoom, got %d", len(ga.geom.Panes))
+	var tabPanes []layout.PaneRect
+	for _, pr := range ga.geom.Panes {
+		if !state.IsDockPaneID(pr.ID) {
+			tabPanes = append(tabPanes, pr)
+		}
 	}
-	inner := ga.geom.Panes[0].Inner
+	if len(tabPanes) != 1 {
+		t.Fatalf("expected 1 visible tab pane before panel zoom, got %d", len(tabPanes))
+	}
+	inner := tabPanes[0].Inner
 	vt1.Resize(inner.W, inner.H)
 	vt1.Write([]byte("\x1b[1;1H\x1b_Ga=T,i=1,f=24,s=20,v=20,C=1,z=0;AAAA\x1b\\"))
 	ga.renderNow()
@@ -362,20 +367,20 @@ func TestPanelZoomModalPrefixBindingsInvariantAndPreZoomRestore(t *testing.T) {
 
 	checkNeverHiddenNormal := func(step string) {
 		t.Helper()
-		if a.state.Modal == nil && a.state.Mode == state.ModeNormal && a.state.PanelZoom != "" && a.geom.TerminalArea.Empty() {
-			t.Fatalf("%s: invariant violated: Modal==nil && Mode==NORMAL && PanelZoom=%q && TerminalArea empty",
-				step, a.state.PanelZoom)
+		if a.state.Modal == nil && a.state.FocusedDockPane == 0 && a.state.EffectivePanelZoom() != "" && a.geom.TerminalArea.Empty() {
+			t.Fatalf("%s: invariant violated: Modal==nil && FocusedDockPane==0 && PanelZoom=%q && TerminalArea empty",
+				step, a.state.EffectivePanelZoom())
 		}
 	}
 
 	// 1. All 8 {sidebar, drawer} x {prefix+?, prefix+ctrl+p, prefix+space, prefix+i} modal-only prefix bindings
-	//    must return keyboard focus to the zoomed panel when dismissed with Esc (never ModeNormal on a hidden pane).
+	//    must return keyboard focus to the zoomed panel when dismissed with Esc.
 	targets := []struct {
 		name     string
-		wantMode state.InputMode
+		wantDock layout.PaneID
 	}{
-		{"sidebar", state.ModeNavigate},
-		{"drawer", state.ModeDrawer},
+		{"sidebar", state.DockSpacesPaneID},
+		{"drawer", state.DockFilesPaneID},
 	}
 	modals := []struct {
 		name     string
@@ -405,9 +410,9 @@ func TestPanelZoomModalPrefixBindingsInvariantAndPreZoomRestore(t *testing.T) {
 			if a.state.Modal != nil {
 				t.Fatalf("%s: expected Esc to close modal, got %+v", step, a.state.Modal)
 			}
-			if a.state.PanelZoom != tgt.name || a.state.Mode != tgt.wantMode {
-				t.Fatalf("%s: expected return to zoomed panel (%q, mode=%v), got pz=%q mode=%v",
-					step, tgt.name, tgt.wantMode, a.state.PanelZoom, a.state.Mode)
+			if a.state.EffectivePanelZoom() != tgt.name || a.state.FocusedDockPane != tgt.wantDock {
+				t.Fatalf("%s: expected return to zoomed panel (%q, dock=%v), got pz=%q dock=%v",
+					step, tgt.name, tgt.wantDock, a.state.EffectivePanelZoom(), a.state.FocusedDockPane)
 			}
 		}
 		a.setPanelZoom(ctx, tgt.name, "off")
@@ -428,9 +433,9 @@ func TestPanelZoomModalPrefixBindingsInvariantAndPreZoomRestore(t *testing.T) {
 		a.handleKey(ctx, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
 		a.renderNow()
 		checkNeverHiddenNormal(tgt.name + "+board_enter")
-		if a.state.Modal != nil || a.state.Mode != state.ModeNormal || a.state.PanelZoom != "" || a.geom.TerminalArea.Empty() || len(a.geom.Panes) == 0 {
+		if a.state.Modal != nil || a.state.Mode != state.ModeNormal || a.state.EffectivePanelZoom() != "" || a.geom.TerminalArea.Empty() || len(a.geom.Panes) == 0 {
 			t.Fatalf("%s board Enter must unzoom and show focused terminal: modal=%+v mode=%v pz=%q term=%+v panes=%d",
-				tgt.name, a.state.Modal, a.state.Mode, a.state.PanelZoom, a.geom.TerminalArea, len(a.geom.Panes))
+				tgt.name, a.state.Modal, a.state.Mode, a.state.EffectivePanelZoom(), a.geom.TerminalArea, len(a.geom.Panes))
 		}
 	}
 
@@ -443,27 +448,27 @@ func TestPanelZoomModalPrefixBindingsInvariantAndPreZoomRestore(t *testing.T) {
 
 	a.setPanelZoom(ctx, "sidebar", "on")
 	a.renderNow()
-	if !a.state.SidebarVisible || a.cfg.SidebarVisible || a.state.PanelZoom != "sidebar" {
+	if !a.state.SidebarVisible || a.cfg.SidebarVisible || a.state.EffectivePanelZoom() != "sidebar" {
 		t.Fatalf("expected temporary sidebar zoom without mutating cfg: vis=%v cfg=%v pz=%q",
-			a.state.SidebarVisible, a.cfg.SidebarVisible, a.state.PanelZoom)
+			a.state.SidebarVisible, a.cfg.SidebarVisible, a.state.EffectivePanelZoom())
 	}
 	a.setPanelZoom(ctx, "sidebar", "off")
 	a.renderNow()
-	if a.state.SidebarVisible || a.cfg.SidebarVisible || a.state.PanelZoom != "" || a.state.Mode != state.ModeNormal {
-		t.Fatalf("expected unzooming previously hidden sidebar to restore hidden state and ModeNormal: vis=%v cfg=%v pz=%q mode=%v",
-			a.state.SidebarVisible, a.cfg.SidebarVisible, a.state.PanelZoom, a.state.Mode)
+	if a.state.SidebarVisible || a.cfg.SidebarVisible || a.state.EffectivePanelZoom() != "" || a.state.Mode != state.ModeNormal || a.state.FocusedDockPane != 0 {
+		t.Fatalf("expected unzooming previously hidden sidebar to restore hidden state and ModeNormal: vis=%v cfg=%v pz=%q mode=%v dock=%v",
+			a.state.SidebarVisible, a.cfg.SidebarVisible, a.state.EffectivePanelZoom(), a.state.Mode, a.state.FocusedDockPane)
 	}
 
 	a.setPanelZoom(ctx, "drawer", "on")
 	a.renderNow()
-	if !a.state.Drawer.Open || a.state.PanelZoom != "drawer" {
-		t.Fatalf("expected temporary drawer zoom: open=%v pz=%q", a.state.Drawer.Open, a.state.PanelZoom)
+	if !a.state.Drawer.Open || a.state.EffectivePanelZoom() != "drawer" {
+		t.Fatalf("expected temporary drawer zoom: open=%v pz=%q", a.state.Drawer.Open, a.state.EffectivePanelZoom())
 	}
 	a.setPanelZoom(ctx, "drawer", "off")
 	a.renderNow()
-	if a.state.Drawer.Open || a.state.PanelZoom != "" || a.state.Mode != state.ModeNormal {
-		t.Fatalf("expected unzooming previously closed drawer to restore closed state and ModeNormal: open=%v pz=%q mode=%v",
-			a.state.Drawer.Open, a.state.PanelZoom, a.state.Mode)
+	if a.state.Drawer.Open || a.state.EffectivePanelZoom() != "" || a.state.Mode != state.ModeNormal || a.state.FocusedDockPane != 0 {
+		t.Fatalf("expected unzooming previously closed drawer to restore closed state and ModeNormal: open=%v pz=%q mode=%v dock=%v",
+			a.state.Drawer.Open, a.state.EffectivePanelZoom(), a.state.Mode, a.state.FocusedDockPane)
 	}
 
 	// 4. L3 regression: Copy mode (prefix+[) and scrollback search (prefix+/) started while zoomed
@@ -494,9 +499,9 @@ func TestPanelZoomModalPrefixBindingsInvariantAndPreZoomRestore(t *testing.T) {
 			if a.state.Mode != state.ModeCopy || a.state.CopyMode == nil {
 				t.Fatalf("%s: expected ModeCopy active, got mode=%v copy=%+v", step, a.state.Mode, a.state.CopyMode)
 			}
-			if a.state.PanelZoom != "" || a.geom.PanelZoom != "" || a.geom.TerminalArea.Empty() || len(a.geom.Panes) == 0 {
+			if a.state.EffectivePanelZoom() != "" || a.geom.PanelZoom != "" || a.geom.TerminalArea.Empty() || len(a.geom.Panes) == 0 {
 				t.Fatalf("%s: copy mode must clear PanelZoom so pane is visible: statePZ=%q geomPZ=%q term=%+v panes=%d",
-					step, a.state.PanelZoom, a.geom.PanelZoom, a.geom.TerminalArea, len(a.geom.Panes))
+					step, a.state.EffectivePanelZoom(), a.geom.PanelZoom, a.geom.TerminalArea, len(a.geom.Panes))
 			}
 			a.exitCopyMode()
 			a.renderNow()

@@ -25,7 +25,7 @@ func TestSpacesPinWorktreeToggleQuickJumpAndControlRPC(t *testing.T) {
 	ws1.GitCommonDir, ws1.IsWorktree = "/code/alpha/.git", false
 	wsWT.GitCommonDir, wsWT.IsWorktree = "/code/alpha/.git", true
 	a.state.SidebarVisible = true
-	a.state.Mode = state.ModeNavigate
+	a.state.FocusedDockPane = state.DockSpacesPaneID
 	a.state.NavigateSection = 0
 	a.state.SelectedWorkspace = 1 // beta
 	a.state.SelectedSpaceTab = -1
@@ -41,14 +41,14 @@ func TestSpacesPinWorktreeToggleQuickJumpAndControlRPC(t *testing.T) {
 	}
 
 	// 2. Pressing '1' in ModeNavigate jumps to visual #1 (beta), NOT slice index 0 (alpha).
-	a.state.Mode = state.ModeNavigate
+	a.state.FocusedDockPane = state.DockSpacesPaneID
 	a.handleNavigateModeKey(ctx, tcell.NewEventKey(tcell.KeyRune, '1', 0))
 	if a.state.CurrentWorkspace() != ws2 {
 		t.Fatalf("expected '1' quick-jump to focus pinned beta, got %s", a.state.CurrentWorkspace().Name)
 	}
 
 	// 3. '*' in SPACES unpins beta.
-	a.state.Mode = state.ModeNavigate
+	a.state.FocusedDockPane = state.DockSpacesPaneID
 	a.state.NavigateSection = 0
 	a.state.SelectedWorkspace = 1
 	a.state.SelectedSpaceHeaderKey = ""
@@ -119,7 +119,7 @@ func TestSpacesPinWorktreeToggleQuickJumpAndControlRPC(t *testing.T) {
 	}
 
 	// 9. 'p' in HERD section still toggles agent pin (muscle-memory parity with '*').
-	a.state.Mode = state.ModeNavigate
+	a.state.FocusedDockPane = state.DockSpacesPaneID
 	a.state.NavigateSection = 1
 	a.handleNavigateModeKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'p', 0))
 }

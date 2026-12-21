@@ -342,12 +342,12 @@ func (a *App) buildStatusSnapshot() control.StatusSnapshot {
 		CoreVersion:      a.state.CoreVersion,
 		CoreConnected:    a.state.CoreConnected,
 		Reconnecting:     a.state.Reconnecting,
-		Mode:             modeString(a.state.Mode),
+		Mode:             modeString(a.state),
 		LayoutMode:       a.state.LayoutMode,
 		PanelOrientation: a.state.PanelOrientation,
 		PanelVertical:    a.geom.PanelVertical,
 		PanelSwapped:     a.state.PanelSwapped,
-		PanelZoom:        a.state.PanelZoom,
+		PanelZoom:        a.state.EffectivePanelZoom(),
 		MobileActive:     a.geom.IsMobile,
 		MobileInboxOpen:  a.state.MobileInboxOpen,
 		DrawerOpen:       a.state.Drawer.Open,
@@ -390,19 +390,24 @@ func (a *App) buildStatusSnapshot() control.StatusSnapshot {
 	return snap
 }
 
-func modeString(m state.InputMode) string {
-	switch m {
+func modeString(st *state.AppState) string {
+	if st == nil {
+		return "normal"
+	}
+	switch st.Mode {
 	case state.ModePrefix:
 		return "prefix"
 	case state.ModeCopy:
 		return "copy"
 	case state.ModeResize:
 		return "resize"
-	case state.ModeNavigate:
-		return "navigate"
-	case state.ModeDrawer:
-		return "drawer"
 	default:
+		if st.IsSidebarFocused() {
+			return "navigate"
+		}
+		if st.IsDrawerFocused() {
+			return "drawer"
+		}
 		return "normal"
 	}
 }
@@ -762,7 +767,7 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			if tab := a.state.CurrentTab(); tab != nil {
 				tabZoomed = tab.Zoomed
 			}
-			return control.Response{OK: true, Data: map[string]any{"zoomed": tabZoomed, "panel_zoom": a.state.PanelZoom}}
+			return control.Response{OK: true, Data: map[string]any{"zoomed": tabZoomed, "panel_zoom": a.state.EffectivePanelZoom()}}
 		case "drawer", "files", "changes":
 			if a.geom.IsMobile && normMode != "off" {
 				return control.Response{OK: false, Error: "panel zoom is only available in desktop layout"}
@@ -772,7 +777,7 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			if tab := a.state.CurrentTab(); tab != nil {
 				tabZoomed = tab.Zoomed
 			}
-			return control.Response{OK: true, Data: map[string]any{"zoomed": tabZoomed, "panel_zoom": a.state.PanelZoom}}
+			return control.Response{OK: true, Data: map[string]any{"zoomed": tabZoomed, "panel_zoom": a.state.EffectivePanelZoom()}}
 		case "", "pane":
 			tab := a.state.CurrentTab()
 			if tab == nil {
@@ -791,7 +796,7 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			}
 			a.state.StateDirty = true
 			a.recomputeAndSync(ctx)
-			return control.Response{OK: true, Data: map[string]any{"zoomed": tab.Zoomed, "panel_zoom": a.state.PanelZoom}}
+			return control.Response{OK: true, Data: map[string]any{"zoomed": tab.Zoomed, "panel_zoom": a.state.EffectivePanelZoom()}}
 		default:
 			return control.Response{OK: false, Error: fmt.Sprintf("invalid zoom target %q (want pane|sidebar|drawer)", target)}
 		}
@@ -1267,19 +1272,18 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		if a.geom.IsMobile {
 			a.state.MobileInboxOpen = nextInbox
 			if nextInbox {
-				a.state.NavigateSection = 0
+				a.state.FocusDockPane(state.DockSpacesPaneID)
 				a.state.SelectedWorkspace = a.state.ActiveWorkspace
-				a.state.Mode = state.ModeNavigate
-			} else if a.state.Mode == state.ModeNavigate {
-				a.state.Mode = state.ModeNormal
+			} else if a.state.IsSidebarFocused() {
+				a.state.ClearDockFocus()
 			}
 		} else {
-			if !nextVisible && a.state.PanelZoom == "sidebar" {
+			if !nextVisible && a.state.EffectivePanelZoom() == "sidebar" {
 				a.clearPanelZoom()
 			}
 			a.state.SidebarVisible = nextVisible
-			if !nextVisible && a.state.Mode == state.ModeNavigate {
-				a.state.Mode = state.ModeNormal
+			if !nextVisible && a.state.IsSidebarFocused() {
+				a.state.ClearDockFocus()
 			}
 		}
 		if hasViewArg {
@@ -1326,8 +1330,8 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 		a.state.LayoutMode = mode
 		if mode == "desktop" {
 			a.state.MobileInboxOpen = false
-			if a.state.Mode == state.ModeNavigate {
-				a.state.Mode = state.ModeNormal
+			if a.state.IsSidebarFocused() {
+				a.returnFocusToTerminal()
 			}
 		}
 		a.recomputeAndSync(ctx)
@@ -1950,7 +1954,7 @@ func (a *App) ctrlFocus(ctx context.Context, args map[string]any) control.Respon
 			return control.Response{OK: false, Error: "no agents to focus"}
 		}
 		a.clearPanelZoom()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.recomputeAndSync(ctx)
 		a.syncWhereLabels()
 		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
@@ -1959,7 +1963,7 @@ func (a *App) ctrlFocus(ctx context.Context, args map[string]any) control.Respon
 			return control.Response{OK: false, Error: "no agents to focus"}
 		}
 		a.clearPanelZoom()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.recomputeAndSync(ctx)
 		a.syncWhereLabels()
 		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
@@ -1968,7 +1972,7 @@ func (a *App) ctrlFocus(ctx context.Context, args map[string]any) control.Respon
 			return control.Response{OK: false, Error: "no pending notifications"}
 		}
 		a.clearPanelZoom()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.recomputeAndSync(ctx)
 		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
 	}
@@ -1998,7 +2002,7 @@ func (a *App) ctrlFocus(ctx context.Context, args map[string]any) control.Respon
 	if loc, _, ok := a.state.ResolvePaneTarget(target); ok {
 		a.state.FocusLocation(loc)
 		a.clearPanelZoom()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.recomputeAndSync(ctx)
 		return control.Response{OK: true, Data: a.buildStatusSnapshot()}
 	}

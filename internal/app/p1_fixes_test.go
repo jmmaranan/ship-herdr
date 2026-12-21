@@ -487,7 +487,7 @@ func TestAccidentPreventionGuards(t *testing.T) {
 
 	// 4. Sidebar 'd' in HERD must NOT close a workspace; 'd' in SPACES targets SelectedWorkspace
 	// (not blindly ActiveWorkspace) and always confirms even when ConfirmClose == false.
-	a.state.Mode = state.ModeNavigate
+	a.state.FocusedDockPane = state.DockSpacesPaneID
 	a.state.NavigateSection = 1 // HERD
 	a.renderNow()
 	a.handleNavigateModeKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'd', tcell.ModNone))
@@ -653,7 +653,7 @@ func TestDrawerShiftOOpensFileInSystemApp(t *testing.T) {
 
 	a := newOfflineApp(t, dir)
 	a.state.AddWorkspace("demo", dir, "", "t1")
-	a.state.Mode = state.ModeDrawer
+	a.state.FocusedDockPane = state.DockFilesPaneID
 	a.state.Drawer.Open = true
 	a.state.Drawer.RootDir = dir
 	a.state.Drawer.PreviewPath = "preview.png"
@@ -791,7 +791,7 @@ func TestVisiblePaneResizesImmediatelyWhenDrawerOpens(t *testing.T) {
 	// Opening Code drawer focuses ModeDrawer (paneFocused=false), yet because windowFocused=true,
 	// the visible pane MUST immediately send a FrameResize for its narrower viewport!
 	a.state.Drawer.Open = true
-	a.state.Mode = state.ModeDrawer
+	a.state.FocusedDockPane = state.DockFilesPaneID
 	a.recomputeAndSync(ctx)
 
 	select {

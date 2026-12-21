@@ -1570,11 +1570,15 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 	// and clicking the center terminal pane returns focus to ModeNormal!
 	clickRect(func() (int, int) { return a.geom.SidebarDividerRect.X + 2, a.geom.SidebarDividerRect.Y })
 	waitFor("clicking HERD divider focused ModeNavigate section 1", func() bool {
-		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNavigate && st.NavigateSection == 1 })
+		return readState(func(st *state.AppState) bool {
+			return st.Mode == state.ModeNormal && st.IsSidebarFocused() && st.NavigateSection == 1
+		})
 	})
 	clickRect(func() (int, int) { return a.geom.SidebarWSRect.X + 2, a.geom.SidebarWSRect.Y })
 	waitFor("clicking SPACES header focused ModeNavigate section 0", func() bool {
-		return readState(func(st *state.AppState) bool { return st.Mode == state.ModeNavigate && st.NavigateSection == 0 })
+		return readState(func(st *state.AppState) bool {
+			return st.Mode == state.ModeNormal && st.IsSidebarFocused() && st.NavigateSection == 0
+		})
 	})
 	clickRect(func() (int, int) { return a.geom.TerminalArea.X + 4, a.geom.TerminalArea.Y + 2 })
 	waitFor("clicking center terminal returned focus to ModeNormal", func() bool {
@@ -1588,7 +1592,7 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
 	waitFor("ctrl+b w focused open Spaces panel instead of collapsing it", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0
+			return st.SidebarVisible && st.Mode == state.ModeNormal && st.IsSidebarFocused() && st.NavigateSection == 0
 		})
 	})
 	sim.InjectKey(tcell.KeyTab, 0, tcell.ModNone)
@@ -1600,7 +1604,7 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
 	waitFor("ctrl+b w from HERD focused Spaces without collapsing sidebar", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0
+			return st.SidebarVisible && st.Mode == state.ModeNormal && st.IsSidebarFocused() && st.NavigateSection == 0
 		})
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
@@ -1612,7 +1616,7 @@ func TestSidebarScrollGroupingSortBadgesAndMiddleClickTabClose(t *testing.T) {
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
 	waitFor("ctrl+b w while closed reopened and focused Spaces panel", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0
+			return st.SidebarVisible && st.Mode == state.ModeNormal && st.IsSidebarFocused() && st.NavigateSection == 0
 		})
 	})
 	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
@@ -1797,7 +1801,17 @@ func TestResponsiveMobileInboxDrawerAutoZoomAndResizeTransitions(t *testing.T) {
 		ch := make(chan bool, 1)
 		a.post(func() {
 			tab := a.state.CurrentTab()
-			if tab == nil || len(a.geom.Panes) != 2 || a.geom.IsMobile {
+			if tab == nil || tab.Layout.PaneCount() != 2 || a.geom.IsMobile {
+				ch <- false
+				return
+			}
+			tabPanes := 0
+			for _, pr := range a.geom.Panes {
+				if !state.IsDockPaneID(pr.ID) {
+					tabPanes++
+				}
+			}
+			if tabPanes != 2 {
 				ch <- false
 				return
 			}
@@ -1960,10 +1974,22 @@ func TestResponsiveMobileInboxDrawerAutoZoomAndResizeTransitions(t *testing.T) {
 		ch := make(chan bool, 1)
 		a.post(func() {
 			tab := a.state.CurrentTab()
+			tabPanes := 0
+			for _, pr := range a.geom.Panes {
+				if !state.IsDockPaneID(pr.ID) {
+					tabPanes++
+				}
+			}
+			tabBorders := 0
+			for _, sb := range a.geom.SplitBorders {
+				if sb.Source == "" {
+					tabBorders++
+				}
+			}
 			ch <- !a.geom.IsMobile &&
 				!a.geom.SidebarRect.Empty() &&
-				len(a.geom.Panes) == 2 &&
-				len(a.geom.SplitBorders) == 1 &&
+				tabPanes == 2 &&
+				tabBorders == 1 &&
 				tab != nil && !tab.Zoomed
 		})
 		return <-ch
@@ -2505,13 +2531,15 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
 	waitFor("ctrl+b w focused Spaces without collapsing", func() bool {
-		return readState(func(st *state.AppState) bool { return st.SidebarVisible && st.Mode == state.ModeNavigate })
+		return readState(func(st *state.AppState) bool {
+			return st.SidebarVisible && st.Mode == state.ModeNormal && st.IsSidebarFocused()
+		})
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'd', tcell.ModNone)
 	waitFor("ctrl+b d while Spaces focused switched focus to Code Changes without closing", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == int(ui.DrawerTabChanges)
+			return st.Drawer.Open && st.IsDrawerFocused() && st.Drawer.Tab == int(ui.DrawerTabChanges)
 		})
 	})
 	// Pressing ctrl+b f while focused on Changes switches to Files (does NOT close); second ctrl+b f collapses Code to Right Rail!
@@ -2519,7 +2547,7 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 	sim.InjectKey(tcell.KeyRune, 'f', tcell.ModNone)
 	waitFor("ctrl+b f switched focus from Changes to Files", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == int(ui.DrawerTabFiles)
+			return st.Drawer.Open && st.IsDrawerFocused() && st.Drawer.Tab == int(ui.DrawerTabFiles)
 		})
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
@@ -2548,7 +2576,7 @@ func TestFilesAndChangesDrawerEndToEnd(t *testing.T) {
 	click(codeExpandPt[0], codeExpandPt[1])
 	waitFor("clicking right TabBar expand reopened Code drawer", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.Drawer.Open && st.Mode == state.ModeDrawer
+			return st.Drawer.Open && st.IsDrawerFocused()
 		})
 	})
 	// Click bottom-right « collapse button on Left Drawer -> collapses to first-left TabBar [ » ] button; click it -> restores Left Drawer!
@@ -2907,7 +2935,7 @@ func TestTerminalLinksMultiClickSelectionAndScrollbackSearch(t *testing.T) {
 		ch := make(chan bool, 1)
 		a.post(func() {
 			d := a.state.Drawer
-			ch <- a.state.Mode == state.ModeDrawer && d.Open && d.ShowDetail &&
+			ch <- a.state.IsDrawerFocused() && d.Open && d.ShowDetail &&
 				d.Preview != nil && d.PreviewPath == "notes.txt" && d.PreviewCursor == 2
 		})
 		return <-ch
@@ -3125,7 +3153,7 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 	sim.InjectKey(tcell.KeyRune, 'a', tcell.ModNone)
 	waitFor("ctrl+b a focused HERD panel directly", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 1
+			return st.SidebarVisible && st.Mode == state.ModeNormal && st.IsSidebarFocused() && st.NavigateSection == 1
 		})
 	})
 	a.post(func() {
@@ -3158,7 +3186,7 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
 	waitFor("ctrl+b w from HERD focused SPACES without collapsing sidebar", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0
+			return st.SidebarVisible && st.Mode == state.ModeNormal && st.IsSidebarFocused() && st.NavigateSection == 0
 		})
 	})
 	// On SPACES -> ctrl+b a focuses HERD without collapsing sidebar!
@@ -3166,7 +3194,7 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 	sim.InjectKey(tcell.KeyRune, 'a', tcell.ModNone)
 	waitFor("ctrl+b a from SPACES focused HERD without collapsing sidebar", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 1
+			return st.SidebarVisible && st.Mode == state.ModeNormal && st.IsSidebarFocused() && st.NavigateSection == 1
 		})
 	})
 	// On HERD -> ctrl+b a AGAIN toggles sidebar closed!
@@ -3180,7 +3208,7 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 	sim.InjectKey(tcell.KeyRune, 'w', tcell.ModNone)
 	waitFor("ctrl+b w opened and focused SPACES", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.SidebarVisible && st.Mode == state.ModeNavigate && st.NavigateSection == 0
+			return st.SidebarVisible && st.Mode == state.ModeNormal && st.IsSidebarFocused() && st.NavigateSection == 0
 		})
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
@@ -3193,14 +3221,14 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 	sim.InjectKey(tcell.KeyRune, 'f', tcell.ModNone)
 	waitFor("ctrl+b f opened and focused FILES", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == 0
+			return st.Drawer.Open && st.IsDrawerFocused() && st.Drawer.Tab == 0
 		})
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
 	sim.InjectKey(tcell.KeyRune, 'd', tcell.ModNone)
 	waitFor("ctrl+b d from FILES focused CHANGES without closing drawer", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.Drawer.Open && st.Mode == state.ModeDrawer && st.Drawer.Tab == 1
+			return st.Drawer.Open && st.IsDrawerFocused() && st.Drawer.Tab == 1
 		})
 	})
 	sim.InjectKey(tcell.KeyCtrlB, 0, tcell.ModCtrl)
@@ -3225,7 +3253,7 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 		ch := make(chan bool, 1)
 		a.post(func() {
 			tab := a.state.CurrentTab()
-			if tab == nil || tab.Layout == nil || len(a.geom.Panes) != 2 {
+			if tab == nil || tab.Layout == nil || tab.Layout.PaneCount() != 2 {
 				ch <- false
 				return
 			}
@@ -3233,12 +3261,19 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 			defer a.runtimesMu.RUnlock()
 			var addrs []string
 			for _, pr := range a.geom.Panes {
+				if state.IsDockPaneID(pr.ID) {
+					continue
+				}
 				rt := a.runtimes[pr.ID]
 				if rt == nil || rt.stream == nil || rt.attaching {
 					ch <- false
 					return
 				}
 				addrs = append(addrs, rt.addr)
+			}
+			if len(addrs) != 2 {
+				ch <- false
+				return
 			}
 			p1Addr, p2Addr = addrs[0], addrs[1]
 			ch <- p1Addr != "" && p2Addr != "" && p1Addr != p2Addr
@@ -3275,7 +3310,13 @@ func TestAgentTriageQuickReplyNotificationsAndBroadcastEndToEnd(t *testing.T) {
 		a.post(func() {
 			tab := a.state.CurrentTab()
 			_, _, fp := a.state.FocusedPane()
-			if tab == nil || !tab.Zoomed || len(a.geom.Panes) != 1 || fp == nil {
+			tabPanes := 0
+			for _, pr := range a.geom.Panes {
+				if !state.IsDockPaneID(pr.ID) {
+					tabPanes++
+				}
+			}
+			if tab == nil || !tab.Zoomed || tabPanes != 1 || fp == nil {
 				ch <- false
 				return
 			}

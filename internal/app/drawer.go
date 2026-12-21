@@ -170,11 +170,15 @@ func (a *App) toggleDrawerPanel(ctx context.Context) {
 	// - Open & unfocused -> focus Code (do NOT close).
 	// - Open & already focused -> close Code.
 	if a.state.Drawer.Open {
-		if a.state.Mode == state.ModeDrawer {
+		if a.state.IsDrawerFocused() {
 			a.closeDrawer(ctx)
 			return
 		}
-		a.state.Mode = state.ModeDrawer
+		dockID := state.DockFilesPaneID
+		if a.state.Drawer.Tab == int(ui.DrawerTabChanges) {
+			dockID = state.DockChangesPaneID
+		}
+		a.state.FocusDockPane(dockID)
 		a.recomputeAndSync(ctx)
 		return
 	}
@@ -239,7 +243,7 @@ func (a *App) openDrawerTab(ctx context.Context, tab ui.DrawerTab, toggleIfSame 
 			d.Height = 14
 		}
 	}
-	if a.state.PanelZoom == "sidebar" {
+	if a.state.EffectivePanelZoom() == "sidebar" {
 		a.clearPanelZoom()
 	}
 	wasOpen := d.Open
@@ -258,7 +262,11 @@ func (a *App) openDrawerTab(ctx context.Context, tab ui.DrawerTab, toggleIfSame 
 		a.state.StateDirty = true
 	}
 	a.state.MobileInboxOpen = false
-	a.state.Mode = state.ModeDrawer
+	dockID := state.DockFilesPaneID
+	if tab == ui.DrawerTabChanges {
+		dockID = state.DockChangesPaneID
+	}
+	a.state.FocusDockPane(dockID)
 	a.recomputeAndSync(ctx)
 
 	rootDir, machine := a.drawerTarget()
@@ -274,7 +282,7 @@ func (a *App) openDrawerTab(ctx context.Context, tab ui.DrawerTab, toggleIfSame 
 }
 
 func (a *App) closeDrawer(ctx context.Context) {
-	if a.state.PanelZoom == "drawer" {
+	if a.state.EffectivePanelZoom() == "drawer" {
 		a.clearPanelZoom()
 	}
 	if a.state.Drawer.Open {
@@ -283,8 +291,8 @@ func (a *App) closeDrawer(ctx context.Context) {
 	a.state.Drawer.Open = false
 	a.state.Drawer.ShowDetail = false
 	a.state.Drawer.Focus = int(ui.DrawerFocusList)
-	if a.state.Mode == state.ModeDrawer {
-		a.state.Mode = state.ModeNormal
+	if a.state.IsDrawerFocused() {
+		a.state.ClearDockFocus()
 	}
 	a.recomputeAndSync(ctx)
 }
@@ -914,7 +922,7 @@ func (a *App) openDrawerFileAtLine(ctx context.Context, rootDir, relPath, machin
 	includeHidden := d.IncludeHidden
 	a.state.CopyMode = nil
 	a.state.MobileInboxOpen = false
-	a.state.Mode = state.ModeDrawer
+	a.state.FocusDockPane(state.DockFilesPaneID)
 	a.recomputeAndSync(ctx)
 
 	a.loadDrawerPreviewAtLine(ctx, relPath, true, line)
@@ -1406,7 +1414,7 @@ func (a *App) insertDrawerAgentRef(ctx context.Context) {
 	if _, _, fp := a.state.FocusedPane(); fp != nil && fp.IsWidget() {
 		a.state.FocusLocation(loc)
 	}
-	a.state.Mode = state.ModeNormal
+	a.returnFocusToTerminal()
 	if a.geom.IsMobile {
 		a.state.Drawer.Open = false
 		a.state.Drawer.ShowDetail = false
@@ -1532,7 +1540,7 @@ func (a *App) putDrawerFileToPane(ctx context.Context) {
 				if _, _, fp := a.state.FocusedPane(); fp != nil && fp.IsWidget() {
 					a.state.FocusLocation(loc)
 				}
-				a.state.Mode = state.ModeNormal
+				a.returnFocusToTerminal()
 				if a.geom.IsMobile {
 					a.state.Drawer.Open = false
 					a.state.Drawer.ShowDetail = false
@@ -1803,7 +1811,7 @@ func (a *App) openPathInEditorTab(ctx context.Context, rootDir, relPath, machine
 	if tab != nil {
 		tab.SourceTabID = tabID
 	}
-	a.state.Mode = state.ModeNormal
+	a.returnFocusToTerminal()
 	if a.geom.IsMobile {
 		a.state.Drawer.Open = false
 		a.state.Drawer.ShowDetail = false
@@ -1850,7 +1858,7 @@ func (a *App) activateDrawerListItem(ctx context.Context, fromMouse bool) {
 func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 	d := &a.state.Drawer
 	if !d.Open {
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		return
 	}
 
@@ -1923,14 +1931,14 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 		if d.ShowDetail {
 			d.ShowDetail = false
 			d.Focus = int(ui.DrawerFocusList)
-		} else if a.state.PanelZoom == "drawer" {
+		} else if a.state.EffectivePanelZoom() == "drawer" {
 			a.clearPanelZoom()
 			a.recomputeAndSync(ctx)
 		} else if a.geom.IsMobile {
 			a.closeDrawer(ctx)
 		} else {
 			// Return keyboard focus to terminal while keeping desktop panel docked open.
-			a.state.Mode = state.ModeNormal
+			a.returnFocusToTerminal()
 			a.recomputeAndSync(ctx)
 		}
 		return
@@ -2286,10 +2294,14 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) b
 		}
 	}
 
-	wasDrawer := a.state.Mode == state.ModeDrawer
-	a.state.Mode = state.ModeDrawer
+	wasDrawer := a.state.IsDrawerFocused()
+	dockID := state.DockFilesPaneID
+	if d.Tab == int(ui.DrawerTabChanges) {
+		dockID = state.DockChangesPaneID
+	}
+	a.state.FocusDockPane(dockID)
 	defer func() {
-		if !wasDrawer && a.state.Mode == state.ModeDrawer {
+		if !wasDrawer && a.state.IsDrawerFocused() {
 			a.recomputeAndSync(ctx)
 		}
 	}()

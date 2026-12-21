@@ -167,7 +167,7 @@ func TestPillar6PaneOpsUnreadToggleAndDetachPersist(t *testing.T) {
 	sim.InjectKey(tcell.KeyRune, 'a', tcell.ModNone)
 	waitFor("HERD focused", func() bool {
 		return readState(func(st *state.AppState) bool {
-			return st.Mode == state.ModeNavigate && st.NavigateSection == 1
+			return st.IsSidebarFocused() && st.NavigateSection == 1
 		})
 	})
 	sim.InjectKey(tcell.KeyRune, 'u', tcell.ModNone)

@@ -44,7 +44,7 @@ func (a *App) handleMobileNavButton(ctx context.Context, id string) {
 			a.closeDrawer(ctx)
 			return
 		}
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.recomputeAndSync(ctx)
 	case "nav:spaces":
 		a.state.ZenMode = false
@@ -52,10 +52,8 @@ func (a *App) handleMobileNavButton(ctx context.Context, id string) {
 		a.state.Drawer.Open = false
 		a.state.Drawer.ShowDetail = false
 		a.state.MobileInboxOpen = true
-		a.state.NavigateSection = 0
-		a.state.SidebarActiveTab = 0
+		a.state.FocusDockPane(state.DockSpacesPaneID)
 		a.state.SelectedWorkspace = a.state.ActiveWorkspace
-		a.state.Mode = state.ModeNavigate
 		a.recomputeAndSync(ctx)
 		a.ensureSelectedSpaceRowVisible()
 	case "nav:herd":
@@ -64,10 +62,8 @@ func (a *App) handleMobileNavButton(ctx context.Context, id string) {
 		a.state.Drawer.Open = false
 		a.state.Drawer.ShowDetail = false
 		a.state.MobileInboxOpen = true
-		a.state.NavigateSection = 1
-		a.state.SidebarActiveTab = 1
+		a.state.FocusDockPane(state.DockHerdPaneID)
 		a.selectFirstHerdEntryIfNeeded()
-		a.state.Mode = state.ModeNavigate
 		a.recomputeAndSync(ctx)
 		a.ensureAgentRowVisibleInSidebar(a.state.SelectedAgentRow)
 	case "nav:files":
@@ -81,7 +77,7 @@ func (a *App) handleMobileNavButton(ctx context.Context, id string) {
 		}
 		a.state.Drawer.Tab = int(ui.DrawerTabFiles)
 		a.state.Drawer.Focus = int(ui.DrawerFocusList)
-		a.state.Mode = state.ModeDrawer
+		a.state.FocusDockPane(state.DockFilesPaneID)
 		a.recomputeAndSync(ctx)
 	case "nav:changes":
 		a.state.ZenMode = false
@@ -94,7 +90,7 @@ func (a *App) handleMobileNavButton(ctx context.Context, id string) {
 		}
 		a.state.Drawer.Tab = int(ui.DrawerTabChanges)
 		a.state.Drawer.Focus = int(ui.DrawerFocusList)
-		a.state.Mode = state.ModeDrawer
+		a.state.FocusDockPane(state.DockChangesPaneID)
 		a.syncDrawerChangesIfStale(ctx)
 		a.recomputeAndSync(ctx)
 	case "nav:code":
@@ -103,7 +99,11 @@ func (a *App) handleMobileNavButton(ctx context.Context, id string) {
 			a.openDrawerTab(ctx, ui.DrawerTab(a.state.Drawer.Tab), false)
 			return
 		}
-		a.state.Mode = state.ModeDrawer
+		dockID := state.DockFilesPaneID
+		if a.state.Drawer.Tab == int(ui.DrawerTabChanges) {
+			dockID = state.DockChangesPaneID
+		}
+		a.state.FocusDockPane(dockID)
 		a.recomputeAndSync(ctx)
 	}
 }
@@ -116,7 +116,7 @@ func (a *App) handleMobileActionButton(ctx context.Context, id string) {
 			a.closeDrawer(ctx)
 			return
 		}
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.recomputeAndSync(ctx)
 	case "mob:drawer_back":
 		a.state.Drawer.ShowDetail = false
@@ -159,7 +159,7 @@ func (a *App) handleMobileActionButton(ctx context.Context, id string) {
 	case "mob:resize_right":
 		a.handleResizeModeKey(ctx, tcell.NewEventKey(tcell.KeyRight, 0, 0))
 	case "mob:resize_done":
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.recomputeAndSync(ctx)
 	}
 }
@@ -248,7 +248,7 @@ func (a *App) openLeftDrawerMenuModal() {
 	if a.geom.IsMobile {
 		flags = append(flags, "mobile")
 	}
-	if a.state.PanelZoom == "sidebar" {
+	if a.state.EffectivePanelZoom() == "sidebar" {
 		flags = append(flags, "zoom=on")
 	}
 	a.state.Modal = &state.ModalState{
@@ -271,7 +271,7 @@ func (a *App) openRightDrawerMenuModal() {
 	if a.state.Drawer.EffectivePreviewWrap(a.geom.IsMobile) {
 		flags = append(flags, "wrap=on")
 	}
-	if a.state.PanelZoom == "drawer" {
+	if a.state.EffectivePanelZoom() == "drawer" {
 		flags = append(flags, "zoom=on")
 	}
 	a.state.Modal = &state.ModalState{
@@ -358,7 +358,7 @@ func (a *App) handleTabListModalAction(ctx context.Context, m *state.ModalState,
 	case "tab:switch":
 		a.state.Modal = nil
 		if ws != nil && m.Selected >= 0 && m.Selected < len(ws.Tabs) {
-			a.state.Mode = state.ModeNormal
+			a.returnFocusToTerminal()
 			a.state.MobileInboxOpen = false
 			if a.geom.IsMobile {
 				a.state.Drawer.Open = false
@@ -369,7 +369,7 @@ func (a *App) handleTabListModalAction(ctx context.Context, m *state.ModalState,
 		}
 	case "tab:new":
 		a.state.Modal = nil
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		if a.geom.IsMobile {
 			a.state.Drawer.Open = false
@@ -512,7 +512,7 @@ func (a *App) handlePaneListModalAction(ctx context.Context, m *state.ModalState
 		if tab == nil || tab.Layout == nil || m.Selected < 0 || m.Selected >= len(paneIDs) {
 			return false
 		}
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		if a.geom.IsMobile {
 			a.state.Drawer.Open = false
@@ -700,7 +700,7 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 			}
 		}
 		a.clearPanelZoom()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		a.recomputeAndSync(ctx)
 	case "row:agent_resume":
@@ -753,7 +753,7 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 	case "row:ws_switch":
 		a.state.SwitchWorkspace(m.TargetWS)
 		a.clearPanelZoom()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		a.recomputeAndSync(ctx)
 	case "row:ws_pin":
@@ -770,39 +770,39 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 	case "row:ws_new_tab":
 		a.state.SwitchWorkspace(m.TargetWS)
 		a.clearPanelZoom()
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		a.openLauncher(ctx)
 	case "row:ws_rename":
 		a.state.SwitchWorkspace(m.TargetWS)
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		a.executeBinding(ctx, config.Binding{Action: config.ActionRenameWorkspace})
 	case "row:ws_worktrees":
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		a.openWorktreesModal(m.TargetWS)
 	case "row:ws_close":
 		a.state.SwitchWorkspace(m.TargetWS)
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		a.executeBinding(ctx, config.Binding{Action: config.ActionCloseWorkspace})
 	case "left:board":
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		a.openBoardModal()
 	case "left:new_ws":
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		a.executeBinding(ctx, config.Binding{Action: config.ActionNewWorkspace})
 	case "left:toggle_mode":
 		a.toggleSidebarPanelMode(ctx)
 	case "left:worktrees":
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		a.openWorktreesModal(a.state.ActiveWorkspace)
 	case "left:machines":
-		a.state.Mode = state.ModeNormal
+		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		a.executeBinding(ctx, config.Binding{Action: config.ActionOpenMachines})
 	case "left:herd_group":

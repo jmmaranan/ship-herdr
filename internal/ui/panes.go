@@ -237,14 +237,23 @@ func renderPanesIntoGeom(
 		gfxTracker = tr
 	}
 
-	multiPane := len(geom.Panes) > 1
+	multiPane := 0
 	for _, pr := range geom.Panes {
+		if !state.IsDockPaneID(pr.ID) {
+			multiPane++
+		}
+	}
+	isMultiPane := multiPane > 1
+	for _, pr := range geom.Panes {
+		if state.IsDockPaneID(pr.ID) {
+			continue
+		}
 		pane := tab.Panes[pr.ID]
 		var pvt *vt.PaneVT
 		if vts != nil && (pane == nil || !pane.IsWidget()) {
 			pvt = vts.PaneVT(pr.ID)
 		}
-		cx, cy, cv := renderSinglePane(screen, st, tab, pane, pr, pvt, cache, gfxTracker, geom, multiPane, cfg, pal, now)
+		cx, cy, cv := renderSinglePane(screen, st, tab, pane, pr, pvt, cache, gfxTracker, geom, isMultiPane, cfg, pal, now)
 		if pr.IsFocused && cv {
 			curX, curY, curVisible = cx, cy, true
 		}
@@ -255,16 +264,26 @@ func renderPanesIntoGeom(
 
 	// Draw split dividers on top of boundaries (only treat as boxed when every child pane is boxed,
 	// matching ComputeGeometryWithConfig's hGap=0 condition).
-	boxedPanes := len(geom.Panes) > 0 && !geom.IsMobile
-	if boxedPanes {
+	boxedPanes := false
+	if !geom.IsMobile {
 		for _, pr := range geom.Panes {
+			if state.IsDockPaneID(pr.ID) {
+				continue
+			}
+			boxedPanes = true
 			if b, _ := paneBoxInsets(pr.Rect); !b {
 				boxedPanes = false
 				break
 			}
 		}
 	}
-	drawSplitBorders(screen, geom.SplitBorders, pal, boxedPanes)
+	var tabSplitBorders []layout.SplitBorder
+	for _, sb := range geom.SplitBorders {
+		if sb.Source == "" {
+			tabSplitBorders = append(tabSplitBorders, sb)
+		}
+	}
+	drawSplitBorders(screen, tabSplitBorders, pal, boxedPanes)
 	return curX, curY, curVisible
 }
 
@@ -1081,8 +1100,8 @@ func renderPaneBoxFrame(
 	if pal.Name == "terminal" {
 		paneBg = tcell.ColorDefault
 	}
-	broadcasting := tab.Broadcast && !tab.Zoomed && len(geom.Panes) > 1
-	paneFocused := pr.IsFocused && st.Mode != state.ModeNavigate && st.Mode != state.ModeDrawer
+	broadcasting := tab.Broadcast && !tab.Zoomed && tab.Layout != nil && tab.Layout.PaneCount() > 1
+	paneFocused := pr.IsFocused && st.FocusedDockPane == 0
 	paneStatus := ""
 	if pane != nil {
 		paneStatus, _, _, _ = st.TerminalStatus(pane.TerminalAddr)
@@ -1287,8 +1306,8 @@ func renderPaneHeader(
 	pal config.Palette,
 	now time.Time,
 ) {
-	broadcasting := tab.Broadcast && !tab.Zoomed && len(geom.Panes) > 1
-	paneFocused := pr.IsFocused && st.Mode != state.ModeNavigate && st.Mode != state.ModeDrawer
+	broadcasting := tab.Broadcast && !tab.Zoomed && tab.Layout != nil && tab.Layout.PaneCount() > 1
+	paneFocused := pr.IsFocused && st.FocusedDockPane == 0
 	bg := m3SurfaceBg(pal, pal.SurfaceDim, pal.SurfaceLow)
 	fg := pal.Subtext0
 	if geom.IsMobile {

@@ -32,6 +32,13 @@ func (a *App) focusedWidgetPane() *state.Pane {
 	return nil
 }
 
+func (a *App) dockPaneHasActiveTextInput() bool {
+	if a.state.IsDrawerFocused() {
+		return a.state.Drawer.Focus == int(ui.DrawerFocusFilter)
+	}
+	return false
+}
+
 func (a *App) widgetPaneHasActiveTextInput(pane *state.Pane) bool {
 	if pane == nil || !pane.IsWidget() {
 		return false
@@ -52,7 +59,7 @@ func (a *App) focusLastTerminalPane(ctx context.Context) bool {
 	if !a.state.FocusLastTerminalPane() {
 		return false
 	}
-	a.state.Mode = state.ModeNormal
+	a.returnFocusToTerminal()
 	a.recomputeAndSync(ctx)
 	return true
 }
@@ -110,15 +117,16 @@ func (a *App) handleWidgetPaneKey(ctx context.Context, pane *state.Pane, ev *tce
 			a.focusLastTerminalPane(ctx)
 			return true
 		}
-		savedMode := a.state.Mode
+		savedDock := a.state.FocusedDockPane
 		savedSec := a.state.NavigateSection
 		savedSR := a.geom.SidebarSpaceRows
 		savedLR := a.geom.SidebarLowerRows
 		savedEntries := a.geom.AgentEntries
-		a.state.Mode = state.ModeNavigate
 		if pane.Widget == state.WidgetSpaces {
+			a.state.FocusedDockPane = state.DockSpacesPaneID
 			a.state.NavigateSection = 0
 		} else {
+			a.state.FocusedDockPane = state.DockHerdPaneID
 			a.state.NavigateSection = 1
 		}
 		if wg != nil {
@@ -134,10 +142,8 @@ func (a *App) handleWidgetPaneKey(ctx context.Context, pane *state.Pane, ev *tce
 		a.geom.SidebarSpaceRows = savedSR
 		a.geom.SidebarLowerRows = savedLR
 		a.geom.AgentEntries = savedEntries
-		// Keep widget panes in ModeNormal unless the handler intentionally entered ModePrefix or opened a modal.
-		if a.state.Mode == state.ModeNavigate {
-			a.state.Mode = savedMode
-		}
+		// Restore dock focus state so tab PaneWidgets remain focused in the active tab.
+		a.state.FocusedDockPane = savedDock
 		a.state.NavigateSection = savedSec
 		return true
 
@@ -152,7 +158,7 @@ func (a *App) handleWidgetPaneKey(ctx context.Context, pane *state.Pane, ev *tce
 			a.focusLastTerminalPane(ctx)
 			return true
 		}
-		savedMode := a.state.Mode
+		savedDock := a.state.FocusedDockPane
 		savedOpen := d.Open
 		savedTab := d.Tab
 		savedGeom := a.geom.Drawer
@@ -160,20 +166,22 @@ func (a *App) handleWidgetPaneKey(ctx context.Context, pane *state.Pane, ev *tce
 
 		d.Open = true
 		d.Tab = wantTab
-		a.state.Mode = state.ModeDrawer
+		if pane.Widget == state.WidgetChanges {
+			a.state.FocusedDockPane = state.DockChangesPaneID
+		} else {
+			a.state.FocusedDockPane = state.DockFilesPaneID
+		}
 		a.geom.DrawerOpen = true
 		if wg != nil {
 			a.geom.Drawer = wg.Drawer
 		}
 		a.handleDrawerKey(ctx, ev)
-		// Restore outer drawer visibility/tab and ModeNormal so the widget pane stays isolated.
+		// Restore outer drawer visibility/tab and dock focus so the widget pane stays isolated.
 		d.Open = savedOpen
 		d.Tab = savedTab
 		a.geom.Drawer = savedGeom
 		a.geom.DrawerOpen = savedGeomOpen
-		if a.state.Mode == state.ModeDrawer {
-			a.state.Mode = savedMode
-		}
+		a.state.FocusedDockPane = savedDock
 		return true
 
 	case state.WidgetBoard:
@@ -333,7 +341,7 @@ func (a *App) handleWidgetPaneMouse(ctx context.Context, pane *state.Pane, x, y 
 					if sr.Kind == state.SidebarSpaceRowTab && sr.TabIdx >= 0 {
 						a.state.SwitchTab(sr.TabIdx)
 					}
-					a.state.Mode = state.ModeNormal
+					a.returnFocusToTerminal()
 					a.recomputeAndSync(ctx)
 				}
 				return true
@@ -372,7 +380,7 @@ func (a *App) handleWidgetPaneMouse(ctx context.Context, pane *state.Pane, x, y 
 						TerminalAddr: e.TerminalAddr,
 					})
 				}
-				a.state.Mode = state.ModeNormal
+				a.returnFocusToTerminal()
 				a.recomputeAndSync(ctx)
 				return true
 			}
@@ -385,7 +393,7 @@ func (a *App) handleWidgetPaneMouse(ctx context.Context, pane *state.Pane, x, y 
 		if pane.Widget == state.WidgetChanges {
 			wantTab = int(ui.DrawerTabChanges)
 		}
-		savedMode := a.state.Mode
+		savedDock := a.state.FocusedDockPane
 		savedOpen := d.Open
 		savedTab := d.Tab
 		savedGeom := a.geom.Drawer
@@ -400,9 +408,7 @@ func (a *App) handleWidgetPaneMouse(ctx context.Context, pane *state.Pane, x, y 
 		d.Tab = savedTab
 		a.geom.Drawer = savedGeom
 		a.geom.DrawerOpen = savedGeomOpen
-		if a.state.Mode == state.ModeDrawer {
-			a.state.Mode = savedMode
-		}
+		a.state.FocusedDockPane = savedDock
 		return true
 
 	case state.WidgetBoard:

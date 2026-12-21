@@ -273,7 +273,7 @@ func (a *App) launchTemplateAsync(ctx context.Context, tplName, target, taskProm
 				cwd = curPane.LastKnownCwd
 			}
 			for _, pr := range a.geom.Panes {
-				if pr.IsFocused {
+				if pr.IsFocused && !state.IsDockPaneID(pr.ID) {
 					if splitDir == layout.SplitVertical {
 						cols = maxInt(10, pr.Inner.W/2)
 						rows = maxInt(4, pr.Inner.H)

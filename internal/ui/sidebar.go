@@ -120,7 +120,7 @@ func RenderSidebarAt(screen tcell.Screen, st *state.AppState, geom ViewGeometry,
 	bg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	baseStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Text)
 
-	panelFocused := st.Mode == state.ModeNavigate || geom.MobileInboxOpen
+	panelFocused := st.IsSidebarFocused() || geom.MobileInboxOpen
 	borderCol := m3SurfaceBg(pal, pal.Surface1, pal.OutlineVariant)
 	mutedBorderStyle := tcell.StyleDefault.Background(bg).Foreground(borderCol)
 	focusBorderStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Focus).Bold(true)
@@ -850,7 +850,7 @@ func drawSidebarSectionHeaderRow(
 ) {
 	endCol := startCol + width
 	gKey := sr.HeaderKey()
-	isNavSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == gKey
+	isNavSelected := st.IsSidebarFocused() && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == gKey
 	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	rowFg := pal.Subtext0
 	if isNavSelected {
@@ -928,7 +928,7 @@ func drawSidebarMachineHeaderRow(
 ) {
 	endCol := startCol + width
 	gKey := state.SpaceMachineGroupKey(sr.Machine)
-	isNavSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == gKey
+	isNavSelected := st.IsSidebarFocused() && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == gKey
 	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	rowFg := pal.Subtext0
 	if isNavSelected {
@@ -1018,7 +1018,7 @@ func drawSidebarSpaceSubRow(
 	}
 	ws := st.Workspaces[sr.WorkspaceIdx]
 	isActive := sr.WorkspaceIdx == st.ActiveWorkspace
-	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == "" && sr.WorkspaceIdx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
+	isSelected := st.IsSidebarFocused() && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == "" && sr.WorkspaceIdx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
 	rowBg := baseBg
 	if isSelected {
 		rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)
@@ -1106,7 +1106,7 @@ func drawSidebarWorkspaceRow(
 	}
 	ws := st.Workspaces[idx]
 	isActive := idx == st.ActiveWorkspace
-	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == "" && idx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
+	isSelected := st.IsSidebarFocused() && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == "" && idx == st.SelectedWorkspace && st.SelectedSpaceTab < 0
 
 	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	rowFg := pal.Subtext0
@@ -1324,7 +1324,7 @@ func drawSidebarTabRow(
 	}
 	tab := ws.Tabs[sr.TabIdx]
 	isActive := sr.WorkspaceIdx == st.ActiveWorkspace && sr.TabIdx == ws.ActiveTab
-	isSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == "" && sr.WorkspaceIdx == st.SelectedWorkspace && sr.TabIdx == st.SelectedSpaceTab
+	isSelected := st.IsSidebarFocused() && st.NavigateSection == 0 && st.SelectedSpaceHeaderKey == "" && sr.WorkspaceIdx == st.SelectedWorkspace && sr.TabIdx == st.SelectedSpaceTab
 
 	rowBg := m3SurfaceBg(pal, pal.SidebarBg, pal.SurfaceLow)
 	rowFg := pal.Subtext0
@@ -1554,7 +1554,7 @@ func drawSidebarLowerRow(
 		return
 	}
 	row := geom.SidebarLowerRows[rowIdx]
-	isNavSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 1 && rowIdx == st.SelectedAgentRow
+	isNavSelected := st.IsSidebarFocused() && st.NavigateSection == 1 && rowIdx == st.SelectedAgentRow
 	iconStyle := programs.IconStyle(cfg.IconStyle)
 	endCol := startCol + width
 
@@ -1774,7 +1774,7 @@ func drawSidebarLowerSubRow(
 		return
 	}
 	entry := row.Entry
-	isNavSelected := st.Mode == state.ModeNavigate && st.NavigateSection == 1 && rowIdx == st.SelectedAgentRow
+	isNavSelected := st.IsSidebarFocused() && st.NavigateSection == 1 && rowIdx == st.SelectedAgentRow
 	rowBg := baseBg
 	if isNavSelected {
 		rowBg = m3SurfaceBg(pal, pal.SelectionBg, pal.SurfaceHigh)

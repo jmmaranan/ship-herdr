@@ -1018,6 +1018,98 @@ func (s *AppState) WorkspaceAtVisualIndex(visual1Based int) (int, bool) {
 	}
 	return -1, false
 }
+
+// ActiveFocusPaneID returns the currently focused PaneID across the unified root spatial grid
+// (FocusedDockPane when an outer pinned dock widget holds focus, else the active tab's Focus).
+func (s *AppState) ActiveFocusPaneID() layout.PaneID {
+	if s == nil {
+		return 0
+	}
+	if s.FocusedDockPane != 0 {
+		return s.FocusedDockPane
+	}
+	if tab := s.CurrentTab(); tab != nil && tab.Layout != nil {
+		return tab.Layout.Focus
+	}
+	return 0
+}
+
+// IsSidebarFocused reports whether either the Spaces or Herd outer dock widget holds focus.
+func (s *AppState) IsSidebarFocused() bool {
+	return s != nil && (s.FocusedDockPane == DockSpacesPaneID || s.FocusedDockPane == DockHerdPaneID)
+}
+
+// IsDrawerFocused reports whether either the Files or Changes outer dock widget holds focus.
+func (s *AppState) IsDrawerFocused() bool {
+	return s != nil && (s.FocusedDockPane == DockFilesPaneID || s.FocusedDockPane == DockChangesPaneID)
+}
+
+// FocusDockPane moves keyboard focus to an outer pinned dock widget (Spaces, Herd, Files, Changes)
+// in ModeNormal, synchronizing the dock's active section/tab indicator.
+func (s *AppState) FocusDockPane(id layout.PaneID) bool {
+	if s == nil || !IsDockPaneID(id) {
+		return false
+	}
+	s.FocusedDockPane = id
+	s.Mode = ModeNormal
+	switch id {
+	case DockSpacesPaneID:
+		s.NavigateSection = 0
+		s.SidebarActiveTab = 0
+	case DockHerdPaneID:
+		s.NavigateSection = 1
+		s.SidebarActiveTab = 1
+	case DockFilesPaneID:
+		s.Drawer.Tab = 0
+		if s.Drawer.Focus == 2 { // leave filter only if not switching tabs
+			s.Drawer.Focus = 0
+		}
+	case DockChangesPaneID:
+		s.Drawer.Tab = 1
+		if s.Drawer.Focus == 2 {
+			s.Drawer.Focus = 0
+		}
+	}
+	return true
+}
+
+// ClearDockFocus returns focus from an outer pinned dock widget back to the active tab pane.
+func (s *AppState) ClearDockFocus() {
+	if s != nil {
+		s.FocusedDockPane = 0
+	}
+}
+
+// EffectiveZoomedPaneID returns the currently zoomed PaneID (dock widget or tab pane), or 0.
+func (s *AppState) EffectiveZoomedPaneID() layout.PaneID {
+	if s == nil {
+		return 0
+	}
+	if s.ZoomedPaneID != 0 {
+		return s.ZoomedPaneID
+	}
+	if tab := s.CurrentTab(); tab != nil && tab.Zoomed && tab.Layout != nil {
+		return tab.Layout.Focus
+	}
+	return 0
+}
+
+// EffectivePanelZoom maps a zoomed dock PaneID back to the legacy "sidebar"/"drawer"/"" label
+// for backward-compatible status snapshots and CLI output.
+func (s *AppState) EffectivePanelZoom() string {
+	if s == nil {
+		return ""
+	}
+	switch s.ZoomedPaneID {
+	case DockSpacesPaneID, DockHerdPaneID:
+		return "sidebar"
+	case DockFilesPaneID, DockChangesPaneID:
+		return "drawer"
+	default:
+		return ""
+	}
+}
+
 func (s *AppState) FocusLocation(loc PaneLocation) bool {
 	if loc.WorkspaceIdx < 0 || loc.WorkspaceIdx >= len(s.Workspaces) {
 		return false
@@ -1030,6 +1122,7 @@ func (s *AppState) FocusLocation(loc PaneLocation) bool {
 	if !tab.Layout.Contains(loc.PaneID) {
 		return false
 	}
+	s.ClearDockFocus()
 	s.recordLastFocused()
 	s.ActiveWorkspace = loc.WorkspaceIdx
 	s.SelectedWorkspace = loc.WorkspaceIdx
