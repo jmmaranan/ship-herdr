@@ -1273,14 +1273,17 @@ func (a *App) dispatchHeadSend(ctx context.Context, addr string, bypassHumanShie
 		sendFn = client.SendTerminalWithParams
 	}
 
-	st, _, _, _ := a.state.TerminalStatus(addr)
+	rawState := ""
+	if t := a.state.Terminals[addr]; t != nil && t.Status != nil {
+		rawState = t.Status.State
+	}
 	params := hc.SendParams{
 		Terminal: addr,
 		Text:     msg.Text,
 		Force:    msg.Force,
 		Caller:   msg.Sender,
 	}
-	if !msg.Force && !bypassHumanShield && st == "idle" {
+	if !msg.Force && !bypassHumanShield && rawState == "idle" {
 		params.If = "idle"
 	}
 
@@ -1576,6 +1579,9 @@ func (a *App) scheduleSendQueueWake() {
 		if st == "working" || st == "blocked" {
 			continue
 		}
+		if head.HoldReason == "target busy/blocked" || head.HoldReason == "target is working" || head.HoldReason == "target is blocked" {
+			continue
+		}
 		a.maybeDeescalateSlashHold(addr)
 		a.reconcileHumanState(addr)
 		hs := q.human[addr]
@@ -1606,7 +1612,11 @@ func (a *App) scheduleSendQueueWake() {
 		case hs != nil && hs.hasUnsentDraft && !hs.lastKeyAt.IsZero():
 			holdExp = hs.lastKeyAt.Add(draftTTL)
 		case hs != nil && a.isHumanFocusedTerminal(addr) && !hs.lastKeyAt.IsZero():
-			holdExp = hs.lastKeyAt.Add(quiet)
+			if exp := hs.lastKeyAt.Add(quiet); exp.After(now) {
+				holdExp = exp
+			} else {
+				continue
+			}
 		default:
 			continue
 		}

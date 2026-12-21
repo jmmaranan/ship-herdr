@@ -1634,3 +1634,136 @@ func TestSendQueueModalInboxSlashGuardAndForceDeliver(t *testing.T) {
 		return calls2.Load() == 1 && a2.state.TerminalQueuedCount("t1") == 0
 	})
 }
+
+// gh#77: EffectiveTerminalStatus translates seen "done" into UI "idle", but herdr-core checks
+// params.If="idle" strictly against raw t.Status.State. dispatchHeadSend must omit params.If
+// for seen "done" agents while keeping params.If="idle" for genuinely raw "idle" agents.
+func TestSendQueueSeenDoneOmitsIfIdleAndDeliversFirstAttempt(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newSendQueueTestApp(t)
+	a.windowFocused = true
+	q := a.ensureSendQueue()
+
+	var mu sync.Mutex
+	var seenParams []hc.SendParams
+	q.sendFn = func(_ context.Context, p hc.SendParams) (hc.SendResult, error) {
+		mu.Lock()
+		seenParams = append(seenParams, p)
+		n := len(seenParams)
+		mu.Unlock()
+		return hc.SendResult{Turn: uint64(10 + n), Started: boolPtr(true)}, nil
+	}
+
+	// 1. Focused agent with raw status "done" and herdr.seen == Turn (UI reports "idle").
+	a.state.Terminals["t1"].Status = &hc.Status{State: "done"}
+	a.state.Terminals["t1"].Turn = 7
+	a.state.Terminals["t1"].Labels = map[string]string{"herdr.seen": "7"}
+	if uiSt, _, _, _ := a.state.TerminalStatus("t1"); uiSt != "idle" {
+		t.Fatalf("expected UI TerminalStatus to translate seen done -> idle, got %q", uiSt)
+	}
+	_, doneCh := a.enqueueSendMessage(ctx, "t1", "hello seen done", "t7p", false, false)
+	if doneCh == nil {
+		t.Fatalf("expected immediate dispatch on seen done agent past quiet window")
+	}
+	drainPostedActions(t, a, 2*time.Second, func() bool {
+		return a.state.TerminalQueuedCount("t1") == 0
+	})
+	out := <-doneCh
+	if !out.OK || !out.Delivered || out.Queued {
+		t.Fatalf("expected 1st-attempt delivery on seen done agent, got %+v", out)
+	}
+
+	// 2. Genuinely raw "idle" agent still sends params.If == "idle".
+	a.state.Terminals["t1"].Status = &hc.Status{State: "idle"}
+	_, doneCh2 := a.enqueueSendMessage(ctx, "t1", "hello raw idle", "t7p", false, false)
+	if doneCh2 == nil {
+		t.Fatalf("expected immediate dispatch on raw idle agent")
+	}
+	drainPostedActions(t, a, 2*time.Second, func() bool {
+		return a.state.TerminalQueuedCount("t1") == 0
+	})
+	<-doneCh2
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenParams) != 2 {
+		t.Fatalf("expected 2 send calls, got %d", len(seenParams))
+	}
+	if seenParams[0].If != "" {
+		t.Fatalf("expected params.If==\"\" for seen done agent, got %q", seenParams[0].If)
+	}
+	if seenParams[1].If != "idle" {
+		t.Fatalf("expected params.If==\"idle\" for raw idle agent, got %q", seenParams[1].If)
+	}
+}
+
+// gh#77: When blocked or status_mismatch occurs on a focused terminal whose quiet window
+// (lastKeyAt + quiet) is already in the past, scheduleSendQueueWake must NOT arm a 20ms
+// wake timer or spin retrying terminal.send.
+func TestSendQueueStatusMismatchExpiredQuietDoesNotSpinTimer(t *testing.T) {
+	for _, errKind := range []string{"status_mismatch", "blocked"} {
+		t.Run(errKind, func(t *testing.T) {
+			ctx := context.Background()
+			a, _ := newSendQueueTestApp(t)
+			a.windowFocused = true
+			q := a.ensureSendQueue()
+			q.quietWindow = 5 * time.Second
+			now := time.Now()
+			q.nowFn = func() time.Time { return now }
+
+			// Simulate a keystroke well past the quiet window on the focused terminal.
+			a.state.Terminals["t1"].Status = &hc.Status{State: "idle"}
+			hs := a.humanStateFor("t1")
+			hs.lastKeyAt = now.Add(-q.quietWindow - 5*time.Second)
+
+			var calls atomic.Int32
+			q.sendFn = func(_ context.Context, _ hc.SendParams) (hc.SendResult, error) {
+				calls.Add(1)
+				return hc.SendResult{}, &hc.RPCError{
+					Code:    -32000,
+					Message: errKind,
+					Data:    hc.RPCErrorData{Kind: errKind},
+				}
+			}
+
+			_, doneCh := a.enqueueSendMessage(ctx, "t1", "no spin please", "t7p", false, false)
+			if doneCh == nil {
+				t.Fatalf("expected initial dispatch")
+			}
+			drainPostedActions(t, a, 2*time.Second, func() bool {
+				items, _ := a.listQueuedMessages("t1")
+				return len(items) == 1 && items[0].Attempts == 1
+			})
+			out := <-doneCh
+			if !out.OK || out.Delivered || !out.Queued || out.HoldReason != "target busy/blocked" {
+				t.Fatalf("expected held busy/blocked outcome, got %+v", out)
+			}
+			if q.timer != nil {
+				t.Fatalf("expected q.timer == nil after %s with expired quiet window", errKind)
+			}
+
+			// Verify no 20ms timer loop re-dispatches terminal.send.
+			deadline := time.Now().Add(150 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				a.postMu.Lock()
+				batch := a.postQueue
+				a.postQueue = nil
+				a.postMu.Unlock()
+				for _, fn := range batch {
+					fn()
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("expected Attempts==1 with zero retry spin, got %d calls", got)
+			}
+			if q.timer != nil {
+				t.Fatalf("expected q.timer to remain nil, got active timer")
+			}
+			items, _ := a.listQueuedMessages("t1")
+			if len(items) != 1 || items[0].Attempts != 1 {
+				t.Fatalf("expected single held item with Attempts==1, got %+v", items)
+			}
+		})
+	}
+}
