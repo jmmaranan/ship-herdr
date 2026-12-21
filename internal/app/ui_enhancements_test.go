@@ -503,3 +503,59 @@ func TestPanelZoomModalPrefixBindingsInvariantAndPreZoomRestore(t *testing.T) {
 		}
 	}
 }
+
+// gh#69: clicking TabZoomRect toggles Zen Mode (hiding/restoring sidebars cleanly) and desktop
+// ModalShipMenu item #6 opens ModalBoard via both hotkey '6' and mouse click.
+func TestTabZoomRectZenModeToggleAndDesktopShipMenuBoard(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newOfflineDesktopTestApp(t, 120, 32)
+	a.state.SidebarVisible = true
+	a.state.Drawer.Open = true
+	a.renderNow()
+
+	// 1. Clicking TabZoomRect enters Zen Mode (hides sidebar + drawer) and clicking again restores both.
+	if a.geom.TabZoomRect.Empty() {
+		t.Fatalf("expected desktop TabZoomRect populated")
+	}
+	zr := a.geom.TabZoomRect
+	a.handleMouse(ctx, tcell.NewEventMouse(zr.X+1, zr.Y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(ctx, tcell.NewEventMouse(zr.X+1, zr.Y, tcell.ButtonNone, tcell.ModNone))
+	a.renderNow()
+	if !a.state.ZenMode || a.state.SidebarVisible || a.state.Drawer.Open {
+		t.Fatalf("expected TabZoomRect click to enter Zen Mode and hide sidebars: zen=%v sb=%v dr=%v",
+			a.state.ZenMode, a.state.SidebarVisible, a.state.Drawer.Open)
+	}
+	if a.geom.TabZoomRect.Empty() {
+		t.Fatalf("expected TabZoomRect still present in Zen Mode for 1-click exit")
+	}
+	zr2 := a.geom.TabZoomRect
+	a.handleMouse(ctx, tcell.NewEventMouse(zr2.X+1, zr2.Y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(ctx, tcell.NewEventMouse(zr2.X+1, zr2.Y, tcell.ButtonNone, tcell.ModNone))
+	a.renderNow()
+	if a.state.ZenMode || !a.state.SidebarVisible || !a.state.Drawer.Open {
+		t.Fatalf("expected second TabZoomRect click to exit Zen Mode and restore sidebars: zen=%v sb=%v dr=%v",
+			a.state.ZenMode, a.state.SidebarVisible, a.state.Drawer.Open)
+	}
+
+	// 2. Desktop SHIP menu hotkey '6' opens ModalBoard (Agent Board).
+	a.openShipMenuModal()
+	a.renderNow()
+	a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, '6', tcell.ModNone))
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalBoard {
+		t.Fatalf("expected desktop SHIP menu hotkey '6' to open ModalBoard, got %+v", a.state.Modal)
+	}
+	a.state.Modal = nil
+
+	// 3. Desktop SHIP menu clicking row #6 (index 5 = menu:board) opens ModalBoard.
+	a.openShipMenuModal()
+	a.renderNow()
+	if len(a.geom.Modal.Rows) < 6 {
+		t.Fatalf("expected >= 6 rows in desktop ModalShipMenu, got %d", len(a.geom.Modal.Rows))
+	}
+	boardRow := a.geom.Modal.Rows[5].Rect
+	a.handleMouse(ctx, tcell.NewEventMouse(boardRow.X+2, boardRow.Y, tcell.Button1, tcell.ModNone))
+	a.handleMouse(ctx, tcell.NewEventMouse(boardRow.X+2, boardRow.Y, tcell.ButtonNone, tcell.ModNone))
+	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalBoard {
+		t.Fatalf("expected clicking desktop SHIP menu Agent Board row to open ModalBoard, got %+v", a.state.Modal)
+	}
+}

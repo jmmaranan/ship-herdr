@@ -163,6 +163,7 @@ type ViewGeometry struct {
 	TabHasLeft              bool
 	TabHasRight             bool
 	NewTabRect              layout.Rect
+	TabZoomRect             layout.Rect
 	TabMenuRect             layout.Rect
 	DrawerButtonRect        layout.Rect
 	DrawerOpen              bool
@@ -1849,12 +1850,21 @@ func (g *ViewGeometry) computeTabBarHitsAt(st *state.AppState, cfg config.Config
 	if n == 0 {
 		if startX+3 <= maxX {
 			g.NewTabRect = layout.Rect{X: startX, Y: g.TabBarRect.Y, W: 3, H: hitH}
+			if !g.IsMobile && startX+7 <= maxX {
+				g.TabZoomRect = layout.Rect{X: startX + 4, Y: g.TabBarRect.Y, W: 3, H: hitH}
+			}
 		}
 		return
 	}
 
-	// Reserve trailing " + " button (3 cols) + optional ◀/▶ arrows (arrowW each).
-	baseAvail := (maxX - startX) - 3
+	// Reserve trailing " + " button (3 cols) + optional desktop " ⤢ " Zen Mode button (4 cols: 1 gap + 3 chip)
+	// + optional ◀/▶ arrows (arrowW each).
+	zoomReserve := 0
+	if !g.IsMobile && maxX-startX >= 14 {
+		zoomReserve = 4
+	}
+	rightBtnsW := 3 + zoomReserve
+	baseAvail := (maxX - startX) - rightBtnsW
 	if baseAvail < 4 {
 		baseAvail = 4
 	}
@@ -1943,7 +1953,7 @@ func (g *ViewGeometry) computeTabBarHitsAt(st *state.AppState, cfg config.Config
 			x += tabGap
 		}
 		w := widths[i]
-		limit := maxX - 3
+		limit := maxX - rightBtnsW
 		if g.TabHasRight {
 			limit -= arrowW
 		}
@@ -1969,20 +1979,27 @@ func (g *ViewGeometry) computeTabBarHitsAt(st *state.AppState, cfg config.Config
 		x += w
 	}
 	if g.TabHasRight {
-		if x+1+arrowW <= maxX-3 {
+		if x+1+arrowW <= maxX-rightBtnsW {
 			x++
 		}
-		if x+arrowW <= maxX-3 {
+		if x+arrowW <= maxX-rightBtnsW {
 			g.TabScrollRightRect = layout.Rect{X: x, Y: g.TabBarRect.Y, W: arrowW, H: hitH}
 			x += arrowW
 		}
 	}
-	if x+tabGap+3 <= maxX {
+	newTabLimit := maxX - zoomReserve
+	if x+tabGap+3 <= newTabLimit {
 		g.NewTabRect = layout.Rect{X: x + tabGap, Y: g.TabBarRect.Y, W: 3, H: hitH}
-	} else if x+1+3 <= maxX {
+	} else if x+1+3 <= newTabLimit {
 		g.NewTabRect = layout.Rect{X: x + 1, Y: g.TabBarRect.Y, W: 3, H: hitH}
-	} else if maxX-3 >= startX {
-		g.NewTabRect = layout.Rect{X: maxX - 3, Y: g.TabBarRect.Y, W: 3, H: hitH}
+	} else if newTabLimit-3 >= startX {
+		g.NewTabRect = layout.Rect{X: newTabLimit - 3, Y: g.TabBarRect.Y, W: 3, H: hitH}
+	}
+	if zoomReserve > 0 && !g.NewTabRect.Empty() {
+		zx := g.NewTabRect.X + g.NewTabRect.W + 1
+		if zx+3 <= maxX {
+			g.TabZoomRect = layout.Rect{X: zx, Y: g.TabBarRect.Y, W: 3, H: hitH}
+		}
 	}
 }
 
@@ -2406,6 +2423,15 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 		}
 		drawHotkeyChipInto(&lb, geom.NewTabRect.X-area.X, HotkeyChip{Label: "+", HotkeyIdx: 0, Tone: newTone}, pal)
 	}
+	if !geom.TabZoomRect.Empty() {
+		glyph := "⤢"
+		tone := ChipIdle
+		if st.ZenMode {
+			glyph = "⤡"
+			tone = ChipActive
+		}
+		drawHotkeyChipInto(&lb, geom.TabZoomRect.X-area.X, HotkeyChip{Label: glyph, HotkeyIdx: -1, Tone: tone}, pal)
+	}
 
 	// Persistent Code (Files/Changes) panel toggle button (M3 tonal chip).
 	codeLbl, dirtyCount := codeToggleButtonParts(st, compactBtns, swappedBtns)
@@ -2443,6 +2469,11 @@ func renderTabBar(screen tcell.Screen, st *state.AppState, geom ViewGeometry, cf
 	// Right-aligned git context badge + workspace cwd / machine info (omitted on compact/mobile viewports).
 	if !geom.IsMobile {
 		minCol := (geom.NewTabRect.X - area.X) + geom.NewTabRect.W + 1
+		if !geom.TabZoomRect.Empty() {
+			if end := (geom.TabZoomRect.X - area.X) + geom.TabZoomRect.W + 1; end > minCol {
+				minCol = end
+			}
+		}
 		if !geom.TabMenuRect.Empty() {
 			if end := (geom.TabMenuRect.X - area.X) + geom.TabMenuRect.W + 1; end > minCol {
 				minCol = end

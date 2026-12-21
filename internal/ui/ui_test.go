@@ -5690,3 +5690,90 @@ func TestQueuedInboxBadgesAndModalRenderDesktopAndMobile(t *testing.T) {
 	}
 	_ = p1
 }
+
+// gh#69: Tab bar Zen Mode zoom button (TabZoomRect ⤢/⤡ beside [+]) and desktop SHIP menu
+// Agent Board item #6 (with live attention badge and collision-free shifted hotkeys).
+func TestTabZoomRectAndDesktopShipMenuBoard(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+
+	st := state.NewAppState()
+	st.CoreConnected = true
+	st.SidebarVisible = true
+	st.ShipVersion = "0.3.16"
+	st.CoreVersion = "0.1.23"
+	st.Terminals["t1"] = &hc.Terminal{
+		Address:    "t1",
+		State:      "live",
+		Cwd:        "/srv/ship-herdr",
+		Argv:       []string{"claude"},
+		Foreground: &hc.Foreground{Name: "claude"},
+		Status:     &hc.Status{State: "blocked", Message: "Needs approval"},
+	}
+	st.AddWorkspace("ship-herdr", "/srv/ship-herdr", "", "t1")
+
+	cfg := config.Default()
+	km, _ := config.BuildKeymap(cfg.Keys)
+	pal := config.PaletteForConfig(cfg)
+	now := time.Now()
+
+	// 1. Desktop normal mode renders ⤢ TabZoomRect right beside NewTabRect [+].
+	sim.SetSize(120, 32)
+	gDesk := Render(sim, st, mapVT{}, cfg, pal, km, now)
+	if gDesk.TabZoomRect.Empty() {
+		t.Fatalf("expected non-empty desktop TabZoomRect beside NewTabRect=%+v", gDesk.NewTabRect)
+	}
+	if gDesk.TabZoomRect.X != gDesk.NewTabRect.X+gDesk.NewTabRect.W+1 || gDesk.TabZoomRect.Y != gDesk.NewTabRect.Y || gDesk.TabZoomRect.W != 3 {
+		t.Fatalf("expected TabZoomRect 3 cols wide right beside NewTabRect: new=%+v zoom=%+v", gDesk.NewTabRect, gDesk.TabZoomRect)
+	}
+	rZoom, _, _, _ := sim.GetContent(gDesk.TabZoomRect.X+1, gDesk.TabZoomRect.Y)
+	if rZoom != '⤢' {
+		t.Errorf("expected '⤢' in TabZoomRect when ZenMode=false, got %q", rZoom)
+	}
+
+	// 2. When ZenMode=true, TabZoomRect renders highlighted '⤡'.
+	st.ZenMode = true
+	gZen := Render(sim, st, mapVT{}, cfg, pal, km, now)
+	if gZen.TabZoomRect.Empty() {
+		t.Fatalf("expected TabZoomRect present in ZenMode")
+	}
+	rUnzoom, _, _, _ := sim.GetContent(gZen.TabZoomRect.X+1, gZen.TabZoomRect.Y)
+	if rUnzoom != '⤡' {
+		t.Errorf("expected '⤡' in TabZoomRect when ZenMode=true, got %q", rUnzoom)
+	}
+	st.ZenMode = false
+
+	// 3. Mobile (< 80 cols) omits TabZoomRect cleanly.
+	sim.SetSize(48, 24)
+	gMob := Render(sim, st, mapVT{}, cfg, pal, km, now)
+	if !gMob.IsMobile || !gMob.TabZoomRect.Empty() {
+		t.Errorf("expected mobile to omit TabZoomRect, mobile=%v rect=%+v", gMob.IsMobile, gMob.TabZoomRect)
+	}
+
+	// 4. Desktop SHIP menu includes Agent Board (menu:board) as NAVIGATE #6 with live attention
+	//    badge, and all hotkeys across desktop & mobile are unique with zero collisions.
+	for _, mobile := range []bool{false, true} {
+		items := BuildShipMenuItemsForViewport(st, mobile)
+		seenHK := make(map[rune]string, len(items))
+		for _, it := range items {
+			if it.Hotkey == 0 {
+				continue
+			}
+			if prev, dup := seenHK[it.Hotkey]; dup {
+				t.Errorf("mobile=%v: duplicate Ship Menu hotkey %q on %s and %s", mobile, it.Hotkey, prev, it.ID)
+			}
+			seenHK[it.Hotkey] = it.ID
+		}
+		if !mobile {
+			if len(items) < 6 || items[5].ID != "menu:board" || items[5].Section != "NAVIGATE" || items[5].Hotkey != '6' {
+				t.Fatalf("expected desktop Ship Menu item #6 to be NAVIGATE menu:board (hotkey '6'), got %+v", items)
+			}
+			if items[5].Badge != "1" || !items[5].BadgeDanger {
+				t.Errorf("expected desktop menu:board attention badge '1' danger=true, got %+v", items[5])
+			}
+		}
+	}
+}

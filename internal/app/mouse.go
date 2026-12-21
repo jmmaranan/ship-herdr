@@ -967,6 +967,10 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		a.modalMouseDown = true
 		return
 	}
+	if !a.geom.TabZoomRect.Empty() && a.geom.TabZoomRect.Contains(x, y) {
+		a.toggleZenMode(ctx)
+		return
+	}
 
 	// When the full-screen mobile Inbox drawer is open, never click through into underlying panes.
 	if a.geom.MobileInboxOpen {

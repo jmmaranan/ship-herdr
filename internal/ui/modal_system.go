@@ -442,29 +442,34 @@ func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenu
 		inboxSub = fmt.Sprintf("%d queued messages waiting", totalQ)
 	}
 
+	attnCount := 0
+	if st != nil {
+		attnCount, _ = st.AttentionSummary()
+	}
+	boardSub := "Kanban · Needs You · Working · Done"
+	boardBadge := ""
+	boardDanger := false
+	if attnCount == 1 {
+		boardSub = "1 agent waiting for attention"
+		boardBadge = "1"
+		boardDanger = true
+	} else if attnCount > 1 {
+		boardSub = fmt.Sprintf("%d agents waiting for attention", attnCount)
+		boardBadge = fmt.Sprintf("%d", attnCount)
+		boardDanger = true
+	}
+
 	if isMobile {
-		attnCount := 0
-		if st != nil {
-			attnCount, _ = st.AttentionSummary()
-		}
-		boardSub := "Kanban · Needs You · Working · Done"
-		boardBadge := "›"
-		boardDanger := false
-		if attnCount == 1 {
-			boardSub = "1 agent waiting for attention"
-			boardBadge = "1"
-			boardDanger = true
-		} else if attnCount > 1 {
-			boardSub = fmt.Sprintf("%d agents waiting for attention", attnCount)
-			boardBadge = fmt.Sprintf("%d", attnCount)
-			boardDanger = true
+		mobBoardBadge := boardBadge
+		if mobBoardBadge == "" {
+			mobBoardBadge = "›"
 		}
 		mobInboxBadge := inboxBadge
 		if mobInboxBadge == "" {
 			mobInboxBadge = "›"
 		}
 		return []ShipMenuItem{
-			{ID: "menu:board", Label: "Agent Board", Sublabel: boardSub, Badge: boardBadge, BadgeDanger: boardDanger, Hotkey: '1'},
+			{ID: "menu:board", Label: "Agent Board", Sublabel: boardSub, Badge: mobBoardBadge, BadgeDanger: boardDanger, Hotkey: '1'},
 			{ID: "menu:worktrees", Label: "Git Worktrees", Sublabel: "Create · Switch · Prune", Badge: "›", Hotkey: '2'},
 			{ID: "menu:palette", Label: "Command Palette", Sublabel: "Layouts · Themes · Recipes", Badge: "›", Hotkey: '3'},
 			{ID: "menu:copy_mode", Label: "Copy / Search", Sublabel: "Scrollback · Search · Copy", Badge: "›", Hotkey: '4'},
@@ -488,11 +493,12 @@ func BuildShipMenuItemsForViewport(st *state.AppState, isMobile bool) []ShipMenu
 		{ID: "menu:herd", Section: "NAVIGATE", Icon: "✦", Label: "Herd", Hotkey: '3'},
 		{ID: "menu:files", Section: "NAVIGATE", Icon: "⊞", Label: "Files", Hotkey: '4'},
 		{ID: "menu:changes", Section: "NAVIGATE", Icon: "⎇", Label: "Changes", Hotkey: '5'},
+		{ID: "menu:board", Section: "NAVIGATE", Icon: "▦", Label: "Agent Board", Badge: boardBadge, BadgeDanger: boardDanger, Hotkey: '6'},
 		{ID: "menu:inbox", Section: "NAVIGATE", Icon: "✉", Label: "Queued Inbox", Badge: inboxBadge, BadgeDanger: totalQ > 0, Hotkey: 'i'},
-		{ID: "menu:new_tab", Section: "ACTIONS", Icon: "+", Label: "New Tab / Launch Agent", Hotkey: '6'},
-		{ID: "menu:new_space", Section: "ACTIONS", Icon: "＋", Label: "New Space", Hotkey: '7'},
-		{ID: "menu:run_cmd", Section: "ACTIONS", Icon: ">", Label: "Run Command", Hotkey: '8'},
-		{ID: "menu:check_updates", Section: "ACTIONS", Icon: "↑", Label: "Check Updates", Badge: updBadge, Hotkey: '9'},
+		{ID: "menu:new_tab", Section: "ACTIONS", Icon: "+", Label: "New Tab / Launch Agent", Hotkey: '7'},
+		{ID: "menu:new_space", Section: "ACTIONS", Icon: "＋", Label: "New Space", Hotkey: '8'},
+		{ID: "menu:run_cmd", Section: "ACTIONS", Icon: ">", Label: "Run Command", Hotkey: '9'},
+		{ID: "menu:check_updates", Section: "ACTIONS", Icon: "↑", Label: "Check Updates", Badge: updBadge, Hotkey: 'u'},
 		{ID: "menu:report_issue", Section: "ACTIONS", Icon: "!", Label: "Report Issue", Hotkey: 'r'},
 	}
 }

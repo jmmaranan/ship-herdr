@@ -141,7 +141,7 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 
 | Keys | Action |
 |---|---|
-| `prefix space` | Open **SHIP** quick menu (Spaces, Herd, Files, Changes, Updates, Report Issue) |
+| `prefix space` | Open **SHIP** quick menu (Spaces, Herd, Files, Changes, Agent Board, Queued Inbox, Updates, Report Issue) |
 | `prefix ctrl+p` | Fuzzy Command Palette (actions, recipes, themes, layouts) |
 | `prefix ?` | Interactive Keybindings & Editor |
 | `prefix A` | Quick Agent / Terminal Launcher |
@@ -151,7 +151,7 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 | `prefix ctrl+w` | Open **Git Worktrees** manager |
 | `prefix v` / `prefix -` | Split vertical / horizontal |
 | `prefix h/j/k/l` | Focus pane left / down / up / right |
-| `prefix z` / `prefix Z` | Zoom pane or focused panel group (`SPACES/HERD`, `FILES/CHANGES`) / Zen mode |
+| `prefix z` / `prefix Z` | Zoom pane or focused panel group (`SPACES/HERD`, `FILES/CHANGES`) / Zen mode (or tab-bar `⤢`/`⤡`) |
 | `prefix [` / `prefix /` | Vim Copy Mode / Search scrollback |
 | `prefix i` / `prefix I` / `prefix o` | Open **Agent Board View (Kanban)** / **Queued Messages Inbox** (`[✉ N]`) / Jump to latest unread alert |
 | `prefix s` | Live Settings & Theme Switcher |
