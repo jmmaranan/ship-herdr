@@ -461,7 +461,11 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	}
 
 	focusSidebar := func(section int) {
-		a.state.FocusDockPane(state.DockSpacesPaneID)
+		dockID := state.DockSpacesPaneID
+		if section == 1 {
+			dockID = state.DockHerdPaneID
+		}
+		a.state.FocusDockPane(dockID)
 		if section == 0 || section == 1 {
 			a.state.NavigateSection = section
 			if ui.EffectiveSidebarPanelMode(a.state, a.geom.IsMobile) == "tabbed" {
@@ -562,7 +566,12 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	}
 
 	// 1b. Sidebar close ✕, zoom toggle, split/tabbed mode toggle, & SPACES/HERD tabs.
-	if !a.geom.SidebarCloseRect.Empty() && a.geom.SidebarCloseRect.Contains(x, y) {
+	sbHeaderAboveBox := !a.geom.IsMobile && a.geom.SidebarRect.Y == 1 && a.geom.SidebarResizeMinY == a.geom.SidebarRect.Y+1
+	sbEffY := y
+	if sbHeaderAboveBox && y == 0 && x >= a.geom.SidebarRect.X && x < a.geom.SidebarRect.X+a.geom.SidebarRect.W {
+		sbEffY = 1
+	}
+	if !a.geom.SidebarCloseRect.Empty() && a.geom.SidebarCloseRect.Contains(x, sbEffY) {
 		a.clearPanelZoom()
 		if a.geom.IsMobile {
 			a.state.MobileInboxOpen = false
@@ -580,30 +589,53 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		a.recomputeAndSync(ctx)
 		return
 	}
-	if !a.geom.SidebarZoomRect.Empty() && a.geom.SidebarZoomRect.Contains(x, y) {
+	if !a.geom.SidebarZoomRect.Empty() && a.geom.SidebarZoomRect.Contains(x, sbEffY) {
 		if !a.geom.IsMobile {
 			a.setPanelZoom(ctx, "sidebar", "toggle")
 		}
 		return
 	}
-	if !a.geom.SidebarMenuRect.Empty() && a.geom.SidebarMenuRect.Contains(x, y) {
+	if !a.geom.SidebarMenuRect.Empty() && a.geom.SidebarMenuRect.Contains(x, sbEffY) {
 		a.openLeftDrawerMenuModal()
 		a.anchorModalDesktop(a.geom.SidebarMenuRect.X+a.geom.SidebarMenuRect.W/2, a.geom.SidebarMenuRect.Y)
 		a.modalMouseDown = true
 		return
 	}
-	if !a.geom.SidebarModeRect.Empty() && a.geom.SidebarModeRect.Contains(x, y) {
+	if !a.geom.SidebarModeRect.Empty() && a.geom.SidebarModeRect.Contains(x, sbEffY) {
 		focusSidebar(a.state.NavigateSection)
 		a.toggleSidebarPanelMode(ctx)
 		return
 	}
-	if !a.geom.SidebarTabSpacesRect.Empty() && a.geom.SidebarTabSpacesRect.Contains(x, y) {
+	sbTabX := x
+	if sbHeaderAboveBox && sbEffY == a.geom.SidebarRect.Y && x == a.geom.SidebarRect.X {
+		sbTabX = a.geom.SidebarRect.X + 1
+	}
+	sbGap := 0
+	if sbHeaderAboveBox && !a.geom.SidebarTabSpacesRect.Empty() && !a.geom.SidebarTabHerdRect.Empty() &&
+		a.geom.SidebarTabHerdRect.Y == a.geom.SidebarTabSpacesRect.Y {
+		if gap := a.geom.SidebarTabHerdRect.X - (a.geom.SidebarTabSpacesRect.X + a.geom.SidebarTabSpacesRect.W); gap > 0 {
+			sbGap = gap
+		}
+	}
+	sbTabContains := func(r layout.Rect, extraW int) bool {
+		if r.Empty() {
+			return false
+		}
+		if sbTabX < r.X || sbTabX >= r.X+r.W+extraW {
+			return false
+		}
+		if sbEffY == r.Y {
+			return true
+		}
+		return sbHeaderAboveBox && y == r.Y+1 && x > a.geom.SidebarRect.X && x < a.geom.SidebarRect.X+a.geom.SidebarRect.W-1
+	}
+	if sbTabContains(a.geom.SidebarTabSpacesRect, sbGap) {
 		a.state.SidebarActiveTab = 0
 		focusSidebar(0)
 		a.recomputeAndSync(ctx)
 		return
 	}
-	if !a.geom.SidebarTabHerdRect.Empty() && a.geom.SidebarTabHerdRect.Contains(x, y) {
+	if sbTabContains(a.geom.SidebarTabHerdRect, 0) {
 		a.state.SidebarActiveTab = 1
 		a.selectFirstHerdEntryIfNeeded()
 		focusSidebar(1)
@@ -866,35 +898,6 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		a.modalMouseDown = true
 		return
 	}
-	// 5f2. Status-bar persistent 1-click core widget restore/toggle chips (desktop).
-	for _, hit := range a.geom.StatusWidgetHits {
-		if hit.Rect.Contains(x, y) {
-			if a.state.Modal != nil && a.state.Modal.Kind != state.ModalNone {
-				if hit.Kind == state.WidgetBoard && a.state.Modal.Kind == state.ModalBoard {
-					a.state.Modal = nil
-				}
-				return
-			}
-			switch hit.Kind {
-			case state.WidgetSpaces:
-				a.toggleSpacesPanel(ctx, a.state.IsSidebarFocused() && a.state.NavigateSection == 0)
-			case state.WidgetHerd:
-				a.toggleHerdPanel(ctx, a.state.IsSidebarFocused() && a.state.NavigateSection == 1)
-			case state.WidgetFiles:
-				a.openDrawerTab(ctx, ui.DrawerTabFiles, a.state.IsDrawerFocused() && a.state.Drawer.Tab == int(ui.DrawerTabFiles))
-			case state.WidgetChanges:
-				a.openDrawerTab(ctx, ui.DrawerTabChanges, a.state.IsDrawerFocused() && a.state.Drawer.Tab == int(ui.DrawerTabChanges))
-			case state.WidgetBoard:
-				if a.state.Modal != nil && a.state.Modal.Kind == state.ModalBoard {
-					a.state.Modal = nil
-				} else {
-					a.openBoardModal()
-					a.modalMouseDown = true
-				}
-			}
-			return
-		}
-	}
 	// 5g. Status-bar `[✉ N]` queued-messages pill -> toggle Queued Messages Inbox modal.
 	if !a.geom.StatusInboxRect.Empty() && a.geom.StatusInboxRect.Contains(x, y) {
 		a.openInboxModal("", true)
@@ -903,8 +906,12 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 	}
 
 	// 6. Tab bar machine pill, mobile controls ([«][‹][tab][›][+][»]), overflow scroll buttons & tab hits.
+	tabY := y
+	if !a.geom.IsMobile && y == 0 && a.geom.TabBarRect.Y == 1 && x >= a.geom.TabBarRect.X && x < a.geom.TabBarRect.X+a.geom.TabBarRect.W {
+		tabY = 1
+	}
 	// Mobile [«] 3-step cycle: Herd -> Spaces -> collapse back to Ship.
-	if !a.geom.TabLeftDrawerRect.Empty() && a.geom.TabLeftDrawerRect.Contains(x, y) {
+	if !a.geom.TabLeftDrawerRect.Empty() && a.geom.TabLeftDrawerRect.Contains(x, tabY) {
 		switch {
 		case !a.state.MobileInboxOpen:
 			a.handleMobileNavButton(ctx, "nav:herd")
@@ -916,7 +923,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		return
 	}
 	// Mobile [»] 3-step cycle: Files -> Changes -> collapse back to Ship.
-	if !a.geom.TabRightDrawerRect.Empty() && a.geom.TabRightDrawerRect.Contains(x, y) {
+	if !a.geom.TabRightDrawerRect.Empty() && a.geom.TabRightDrawerRect.Contains(x, tabY) {
 		switch {
 		case !a.state.Drawer.Open:
 			a.handleMobileNavButton(ctx, "nav:files")
@@ -927,7 +934,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		}
 		return
 	}
-	if !a.geom.TabPrevRect.Empty() && a.geom.TabPrevRect.Contains(x, y) {
+	if !a.geom.TabPrevRect.Empty() && a.geom.TabPrevRect.Contains(x, tabY) {
 		if ws := a.state.CurrentWorkspace(); ws != nil && ws.ActiveTab > 0 {
 			a.returnFocusToTerminal()
 			a.state.MobileInboxOpen = false
@@ -940,7 +947,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		}
 		return
 	}
-	if !a.geom.TabNextRect.Empty() && a.geom.TabNextRect.Contains(x, y) {
+	if !a.geom.TabNextRect.Empty() && a.geom.TabNextRect.Contains(x, tabY) {
 		if ws := a.state.CurrentWorkspace(); ws != nil && ws.ActiveTab+1 < len(ws.Tabs) {
 			a.returnFocusToTerminal()
 			a.state.MobileInboxOpen = false
@@ -953,12 +960,12 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		}
 		return
 	}
-	if !a.geom.TabMachineRect.Empty() && a.geom.TabMachineRect.Contains(x, y) {
+	if !a.geom.TabMachineRect.Empty() && a.geom.TabMachineRect.Contains(x, tabY) {
 		a.executeBinding(ctx, config.Binding{Action: config.ActionOpenMachines})
 		a.modalMouseDown = true
 		return
 	}
-	if !a.geom.TabScrollLeftRect.Empty() && a.geom.TabScrollLeftRect.Contains(x, y) {
+	if !a.geom.TabScrollLeftRect.Empty() && a.geom.TabScrollLeftRect.Contains(x, tabY) {
 		if ws := a.state.CurrentWorkspace(); ws != nil && ws.TabScroll > 0 {
 			ws.TabScroll--
 			ws.TabScrollManual = true
@@ -966,7 +973,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		}
 		return
 	}
-	if !a.geom.TabScrollRightRect.Empty() && a.geom.TabScrollRightRect.Contains(x, y) {
+	if !a.geom.TabScrollRightRect.Empty() && a.geom.TabScrollRightRect.Contains(x, tabY) {
 		if ws := a.state.CurrentWorkspace(); ws != nil && a.geom.TabHasRight && ws.TabScroll+1 < len(ws.Tabs) {
 			ws.TabScroll++
 			ws.TabScrollManual = true
@@ -974,14 +981,14 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		}
 		return
 	}
-	if !a.geom.TabMenuRect.Empty() && a.geom.TabMenuRect.Contains(x, y) {
+	if !a.geom.TabMenuRect.Empty() && a.geom.TabMenuRect.Contains(x, tabY) {
 		a.openTabListModal()
 		a.anchorModalDesktop(a.geom.TabMenuRect.X+a.geom.TabMenuRect.W-2, a.geom.TabMenuRect.Y)
 		a.modalMouseDown = true
 		return
 	}
 	for _, hit := range a.geom.TabHits {
-		if hit.Rect.Contains(x, y) {
+		if hit.Rect.Contains(x, tabY) {
 			if a.geom.IsMobile {
 				a.openTabListModal()
 				a.modalMouseDown = true
@@ -1007,7 +1014,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 			return
 		}
 	}
-	if a.geom.NewTabRect.Contains(x, y) {
+	if a.geom.NewTabRect.Contains(x, tabY) {
 		a.returnFocusToTerminal()
 		a.state.MobileInboxOpen = false
 		if a.geom.IsMobile {
@@ -1018,7 +1025,7 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		a.modalMouseDown = true
 		return
 	}
-	if !a.geom.TabZoomRect.Empty() && a.geom.TabZoomRect.Contains(x, y) {
+	if !a.geom.TabZoomRect.Empty() && a.geom.TabZoomRect.Contains(x, tabY) {
 		a.toggleZenMode(ctx)
 		return
 	}

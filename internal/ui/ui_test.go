@@ -5850,7 +5850,7 @@ func TestTabZoomRectAndDesktopShipMenuBoard(t *testing.T) {
 	}
 }
 
-func TestStatusBarWidgetChipsPreserveRightStatusAndAlerts(t *testing.T) {
+func TestStatusBarOmitsWidgetChipsAndPreservesRightStatusAndAlerts(t *testing.T) {
 	sim := tcell.NewSimulationScreen("UTF-8")
 	if err := sim.Init(); err != nil {
 		t.Fatalf("sim init: %v", err)
@@ -5881,7 +5881,7 @@ func TestStatusBarWidgetChipsPreserveRightStatusAndAlerts(t *testing.T) {
 	}}
 	st.QueuedCounts = map[string]int{"t1": 2}
 
-	for _, w := range []int{80, 86, 90, 100, 109, 120} {
+	for _, w := range []int{80, 86, 90, 100, 109, 120, 160} {
 		sim.SetSize(w, 30)
 		g := Render(sim, st, mapVT{}, cfg, pal, km, time.Now())
 		var row strings.Builder
@@ -5890,9 +5890,14 @@ func TestStatusBarWidgetChipsPreserveRightStatusAndAlerts(t *testing.T) {
 			row.WriteRune(r)
 		}
 		line := row.String()
-		for _, want := range []string{"hc reconnecting (#3)…", "↑0.4.0", "ship 0.3.17", "SYNC (2)", "[✉ 2]"} {
+		for _, want := range []string{"SHIP", "KEYS", "hc reconnecting (#3)…", "↑0.4.0", "ship 0.3.17", "SYNC (2)", "[✉ 2]"} {
 			if !strings.Contains(line, want) {
 				t.Errorf("W=%d: status bar missing %q:\n%q", w, want, line)
+			}
+		}
+		for _, unwanted := range []string{"▤ Spaces", "✦ Herd", "⊞ Files", "⎇ Changes", "▦ Board", "▤S", "✦H", "⊞F", "⎇C", "▦B"} {
+			if strings.Contains(line, unwanted) {
+				t.Errorf("W=%d: status bar must not render redundant widget chip %q:\n%q", w, unwanted, line)
 			}
 		}
 		if w >= 100 && !strings.Contains(line, "t3") {

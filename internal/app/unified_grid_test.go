@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/gdamore/tcell/v2"
@@ -326,9 +327,9 @@ func TestM1BLeaveDockFocusMatrixAndInvariants(t *testing.T) {
 	}
 }
 
-func TestM1CWidgetRestoreChipsPaneMenuAndShipMenuBadges(t *testing.T) {
+func TestM1CStatusBarNoWidgetChipsPaneMenuAndShipMenuBadges(t *testing.T) {
 	ctx := context.Background()
-	a, _ := newOfflineDesktopTestApp(t, 140, 36)
+	a, _ := newOfflineDesktopTestApp(t, 160, 36)
 	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/repo"}
 	ws := a.state.CurrentWorkspace()
 	tab := ws.Tabs[0]
@@ -337,35 +338,27 @@ func TestM1CWidgetRestoreChipsPaneMenuAndShipMenuBadges(t *testing.T) {
 	a.state.Drawer.Open = false
 	a.renderNow()
 
-	// 1. Desktop status bar populates all 5 persistent toggle chips and preserves them across recomputeLayoutGeometry.
-	if len(a.geom.StatusWidgetHits) != 5 {
-		t.Fatalf("expected 5 desktop StatusWidgetHits, got %+v", a.geom.StatusWidgetHits)
+	// 1. Desktop status bar keeps SHIP & KEYS pills and omits redundant Spaces/Herd/Files/Changes/Board chips.
+	if a.geom.StatusShipRect.Empty() || a.geom.StatusKeysRect.Empty() {
+		t.Fatalf("expected desktop SHIP and KEYS pills: ship=%+v keys=%+v", a.geom.StatusShipRect, a.geom.StatusKeysRect)
 	}
-	savedHits := append([]ui.WidgetToggleHit(nil), a.geom.StatusWidgetHits...)
-	a.recomputeLayoutGeometry()
-	if len(a.geom.StatusWidgetHits) != len(savedHits) {
-		t.Fatalf("expected recomputeLayoutGeometry to preserve StatusWidgetHits: got %d want %d",
-			len(a.geom.StatusWidgetHits), len(savedHits))
+	var statusLine strings.Builder
+	for x := 0; x < 160; x++ {
+		r, _, _, _ := a.screen.GetContent(x, a.geom.StatusBarRect.Y)
+		statusLine.WriteRune(r)
 	}
-
-	clickChip := func(kind state.WidgetKind) {
-		for _, h := range a.geom.StatusWidgetHits {
-			if h.Kind == kind {
-				a.handleMouse(ctx, tcell.NewEventMouse(h.Rect.X+1, h.Rect.Y, tcell.Button1, tcell.ModNone))
-				a.handleMouse(ctx, tcell.NewEventMouse(h.Rect.X+1, h.Rect.Y, tcell.ButtonNone, tcell.ModNone))
-				a.renderNow()
-				return
-			}
+	for _, unwanted := range []string{"Spaces", "Herd", "Files", "Changes", "Board", "▤", "✦", "⊞", "⎇", "▦"} {
+		if strings.Contains(statusLine.String(), unwanted) {
+			t.Fatalf("status bar must not render redundant widget chip %q: %q", unwanted, statusLine.String())
 		}
-		t.Fatalf("status widget chip %q not found in %+v", kind, a.geom.StatusWidgetHits)
 	}
 
-	// 2. Clicking closed Spaces / Files / Changes / Board chips restores/opens them in 1 click.
+	// 2. SHIP menu still reflects live open/focus badges for core widgets.
 	a.state.SidebarPanelMode = "tabbed"
 	a.state.SidebarActiveTab = 0
-	clickChip(state.WidgetSpaces)
+	a.toggleSpacesPanel(ctx, false)
 	if !a.state.SidebarVisible || a.state.FocusedDockPane != state.DockSpacesPaneID {
-		t.Fatalf("clicking Spaces chip must open & focus Spaces: vis=%v dock=%v", a.state.SidebarVisible, a.state.FocusedDockPane)
+		t.Fatalf("toggleSpacesPanel must open & focus Spaces: vis=%v dock=%v", a.state.SidebarVisible, a.state.FocusedDockPane)
 	}
 	items := ui.BuildShipMenuItemsForViewport(a.state, false)
 	if items[1].Badge != "focus" || items[2].Badge != "" {
@@ -375,26 +368,6 @@ func TestM1CWidgetRestoreChipsPaneMenuAndShipMenuBadges(t *testing.T) {
 	itemsUnfocused := ui.BuildShipMenuItemsForViewport(a.state, false)
 	if itemsUnfocused[1].Badge != "open" || itemsUnfocused[2].Badge != "" {
 		t.Fatalf("expected tabbed SHIP menu Spaces='open' Herd='', got spaces=%+v herd=%+v", itemsUnfocused[1], itemsUnfocused[2])
-	}
-	clickChip(state.WidgetFiles)
-	if !a.state.Drawer.Open || a.state.FocusedDockPane != state.DockFilesPaneID {
-		t.Fatalf("clicking Files chip must open & focus Files: open=%v dock=%v", a.state.Drawer.Open, a.state.FocusedDockPane)
-	}
-	// L1: clicking non-Board widget chip while another modal is open must be ignored.
-	a.state.Drawer.Open = false
-	a.state.Modal = &state.ModalState{Kind: state.ModalHelp, Title: "Help"}
-	clickChip(state.WidgetFiles)
-	if a.state.Drawer.Open || a.state.Modal == nil || a.state.Modal.Kind != state.ModalHelp {
-		t.Fatalf("clicking Files chip under open Help modal must be a no-op: drawer=%v modal=%+v", a.state.Drawer.Open, a.state.Modal)
-	}
-	a.state.Modal = nil
-	clickChip(state.WidgetBoard)
-	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalBoard {
-		t.Fatalf("clicking Board chip must open ModalBoard, got %+v", a.state.Modal)
-	}
-	clickChip(state.WidgetBoard)
-	if a.state.Modal != nil {
-		t.Fatalf("clicking Board chip again must close ModalBoard, got %+v", a.state.Modal)
 	}
 
 	// 3. prefix+. opens context-aware ⋮ menu for focused dock or terminal pane.
@@ -420,12 +393,133 @@ func TestM1CWidgetRestoreChipsPaneMenuAndShipMenuBadges(t *testing.T) {
 	if a.state.Modal == nil || a.state.Modal.Kind != state.ModalPaneList || !a.state.Modal.HasAnchor {
 		t.Fatalf("prefix+. in terminal pane must open anchored ModalPaneList, got %+v", a.state.Modal)
 	}
-	a.state.Modal = nil
+}
 
-	// 4. Mobile omits desktop StatusWidgetHits.
-	a.screen.SetSize(60, 30)
+func TestDrawerAndSidebarTabbedClicksFocusSyncAndHitPaddingR109b(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newOfflineDesktopTestApp(t, 140, 36)
+	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: "/srv/repo"}
+	ws := a.state.CurrentWorkspace()
+	tab := ws.Tabs[0]
+	pCenter := tab.Layout.Focus
+	tab.Panes[pCenter].TerminalAddr = "t1"
+	a.state.SidebarVisible = true
+	a.state.SidebarPanelMode = "tabbed"
+	a.state.SidebarActiveTab = 0
+	a.state.Drawer.Open = true
+	a.state.Drawer.PanelMode = "tabbed"
+	a.state.Drawer.Tab = int(ui.DrawerTabFiles)
+	a.state.ClearDockFocus()
 	a.renderNow()
-	if len(a.geom.StatusWidgetHits) != 0 {
-		t.Fatalf("expected mobile to omit StatusWidgetHits, got %+v", a.geom.StatusWidgetHits)
+
+	if a.geom.Drawer.Rect.Y != 1 || a.geom.Drawer.ResizeMinY != 2 {
+		t.Fatalf("expected horizontal desktop headerAboveBox drawer (Y=1, ResizeMinY=2), got rect=%+v resizeMinY=%d",
+			a.geom.Drawer.Rect, a.geom.Drawer.ResizeMinY)
+	}
+	drawerBtn := func(id string) ui.ModalButtonHit {
+		for _, b := range a.geom.Drawer.Buttons {
+			if b.ID == id {
+				return b
+			}
+		}
+		t.Fatalf("drawer button %q not found in %+v", id, a.geom.Drawer.Buttons)
+		return ui.ModalButtonHit{}
+	}
+	click := func(x, y int) {
+		a.handleMouse(ctx, tcell.NewEventMouse(x, y, tcell.Button1, tcell.ModNone))
+		a.handleMouse(ctx, tcell.NewEventMouse(x, y, tcell.ButtonNone, tcell.ModNone))
+	}
+	filesBtn := drawerBtn("tab:files")
+	changesBtn := drawerBtn("tab:changes")
+
+	// 1. EventFocus/recomputeAndSync without an intervening renderNow() must preserve a.geom.Drawer
+	//    so the very first click on CHANGES switches tab and focuses DockChangesPaneID.
+	a.windowFocused = false
+	a.handleTcellEvent(ctx, tcell.NewEventFocus(true))
+	a.recomputeAndSync(ctx)
+	if a.geom.Drawer.Rect.Empty() {
+		t.Fatalf("r109b: recomputeAndSync wiped a.geom.Drawer.Rect")
+	}
+	click(changesBtn.Rect.X+1, changesBtn.Rect.Y)
+	if a.state.Drawer.Tab != int(ui.DrawerTabChanges) || a.state.FocusedDockPane != state.DockChangesPaneID {
+		t.Fatalf("r109b: first click on CHANGES after recomputeAndSync failed: tab=%d dock=%v",
+			a.state.Drawer.Tab, a.state.FocusedDockPane)
+	}
+
+	// 2. Switching CHANGES -> FILES -> CHANGES while already drawer-focused (wasDrawer==true)
+	//    keeps FocusedDockPane and a.geom.Panes in sync, and prefix+h jumps back to center tab pane.
+	click(filesBtn.Rect.X+1, filesBtn.Rect.Y)
+	if a.state.Drawer.Tab != int(ui.DrawerTabFiles) || a.state.FocusedDockPane != state.DockFilesPaneID {
+		t.Fatalf("r109b: click FILES while focused failed: tab=%d dock=%v", a.state.Drawer.Tab, a.state.FocusedDockPane)
+	}
+	click(changesBtn.Rect.X+1, changesBtn.Rect.Y)
+	if a.state.Drawer.Tab != int(ui.DrawerTabChanges) || a.state.FocusedDockPane != state.DockChangesPaneID {
+		t.Fatalf("r109b: click CHANGES while focused failed: tab=%d dock=%v", a.state.Drawer.Tab, a.state.FocusedDockPane)
+	}
+	foundFocusedChanges := false
+	for _, pr := range a.geom.Panes {
+		if pr.ID == state.DockChangesPaneID && pr.IsFocused {
+			foundFocusedChanges = true
+		}
+	}
+	if !foundFocusedChanges {
+		t.Fatalf("r109b: expected DockChangesPaneID focused in a.geom.Panes after tab click, got %+v", a.geom.Panes)
+	}
+	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyCtrlB, 0, tcell.ModCtrl))
+	a.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'h', tcell.ModNone))
+	if a.state.FocusedDockPane != 0 || tab.Layout.Focus != pCenter {
+		t.Fatalf("r109b: prefix+h from CHANGES did not jump back to center tab pane: dock=%v focus=%v want=%v",
+			a.state.FocusedDockPane, tab.Layout.Focus, pCenter)
+	}
+
+	// 3. Forgiving hitboxes: Y=0 (topPad above tab pills), Y=1 (row + 1-col gap), and Y=2 (top border under pills)
+	//    all switch cleanly, while (DrawerRect.X, 2) still starts dragDrawerWidth resize!
+	a.renderNow()
+	filesBtn = drawerBtn("tab:files")
+	changesBtn = drawerBtn("tab:changes")
+	click(filesBtn.Rect.X+1, 0) // Y=0 above FILES
+	if a.state.Drawer.Tab != int(ui.DrawerTabFiles) || a.state.FocusedDockPane != state.DockFilesPaneID {
+		t.Fatalf("r109b: Y=0 above FILES failed: tab=%d dock=%v", a.state.Drawer.Tab, a.state.FocusedDockPane)
+	}
+	click(changesBtn.Rect.X+1, 0) // Y=0 above CHANGES
+	if a.state.Drawer.Tab != int(ui.DrawerTabChanges) || a.state.FocusedDockPane != state.DockChangesPaneID {
+		t.Fatalf("r109b: Y=0 above CHANGES failed: tab=%d dock=%v", a.state.Drawer.Tab, a.state.FocusedDockPane)
+	}
+	click(changesBtn.Rect.X-1, 1) // 1-col visual gap between FILES and CHANGES -> FILES
+	if a.state.Drawer.Tab != int(ui.DrawerTabFiles) || a.state.FocusedDockPane != state.DockFilesPaneID {
+		t.Fatalf("r109b: 1-col gap between FILES and CHANGES failed: tab=%d dock=%v", a.state.Drawer.Tab, a.state.FocusedDockPane)
+	}
+	click(changesBtn.Rect.X+1, 2) // Y=2 inert top border under CHANGES
+	if a.state.Drawer.Tab != int(ui.DrawerTabChanges) || a.state.FocusedDockPane != state.DockChangesPaneID {
+		t.Fatalf("r109b: Y=2 top border under CHANGES failed: tab=%d dock=%v", a.state.Drawer.Tab, a.state.FocusedDockPane)
+	}
+	click(a.geom.Drawer.Rect.X, 0) // Y=0 left inset -> FILES
+	if a.state.Drawer.Tab != int(ui.DrawerTabFiles) {
+		t.Fatalf("r109b: (DrawerRect.X, 0) failed to hit FILES: tab=%d", a.state.Drawer.Tab)
+	}
+	// (DrawerRect.X, 2) MUST still initiate dragDrawerWidth resize!
+	a.handleMouse(ctx, tcell.NewEventMouse(a.geom.Drawer.Rect.X, 2, tcell.Button1, tcell.ModNone))
+	if a.drag.kind != dragDrawerWidth {
+		t.Fatalf("r109b: expected dragDrawerWidth at (DrawerRect.X, 2), got drag=%v", a.drag.kind)
+	}
+	a.handleMouse(ctx, tcell.NewEventMouse(a.geom.Drawer.Rect.X, 2, tcell.ButtonNone, tcell.ModNone))
+
+	// 4. Symmetric SPACES / HERD tabbed clicks (Y=0, Y=2, gap) and DockHerdPaneID sync.
+	a.renderNow()
+	if a.geom.SidebarRect.Y != 1 || a.geom.SidebarResizeMinY != 2 {
+		t.Fatalf("expected horizontal desktop headerAboveBox sidebar (Y=1, ResizeMinY=2), got rect=%+v resizeMinY=%d",
+			a.geom.SidebarRect, a.geom.SidebarResizeMinY)
+	}
+	click(a.geom.SidebarTabHerdRect.X+1, 0) // Y=0 above HERD
+	if a.state.SidebarActiveTab != 1 || a.state.FocusedDockPane != state.DockHerdPaneID {
+		t.Fatalf("r109b: Y=0 above HERD failed: tab=%d dock=%v (want %v)", a.state.SidebarActiveTab, a.state.FocusedDockPane, state.DockHerdPaneID)
+	}
+	click(a.geom.SidebarTabHerdRect.X-1, 1) // 1-col gap -> SPACES
+	if a.state.SidebarActiveTab != 0 || a.state.FocusedDockPane != state.DockSpacesPaneID {
+		t.Fatalf("r109b: gap between SPACES and HERD failed: tab=%d dock=%v", a.state.SidebarActiveTab, a.state.FocusedDockPane)
+	}
+	click(a.geom.SidebarTabHerdRect.X+1, 2) // Y=2 top border under HERD
+	if a.state.SidebarActiveTab != 1 || a.state.FocusedDockPane != state.DockHerdPaneID {
+		t.Fatalf("r109b: Y=2 top border under HERD failed: tab=%d dock=%v", a.state.SidebarActiveTab, a.state.FocusedDockPane)
 	}
 }

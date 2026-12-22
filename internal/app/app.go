@@ -1154,7 +1154,6 @@ func (a *App) recomputeLayoutGeometry() {
 		a.geom.StatusModeRect = prevGeom.StatusModeRect
 		a.geom.StatusShipRect = prevGeom.StatusShipRect
 		a.geom.StatusKeysRect = prevGeom.StatusKeysRect
-		a.geom.StatusWidgetHits = prevGeom.StatusWidgetHits
 		a.geom.StatusInboxRect = prevGeom.StatusInboxRect
 		a.geom.StatusNotifRect = prevGeom.StatusNotifRect
 		a.geom.StatusUpdateRect = prevGeom.StatusUpdateRect
@@ -1170,6 +1169,9 @@ func (a *App) recomputeLayoutGeometry() {
 	}
 	if !a.geom.CodeRailRect.Empty() && a.geom.CodeRailRect == prevGeom.CodeRailRect {
 		a.geom.CodeRailButtons = prevGeom.CodeRailButtons
+	}
+	if a.geom.DrawerOpen && !a.geom.DrawerRect.Empty() && a.geom.DrawerRect == prevGeom.Drawer.Rect {
+		a.geom.Drawer = prevGeom.Drawer
 	}
 	if len(a.geom.Panes) > 0 && len(a.geom.Panes) == len(prevGeom.Panes) {
 		same := true

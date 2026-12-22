@@ -2264,10 +2264,18 @@ func (a *App) moveDrawerCursor(ctx context.Context, delta int) {
 }
 
 func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) bool {
-	if !a.geom.DrawerOpen || !a.geom.Drawer.Rect.Contains(x, y) {
+	if !a.geom.DrawerOpen || a.geom.Drawer.Rect.Empty() {
 		return false
 	}
 	dg := a.geom.Drawer
+	effY := y
+	headerAboveBox := !a.geom.IsMobile && dg.ResizeMinY == dg.Rect.Y+1
+	if headerAboveBox && y == 0 && dg.Rect.Y == 1 && x >= dg.Rect.X && x < dg.Rect.X+dg.Rect.W {
+		effY = 1
+	}
+	if !dg.Rect.Contains(x, effY) {
+		return false
+	}
 	d := &a.state.Drawer
 
 	// 1. Desktop outer dock border drag resize (Left/Right width or Top/Bottom height).
@@ -2295,20 +2303,26 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) b
 	}
 
 	wasDrawer := a.state.IsDrawerFocused()
+	prevDock := a.state.FocusedDockPane
+	prevTab := d.Tab
 	dockID := state.DockFilesPaneID
 	if d.Tab == int(ui.DrawerTabChanges) {
 		dockID = state.DockChangesPaneID
 	}
 	a.state.FocusDockPane(dockID)
 	defer func() {
-		if !wasDrawer && a.state.IsDrawerFocused() {
+		if a.state.IsDrawerFocused() && (!wasDrawer || a.state.FocusedDockPane != prevDock || d.Tab != prevTab) {
 			a.recomputeAndSync(ctx)
 		}
 	}()
 
 	// 2. Clickable header/context/action buttons (checked BEFORE divider drag so divider chips work!).
+	btnX := x
+	if headerAboveBox && effY == dg.Rect.Y && x == dg.Rect.X {
+		btnX = dg.Rect.X + 1
+	}
 	for _, b := range dg.Buttons {
-		if !b.Rect.Contains(x, y) {
+		if !b.Rect.Contains(btnX, effY) {
 			continue
 		}
 		switch b.ID {
@@ -2316,10 +2330,12 @@ func (a *App) handleDrawerMouse(ctx context.Context, x, y int, allowDrag bool) b
 			d.Tab = int(ui.DrawerTabFiles)
 			d.Focus = int(ui.DrawerFocusList)
 			d.ShowDetail = false
+			a.state.FocusDockPane(state.DockFilesPaneID)
 		case "tab:changes":
 			d.Tab = int(ui.DrawerTabChanges)
 			d.Focus = int(ui.DrawerFocusList)
 			d.ShowDetail = false
+			a.state.FocusDockPane(state.DockChangesPaneID)
 			a.syncDrawerChangesIfStale(ctx)
 		case "mode:toggle":
 			a.toggleDrawerPanelMode(ctx)

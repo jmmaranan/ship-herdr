@@ -5154,6 +5154,31 @@ func drawTabbedHeaderInto(
 	inactiveStyle := tcell.StyleDefault.Background(segBg).Foreground(pal.Subtext0)
 
 	// Equal-width connected tabs [ FILES ] [ CHANGES (N) ] + trailing [ ⋮ ] matching Left drawer.
+	addHeaderTabHit := func(id string, bx, bw, hitX, hitW int) bool {
+		if bw <= 0 || id == "" {
+			return false
+		}
+		drawn := layout.Rect{X: bx, Y: y, W: bw, H: 1}
+		if drawn.X < bounds.X || drawn.Y < bounds.Y || drawn.X+drawn.W > bounds.X+bounds.W || drawn.Y+drawn.H > bounds.Y+bounds.H {
+			return false
+		}
+		for _, existing := range geom.Buttons {
+			if rectsOverlap(existing.Rect, drawn) {
+				return false
+			}
+		}
+		hitH := 1
+		if unboxedStrip {
+			// Include the inert top box border row directly under headerAboveBox tab pills.
+			hitH = 2
+		}
+		geom.Buttons = append(geom.Buttons, ModalButtonHit{
+			ID:   id,
+			Rect: layout.Rect{X: hitX, Y: y, W: hitW, H: hitH},
+		})
+		return true
+	}
+
 	segX := colStart
 	segAvail := rightLimit - segX
 	if segAvail >= 8 {
@@ -5161,8 +5186,8 @@ func drawTabbedHeaderInto(
 		half := (segAvail - segGap) / 2
 		fw := half
 		cw := segAvail - segGap - half
-		drawSeg := func(id string, x, w int, active bool, label, badge string) {
-			if w <= 0 || !addDrawerButton(geom, id, rectX+x, y, w, bounds) {
+		drawSeg := func(id string, x, w, hitW int, active bool, label, badge string) {
+			if w <= 0 || !addHeaderTabHit(id, rectX+x, w, rectX+x, hitW) {
 				return
 			}
 			st := inactiveStyle
@@ -5189,8 +5214,13 @@ func drawTabbedHeaderInto(
 		if fw < 5 {
 			filesLabel = "FLS"
 		}
-		drawSeg("tab:files", segX, fw, vm.Tab == DrawerTabFiles, filesLabel, "")
-		drawSeg("tab:changes", segX+fw+segGap, cw, vm.Tab == DrawerTabChanges, chgLabel, chgBadge)
+		fHitW := fw
+		if unboxedStrip {
+			// Absorb the 1-col visual gap between FILES and CHANGES into the FILES hit rect.
+			fHitW = fw + segGap
+		}
+		drawSeg("tab:files", segX, fw, fHitW, vm.Tab == DrawerTabFiles, filesLabel, "")
+		drawSeg("tab:changes", segX+fw+segGap, cw, cw, vm.Tab == DrawerTabChanges, chgLabel, chgBadge)
 		return
 	}
 
@@ -5198,7 +5228,11 @@ func drawTabbedHeaderInto(
 	changesLbl := fmt.Sprintf(" CHG(%d) ", len(vm.Repo.Files))
 	tx := segX
 	fw := runewidth.StringWidth(filesLbl)
-	if tx+fw <= rightLimit && addDrawerButton(geom, "tab:files", rectX+tx, y, fw, bounds) {
+	fHitW := fw
+	if unboxedStrip && tx+fw+1 <= rightLimit {
+		fHitW = fw + 1
+	}
+	if tx+fw <= rightLimit && addHeaderTabHit("tab:files", rectX+tx, fw, rectX+tx, fHitW) {
 		st := inactiveStyle
 		if vm.Tab == DrawerTabFiles {
 			st = activeStyle
@@ -5208,7 +5242,7 @@ func drawTabbedHeaderInto(
 		tx += fw + 1
 	}
 	cw := runewidth.StringWidth(changesLbl)
-	if tx+cw <= rightLimit && addDrawerButton(geom, "tab:changes", rectX+tx, y, cw, bounds) {
+	if tx+cw <= rightLimit && addHeaderTabHit("tab:changes", rectX+tx, cw, rectX+tx, cw) {
 		st := inactiveStyle
 		if vm.Tab == DrawerTabChanges {
 			st = activeStyle

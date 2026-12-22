@@ -24,12 +24,6 @@ type HitRow struct {
 	Rect  layout.Rect
 }
 
-// WidgetToggleHit records a clickable persistent chrome toggle chip for a core widget.
-type WidgetToggleHit struct {
-	Kind state.WidgetKind
-	Rect layout.Rect
-}
-
 // PaneStackTabHit records a clickable mini-tab on a stacked PaneRect header.
 type PaneStackTabHit struct {
 	PaneID layout.PaneID
@@ -159,7 +153,6 @@ type ViewGeometry struct {
 	StatusModeRect          layout.Rect
 	StatusShipRect          layout.Rect
 	StatusKeysRect          layout.Rect
-	StatusWidgetHits        []WidgetToggleHit
 	StatusInboxRect         layout.Rect
 	StatusNotifRect         layout.Rect
 	StatusUpdateRect        layout.Rect
@@ -2816,7 +2809,6 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	geom.StatusModeRect = layout.Rect{}
 	geom.StatusShipRect = layout.Rect{}
 	geom.StatusKeysRect = layout.Rect{}
-	geom.StatusWidgetHits = geom.StatusWidgetHits[:0]
 	geom.StatusInboxRect = layout.Rect{}
 	geom.StatusNotifRect = layout.Rect{}
 	geom.StatusUpdateRect = layout.Rect{}
@@ -3100,135 +3092,6 @@ func renderStatusBar(screen tcell.Screen, st *state.AppState, geom *ViewGeometry
 	sepW := runewidth.StringWidth(shipSep)
 	connW := runewidth.StringWidth(connLabel)
 	rw := shipW + updW + sepW + connW
-
-	// Persistent 1-click core widget restore/toggle chips on desktop (Spaces, Herd, Files, Changes, Board).
-	// Lowest priority: step down full -> short -> icon -> omitted using actual remaining width after SYNC,
-	// [✉ N], right-side version/connection status, and minimum unread alert banner room.
-	if !geom.IsMobile {
-		type chipDef struct {
-			kind    state.WidgetKind
-			full    string
-			short   string
-			icon    string
-			open    bool
-			focused bool
-		}
-		boardOpen := st.Modal != nil && st.Modal.Kind == state.ModalBoard
-		sideOpen := st.SidebarVisible && !st.ZenMode
-		sideSplit := EffectiveSidebarPanelMode(st, false) == "split"
-		drawOpen := st.Drawer.Open && !st.ZenMode
-		drawSplit := EffectiveDrawerPanelMode(st, false) == "split"
-		chips := [5]chipDef{
-			{
-				kind:    state.WidgetSpaces,
-				full:    " ▤ Spaces ",
-				short:   " ▤S ",
-				icon:    " ▤ ",
-				open:    sideOpen && (sideSplit || st.SidebarActiveTab == 0),
-				focused: st.FocusedDockPane == state.DockSpacesPaneID,
-			},
-			{
-				kind:    state.WidgetHerd,
-				full:    " ✦ Herd ",
-				short:   " ✦H ",
-				icon:    " ✦ ",
-				open:    sideOpen && (sideSplit || st.SidebarActiveTab == 1),
-				focused: st.FocusedDockPane == state.DockHerdPaneID,
-			},
-			{
-				kind:    state.WidgetFiles,
-				full:    " ⊞ Files ",
-				short:   " ⊞F ",
-				icon:    " ⊞ ",
-				open:    drawOpen && (drawSplit || st.Drawer.Tab == int(DrawerTabFiles)),
-				focused: st.FocusedDockPane == state.DockFilesPaneID,
-			},
-			{
-				kind:    state.WidgetChanges,
-				full:    " ⎇ Changes ",
-				short:   " ⎇C ",
-				icon:    " ⎇ ",
-				open:    drawOpen && (drawSplit || st.Drawer.Tab == int(DrawerTabChanges)),
-				focused: st.FocusedDockPane == state.DockChangesPaneID,
-			},
-			{
-				kind:    state.WidgetBoard,
-				full:    " ▦ Board ",
-				short:   " ▦B ",
-				icon:    " ▦ ",
-				open:    boardOpen,
-				focused: boardOpen,
-			},
-		}
-		notifReserve := 0
-		if notifBanner != "" {
-			notifReserve = 20
-		}
-		availForChips := area.W - col - rw - 1 - notifReserve
-		tierWidth := func(tier int) int {
-			total := 0
-			for i, c := range chips {
-				if i > 0 {
-					total++
-				}
-				switch tier {
-				case 0:
-					total += runewidth.StringWidth(c.full)
-				case 1:
-					total += runewidth.StringWidth(c.short)
-				default:
-					total += runewidth.StringWidth(c.icon)
-				}
-			}
-			return total
-		}
-		chosenTier := -1
-		minTier := 0
-		if area.W < 145 {
-			minTier = 1
-		}
-		if area.W < 90 {
-			minTier = 2
-		}
-		for tier := minTier; tier <= 2; tier++ {
-			if tierWidth(tier) <= availForChips {
-				chosenTier = tier
-				break
-			}
-		}
-		if chosenTier >= 0 {
-			for _, c := range chips {
-				lbl := c.icon
-				if chosenTier == 0 {
-					lbl = c.full
-				} else if chosenTier == 1 {
-					lbl = c.short
-				}
-				cw := runewidth.StringWidth(lbl)
-				cBg := m3SurfaceBg(pal, pal.Surface0, pal.Surface)
-				cFg := pal.Overlay1
-				bold := false
-				if c.focused {
-					cBg = pal.Focus
-					cFg = pal.FocusFg
-					bold = true
-				} else if c.open {
-					cBg = m3SurfaceBg(pal, pal.Surface1, pal.SurfaceHigh)
-					cFg = pal.Text
-				}
-				stStyle := tcell.StyleDefault.Background(cBg).Foreground(cFg)
-				if bold {
-					stStyle = stStyle.Bold(true)
-				}
-				lb.drawText(col, cw, lbl, stStyle)
-				geom.StatusWidgetHits = append(geom.StatusWidgetHits, WidgetToggleHit{
-					Kind: c.kind,
-					Rect: layout.Rect{X: area.X + col, Y: area.Y, W: cw, H: 1},
-				})
-				col += cw + 1
-			}
-		}
-	}
 
 	avail := area.W - col - rw - 1
 	if notifBanner != "" && avail > 0 {
