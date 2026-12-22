@@ -34,7 +34,7 @@ Running multiple shells and coding agents (Claude Code, Codex, Gemini, Antigravi
 
 ## Highlights
 
-- **Workspaces, Tabs & BSP Splits:** Nested vertical/horizontal splits, directional focus (`h/j/k/l`), swap, zoom (`z`), Zen mode (`Z`), broadcast/sync panes (`b`), break/move/join panes (`!` / `M`), layout presets (`E`), and bidirectional sync with `herdr-app`.
+- **Workspaces, Tabs & BSP Splits:** Nested vertical/horizontal splits, tabbed **Stack** tiles (clickable mini-tabs sharing one BSP tile, preserving stacks across layout presets), directional focus (`h/j/k/l`), swap, zoom (`z`), Zen mode (`Z`), broadcast/sync panes (`b`), break/move/join panes (`!` / `M`), layout presets (`E`), and bidirectional sync with `herdr-app`.
 - **Symmetric Drawers (`Spaces` & `Code`):** Clean `[SPACES][HERD][⋮]` and `[FILES][CHANGES][⋮]` panels with Split/Tabbed modes, side-swapping (`B`), auto vertical-monitor rotation (`O`), `.gitignore`-aware file tree, colorized unified/side-by-side diffs, hunk jumps, staging, `$EDITOR` launch, and `@file:line` insertion.
 - **Always-Visible Pane Headers & Anchored Menus:** Every pane shows `[status icon][agent icon]  title ▾  pane id` with focused-only `▾` dropdowns and anchored desktop popovers for Tabs, Panes, and `⋮` drawer/row menus.
 - **Git Worktrees (`ship wt`):** Create, switch, list, remove, and prune linked worktrees locally or over SSH with `sibling`, `dedicated` (XDG), or repo-confined `.ship.toml` layouts, untracked `copy_files`, and SHA-256 trusted `setup_cmd` hooks.
@@ -152,7 +152,7 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 | `prefix ctrl+w` | Open **Git Worktrees** manager |
 | `prefix v` / `prefix -` | Split vertical / horizontal |
 | `prefix h/j/k/l` | Spatial focus left / down / up / right across tab panes and outer pinned docks (`SPACES`, `HERD`, `FILES`, `CHANGES`) |
-| `prefix .` | Open `⋮` menu for the focused terminal pane, tab widget, or outer dock |
+| `prefix .` | Open `⋮` menu for the focused terminal pane, tab widget, or outer dock (`t` `+Stack`, `S` `Stack`, `u` `Unstack`, `[`/`]` `Prev`/`Next`) |
 | `prefix z` / `prefix Z` | Zoom pane or focused panel group (`SPACES/HERD`, `FILES/CHANGES`) / Zen mode (or tab-bar `⤢`/`⤡`) |
 | `prefix [` / `prefix /` | Vim Copy Mode / Search scrollback |
 | `prefix i` / `prefix I` / `prefix o` | Toggle **Agent Board View (Kanban)** (`toggle_board`) / **Queued Messages Inbox** (`[✉ N]`) / Jump to latest unread alert |
@@ -199,6 +199,7 @@ ship tab --no-focus --model opus claude "Audit auth middleware"
 ship tab [new] --widget board --no-focus
 ship split -v --model gpt-5.4 codex
 ship split -v --widget changes --no-focus
+ship split --stack --widget files --no-focus
 ship ws new ~/code/api --name api
 
 # Git worktrees (alias: ship worktree)
@@ -238,6 +239,8 @@ ship --version                 # print version and build metadata
 ship pane break
 ship pane move --to 2 -v
 ship pane join t7 -h
+ship pane stack --target p2
+ship pane unstack -v
 ship pane layout main-left     # equalize|even-h|even-v|main-left|main-top|tiled|rotate|cycle
 ship rename tab "API Logs"     # ws | tab | pane | agent
 ship close pane --keep         # pane | tab | ws
@@ -295,7 +298,7 @@ models = ["fast", "deep"]
 
 - Full `config.toml` & `[agents.<key>]` reference: [**Configuration**](https://github.com/jmmaranan/ship-herdr/wiki/Configuration)
 - **Core widget restore & `[keys]`:** Closed core widgets (`Spaces`, `Herd`, `Files`, `Changes`, `Board`) remain 1 click away via desktop status-bar chips beside `SHIP` / `KEYS` (showing closed / open / focused state), the `SHIP` quick menu, and the Command Palette. Remap them via `toggle_spaces`, `toggle_herd`, `toggle_files`, `toggle_changes`, `toggle_board`, and `pane_menu` (`prefix .`) in `[keys]` (legacy `0.3.x` names `workspace_picker`, `focus_herd`, `open_board`, and `open_notifications` migrate automatically without conflicts; custom non-prefix direct bindings also fire inside focused docks except during drawer filter input, returning focus cleanly to the terminal).
-- **Widget panes & recipes:** Embed `spaces`, `herd`, `files`, `changes`, or `board` as native BSP leaves via `ship tab [new] --widget <kind>`, `ship split --widget <kind>`, the Launcher, or `widget = "<kind>"` in `[[recipe]]` panes (mutually exclusive with `agent`/`command`). Set `SHIP_DOC_NAME=<name>` (default `"ship-herdr"`) to isolate layout persistence when running a separate build alongside `v0.3.x` (`SchemaVersion: 1` stays backward-compatible).
+- **Widget panes, stacks & recipes:** Embed `spaces`, `herd`, `files`, `changes`, or `board` as native BSP leaves via `ship tab [new] --widget <kind>`, `ship split --widget <kind>`, the Launcher, or `widget = "<kind>"` in `[[recipe]]` panes (mutually exclusive with `agent`/`command`). Group panes into tabbed **Stack** tiles via `ship split --stack`, `ship pane stack [--target ID] [--focus|--no-focus]`, `ship pane unstack [-v|-h] [--focus|--no-focus]`, the Pane Menu (`prefix .`), or `split = "stack"` (aliases `"s"`, `"tab"`) in `[[recipe]]` panes. Set `SHIP_DOC_NAME=<name>` (default `"ship-herdr"`) to isolate layout persistence when running a separate build alongside `v0.3.x` (non-stacked layouts save as `SchemaVersion: 1`; stacked layouts save as `SchemaVersion: 2`, which `v0.3.x` safely ignores and regroups by `herdr-core` labels).
 - **Error logs & crash recovery:** Pre-scrubbed diagnostic logs (`errors.jsonl`) and crash traces (`last-crash.md`) are stored locally under `$XDG_STATE_HOME/ship-herdr/logs/` (override with `SHIP_LOG_DIR`, `0700`/`0600`). On the next launch after a panic, `ship` opens the interactive **Report Issue** modal (also available anytime via Command Palette `Report Issue`, Ship Menu `r`, `ship do app.report_issue`, or `ship report`) so you can inspect, edit in `$EDITOR`, copy, open a pre-filled GitHub issue form, submit via your authenticated `gh` CLI (with confirmation), or press **`t`** (`ship report --troubleshoot [--agent <key>]`) to launch a local-only coding agent inside a private `0700` `ship-diag-*` folder for Phase 1 local triage before drafting any issue. No background telemetry is ever sent automatically.
 - **Mouse forwarding:** When a pane app enables mouse tracking (`?9`/`?1000`/`?1002`/`?1003` with X10, UTF-8 `?1005`, SGR `?1006`, URXVT `?1015`, or SGR-Pixels `?1016`, e.g. `terminal-browser`, `nvim`, `htop`), clicks, drags, wheel, hover, and non-link `Ctrl+Click` are forwarded to the app; `Ctrl+Click` / `Alt+Click` on URLs, OSC 8 links, and `file:line` refs still open in `ship`, **`Shift+Click` / `Shift+Drag`** bypasses forwarding to select text, and **`Shift+Wheel`** on non-fullscreen panes scrolls `ship`'s pane scrollback.
 - Multi-pane `[[recipe]]` & Squad templates: [**Squads & Recipes**](https://github.com/jmmaranan/ship-herdr/wiki/Squads-and-Recipes)

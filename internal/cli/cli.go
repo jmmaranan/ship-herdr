@@ -531,13 +531,13 @@ func runTab(ctx context.Context, args []string, opts GlobalOptions, stdout, stde
 func runSplit(ctx context.Context, args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
 	if hasLongHelpFlag(args) {
-		fmt.Fprintln(stdout, "usage: ship split [-v|-h|--right|--down] [--pane P] [--cwd DIR] [--widget WIDGET] [--model MODEL] [--task PROMPT] [--raw] [--no-focus] [--json] [agent|template|cmd ...]")
+		fmt.Fprintln(stdout, "usage: ship split [-v|-h|--stack|--right|--down] [--pane P] [--cwd DIR] [--widget WIDGET] [--model MODEL] [--task PROMPT] [--raw] [--no-focus] [--json] [agent|template|cmd ...]")
 		return 0
 	}
 	var (
 		dir                            = "vertical"
 		pane, cwd, model, task, widget string
-		rawFlag                        bool
+		stackFlag, rawFlag             bool
 		focus                          = true
 		pos                            []string
 	)
@@ -556,6 +556,8 @@ func runSplit(ctx context.Context, args []string, opts GlobalOptions, stdout, st
 			dir = "vertical"
 		case a == "-h" || a == "--horizontal" || a == "--down":
 			dir = "horizontal"
+		case a == "--stack":
+			stackFlag = true
 		case a == "--pane" || a == "-p":
 			val, next, ok := takeVal(args, i)
 			if !ok {
@@ -632,6 +634,9 @@ func runSplit(ctx context.Context, args []string, opts GlobalOptions, stdout, st
 			return 2
 		}
 		cmdArgs := map[string]any{"direction": dir, "focus": focus, "widget": normWidget}
+		if stackFlag {
+			cmdArgs["stack"] = true
+		}
 		if pane != "" {
 			cmdArgs["pane"] = pane
 		}
@@ -642,6 +647,9 @@ func runSplit(ctx context.Context, args []string, opts GlobalOptions, stdout, st
 	}
 	argv, resolvedTask, wrapAgent := resolveLaunchArgv(pos, task, rawFlag)
 	cmdArgs := map[string]any{"direction": dir, "focus": focus}
+	if stackFlag {
+		cmdArgs["stack"] = true
+	}
 	if pane != "" {
 		cmdArgs["pane"] = pane
 	}
@@ -1555,6 +1563,8 @@ func runPane(ctx context.Context, args []string, opts GlobalOptions, stdout, std
   ship pane break [target] [--pane ID] [--terminal ADDR] [--focus|--no-focus]
   ship pane move [target] --to <tab|ws> [--pane ID] [--terminal ADDR] [--space <ws>] [--tab <tab>] [-v|-h|--new-tab] [--focus|--no-focus]
   ship pane join <source> [-v|-h]
+  ship pane stack [--pane ID] [--target ID]
+  ship pane unstack [--pane ID] [-v|-h]
   ship pane layout [equalize|even-h|even-v|main-left|main-top|tiled|rotate|cycle]
 `)
 		return 0
@@ -1761,8 +1771,91 @@ Defaults to --no-focus when moving a background (unfocused) pane.
 		}
 		return execDo(ctx, "pane.layout", map[string]any{"preset": preset}, opts, stdout, stderr)
 
+	case "stack":
+		if hasHelpFlag(rest) {
+			fmt.Fprintln(stdout, "usage: ship pane stack [pane] [--pane ID] [--target ID] [--focus|--no-focus] [--json|--text]")
+			return 0
+		}
+		cmdArgs := map[string]any{}
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch {
+			case a == "--focus":
+				cmdArgs["focus"] = true
+			case a == "--no-focus":
+				cmdArgs["focus"] = false
+			case a == "--pane":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintln(stderr, "ship pane stack: --pane requires a value")
+					return 2
+				}
+				cmdArgs["pane"], i = val, next
+			case strings.HasPrefix(a, "--pane="):
+				cmdArgs["pane"] = strings.TrimPrefix(a, "--pane=")
+			case a == "--target":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintln(stderr, "ship pane stack: --target requires a value")
+					return 2
+				}
+				cmdArgs["target"], i = val, next
+			case strings.HasPrefix(a, "--target="):
+				cmdArgs["target"] = strings.TrimPrefix(a, "--target=")
+			case strings.HasPrefix(a, "-"):
+				fmt.Fprintf(stderr, "ship pane stack: unknown flag %q\n", a)
+				return 2
+			default:
+				if _, ok := cmdArgs["pane"]; ok {
+					fmt.Fprintf(stderr, "ship pane stack: unexpected argument %q\n", a)
+					return 2
+				}
+				cmdArgs["pane"] = a
+			}
+		}
+		return execDo(ctx, "pane.stack", cmdArgs, opts, stdout, stderr)
+
+	case "unstack":
+		if hasLongHelpFlag(rest) {
+			fmt.Fprintln(stdout, "usage: ship pane unstack [pane] [--pane ID] [-v|-h] [--focus|--no-focus] [--json|--text]")
+			return 0
+		}
+		cmdArgs := map[string]any{}
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch {
+			case a == "--focus":
+				cmdArgs["focus"] = true
+			case a == "--no-focus":
+				cmdArgs["focus"] = false
+			case a == "-v" || a == "--vertical" || a == "--right":
+				cmdArgs["direction"] = "vertical"
+			case a == "-h" || a == "--horizontal" || a == "--down":
+				cmdArgs["direction"] = "horizontal"
+			case a == "--pane":
+				val, next, ok := takeVal(rest, i)
+				if !ok {
+					fmt.Fprintln(stderr, "ship pane unstack: --pane requires a value")
+					return 2
+				}
+				cmdArgs["pane"], i = val, next
+			case strings.HasPrefix(a, "--pane="):
+				cmdArgs["pane"] = strings.TrimPrefix(a, "--pane=")
+			case strings.HasPrefix(a, "-"):
+				fmt.Fprintf(stderr, "ship pane unstack: unknown flag %q\n", a)
+				return 2
+			default:
+				if _, ok := cmdArgs["pane"]; ok {
+					fmt.Fprintf(stderr, "ship pane unstack: unexpected argument %q\n", a)
+					return 2
+				}
+				cmdArgs["pane"] = a
+			}
+		}
+		return execDo(ctx, "pane.unstack", cmdArgs, opts, stdout, stderr)
+
 	default:
-		fmt.Fprintf(stderr, "ship pane: unknown subcommand %q (want break|move|join|layout)\n", sub)
+		fmt.Fprintf(stderr, "ship pane: unknown subcommand %q (want break|move|join|stack|unstack|layout)\n", sub)
 		return 2
 	}
 }

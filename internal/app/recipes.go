@@ -219,6 +219,7 @@ func (a *App) LaunchRecipeWithTask(ctx context.Context, recipe config.RecipeConf
 			}
 			targetPaneID := paneIDs[targetIdx]
 
+			isStack := pSpec.Split == "stack"
 			dir := layout.SplitVertical
 			if pSpec.Split == "horizontal" {
 				dir = layout.SplitHorizontal
@@ -234,7 +235,11 @@ func (a *App) LaunchRecipeWithTask(ctx context.Context, recipe config.RecipeConf
 				if pCwd == "" {
 					pCwd = baseCwd
 				}
-				newPane = a.state.SplitWidgetPaneWithFocus(wsIdx, curTabIdx, targetPaneID, dir, wk, false)
+				if isStack {
+					newPane = a.state.StackNewWidgetWithFocus(wsIdx, curTabIdx, targetPaneID, wk, false)
+				} else {
+					newPane = a.state.SplitWidgetPaneWithFocus(wsIdx, curTabIdx, targetPaneID, dir, wk, false)
+				}
 			} else {
 				allowDefaultN := globalTask != "" && !hasExplicitPlaceholder && !defaultTaskApplied
 				var pArgv []string
@@ -248,7 +253,11 @@ func (a *App) LaunchRecipeWithTask(ctx context.Context, recipe config.RecipeConf
 				if err != nil {
 					return fmt.Errorf("recipe %q tab %d pane %d: %w", norm.Name, ti+1, pi+1, err)
 				}
-				newPane = a.state.SplitPaneWithFocus(wsIdx, curTabIdx, targetPaneID, dir, termN.Address, false)
+				if isStack {
+					newPane = a.state.StackNewPaneWithFocus(wsIdx, curTabIdx, targetPaneID, termN.Address, false)
+				} else {
+					newPane = a.state.SplitPaneWithFocus(wsIdx, curTabIdx, targetPaneID, dir, termN.Address, false)
+				}
 			}
 			if newPane == nil {
 				return fmt.Errorf("recipe %q tab %d pane %d: split failed", norm.Name, ti+1, pi+1)
@@ -257,7 +266,7 @@ func (a *App) LaunchRecipeWithTask(ctx context.Context, recipe config.RecipeConf
 			if pn := expandRecipeLabel(pSpec.Name, globalTask, 28); pn != "" {
 				newPane.CustomName = pn
 			}
-			if pSpec.Ratio >= 0.10 && pSpec.Ratio <= 0.90 && tab.Layout != nil {
+			if !isStack && pSpec.Ratio >= 0.10 && pSpec.Ratio <= 0.90 && tab.Layout != nil {
 				setSplitRatioForPair(tab.Layout.Root, targetPaneID, newPane.ID, pSpec.Ratio)
 			}
 			paneIDs = append(paneIDs, newPane.ID)

@@ -85,8 +85,20 @@ func (s *AppState) ExportDoc() PersistedDoc {
 	panelSwapped := s.PanelSwapped
 	drawerOpen := s.Drawer.Open
 	groupWorktrees := s.SpacesGroupWorktrees
+	schemaVersion := 1
+	for _, ws := range s.Workspaces {
+		for _, tab := range ws.Tabs {
+			if tab != nil && tab.Layout != nil && tab.Layout.HasStack() {
+				schemaVersion = 2
+				break
+			}
+		}
+		if schemaVersion == 2 {
+			break
+		}
+	}
 	doc := PersistedDoc{
-		SchemaVersion:        1,
+		SchemaVersion:        schemaVersion,
 		ActiveWorkspace:      s.ActiveWorkspace,
 		SidebarVisible:       s.SidebarVisible,
 		SidebarWidth:         s.SidebarWidth,
@@ -305,6 +317,7 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 						}
 					}
 					tl := pt.Layout
+					layout.NormalizeTree(tl.Root)
 					for _, pid := range tl.PaneIDs() {
 						if _, ok := panes[pid]; !ok {
 							if tl.PaneCount() == 1 {
@@ -323,6 +336,7 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 							tl.Focus = ids[0]
 						}
 					}
+					tl.SyncStackToFocus()
 					tabID := pt.ID
 					if tabID == "" || seenTabIDs[tabID] {
 						tabID = s.nextID("tab")
@@ -485,6 +499,7 @@ func (s *AppState) RestoreAndReconcileWithHerdrApp(
 				if len(ids) > 0 {
 					tl.Focus = ids[0]
 				}
+				tl.SyncStackToFocus()
 				tbName := strings.TrimSpace(tb.Name)
 				importedTabs = append(importedTabs, &Tab{
 					ID:           s.nextID("tab"),

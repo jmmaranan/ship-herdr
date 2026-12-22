@@ -488,6 +488,16 @@ func (a *App) handlePaneListModalKey(ctx context.Context, m *state.ModalState, e
 			a.handlePaneListModalAction(ctx, m, "pane:inbox")
 		case '!':
 			a.handlePaneListModalAction(ctx, m, "pane:break")
+		case 't':
+			a.handlePaneListModalAction(ctx, m, "pane:stack_new")
+		case 'S':
+			a.handlePaneListModalAction(ctx, m, "pane:stack_neighbor")
+		case 'u':
+			a.handlePaneListModalAction(ctx, m, "pane:unstack")
+		case ']':
+			a.handlePaneListModalAction(ctx, m, "pane:stack_next")
+		case '[':
+			a.handlePaneListModalAction(ctx, m, "pane:stack_prev")
 		case 'd', 'x':
 			a.handlePaneListModalAction(ctx, m, "pane:close")
 		default:
@@ -597,6 +607,89 @@ func (a *App) handlePaneListModalAction(ctx context.Context, m *state.ModalState
 			focusSelected()
 			a.state.Modal = nil
 			a.executeBinding(ctx, config.Binding{Action: config.ActionBreakPane})
+		} else {
+			a.state.Modal = nil
+		}
+	case "pane:stack_new":
+		if focusSelected() {
+			a.state.Modal = nil
+			a.stackFocused(ctx, nil, "")
+		} else {
+			a.state.Modal = nil
+		}
+	case "pane:stack_neighbor":
+		if tab != nil && tab.Layout != nil && len(paneIDs) > 1 && m.Selected >= 0 && m.Selected < len(paneIDs) {
+			incoming := paneIDs[m.Selected]
+			var target layout.PaneID
+			for _, dir := range []layout.NavDir{layout.NavLeft, layout.NavRight, layout.NavUp, layout.NavDown} {
+				if nb, ok := layout.FindNeighborInRects(a.geom.Panes, incoming, dir); ok && !state.IsDockPaneID(nb) && tab.Layout.Contains(nb) {
+					target = nb
+					break
+				}
+			}
+			if target == 0 {
+				// Fall back to first pane in another tile.
+				peers, _ := tab.Layout.StackPeers(incoming)
+				inSame := func(id layout.PaneID) bool {
+					if id == incoming {
+						return true
+					}
+					for _, pid := range peers {
+						if pid == id {
+							return true
+						}
+					}
+					return false
+				}
+				for _, pid := range paneIDs {
+					if !inSame(pid) {
+						target = pid
+						break
+					}
+				}
+			}
+			a.state.Modal = nil
+			if target != 0 && a.state.StackPaneOnto(tab, target, incoming) {
+				a.returnFocusToTerminal()
+				a.recomputeAndSync(ctx)
+			}
+		} else {
+			a.state.Modal = nil
+		}
+	case "pane:unstack":
+		if tab != nil && tab.Layout != nil && m.Selected >= 0 && m.Selected < len(paneIDs) {
+			id := paneIDs[m.Selected]
+			a.state.Modal = nil
+			if a.state.UnstackPane(tab, id, layout.SplitVertical) {
+				a.returnFocusToTerminal()
+				a.recomputeAndSync(ctx)
+			}
+		} else {
+			a.state.Modal = nil
+		}
+	case "pane:stack_next":
+		if tab != nil && tab.Layout != nil && m.Selected >= 0 && m.Selected < len(paneIDs) {
+			next := tab.Layout.CycleStack(paneIDs[m.Selected], 1)
+			a.state.Modal = nil
+			if next != 0 {
+				a.returnFocusToTerminal()
+				a.state.MarkFocusedSeen()
+				a.state.StateDirty = true
+				a.recomputeAndSync(ctx)
+			}
+		} else {
+			a.state.Modal = nil
+		}
+	case "pane:stack_prev":
+		if tab != nil && tab.Layout != nil && m.Selected >= 0 && m.Selected < len(paneIDs) {
+			prev := tab.Layout.CycleStack(paneIDs[m.Selected], -1)
+			a.state.Modal = nil
+			if prev != 0 {
+				a.returnFocusToTerminal()
+				a.state.MarkFocusedSeen()
+				a.state.StateDirty = true
+				a.recomputeAndSync(ctx)
+			}
 		} else {
 			a.state.Modal = nil
 		}

@@ -30,6 +30,12 @@ type WidgetToggleHit struct {
 	Rect layout.Rect
 }
 
+// PaneStackTabHit records a clickable mini-tab on a stacked PaneRect header.
+type PaneStackTabHit struct {
+	PaneID layout.PaneID
+	Rect   layout.Rect
+}
+
 // TabHit maps a tab pill in the tab bar to its tab index and screen rect.
 type TabHit struct {
 	TabIdx int
@@ -122,6 +128,7 @@ type ViewGeometry struct {
 	Panes          []layout.PaneRect
 	PaneHeaderHits []PaneHeaderHit
 	PaneActionHits []PaneActionHit
+	StackTabHits   []PaneStackTabHit
 	PaneInboxHits  []PaneInboxHit
 	WidgetPanes    map[layout.PaneID]*WidgetPaneGeometry
 	SplitBorders   []layout.SplitBorder

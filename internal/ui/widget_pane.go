@@ -390,7 +390,7 @@ func widgetPaneHeaderButtons(
 	boxed bool,
 	geom *ViewGeometry,
 ) (buttons string, startX int) {
-	if pane == nil || !pane.IsWidget() {
+	if pane == nil || (!pane.IsWidget() && len(pr.StackPanes) <= 1) {
 		return "", 0
 	}
 	zoomGlyph := '⤢'

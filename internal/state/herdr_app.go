@@ -568,12 +568,14 @@ func (s *AppState) AdoptLiveTerminal(t *hc.Terminal, herdrAppByMachine map[strin
 				}
 				if prevFocus != 0 && tab.Layout.Contains(prevFocus) {
 					tab.Layout.Focus = prevFocus
+					tab.Layout.SyncStackToFocus()
 				}
 				tab.Zoomed = prevZoom
 				s.StateDirty = true
 				return true, wi, ti, newID
 			}
 			tab.Layout.Focus = prevFocus
+			tab.Layout.SyncStackToFocus()
 		}
 	}
 
@@ -823,6 +825,7 @@ func (s *AppState) ReconcileAfterReconnect(live []hc.Terminal, herdrAppByMachine
 					tab.Layout.Focus = ids[0]
 				}
 			}
+			tab.Layout.SyncStackToFocus()
 			keptTabs = append(keptTabs, tab)
 		}
 		ws.Tabs = keptTabs

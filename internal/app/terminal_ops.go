@@ -932,6 +932,39 @@ func (a *App) splitFocused(ctx context.Context, dir layout.SplitDir, argv []stri
 	a.syncWhereLabels()
 }
 
+func (a *App) stackFocused(ctx context.Context, argv []string, line string) {
+	ws, tab, cur := a.state.FocusedPane()
+	if ws == nil || tab == nil || cur == nil {
+		return
+	}
+	if ws.SourceSpaceID == "" {
+		ws.SourceSpaceID = a.state.NewSharedSpaceID(ws.Machine)
+	}
+	if tab.SourceTabID == "" {
+		tab.SourceTabID = a.state.NewSharedTabID(ws.Machine)
+	}
+	cwd := ws.Cwd
+	if cur.LastKnownCwd != "" {
+		cwd = cur.LastKnownCwd
+	}
+	cols, rows := 80, 24
+	for _, pr := range a.geom.Panes {
+		if pr.IsFocused && !state.IsDockPaneID(pr.ID) {
+			cols = maxInt(10, pr.Inner.W)
+			rows = maxInt(4, pr.Inner.H)
+			break
+		}
+	}
+	t, err := a.spawnTerminalFor(ctx, cwd, ws.Machine, ws.SourceSpaceID, tab.SourceTabID, argv, line, cols, rows)
+	if err != nil {
+		a.reportRuntimeError("spawn", "stack failed: "+err.Error(), err, 4*time.Second)
+		return
+	}
+	a.state.StackNewPaneWithFocus(a.state.ActiveWorkspace, ws.ActiveTab, cur.ID, t.Address, true)
+	a.recomputeAndSync(ctx)
+	a.syncWhereLabels()
+}
+
 func (a *App) killTerminalsForClose(addrs []string, syncKill bool) {
 	if len(addrs) == 0 {
 		return

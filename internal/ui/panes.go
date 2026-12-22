@@ -890,7 +890,9 @@ func paneInboxBadgeLayout(
 	cycleRect layout.Rect,
 	boxed bool,
 ) (badge string, rect layout.Rect) {
-	if st == nil || pane == nil || pane.IsWidget() || pane.TerminalAddr == "" {
+	// Stacked tiles render per-member [✉ N] badges inside drawStackMiniTabs,
+	// so skip the tile-level badge here to avoid overlapping ⤢ ⋮ × controls.
+	if st == nil || pane == nil || pane.IsWidget() || pane.TerminalAddr == "" || len(pr.StackPanes) > 1 {
 		return "", layout.Rect{}
 	}
 	qCount := st.TerminalQueuedCount(pane.TerminalAddr)
@@ -1197,15 +1199,15 @@ func renderPaneBoxFrame(
 			leftCol++
 		}
 
-		// Right-aligned: widget action controls (⤢ ⋮ ×) for PaneWidget, or working timer/model/ID for terminals.
+		// Right-aligned: widget/stack action controls (⤢ ⋮ ×) for PaneWidget or stacked tiles, else working timer/model/ID.
 		var rightText string
 		var widgetBtns string
 		var widgetBtnStart int
-		if pane.IsWidget() {
+		isStack := len(pr.StackPanes) > 1
+		if pane.IsWidget() || isStack {
 			widgetBtns, widgetBtnStart = widgetPaneHeaderButtons(pane, tab, pr, true, geom)
 			if widgetBtns != "" {
 				rightText = widgetBtns
-				_ = widgetBtnStart
 			}
 		} else {
 			rightText = paneRightBadgeText(st, pane, word, title, addr, maxCol-leftCol-8, geom.IsMobile, now)
@@ -1216,58 +1218,63 @@ func renderPaneBoxFrame(
 			titleLimit = maxCol - rw - 1
 		}
 
-		// Centered title segment: " <title> ▾ " on focused pane, " <title> " on unfocused panes.
-		leftMin := leftCol + 1
-		availSeg := titleLimit - leftMin
-		if availSeg >= 4 {
-			prefixW := 1 // leading space
-			suffix := " "
-			if pr.IsFocused {
-				suffix = " ▾ "
-			}
-			suffixW := runewidth.StringWidth(suffix)
-			if availSeg < prefixW+suffixW+2 {
-				suffix = " "
-				suffixW = 1
-			}
-			availName := availSeg - prefixW - suffixW
-			if availName > 0 {
-				shown := title
-				if runewidth.StringWidth(shown) > availName {
-					shown = truncateRunewidth(shown, availName)
+		if isStack {
+			// Render clickable mini-tabs for every member sharing this Stack tile.
+			drawStackMiniTabs(&topLB, 2, titleLimit, st, tab, pr, geom, paneFocused, broadcasting, paneBg, cfg, pal, now)
+		} else {
+			// Centered title segment: " <title> ▾ " on focused pane, " <title> " on unfocused panes.
+			leftMin := leftCol + 1
+			availSeg := titleLimit - leftMin
+			if availSeg >= 4 {
+				prefixW := 1 // leading space
+				suffix := " "
+				if pr.IsFocused {
+					suffix = " ▾ "
 				}
-				shownW := runewidth.StringWidth(shown)
-				segW := prefixW + shownW + suffixW
+				suffixW := runewidth.StringWidth(suffix)
+				if availSeg < prefixW+suffixW+2 {
+					suffix = " "
+					suffixW = 1
+				}
+				availName := availSeg - prefixW - suffixW
+				if availName > 0 {
+					shown := title
+					if runewidth.StringWidth(shown) > availName {
+						shown = truncateRunewidth(shown, availName)
+					}
+					shownW := runewidth.StringWidth(shown)
+					segW := prefixW + shownW + suffixW
 
-				startX := (r.W - segW) / 2
-				if startX+segW > titleLimit {
-					startX = titleLimit - segW
-				}
-				if startX < leftMin {
-					startX = leftMin
-				}
+					startX := (r.W - segW) / 2
+					if startX+segW > titleLimit {
+						startX = titleLimit - segW
+					}
+					if startX < leftMin {
+						startX = leftMin
+					}
 
-				col := startX
-				topLB.setRune(col, ' ', padStyle)
-				col++
-				nameStyle := tcell.StyleDefault.Background(paneBg).Foreground(pal.Subtext0)
-				if paneFocused && pal.Focus != tcell.ColorDefault {
-					nameStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Focus).Bold(true)
-				} else if pr.IsFocused {
-					nameStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Text).Bold(true)
+					col := startX
+					topLB.setRune(col, ' ', padStyle)
+					col++
+					nameStyle := tcell.StyleDefault.Background(paneBg).Foreground(pal.Subtext0)
+					if paneFocused && pal.Focus != tcell.ColorDefault {
+						nameStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Focus).Bold(true)
+					} else if pr.IsFocused {
+						nameStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Text).Bold(true)
+					}
+					topLB.drawText(col, shownW, shown, nameStyle)
+					col += shownW
+					caretStyle := tcell.StyleDefault.Background(paneBg).Foreground(pal.Overlay1)
+					if paneFocused && pal.Focus != tcell.ColorDefault {
+						caretStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Focus)
+					}
+					topLB.drawText(col, suffixW, suffix, caretStyle)
 				}
-				topLB.drawText(col, shownW, shown, nameStyle)
-				col += shownW
-				caretStyle := tcell.StyleDefault.Background(paneBg).Foreground(pal.Overlay1)
-				if paneFocused && pal.Focus != tcell.ColorDefault {
-					caretStyle = tcell.StyleDefault.Background(paneBg).Foreground(pal.Focus)
-				}
-				topLB.drawText(col, suffixW, suffix, caretStyle)
 			}
 		}
 		if rw > 0 {
 			rCol := maxCol - rw
-			if pane.IsWidget() && widgetBtnStart > 0 {
+			if (pane.IsWidget() || isStack) && widgetBtnStart > 0 {
 				rCol = widgetBtnStart - r.X
 			}
 			topLB.drawText(rCol, rw, rightText, tcell.StyleDefault.Background(paneBg).Foreground(pal.Overlay1))
@@ -1408,9 +1415,10 @@ func renderPaneHeader(
 		}
 	}
 
-	// Right-aligned: widget action controls (⤢ ⋮ ×) for PaneWidget, or working timer/model/ID for terminals.
+	// Right-aligned: widget/stack action controls (⤢ ⋮ ×) for PaneWidget or stacked tiles, else working timer/model/ID.
+	isStack := len(pr.StackPanes) > 1
 	rightText := ""
-	if pane.IsWidget() {
+	if pane.IsWidget() || isStack {
 		rightText, _ = widgetPaneHeaderButtons(pane, tab, pr, false, geom)
 	} else {
 		rightText = paneRightBadgeText(st, pane, word, title, addr, maxCol-leftCol-6, geom.IsMobile, now)
@@ -1421,48 +1429,52 @@ func renderPaneHeader(
 		titleLimit = maxCol - rw
 	}
 
-	// Centered title segment: "<title> ▾" on focused pane, "<title>" on unfocused panes.
-	availSeg := titleLimit - leftCol
-	if availSeg >= 2 {
-		suffix := ""
-		if pr.IsFocused {
-			suffix = " ▾"
-		}
-		suffixW := runewidth.StringWidth(suffix)
-		if availSeg < suffixW+2 {
-			suffix = ""
-			suffixW = 0
-		}
-		availName := availSeg - suffixW
-		if availName > 0 {
-			shown := title
-			if runewidth.StringWidth(shown) > availName {
-				shown = truncateRunewidth(shown, availName)
+	if isStack {
+		drawStackMiniTabs(&lb, 2, titleLimit, st, tab, pr, geom, paneFocused, broadcasting, bg, cfg, pal, now)
+	} else {
+		// Centered title segment: "<title> ▾" on focused pane, "<title>" on unfocused panes.
+		availSeg := titleLimit - leftCol
+		if availSeg >= 2 {
+			suffix := ""
+			if pr.IsFocused {
+				suffix = " ▾"
 			}
-			shownW := runewidth.StringWidth(shown)
-			segW := shownW + suffixW
-
-			startX := (pr.Rect.W - segW) / 2
-			if startX+segW > titleLimit {
-				startX = titleLimit - segW
+			suffixW := runewidth.StringWidth(suffix)
+			if availSeg < suffixW+2 {
+				suffix = ""
+				suffixW = 0
 			}
-			if startX < leftCol {
-				startX = leftCol
-			}
-
-			nameStyle := baseStyle
-			if paneFocused && pal.Focus != tcell.ColorDefault {
-				nameStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Focus).Bold(true)
-			} else if pr.IsFocused {
-				nameStyle = nameStyle.Bold(true)
-			}
-			lb.drawText(startX, shownW, shown, nameStyle)
-			if suffixW > 0 {
-				caretStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1)
-				if paneFocused && pal.Focus != tcell.ColorDefault {
-					caretStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Focus)
+			availName := availSeg - suffixW
+			if availName > 0 {
+				shown := title
+				if runewidth.StringWidth(shown) > availName {
+					shown = truncateRunewidth(shown, availName)
 				}
-				lb.drawText(startX+shownW, suffixW, suffix, caretStyle)
+				shownW := runewidth.StringWidth(shown)
+				segW := shownW + suffixW
+
+				startX := (pr.Rect.W - segW) / 2
+				if startX+segW > titleLimit {
+					startX = titleLimit - segW
+				}
+				if startX < leftCol {
+					startX = leftCol
+				}
+
+				nameStyle := baseStyle
+				if paneFocused && pal.Focus != tcell.ColorDefault {
+					nameStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Focus).Bold(true)
+				} else if pr.IsFocused {
+					nameStyle = nameStyle.Bold(true)
+				}
+				lb.drawText(startX, shownW, shown, nameStyle)
+				if suffixW > 0 {
+					caretStyle := tcell.StyleDefault.Background(bg).Foreground(pal.Overlay1)
+					if paneFocused && pal.Focus != tcell.ColorDefault {
+						caretStyle = tcell.StyleDefault.Background(bg).Foreground(pal.Focus)
+					}
+					lb.drawText(startX+shownW, suffixW, suffix, caretStyle)
+				}
 			}
 		}
 	}
@@ -1480,6 +1492,210 @@ func renderPaneHeader(
 	}
 	lb.flush(screen, pr.Rect.X, pr.Rect.Y)
 	_ = pvt
+}
+
+// drawStackMiniTabs draws compact clickable mini-tabs across [startCol, endCol) for a Stack tile
+// (showing status dot / widget icon, truncated title, and optional [✉ N] badge per member).
+func drawStackMiniTabs(
+	lb *lineBuf,
+	startCol, endCol int,
+	st *state.AppState,
+	tab *state.Tab,
+	pr layout.PaneRect,
+	geom *ViewGeometry,
+	paneFocused, broadcasting bool,
+	bg tcell.Color,
+	cfg config.Config,
+	pal config.Palette,
+	now time.Time,
+) {
+	n := len(pr.StackPanes)
+	if n <= 1 || endCol-startCol < 6 || tab == nil {
+		return
+	}
+	avail := endCol - startCol
+	type stackTabSpec struct {
+		sid      layout.PaneID
+		isAct    bool
+		title    string
+		qBadge   string
+		qW       int
+		iconRune rune
+		iconCol  tcell.Color
+		natW     int
+	}
+	specs := make([]stackTabSpec, 0, n)
+	for i, sid := range pr.StackPanes {
+		sp := tab.Panes[sid]
+		if sp == nil {
+			continue
+		}
+		isAct := i == pr.StackActive
+		_, title, word, addr := buildPaneTitleInfo(st, tab, sp, pr.IsFocused && isAct, broadcasting, geom.IsMobile)
+		if title == "" {
+			if sp.IsWidget() {
+				title = state.WidgetTitle(sp.Widget)
+			} else if addr != "" {
+				title = addr
+			} else {
+				title = fmt.Sprintf("p%d", sid)
+			}
+		}
+		qBadge := ""
+		if !sp.IsWidget() && addr != "" {
+			if qn := st.TerminalQueuedCount(addr); qn > 0 {
+				qBadge = fmt.Sprintf(" [✉ %d]", qn)
+			}
+		}
+		iconRune := rune(0)
+		iconCol := pal.Overlay1
+		if sp.IsWidget() {
+			iconRune = state.WidgetIcon(sp.Widget)
+			iconCol = pal.Accent
+		} else {
+			iconRune, iconCol = StatusDotForWordAt(word, false, cfg.StatusIndicators, cfg.AnimateSpinner, pal, now)
+			if word == "" && sp.PendingResume != nil {
+				iconRune, iconCol = '↻', pal.Yellow
+			}
+		}
+		qW := runewidth.StringWidth(qBadge)
+		specs = append(specs, stackTabSpec{
+			sid:      sid,
+			isAct:    isAct,
+			title:    title,
+			qBadge:   qBadge,
+			qW:       qW,
+			iconRune: iconRune,
+			iconCol:  iconCol,
+			natW:     4 + runewidth.StringWidth(title) + qW,
+		})
+	}
+	if len(specs) == 0 {
+		return
+	}
+	// Allocate natural width to each tab when everything fits; otherwise shrink the widest tabs first
+	// so short tabs (e.g. "Files") never starve long tabs (e.g. "Shell · agent-two [✉ 2]").
+	budgets := make([]int, len(specs))
+	total := len(specs) - 1 // 1-col separator between tabs
+	for i, sp := range specs {
+		budgets[i] = sp.natW
+		total += sp.natW
+	}
+	for total > avail {
+		maxIdx := -1
+		maxB := 3
+		for i, b := range budgets {
+			if b > maxB {
+				maxB = b
+				maxIdx = i
+			}
+		}
+		if maxIdx < 0 {
+			break
+		}
+		budgets[maxIdx]--
+		total--
+	}
+	col := startCol
+	for i, sp := range specs {
+		if i > 0 {
+			if col+1 >= endCol {
+				break
+			}
+			lb.setRune(col, ' ', tcell.StyleDefault.Background(bg))
+			col++
+		}
+		sid := sp.sid
+		isAct := sp.isAct
+		title := sp.title
+		qBadge := sp.qBadge
+		qW := sp.qW
+		iconRune := sp.iconRune
+		iconCol := sp.iconCol
+		perTabMax := budgets[i]
+
+		// Tab format: " <icon> <title>[✉ N] "
+		fixedW := 4 + qW // lead ' ' + icon + ' ' + trail ' '
+		maxTitleW := perTabMax - fixedW
+		if rem := endCol - col - fixedW; rem < maxTitleW {
+			maxTitleW = rem
+		}
+		if maxTitleW < 1 {
+			// Very narrow: drop queued badge so tab title/icon stays clickable.
+			qBadge = ""
+			qW = 0
+			fixedW = 4
+			maxTitleW = minInt(perTabMax-fixedW, endCol-col-fixedW)
+		}
+		if maxTitleW < 1 && endCol-col >= 3 {
+			// Ultra narrow: icon-only pill.
+			maxTitleW = 0
+		}
+		if col+3 > endCol {
+			break
+		}
+		shownTitle := ""
+		if maxTitleW > 0 {
+			shownTitle = truncateRunewidth(title, maxTitleW)
+		}
+		tabText := fmt.Sprintf(" %c %s%s ", iconRune, shownTitle, qBadge)
+		if shownTitle == "" && qBadge == "" {
+			tabText = fmt.Sprintf(" %c ", iconRune)
+		}
+		tw := runewidth.StringWidth(tabText)
+		if col+tw > endCol {
+			break
+		}
+
+		tabBg := bg
+		tabFg := pal.Overlay1
+		bold := false
+		if isAct {
+			if paneFocused && pal.Focus != tcell.ColorDefault {
+				tabBg = pal.Focus
+				tabFg = pal.FocusFg
+				iconCol = pal.FocusFg
+			} else if pr.IsFocused {
+				tabBg = m3SurfaceBg(pal, pal.Surface1, pal.SurfaceHigh)
+				tabFg = pal.Text
+			} else {
+				tabBg = m3SurfaceBg(pal, pal.Surface0, pal.Surface)
+				tabFg = pal.Text
+			}
+			bold = true
+		}
+		style := tcell.StyleDefault.Background(tabBg).Foreground(tabFg)
+		if bold {
+			style = style.Bold(true)
+		}
+		lb.setRune(col, ' ', style)
+		lb.setRune(col+1, iconRune, tcell.StyleDefault.Background(tabBg).Foreground(iconCol))
+		if shownTitle != "" || qBadge != "" {
+			lb.setRune(col+2, ' ', style)
+			tx := col + 3
+			sw := runewidth.StringWidth(shownTitle)
+			if sw > 0 {
+				lb.drawText(tx, sw, shownTitle, style)
+				tx += sw
+			}
+			if qW > 0 {
+				qFg := pal.Yellow
+				if isAct && paneFocused && pal.Focus != tcell.ColorDefault {
+					qFg = pal.FocusFg
+				}
+				lb.drawText(tx, qW, qBadge, tcell.StyleDefault.Background(tabBg).Foreground(qFg).Bold(true))
+				tx += qW
+			}
+			lb.setRune(tx, ' ', style)
+		} else {
+			lb.setRune(col+2, ' ', style)
+		}
+		geom.StackTabHits = append(geom.StackTabHits, PaneStackTabHit{
+			PaneID: sid,
+			Rect:   layout.Rect{X: pr.Rect.X + col, Y: pr.Rect.Y, W: tw, H: 1},
+		})
+		col += tw
+	}
 }
 
 func renderScrollbar(screen tcell.Screen, x, y, h, sbLen, scrollOff int, pal config.Palette) {

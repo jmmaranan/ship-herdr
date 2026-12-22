@@ -966,6 +966,10 @@ func (a *App) handleControlDo(ctx context.Context, req control.Request) control.
 			"focused":   focus,
 		}}
 
+	case "pane.stack":
+		return a.ctrlPaneStack(ctx, args, resolvePane)
+	case "pane.unstack":
+		return a.ctrlPaneUnstack(ctx, args, resolvePane)
 	case "pane.join":
 		srcTarget := strings.TrimSpace(argString(args, "source"))
 		if srcTarget == "" {
@@ -1835,8 +1839,10 @@ func (a *App) ctrlPaneSplit(
 		dir = layout.SplitVertical
 	case "horizontal", "h", "down", "d":
 		dir = layout.SplitHorizontal
+	case "stack":
+		dir = layout.SplitVertical
 	default:
-		return control.Response{OK: false, Error: fmt.Sprintf("invalid split direction %q (want vertical/right or horizontal/down)", dirRaw)}
+		return control.Response{OK: false, Error: fmt.Sprintf("invalid split direction %q (want vertical/right, horizontal/down, or stack)", dirRaw)}
 	}
 	loc, targetPane, err := resolvePane()
 	if err != nil {
@@ -1874,6 +1880,11 @@ func (a *App) ctrlPaneSplit(
 		rows = maxInt(4, dh/2)
 	}
 	focus := argBool(args, "focus", true)
+	isStack := argBool(args, "stack", false) || dirRaw == "stack"
+	if isStack {
+		cols = maxInt(10, dw)
+		rows = maxInt(4, dh)
+	}
 	if rawWidget := strings.TrimSpace(argString(args, "widget")); rawWidget != "" {
 		wk, ok := state.ParseWidgetKind(rawWidget)
 		if !ok {
@@ -1882,7 +1893,12 @@ func (a *App) ctrlPaneSplit(
 		if len(argStringSlice(args, "argv")) > 0 || strings.TrimSpace(argString(args, "model")) != "" || strings.TrimSpace(argString(args, "task")) != "" || argBool(args, "wrap_agent", false) {
 			return control.Response{OK: false, Error: "widget splits cannot be combined with argv, model, task, or wrap_agent"}
 		}
-		newPane := a.state.SplitWidgetPaneWithFocus(loc.WorkspaceIdx, loc.TabIdx, targetPane.ID, dir, wk, focus)
+		var newPane *state.Pane
+		if isStack {
+			newPane = a.state.StackNewWidgetWithFocus(loc.WorkspaceIdx, loc.TabIdx, targetPane.ID, wk, focus)
+		} else {
+			newPane = a.state.SplitWidgetPaneWithFocus(loc.WorkspaceIdx, loc.TabIdx, targetPane.ID, dir, wk, focus)
+		}
 		if newPane == nil {
 			return control.Response{OK: false, Error: "failed to split widget pane"}
 		}
@@ -1892,6 +1908,10 @@ func (a *App) ctrlPaneSplit(
 		if focus || (loc.WorkspaceIdx == a.state.ActiveWorkspace && loc.TabIdx == ws.ActiveTab) {
 			a.recomputeAndSync(ctx)
 		}
+		outDir := string(dir)
+		if isStack {
+			outDir = "stack"
+		}
 		return control.Response{
 			OK: true,
 			Data: map[string]any{
@@ -1900,7 +1920,8 @@ func (a *App) ctrlPaneSplit(
 				"pane":      fmt.Sprintf("p%d", newPane.ID),
 				"kind":      string(state.PaneWidget),
 				"widget":    string(wk),
-				"direction": string(dir),
+				"direction": outDir,
+				"stack":     isStack,
 				"focused":   focus,
 			},
 		}
@@ -1914,7 +1935,12 @@ func (a *App) ctrlPaneSplit(
 	if err != nil {
 		return control.Response{OK: false, Error: "spawn split terminal failed: " + err.Error()}
 	}
-	newPane := a.state.SplitPaneWithFocus(loc.WorkspaceIdx, loc.TabIdx, targetPane.ID, dir, t.Address, focus)
+	var newPane *state.Pane
+	if isStack {
+		newPane = a.state.StackNewPaneWithFocus(loc.WorkspaceIdx, loc.TabIdx, targetPane.ID, t.Address, focus)
+	} else {
+		newPane = a.state.SplitPaneWithFocus(loc.WorkspaceIdx, loc.TabIdx, targetPane.ID, dir, t.Address, focus)
+	}
 	if newPane == nil {
 		return control.Response{OK: false, Error: "failed to split pane"}
 	}
@@ -1923,6 +1949,10 @@ func (a *App) ctrlPaneSplit(
 		a.recomputeAndSync(ctx)
 	}
 	a.syncWhereLabels()
+	outDir := string(dir)
+	if isStack {
+		outDir = "stack"
+	}
 	return control.Response{
 		OK: true,
 		Data: map[string]any{
@@ -1930,8 +1960,108 @@ func (a *App) ctrlPaneSplit(
 			"tab":       tab.ID,
 			"pane":      fmt.Sprintf("p%d", newPane.ID),
 			"terminal":  t.Address,
-			"direction": string(dir),
+			"direction": outDir,
+			"stack":     isStack,
 			"focused":   focus,
+		},
+	}
+}
+
+func (a *App) ctrlPaneStack(
+	ctx context.Context,
+	args map[string]any,
+	resolvePane func() (state.PaneLocation, *state.Pane, error),
+) control.Response {
+	loc, incomingPane, err := resolvePane()
+	if err != nil {
+		return control.Response{OK: false, Error: err.Error()}
+	}
+	ws := a.state.Workspaces[loc.WorkspaceIdx]
+	tab := ws.Tabs[loc.TabIdx]
+	if tab == nil || tab.Layout == nil {
+		return control.Response{OK: false, Error: "no active tab layout"}
+	}
+	var targetID layout.PaneID
+	if tgtRaw := strings.TrimSpace(argString(args, "target")); tgtRaw != "" {
+		tLoc, tPane, ok := a.state.ResolvePaneTarget(tgtRaw)
+		if !ok || tPane == nil {
+			return control.Response{OK: false, Error: fmt.Sprintf("target pane %q not found", tgtRaw)}
+		}
+		if tLoc.WorkspaceIdx != loc.WorkspaceIdx || tLoc.TabIdx != loc.TabIdx {
+			return control.Response{OK: false, Error: "target pane must be in the same tab (use pane.join first)"}
+		}
+		targetID = tPane.ID
+	} else {
+		for _, dir := range []layout.NavDir{layout.NavLeft, layout.NavRight, layout.NavUp, layout.NavDown} {
+			if nb, ok := layout.FindNeighborInRects(a.geom.Panes, incomingPane.ID, dir); ok && !state.IsDockPaneID(nb) && tab.Layout.Contains(nb) {
+				targetID = nb
+				break
+			}
+		}
+		if targetID == 0 {
+			for _, pid := range tab.Layout.PaneIDs() {
+				if pid != incomingPane.ID {
+					targetID = pid
+					break
+				}
+			}
+		}
+	}
+	defaultFocus := tab.Layout.Focus == incomingPane.ID
+	focus := argBool(args, "focus", defaultFocus)
+	if targetID == 0 || !a.state.StackPaneOntoWithFocus(tab, targetID, incomingPane.ID, focus) {
+		return control.Response{OK: false, Error: "cannot stack pane onto target"}
+	}
+	a.recomputeAndSync(ctx)
+	peers, active := tab.Layout.StackPeers(incomingPane.ID)
+	return control.Response{
+		OK: true,
+		Data: map[string]any{
+			"workspace": ws.ID,
+			"tab":       tab.ID,
+			"pane":      fmt.Sprintf("p%d", incomingPane.ID),
+			"target":    fmt.Sprintf("p%d", targetID),
+			"stack_len": len(peers),
+			"active":    active,
+			"focused":   tab.Layout.Focus == incomingPane.ID,
+		},
+	}
+}
+
+func (a *App) ctrlPaneUnstack(
+	ctx context.Context,
+	args map[string]any,
+	resolvePane func() (state.PaneLocation, *state.Pane, error),
+) control.Response {
+	loc, pane, err := resolvePane()
+	if err != nil {
+		return control.Response{OK: false, Error: err.Error()}
+	}
+	dir := layout.SplitVertical
+	switch strings.ToLower(strings.TrimSpace(argString(args, "direction"))) {
+	case "", "v", "vert", "vertical", "right":
+		dir = layout.SplitVertical
+	case "h", "horiz", "horizontal", "down":
+		dir = layout.SplitHorizontal
+	default:
+		return control.Response{OK: false, Error: "invalid direction (want vertical|horizontal)"}
+	}
+	ws := a.state.Workspaces[loc.WorkspaceIdx]
+	tab := ws.Tabs[loc.TabIdx]
+	defaultFocus := tab != nil && tab.Layout != nil && tab.Layout.Focus == pane.ID
+	focus := argBool(args, "focus", defaultFocus)
+	if !a.state.UnstackPaneWithFocus(tab, pane.ID, dir, focus) {
+		return control.Response{OK: false, Error: "pane is not inside a multi-pane stack"}
+	}
+	a.recomputeAndSync(ctx)
+	return control.Response{
+		OK: true,
+		Data: map[string]any{
+			"workspace": ws.ID,
+			"tab":       tab.ID,
+			"pane":      fmt.Sprintf("p%d", pane.ID),
+			"direction": string(dir),
+			"focused":   tab.Layout.Focus == pane.ID,
 		},
 	}
 }

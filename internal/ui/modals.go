@@ -435,6 +435,175 @@ func drawModalActionBar(
 	}
 }
 
+func modalFooterBarLayoutMulti(inner layout.Rect, minBodyH, numRows int) (barH, ruleY, barStartY int) {
+	if numRows <= 1 {
+		return modalFooterBarLayout(inner, minBodyH)
+	}
+	if inner.H >= minBodyH+numRows+2 {
+		barStartY = inner.Y + inner.H - numRows
+		return numRows + 2, barStartY - 2, barStartY
+	}
+	if inner.H >= minBodyH+numRows+1 {
+		barStartY = inner.Y + inner.H - numRows
+		return numRows + 1, barStartY - 1, barStartY
+	}
+	if inner.H >= numRows+1 {
+		barStartY = inner.Y + inner.H - numRows
+		return numRows, -1, barStartY
+	}
+	if inner.H >= 2 {
+		return numRows, -1, maxInt(inner.Y, inner.Y+inner.H-numRows)
+	}
+	return 0, -1, -1
+}
+
+func layoutWrappedModalActionBar(
+	innerW int,
+	desktopCtrl bool,
+	buttons []modalActionBtn,
+) (rows [][]modalActionBtn, dismiss *modalActionBtn, autoCompact bool) {
+	if innerW <= 0 || len(buttons) == 0 {
+		return nil, nil, false
+	}
+	wrap := func(compact bool) ([][]modalActionBtn, *modalActionBtn) {
+		mg := ModalGeometry{DesktopCtrl: desktopCtrl}
+		chipW := func(c HotkeyChip) int {
+			if compact {
+				c.Compact = true
+			}
+			return modalChip(mg, c).Width()
+		}
+		var dis *modalActionBtn
+		rest := buttons
+		if n := len(buttons); n > 0 && isModalDismissID(buttons[n-1].id) {
+			d := buttons[n-1]
+			dis = &d
+			rest = buttons[:n-1]
+		}
+		var out [][]modalActionBtn
+		var cur []modalActionBtn
+		curW := 0
+		for _, b := range rest {
+			cw := chipW(b.chip)
+			if cw <= 0 {
+				continue
+			}
+			need := cw
+			if len(cur) > 0 {
+				need++
+			}
+			if len(cur) > 0 && curW+need > innerW {
+				out = append(out, cur)
+				cur = []modalActionBtn{b}
+				curW = cw
+			} else {
+				cur = append(cur, b)
+				curW += need
+			}
+		}
+		if len(cur) > 0 {
+			out = append(out, cur)
+		}
+		if dis != nil {
+			dw := chipW(dis.chip)
+			if len(out) == 0 {
+				out = [][]modalActionBtn{nil}
+			} else {
+				lastW := 0
+				for i, b := range out[len(out)-1] {
+					if i > 0 {
+						lastW++
+					}
+					lastW += chipW(b.chip)
+				}
+				if lastW > 0 && lastW+1+dw > innerW {
+					out = append(out, nil)
+				}
+			}
+		}
+		return out, dis
+	}
+	rows, dismiss = wrap(false)
+	// Compact chips on narrow/mobile screens when wrapping would otherwise eat too much vertical list space.
+	if !desktopCtrl && len(rows) > 2 {
+		cRows, cDis := wrap(true)
+		if len(cRows) < len(rows) {
+			return cRows, cDis, true
+		}
+	}
+	return rows, dismiss, false
+}
+
+// drawWrappedModalActionBar renders action chips across as many rows as needed so no button is
+// silently clipped off the right edge, pinning the trailing dismiss chip to the bottom-right corner.
+func drawWrappedModalActionBar(
+	screen tcell.Screen,
+	inner layout.Rect,
+	ruleY, barStartY int,
+	pal config.Palette,
+	mg *ModalGeometry,
+	buttons []modalActionBtn,
+) {
+	bg := modalBodyBg(pal)
+	if ruleY >= inner.Y && ruleY < inner.Y+inner.H {
+		for x := inner.X; x < inner.X+inner.W; x++ {
+			screen.SetContent(x, ruleY, '─', nil, tcell.StyleDefault.Background(bg).Foreground(pal.Surface1))
+		}
+	}
+	if barStartY < inner.Y || barStartY >= inner.Y+inner.H {
+		return
+	}
+	desktopCtrl := false
+	if mg != nil {
+		desktopCtrl = mg.DesktopCtrl
+	}
+	rows, dismiss, autoCompact := layoutWrappedModalActionBar(inner.W, desktopCtrl, buttons)
+	chipFor := func(c HotkeyChip) HotkeyChip {
+		if autoCompact {
+			c.Compact = true
+		}
+		return c
+	}
+	maxX := inner.X + inner.W
+	for ri, row := range rows {
+		y := barStartY + ri
+		if y < inner.Y || y >= inner.Y+inner.H {
+			break
+		}
+		rowMaxX := maxX
+		if ri == len(rows)-1 && dismiss != nil {
+			dChip := chipFor(dismiss.chip)
+			resolved := dChip
+			if mg != nil {
+				resolved = modalChip(*mg, resolved)
+			}
+			if cw := resolved.Width(); cw > 0 && rowMaxX-cw >= inner.X {
+				dismissX := rowMaxX - cw
+				drawModalHotkeyChip(screen, dismissX, y, rowMaxX, dChip, pal, dismiss.id, mg)
+				rowMaxX = dismissX - 1
+			}
+		}
+		bx := inner.X
+		for _, b := range row {
+			c := chipFor(b.chip)
+			resolved := c
+			if mg != nil {
+				resolved = modalChip(*mg, resolved)
+			}
+			cw := resolved.Width()
+			if cw <= 0 {
+				continue
+			}
+			if bx > inner.X && bx+cw > rowMaxX {
+				break
+			}
+			if drawn := drawModalHotkeyChip(screen, bx, y, rowMaxX, c, pal, b.id, mg); drawn > 0 {
+				bx += drawn + 1
+			}
+		}
+	}
+}
+
 func renderInputModal(
 	screen tcell.Screen,
 	full layout.Rect,

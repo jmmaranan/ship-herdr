@@ -648,6 +648,141 @@ func (s *AppState) SplitWidgetPaneWithFocus(wsIdx, tabIdx int, targetPane layout
 	return pane
 }
 
+// StackNewPaneWithFocus adds a new terminal pane onto targetPane's tile as a stack tab.
+func (s *AppState) StackNewPaneWithFocus(wsIdx, tabIdx int, targetPane layout.PaneID, termAddr string, focus bool) *Pane {
+	if wsIdx < 0 || wsIdx >= len(s.Workspaces) {
+		return nil
+	}
+	ws := s.Workspaces[wsIdx]
+	if tabIdx < 0 || tabIdx >= len(ws.Tabs) {
+		return nil
+	}
+	tab := ws.Tabs[tabIdx]
+	if tab == nil || tab.Layout == nil {
+		return nil
+	}
+	if targetPane == 0 || !tab.Layout.Contains(targetPane) {
+		targetPane = tab.Layout.Focus
+	}
+	cur := tab.Panes[targetPane]
+	if focus {
+		s.recordLastFocused()
+	}
+	newID := tab.Layout.AddToStack(targetPane)
+	if newID == 0 {
+		return nil
+	}
+	cwd := ws.Cwd
+	if cur != nil && cur.LastKnownCwd != "" {
+		cwd = cur.LastKnownCwd
+	}
+	pane := &Pane{
+		ID:           newID,
+		Kind:         PaneTerminal,
+		TerminalAddr: termAddr,
+		LastKnownCwd: cwd,
+	}
+	tab.Panes[newID] = pane
+	if focus {
+		s.ActiveWorkspace = wsIdx
+		s.SelectedWorkspace = wsIdx
+		ws.ActiveTab = tabIdx
+		tab.Layout.SetFocus(newID)
+		s.RecordLastTerminalFocused()
+	}
+	s.StateDirty = true
+	return pane
+}
+
+// StackNewWidgetWithFocus adds a new PaneWidget onto targetPane's tile as a stack tab.
+func (s *AppState) StackNewWidgetWithFocus(wsIdx, tabIdx int, targetPane layout.PaneID, widget WidgetKind, focus bool) *Pane {
+	if wsIdx < 0 || wsIdx >= len(s.Workspaces) {
+		return nil
+	}
+	wk, ok := ParseWidgetKind(string(widget))
+	if !ok {
+		return nil
+	}
+	ws := s.Workspaces[wsIdx]
+	if tabIdx < 0 || tabIdx >= len(ws.Tabs) {
+		return nil
+	}
+	tab := ws.Tabs[tabIdx]
+	if tab == nil || tab.Layout == nil {
+		return nil
+	}
+	if targetPane == 0 || !tab.Layout.Contains(targetPane) {
+		targetPane = tab.Layout.Focus
+	}
+	cur := tab.Panes[targetPane]
+	if focus {
+		s.recordLastFocused()
+	}
+	newID := tab.Layout.AddToStack(targetPane)
+	if newID == 0 {
+		return nil
+	}
+	cwd := ws.Cwd
+	if cur != nil && cur.LastKnownCwd != "" {
+		cwd = cur.LastKnownCwd
+	}
+	pane := &Pane{
+		ID:           newID,
+		Kind:         PaneWidget,
+		Widget:       wk,
+		LastKnownCwd: cwd,
+	}
+	tab.Panes[newID] = pane
+	if focus {
+		s.ActiveWorkspace = wsIdx
+		s.SelectedWorkspace = wsIdx
+		ws.ActiveTab = tabIdx
+		tab.Layout.SetFocus(newID)
+	}
+	s.StateDirty = true
+	return pane
+}
+
+// StackPaneOnto stacks existing incoming pane onto target pane's tile inside tab.
+// StackPaneOnto moves an existing pane (incoming) into target's Stack tile inside tab and focuses it.
+func (s *AppState) StackPaneOnto(tab *Tab, target, incoming layout.PaneID) bool {
+	return s.StackPaneOntoWithFocus(tab, target, incoming, true)
+}
+
+// StackPaneOntoWithFocus moves an existing pane (incoming) into target's Stack tile inside tab.
+func (s *AppState) StackPaneOntoWithFocus(tab *Tab, target, incoming layout.PaneID, focus bool) bool {
+	if tab == nil || tab.Layout == nil {
+		return false
+	}
+	if !tab.Layout.StackWithFocus(target, incoming, focus) {
+		return false
+	}
+	if focus {
+		if fp := tab.Panes[incoming]; fp != nil && fp.IsTerminal() {
+			s.RecordLastTerminalFocused()
+		}
+	}
+	s.StateDirty = true
+	return true
+}
+
+// UnstackPane pulls id out of its Stack node into a sibling split in dir inside tab and focuses it.
+func (s *AppState) UnstackPane(tab *Tab, id layout.PaneID, dir layout.SplitDir) bool {
+	return s.UnstackPaneWithFocus(tab, id, dir, true)
+}
+
+// UnstackPaneWithFocus pulls id out of its Stack node into a sibling split in dir inside tab.
+func (s *AppState) UnstackPaneWithFocus(tab *Tab, id layout.PaneID, dir layout.SplitDir, focus bool) bool {
+	if tab == nil || tab.Layout == nil {
+		return false
+	}
+	if !tab.Layout.UnstackPaneWithFocus(id, dir, focus) {
+		return false
+	}
+	s.StateDirty = true
+	return true
+}
+
 // CloseFocusedPane closes the focused pane (or its tab/workspace if it was the last pane).
 // Returns the closed pane's TerminalAddr so the caller can decide whether to kill it.
 func (s *AppState) CloseFocusedPane() (closedAddr string, closed bool) {

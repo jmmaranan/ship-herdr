@@ -88,7 +88,7 @@ func (l *TileLayout) InsertPane(target, newID PaneID, dir SplitDir, ratio float6
 }
 
 // ApplyPreset rearranges the BSP split tree according to a named layout preset while preserving
-// every PaneID losslessly and keeping Focus on the same PaneID.
+// every PaneID and Stack tile unit losslessly and keeping Focus on the same PaneID.
 func (l *TileLayout) ApplyPreset(raw string) (string, bool) {
 	canonical, ok := NormalizePreset(raw)
 	if !ok || l == nil || l.Root == nil {
@@ -102,47 +102,70 @@ func (l *TileLayout) ApplyPreset(raw string) (string, bool) {
 	if !l.Contains(focus) {
 		focus = ids[0]
 	}
+	tiles := collectTileNodes(l.Root)
 
 	switch canonical {
 	case PresetEqualize:
 		equalizeTree(l.Root)
 		l.Focus = focus
+		l.SyncStackToFocus()
 		return canonical, true
 	case PresetRotateSplits:
 		rotateTree(l.Root)
 		l.Focus = focus
+		l.SyncStackToFocus()
 		return canonical, true
 	case PresetEvenHorizontal:
-		l.Root = buildEvenChain(ids, SplitVertical)
+		if len(tiles) <= 1 {
+			return canonical, false
+		}
+		l.Root = combineNodesEvenly(tiles, SplitVertical)
 		l.Focus = focus
+		l.SyncStackToFocus()
 		return canonical, true
 	case PresetEvenVertical:
-		l.Root = buildEvenChain(ids, SplitHorizontal)
+		if len(tiles) <= 1 {
+			return canonical, false
+		}
+		l.Root = combineNodesEvenly(tiles, SplitHorizontal)
 		l.Focus = focus
+		l.SyncStackToFocus()
 		return canonical, true
 	case PresetMainLeft:
-		ordered := moveFocusFirst(ids, focus)
+		if len(tiles) <= 1 {
+			return canonical, false
+		}
+		ordered := moveFocusNodeFirst(tiles, focus)
 		l.Root = &Node{
 			Dir:    SplitVertical,
 			Ratio:  mainPresetRatio,
-			First:  &Node{Pane: ordered[0]},
-			Second: buildEvenChain(ordered[1:], SplitHorizontal),
+			First:  ordered[0],
+			Second: combineNodesEvenly(ordered[1:], SplitHorizontal),
 		}
 		l.Focus = focus
+		l.SyncStackToFocus()
 		return canonical, true
 	case PresetMainTop:
-		ordered := moveFocusFirst(ids, focus)
+		if len(tiles) <= 1 {
+			return canonical, false
+		}
+		ordered := moveFocusNodeFirst(tiles, focus)
 		l.Root = &Node{
 			Dir:    SplitHorizontal,
 			Ratio:  mainPresetRatio,
-			First:  &Node{Pane: ordered[0]},
-			Second: buildEvenChain(ordered[1:], SplitVertical),
+			First:  ordered[0],
+			Second: combineNodesEvenly(ordered[1:], SplitVertical),
 		}
 		l.Focus = focus
+		l.SyncStackToFocus()
 		return canonical, true
 	case PresetTiled:
-		l.Root = buildTiledGrid(ids)
+		if len(tiles) <= 1 {
+			return canonical, false
+		}
+		l.Root = buildTiledGridNodes(tiles)
 		l.Focus = focus
+		l.SyncStackToFocus()
 		return canonical, true
 	default:
 		return "", false
@@ -179,54 +202,56 @@ func (l *TileLayout) CyclePreset(lastPreset string) (string, bool) {
 	return l.ApplyPreset(next)
 }
 
-func moveFocusFirst(ids []PaneID, focus PaneID) []PaneID {
-	out := make([]PaneID, 0, len(ids))
+func collectTileNodes(n *Node) []*Node {
+	var out []*Node
+	var walk func(*Node)
+	walk = func(cur *Node) {
+		if cur == nil {
+			return
+		}
+		if cur.IsLeaf() {
+			out = append(out, cur.Clone())
+			return
+		}
+		walk(cur.First)
+		walk(cur.Second)
+	}
+	walk(n)
+	return out
+}
+
+func moveFocusNodeFirst(nodes []*Node, focus PaneID) []*Node {
+	out := make([]*Node, 0, len(nodes))
 	found := false
-	for _, id := range ids {
-		if id == focus {
+	for _, nd := range nodes {
+		if nd.HasPane(focus) {
+			out = append(out, nd)
 			found = true
 			break
 		}
 	}
 	if !found {
-		return append(out, ids...)
+		return append(out, nodes...)
 	}
-	out = append(out, focus)
-	for _, id := range ids {
-		if id != focus {
-			out = append(out, id)
+	for _, nd := range nodes {
+		if !nd.HasPane(focus) {
+			out = append(out, nd)
 		}
 	}
 	return out
 }
 
-// buildEvenChain constructs a right-leaning chain along dir where every leaf gets an equal 1/N share.
-func buildEvenChain(ids []PaneID, dir SplitDir) *Node {
-	if len(ids) == 0 {
-		return nil
-	}
-	if len(ids) == 1 {
-		return &Node{Pane: ids[0]}
-	}
-	return &Node{
-		Dir:    dir,
-		Ratio:  clampRatio(1.0 / float64(len(ids))),
-		First:  &Node{Pane: ids[0]},
-		Second: buildEvenChain(ids[1:], dir),
-	}
-}
-
-// buildTiledGrid constructs a balanced 2D grid (rows of horizontal splits, each row split vertically).
-func buildTiledGrid(ids []PaneID) *Node {
-	n := len(ids)
+// buildTiledGridNodes constructs a balanced 2D grid preserving Stack leaves as atomic tiles.
+func buildTiledGridNodes(nodes []*Node) *Node {
+	n := len(nodes)
 	if n == 0 {
 		return nil
 	}
 	if n == 1 {
-		return &Node{Pane: ids[0]}
+		return nodes[0]
 	}
 	if n == 2 {
-		return buildEvenChain(ids, SplitVertical)
+		return combineNodesEvenly(nodes, SplitVertical)
 	}
 	rows := int(math.Floor(math.Sqrt(float64(n))))
 	if rows < 2 {
@@ -242,7 +267,7 @@ func buildTiledGrid(ids []PaneID) *Node {
 		if r < extra {
 			count++
 		}
-		rowNodes = append(rowNodes, buildEvenChain(ids[pos:pos+count], SplitVertical))
+		rowNodes = append(rowNodes, combineNodesEvenly(nodes[pos:pos+count], SplitVertical))
 		pos += count
 	}
 	return combineNodesEvenly(rowNodes, SplitHorizontal)

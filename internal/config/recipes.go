@@ -138,6 +138,8 @@ func normalizeRecipeSplit(raw string) string {
 		return "vertical"
 	case "h", "horiz", "horizontal", "down":
 		return "horizontal"
+	case "s", "stack", "tab":
+		return "stack"
 	default:
 		return strings.ToLower(strings.TrimSpace(raw))
 	}
@@ -169,8 +171,8 @@ func (r RecipeConfig) Validate() error {
 				continue
 			}
 			sp := normalizeRecipeSplit(pane.Split)
-			if sp != "" && sp != "vertical" && sp != "horizontal" {
-				return fmt.Errorf("recipe %q tab %d pane %d has invalid split %q (want vertical or horizontal)", r.Name, ti+1, pi+1, pane.Split)
+			if sp != "" && sp != "vertical" && sp != "horizontal" && sp != "stack" {
+				return fmt.Errorf("recipe %q tab %d pane %d has invalid split %q (want vertical, horizontal, or stack)", r.Name, ti+1, pi+1, pane.Split)
 			}
 			if math.IsNaN(pane.Ratio) || math.IsInf(pane.Ratio, 0) {
 				return fmt.Errorf("recipe %q tab %d pane %d has invalid ratio", r.Name, ti+1, pi+1)

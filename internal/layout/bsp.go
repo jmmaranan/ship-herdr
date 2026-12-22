@@ -95,8 +95,13 @@ const (
 )
 
 // Node is a serializable node in the BSP split tree.
+// A leaf node either holds a single Pane, or a Stack of >= 2 PaneIDs sharing one tile
+// (with Active indexing the displayed member). A 1-element Stack normalizes back to a
+// plain leaf Node{Pane: id} so non-stacked layouts remain byte-identical to SchemaVersion 1.
 type Node struct {
 	Pane   PaneID   `json:"pane,omitempty"`
+	Stack  []PaneID `json:"stack,omitempty"`
+	Active int      `json:"active,omitempty"`
 	Dir    SplitDir `json:"dir,omitempty"`
 	Ratio  float64  `json:"ratio,omitempty"`
 	First  *Node    `json:"first,omitempty"`
@@ -107,11 +112,95 @@ func (n *Node) IsLeaf() bool {
 	return n.First == nil && n.Second == nil
 }
 
+// IsStack reports whether n is a leaf node holding 2 or more stacked panes.
+func (n *Node) IsStack() bool {
+	return n != nil && n.IsLeaf() && len(n.Stack) > 1
+}
+
+// Normalize collapses any 1-element Stack back into a plain leaf, clears Pane on stacks,
+// and clamps Active into [0, len(Stack)-1].
+func (n *Node) Normalize() {
+	if n == nil || !n.IsLeaf() {
+		return
+	}
+	if len(n.Stack) == 1 {
+		n.Pane = n.Stack[0]
+		n.Stack = nil
+		n.Active = 0
+		return
+	}
+	if len(n.Stack) == 0 {
+		n.Active = 0
+		return
+	}
+	n.Pane = 0
+	if n.Active < 0 {
+		n.Active = 0
+	}
+	if n.Active >= len(n.Stack) {
+		n.Active = len(n.Stack) - 1
+	}
+}
+
+// NormalizeTree recursively normalizes every leaf/stack node in a BSP tree.
+func NormalizeTree(n *Node) {
+	if n == nil {
+		return
+	}
+	if n.IsLeaf() {
+		n.Normalize()
+		return
+	}
+	NormalizeTree(n.First)
+	NormalizeTree(n.Second)
+}
+
+// ActivePane returns the displayed PaneID of a leaf or stack node.
+func (n *Node) ActivePane() PaneID {
+	if n == nil {
+		return 0
+	}
+	if len(n.Stack) == 1 {
+		return n.Stack[0]
+	}
+	if len(n.Stack) > 1 {
+		idx := n.Active
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(n.Stack) {
+			idx = len(n.Stack) - 1
+		}
+		return n.Stack[idx]
+	}
+	return n.Pane
+}
+
+// HasPane reports whether id is stored in leaf/stack node n.
+func (n *Node) HasPane(id PaneID) bool {
+	if n == nil || !n.IsLeaf() {
+		return false
+	}
+	if len(n.Stack) > 0 {
+		for _, pid := range n.Stack {
+			if pid == id {
+				return true
+			}
+		}
+		return false
+	}
+	return n.Pane == id
+}
+
 func (n *Node) Clone() *Node {
 	if n == nil {
 		return nil
 	}
 	cp := *n
+	if len(n.Stack) > 0 {
+		cp.Stack = make([]PaneID, len(n.Stack))
+		copy(cp.Stack, n.Stack)
+	}
 	cp.First = n.First.Clone()
 	cp.Second = n.Second.Clone()
 	return &cp
@@ -119,10 +208,12 @@ func (n *Node) Clone() *Node {
 
 // PaneRect holds the computed screen geometry for a pane.
 type PaneRect struct {
-	ID        PaneID
-	Rect      Rect // outer area including pane header/border
-	Inner     Rect // VT content area
-	IsFocused bool
+	ID          PaneID
+	Rect        Rect // outer area including pane header/border
+	Inner       Rect // VT content area
+	IsFocused   bool
+	StackPanes  []PaneID // non-empty (len > 1) when this tile hosts a Stack node
+	StackActive int      // index into StackPanes of ID
 }
 
 // SplitBorder describes a divider line between two sibling subtrees (for rendering & mouse drag).
@@ -189,6 +280,9 @@ func countPanes(n *Node) int {
 		return 0
 	}
 	if n.IsLeaf() {
+		if len(n.Stack) > 0 {
+			return len(n.Stack)
+		}
 		return 1
 	}
 	return countPanes(n.First) + countPanes(n.Second)
@@ -205,7 +299,11 @@ func collectIDs(n *Node, out *[]PaneID) {
 		return
 	}
 	if n.IsLeaf() {
-		*out = append(*out, n.Pane)
+		if len(n.Stack) > 0 {
+			*out = append(*out, n.Stack...)
+		} else {
+			*out = append(*out, n.Pane)
+		}
 		return
 	}
 	collectIDs(n.First, out)
@@ -221,7 +319,7 @@ func findNode(n *Node, id PaneID) *Node {
 		return nil
 	}
 	if n.IsLeaf() {
-		if n.Pane == id {
+		if n.HasPane(id) {
 			return n
 		}
 		return nil
@@ -232,10 +330,55 @@ func findNode(n *Node, id PaneID) *Node {
 	return findNode(n.Second, id)
 }
 
-// SetFocus updates the focused pane, preserving the previously focused pane.
-func (l *TileLayout) SetFocus(id PaneID) bool {
-	if !l.Contains(id) {
+// HasStack reports whether any leaf in the tree is a multi-pane Stack node.
+func (l *TileLayout) HasStack() bool {
+	return l != nil && hasStackNode(l.Root)
+}
+
+func hasStackNode(n *Node) bool {
+	if n == nil {
 		return false
+	}
+	if n.IsLeaf() {
+		return len(n.Stack) > 1
+	}
+	return hasStackNode(n.First) || hasStackNode(n.Second)
+}
+
+// SyncStackToFocus ensures that if l.Focus resides inside a Stack node,
+// that stack's Active index points to l.Focus (without touching l.PrevFocus).
+func (l *TileLayout) SyncStackToFocus() {
+	if l == nil || l.Root == nil || l.Focus == 0 {
+		return
+	}
+	n := findNode(l.Root, l.Focus)
+	if n == nil || len(n.Stack) == 0 {
+		return
+	}
+	for i, pid := range n.Stack {
+		if pid == l.Focus {
+			n.Active = i
+			break
+		}
+	}
+	n.Normalize()
+}
+
+// SetFocus updates the focused pane, preserving the previously focused pane.
+// If id is inside a Stack node, it also selects id as that stack's Active tab.
+func (l *TileLayout) SetFocus(id PaneID) bool {
+	n := findNode(l.Root, id)
+	if n == nil {
+		return false
+	}
+	if len(n.Stack) > 0 {
+		for i, pid := range n.Stack {
+			if pid == id {
+				n.Active = i
+				break
+			}
+		}
+		n.Normalize()
 	}
 	if id != l.Focus {
 		l.PrevFocus = l.Focus
@@ -253,20 +396,177 @@ func (l *TileLayout) SplitFocused(dir SplitDir, ratio float64) PaneID {
 	return newID
 }
 
-// SplitPane splits target in dir without changing focus. Returns 0 if target isn't present.
+// SplitPane splits target's tile in dir without changing focus. Returns 0 if target isn't present.
+// If target is inside a Stack node, the entire stack stays intact as the First sibling.
 func (l *TileLayout) SplitPane(target PaneID, dir SplitDir, ratio float64) PaneID {
 	node := findNode(l.Root, target)
 	if node == nil {
 		return 0
 	}
+	first := node.Clone()
+	first.First = nil
+	first.Second = nil
+	first.Dir = ""
+	first.Ratio = 0
+	first.Normalize()
 	newID := AllocPaneID()
 	*node = Node{
 		Dir:    dir,
 		Ratio:  clampRatio(ratio),
-		First:  &Node{Pane: target},
+		First:  first,
 		Second: &Node{Pane: newID},
 	}
 	return newID
+}
+
+// AddToStack allocates a new PaneID and appends it to target's tile as a stack tab.
+// Returns 0 if target is not present.
+func (l *TileLayout) AddToStack(target PaneID) PaneID {
+	node := findNode(l.Root, target)
+	if node == nil {
+		return 0
+	}
+	newID := AllocPaneID()
+	if len(node.Stack) == 0 {
+		node.Stack = []PaneID{node.Pane, newID}
+		node.Pane = 0
+		node.Active = 0
+	} else {
+		node.Stack = append(node.Stack, newID)
+	}
+	node.Normalize()
+	return newID
+}
+
+// StackWith moves an existing pane (incoming) into target's tile as a stack tab and focuses it.
+// Returns false if either pane is missing, equal, or already in the same stack.
+func (l *TileLayout) StackWith(target, incoming PaneID) bool {
+	return l.StackWithFocus(target, incoming, true)
+}
+
+// StackWithFocus moves an existing pane (incoming) into target's tile as a stack tab.
+// When focus is false and the previous focus is not incoming, l.Focus stays put and
+// if the target stack holds l.Focus its Active tab remains on l.Focus.
+func (l *TileLayout) StackWithFocus(target, incoming PaneID, focus bool) bool {
+	if l == nil || l.Root == nil || target == 0 || incoming == 0 || target == incoming {
+		return false
+	}
+	tn := findNode(l.Root, target)
+	in := findNode(l.Root, incoming)
+	if tn == nil || in == nil || tn == in {
+		return false
+	}
+	prevFocus := l.Focus
+	newRoot, removed := removePane(l.Root, incoming)
+	if !removed || newRoot == nil {
+		return false
+	}
+	l.Root = newRoot
+	tn = findNode(l.Root, target)
+	if tn == nil {
+		return false
+	}
+	if len(tn.Stack) == 0 {
+		tn.Stack = []PaneID{tn.Pane, incoming}
+		tn.Pane = 0
+		tn.Active = 1
+	} else {
+		tn.Stack = append(tn.Stack, incoming)
+		tn.Active = len(tn.Stack) - 1
+	}
+	tn.Normalize()
+	if focus || prevFocus == incoming {
+		l.SetFocus(incoming)
+	} else {
+		l.SyncStackToFocus()
+	}
+	return true
+}
+
+// UnstackPane pulls id out of its Stack node into a sibling split in dir (default vertical) and focuses it.
+// Returns false if id is not inside a multi-pane Stack node.
+func (l *TileLayout) UnstackPane(id PaneID, dir SplitDir) bool {
+	return l.UnstackPaneWithFocus(id, dir, true)
+}
+
+// UnstackPaneWithFocus pulls id out of its Stack node into a sibling split in dir (default vertical).
+// When focus is false and the previous focus is not id, l.Focus stays put (syncing its stack Active tab).
+func (l *TileLayout) UnstackPaneWithFocus(id PaneID, dir SplitDir, focus bool) bool {
+	if l == nil || l.Root == nil {
+		return false
+	}
+	if dir != SplitHorizontal {
+		dir = SplitVertical
+	}
+	n := findNode(l.Root, id)
+	if n == nil || len(n.Stack) <= 1 {
+		return false
+	}
+	idx := -1
+	for i, pid := range n.Stack {
+		if pid == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	prevFocus := l.Focus
+	rem := make([]PaneID, 0, len(n.Stack)-1)
+	rem = append(rem, n.Stack[:idx]...)
+	rem = append(rem, n.Stack[idx+1:]...)
+	active := n.Active
+	if active >= idx && active > 0 {
+		active--
+	}
+	if active >= len(rem) {
+		active = len(rem) - 1
+	}
+	first := &Node{Stack: rem, Active: active}
+	first.Normalize()
+	*n = Node{
+		Dir:    dir,
+		Ratio:  0.5,
+		First:  first,
+		Second: &Node{Pane: id},
+	}
+	if focus || prevFocus == id {
+		l.SetFocus(id)
+	} else {
+		l.SyncStackToFocus()
+	}
+	return true
+}
+
+// CycleStack cycles the active member of the Stack node containing paneID by delta.
+// Returns the newly active PaneID (or paneID unchanged if not stacked).
+func (l *TileLayout) CycleStack(paneID PaneID, delta int) PaneID {
+	n := findNode(l.Root, paneID)
+	if n == nil || len(n.Stack) <= 1 {
+		return paneID
+	}
+	n.Normalize()
+	next := (n.Active + delta) % len(n.Stack)
+	if next < 0 {
+		next += len(n.Stack)
+	}
+	n.Active = next
+	id := n.Stack[next]
+	l.SetFocus(id)
+	return id
+}
+
+// StackPeers returns the Stack slice and Active index for the tile containing id (nil if not stacked).
+func (l *TileLayout) StackPeers(id PaneID) ([]PaneID, int) {
+	n := findNode(l.Root, id)
+	if n == nil || len(n.Stack) <= 1 {
+		return nil, 0
+	}
+	n.Normalize()
+	cp := make([]PaneID, len(n.Stack))
+	copy(cp, n.Stack)
+	return cp, n.Active
 }
 
 // CloseFocused removes the focused pane if more than one pane exists.
@@ -282,7 +582,31 @@ func (l *TileLayout) ClosePane(id PaneID) bool {
 	ids := l.PaneIDs()
 	nextFocus := l.Focus
 	if l.Focus == id {
-		if l.PrevFocus != 0 && l.PrevFocus != id && l.Contains(l.PrevFocus) {
+		// If closing a member of a multi-pane Stack, stay in that tile on the surviving Active member.
+		if sn := findNode(l.Root, id); sn != nil && len(sn.Stack) > 1 {
+			idx := -1
+			for i, pid := range sn.Stack {
+				if pid == id {
+					idx = i
+					break
+				}
+			}
+			if idx >= 0 {
+				nextActive := sn.Active
+				if nextActive >= idx && nextActive > 0 {
+					nextActive--
+				}
+				remLen := len(sn.Stack) - 1
+				if nextActive >= remLen {
+					nextActive = remLen - 1
+				}
+				if nextActive < idx {
+					nextFocus = sn.Stack[nextActive]
+				} else {
+					nextFocus = sn.Stack[nextActive+1]
+				}
+			}
+		} else if l.PrevFocus != 0 && l.PrevFocus != id && l.Contains(l.PrevFocus) {
 			nextFocus = l.PrevFocus
 		} else {
 			pos := -1
@@ -307,6 +631,7 @@ func (l *TileLayout) ClosePane(id PaneID) bool {
 	if l.Focus == id {
 		l.Focus = nextFocus
 		l.PrevFocus = 0
+		l.SyncStackToFocus()
 	} else if l.PrevFocus == id {
 		l.PrevFocus = 0
 	}
@@ -318,15 +643,36 @@ func removePane(n *Node, id PaneID) (*Node, bool) {
 		return nil, false
 	}
 	if n.IsLeaf() {
-		if n.Pane == id {
+		if len(n.Stack) > 1 {
+			idx := -1
+			for i, pid := range n.Stack {
+				if pid == id {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				return n, false
+			}
+			rem := make([]PaneID, 0, len(n.Stack)-1)
+			rem = append(rem, n.Stack[:idx]...)
+			rem = append(rem, n.Stack[idx+1:]...)
+			n.Stack = rem
+			if n.Active >= idx && n.Active > 0 {
+				n.Active--
+			}
+			n.Normalize()
+			return n, true
+		}
+		if n.ActivePane() == id {
 			return nil, true
 		}
 		return n, false
 	}
-	if n.First.IsLeaf() && n.First.Pane == id {
+	if n.First.IsLeaf() && len(n.First.Stack) <= 1 && n.First.ActivePane() == id {
 		return n.Second, true
 	}
-	if n.Second.IsLeaf() && n.Second.Pane == id {
+	if n.Second.IsLeaf() && len(n.Second.Stack) <= 1 && n.Second.ActivePane() == id {
 		return n.First, true
 	}
 	if first, ok := removePane(n.First, id); ok {
@@ -385,12 +731,17 @@ func (l *TileLayout) ComputePanesWithGap(area Rect, zoomed bool, vGap, hGap int)
 		return nil
 	}
 	if zoomed && l.Contains(l.Focus) {
-		return []PaneRect{{
+		pr := PaneRect{
 			ID:        l.Focus,
 			Rect:      area,
 			Inner:     area,
 			IsFocused: true,
-		}}
+		}
+		if peers, act := l.StackPeers(l.Focus); len(peers) > 1 {
+			pr.StackPanes = peers
+			pr.StackActive = act
+		}
+		return []PaneRect{pr}
 	}
 	var out []PaneRect
 	collectPanes(l.Root, area, l.Focus, vGap, hGap, &out)
@@ -478,12 +829,21 @@ func collectPanes(n *Node, area Rect, focus PaneID, vGap, hGap int, out *[]PaneR
 		return
 	}
 	if n.IsLeaf() {
-		*out = append(*out, PaneRect{
-			ID:        n.Pane,
+		n.Normalize()
+		activeID := n.ActivePane()
+		pr := PaneRect{
+			ID:        activeID,
 			Rect:      area,
 			Inner:     area,
-			IsFocused: n.Pane == focus,
-		})
+			IsFocused: n.HasPane(focus),
+		}
+		if len(n.Stack) > 1 {
+			peers := make([]PaneID, len(n.Stack))
+			copy(peers, n.Stack)
+			pr.StackPanes = peers
+			pr.StackActive = n.Active
+		}
+		*out = append(*out, pr)
 		return
 	}
 	first, second, _ := splitRectWithGap(area, n.Dir, n.Ratio, vGap, hGap)
@@ -644,7 +1004,7 @@ func (l *TileLayout) SwapDirection(area Rect, dir NavDir) bool {
 	return l.SwapPanes(l.Focus, target)
 }
 
-// SwapPanes exchanges the positions of pane a and pane b in the BSP tree.
+// SwapPanes exchanges the positions of pane a and pane b in the BSP tree (or inside a Stack).
 func (l *TileLayout) SwapPanes(a, b PaneID) bool {
 	if a == b {
 		return false
@@ -654,7 +1014,27 @@ func (l *TileLayout) SwapPanes(a, b PaneID) bool {
 	if na == nil || nb == nil {
 		return false
 	}
-	na.Pane, nb.Pane = nb.Pane, na.Pane
+	slot := func(n *Node, id PaneID) *PaneID {
+		if len(n.Stack) > 0 {
+			for i := range n.Stack {
+				if n.Stack[i] == id {
+					return &n.Stack[i]
+				}
+			}
+		}
+		return &n.Pane
+	}
+	pa := slot(na, a)
+	pb := slot(nb, b)
+	*pa, *pb = *pb, *pa
+	if na == nb && len(na.Stack) > 0 {
+		for i, pid := range na.Stack {
+			if pid == l.Focus {
+				na.Active = i
+				break
+			}
+		}
+	}
 	return true
 }
 
@@ -698,7 +1078,7 @@ func findNearestSplit(n *Node, target PaneID, axis SplitDir, best **Node) bool {
 		return false
 	}
 	if n.IsLeaf() {
-		return n.Pane == target
+		return n.HasPane(target)
 	}
 	if findNearestSplit(n.First, target, axis, best) || findNearestSplit(n.Second, target, axis, best) {
 		if *best == nil && n.Dir == axis {

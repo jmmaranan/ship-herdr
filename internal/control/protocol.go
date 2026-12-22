@@ -311,9 +311,10 @@ func BuiltinCommands() []CommandSpec {
 		},
 		{
 			Name:        "pane.split",
-			Description: "Split the caller, targeted, or focused pane vertically (right) or horizontally (down)",
+			Description: "Split the caller, targeted, or focused pane vertically (right), horizontally (down), or as a stack mini-tab",
 			Args: []CommandArg{
-				{Name: "direction", Type: "string", Required: true, Description: "vertical/right or horizontal/down"},
+				{Name: "direction", Type: "string", Required: true, Description: "vertical/right, horizontal/down, or stack"},
+				{Name: "stack", Type: "bool", Description: "Add the new pane to the target pane's Stack tile as a mini-tab instead of splitting"},
 				{Name: "pane", Type: "string", Description: "Target pane ID (e.g. p3) or terminal address"},
 				{Name: "terminal", Type: "string", Description: "Target terminal address or name"},
 				{Name: "folder", Type: "string", Description: "Working directory override"},
@@ -399,6 +400,24 @@ func BuiltinCommands() []CommandSpec {
 			Args: []CommandArg{
 				{Name: "source", Type: "string", Required: true, Description: "Source pane ID (p<id>), terminal address, or terminal name"},
 				{Name: "direction", Type: "string", Description: "Split direction: vertical (default) or horizontal"},
+			},
+		},
+		{
+			Name:        "pane.stack",
+			Description: "Stack an existing pane onto a target pane's tile as a mini-tab",
+			Args: []CommandArg{
+				{Name: "pane", Type: "string", Description: "Pane ID or terminal to move into the stack (default: focused pane)"},
+				{Name: "target", Type: "string", Description: "Destination pane ID or terminal to stack onto (default: nearest neighbor)"},
+				{Name: "focus", Type: "bool", Description: "Focus the stacked pane (default: true if source pane is focused, else false)"},
+			},
+		},
+		{
+			Name:        "pane.unstack",
+			Description: "Pull a stacked pane out of its Stack tile into a sibling split",
+			Args: []CommandArg{
+				{Name: "pane", Type: "string", Description: "Pane ID or terminal to unstack (default: focused pane)"},
+				{Name: "direction", Type: "string", Description: "Split direction: vertical (default) or horizontal"},
+				{Name: "focus", Type: "bool", Description: "Focus the unstacked pane (default: true if source pane is focused, else false)"},
 			},
 		},
 		{

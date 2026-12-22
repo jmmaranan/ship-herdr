@@ -40,6 +40,9 @@ ship split -v --no-focus --model gpt-5.4 codex "Check edge cases in internal/vt"
 ship split -h htop
 ship tab [new] --widget board --no-focus        # native widget tab (spaces|herd|files|changes|board)
 ship split -v --widget changes --no-focus       # native widget split (no hc terminal spawned)
+ship split --stack --widget files --no-focus    # stack as a mini-tab inside the target tile
+ship pane stack --target p2                     # stack focused pane onto another tile
+ship pane unstack -v                            # pull active stack member back into a split
   ship ws new ~/code/api --name api --no-focus
   ship wt ls                                      # list git worktrees + linked ship workspaces
   ship wt new feat/auth --no-focus claude "Add OAuth" # create worktree (sibling|dedicated) + open workspace
@@ -54,8 +57,10 @@ ship recipe save fullstack --desc "Agent + tests"
   automatically wraps the agent in an interactive shell so exiting drops to a
   shell. Pass `--raw` to run the literal command unwrapped.
 - `ship split` defaults to vertical (`-v` / side-by-side); pass `-h` for a
-  horizontal (stacked) split. When run from inside a `ship` pane, it splits
-  your pane (`$HC_TERMINAL_ID`) unless `--pane <p|addr>` overrides it.
+  horizontal (stacked) split or `--stack` to add a mini-tab to the target tile
+  (in `[[recipe]]` panes, use `split = "stack"`, aliases `"s"`/`"tab"`). When
+  run from inside a `ship` pane, it splits your pane (`$HC_TERMINAL_ID`) unless
+  `--pane <p|addr>` overrides it.
 - Set `SHIP_DOC_NAME=<name>` (default `ship-herdr`) to isolate layout
   persistence when running a dev/v0.4 build alongside a stable `ship` session.
 - In the TUI, spatial `prefix+h/j/k/l` crosses seamlessly between tab panes and
@@ -77,7 +82,9 @@ ship zoom [--target pane|sidebar|drawer] # toggle pane or panel group zoom (on |
 ship pane break              # break split pane out into its own tab (preserves terminal)
 ship pane move --to 2 -v     # move pane to another tab or workspace (--new-tab for new tab)
 ship pane join t7 -h         # pull another pane into active tab as vertical (-v) or horizontal (-h) split
-ship pane layout main-left   # apply BSP preset (equalize|even-h|even-v|main-left|main-top|tiled|rotate|cycle)
+ship pane stack p3 --target p2 --no-focus  # stack pane into target tile as mini-tab (focus defaults to false for background panes)
+ship pane unstack p3 -v --no-focus         # pull stacked pane out into a sibling split
+ship pane layout main-left   # apply BSP preset (equalize|even-h|even-v|main-left|main-top|tiled|rotate|cycle; preserves stack tiles)
 ship broadcast               # sync keystrokes across visible splits in active tab (on | off | toggle)
 ship sidebar toggle          # show|hide|toggle, --group type|agent|none, --sort attention|updated|name, --dir asc|desc, --attention-only
 ship layout auto             # auto | desktop | mobile (responsive mobile Inbox & auto-zoom)

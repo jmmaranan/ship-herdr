@@ -1184,6 +1184,7 @@ func (a *App) recomputeLayoutGeometry() {
 		if same {
 			a.geom.WidgetPanes = prevGeom.WidgetPanes
 			a.geom.PaneActionHits = prevGeom.PaneActionHits
+			a.geom.StackTabHits = prevGeom.StackTabHits
 		}
 	}
 	a.scheduleSnoozeWake()

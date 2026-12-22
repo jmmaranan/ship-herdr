@@ -1122,6 +1122,20 @@ func (a *App) handlePrimaryClick(ctx context.Context, x, y int, mods tcell.ModMa
 		}
 	}
 
+	// 7c. Click a mini-tab inside a stacked pane header -> switch Active member & focus it.
+	for _, hit := range a.geom.StackTabHits {
+		if hit.Rect.Contains(x, y) {
+			if tab := a.state.CurrentTab(); tab != nil && tab.Layout != nil && tab.Layout.Contains(hit.PaneID) {
+				a.returnFocusToTerminal()
+				tab.Layout.SetFocus(hit.PaneID)
+				a.state.MarkFocusedSeen()
+				a.state.StateDirty = true
+				a.recomputeAndSync(ctx)
+			}
+			return
+		}
+	}
+
 	for _, hit := range a.geom.PaneHeaderHits {
 		if hit.Rect.Contains(x, y) {
 			a.openPaneListModal(hit.PaneID)
@@ -2338,7 +2352,7 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			m.WorktreeFocusField = 1
 		case "tab:switch", "tab:new", "tab:rename", "tab:close":
 			a.handleTabListModalAction(ctx, m, b.ID)
-		case "pane:focus", "pane:inbox", "pane:resume", "pane:clear_resume", "pane:split_v", "pane:split_h", "pane:zoom", "pane:rename", "pane:break", "pane:close":
+		case "pane:focus", "pane:inbox", "pane:resume", "pane:clear_resume", "pane:split_v", "pane:split_h", "pane:stack_new", "pane:stack_neighbor", "pane:unstack", "pane:stack_prev", "pane:stack_next", "pane:zoom", "pane:rename", "pane:break", "pane:close":
 			a.handlePaneListModalAction(ctx, m, b.ID)
 		case "board:search", "board:shelved", "board:all", "board:focus", "board:resume", "board:yes", "board:no", "board:reply", "board:interrupt", "board:pin", "board:settle", "board:snooze":
 			a.handleBoardModalAction(ctx, m, b.ID)

@@ -209,7 +209,7 @@ _ship_completions() {
       if [[ "$prev" == "--widget" ]]; then
         COMPREPLY=( $(compgen -W "spaces herd files changes board" -- "$cur") )
       elif [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "-v -h --vertical --horizontal --right --down --pane -p --cwd --folder --widget --model --task --raw --no-focus --focus --json --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "-v -h --vertical --horizontal --stack --right --down --pane -p --cwd --folder --widget --model --task --raw --no-focus --focus --json --help" -- "$cur") )
       else
         COMPREPLY=( $(compgen -W "$agents" -- "$cur") )
       fi
@@ -355,7 +355,7 @@ _ship_completions() {
       ;;
     pane)
       if (( arg_pos == 1 )); then
-        COMPREPLY=( $(compgen -W "break move join layout --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "break move join stack unstack layout --help" -- "$cur") )
       else
         case "${COMP_WORDS[sub_idx+1]}" in
           layout)
@@ -375,6 +375,20 @@ _ship_completions() {
           join)
             if [[ "$cur" == -* ]]; then
               COMPREPLY=( $(compgen -W "-v -h --vertical --horizontal --json --help" -- "$cur") )
+            else
+              COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
+            fi
+            ;;
+          stack)
+            if [[ "$cur" == -* ]]; then
+              COMPREPLY=( $(compgen -W "--pane --target --focus --no-focus --json --help" -- "$cur") )
+            else
+              COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
+            fi
+            ;;
+          unstack)
+            if [[ "$cur" == -* ]]; then
+              COMPREPLY=( $(compgen -W "--pane -v -h --vertical --horizontal --focus --no-focus --json --help" -- "$cur") )
             else
               COMPREPLY=( $(compgen -W "$(_ship_dynamic_targets)" -- "$cur") )
             fi
@@ -637,6 +651,7 @@ _ship() {
           _arguments \
             '(-v --vertical --right)'{-v,--vertical,--right}'[Split vertically (side-by-side)]' \
             '(-h --horizontal --down)'{-h,--horizontal,--down}'[Split horizontally (stacked)]' \
+            '--stack[Add as a mini-tab inside the target tile stack]' \
             '(-p --pane)'{-p,--pane}'[Target pane or terminal]:target:_ship_targets' \
             '(--cwd --folder)'{--cwd,--folder}'[Working directory]:dir:_directories' \
             '--widget[Open a native widget pane]:widget:(spaces herd files changes board)' \
@@ -826,6 +841,8 @@ _ship() {
             'break:Break a split pane out into its own new tab'
             'move:Move a pane to another tab or workspace'
             'join:Pull another pane into the active tab as a split'
+            'stack:Stack an existing pane onto a target tile as a mini-tab'
+            'unstack:Pull a stacked pane out into a sibling split'
             'layout:Apply or cycle a BSP pane layout preset'
           )
           if (( CURRENT == 2 )); then
@@ -855,6 +872,27 @@ _ship() {
                   '--json[Force JSON output]' \
                   '--help[Show help]' \
                   '1:source:_ship_targets'
+                ;;
+              stack)
+                _arguments \
+                  '--pane[Pane to stack]:pane:_ship_targets' \
+                  '--target[Target tile to stack onto]:target:_ship_targets' \
+                  '--focus[Focus stacked pane]' \
+                  '--no-focus[Keep current focus]' \
+                  '--json[Force JSON output]' \
+                  '--help[Show help]' \
+                  '1:pane:_ship_targets'
+                ;;
+              unstack)
+                _arguments \
+                  '--pane[Pane to unstack]:pane:_ship_targets' \
+                  '(-v --vertical --right)'{-v,--vertical,--right}'[Split vertically]' \
+                  '(-h --horizontal --down)'{-h,--horizontal,--down}'[Split horizontally]' \
+                  '--focus[Focus unstacked pane]' \
+                  '--no-focus[Keep current focus]' \
+                  '--json[Force JSON output]' \
+                  '--help[Show help]' \
+                  '1:pane:_ship_targets'
                 ;;
               break)
                 _arguments '--json[Force JSON output]' '(-h --help)'{-h,--help}'[Show help]' \
@@ -1113,6 +1151,7 @@ complete -c ship -n '__fish_seen_subcommand_from tab split' -l no-focus -d 'Keep
 complete -c ship -n '__fish_seen_subcommand_from tab split' -l focus -d 'Focus new tab/split'
 complete -c ship -n '__fish_seen_subcommand_from tab split' -a "$__ship_agents" -d 'Coding agent'
 complete -c ship -n '__fish_seen_subcommand_from split' -s v -l vertical -d 'Split vertically (side-by-side)'
+complete -c ship -n '__fish_seen_subcommand_from split' -l stack -d 'Add as a mini-tab inside the target tile stack'
 complete -c ship -n '__fish_seen_subcommand_from split' -l right -d 'Split vertically (right)'
 complete -c ship -n '__fish_seen_subcommand_from split' -s h -l horizontal -d 'Split horizontally (stacked)'
 complete -c ship -n '__fish_seen_subcommand_from split' -l down -d 'Split horizontally (down)'
@@ -1189,16 +1228,21 @@ complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcomm
 complete -c ship -n '__fish_seen_subcommand_from recipe; and __fish_seen_subcommand_from save capture' -s d -l desc -r -d 'Recipe description'
 
 # pane
-complete -c ship -n '__fish_seen_subcommand_from pane; and not __fish_seen_subcommand_from break move join layout' -a 'break move join layout'
+complete -c ship -n '__fish_seen_subcommand_from pane; and not __fish_seen_subcommand_from break move join stack unstack layout' -a 'break move join stack unstack layout'
 complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from layout' -a 'equalize even-horizontal even-vertical main-left main-top tiled rotate-splits cycle'
 complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move' -l to -r -d 'Destination tab or workspace'
 complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move' -l space -r -d 'Destination workspace'
 complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move' -l ws -r -d 'Destination workspace'
 complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move' -l tab -r -d 'Destination tab'
 complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move' -l new-tab -d 'Place into a new tab in destination workspace'
-complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move join' -s v -l vertical -d 'Split vertically'
-complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move join' -s h -l horizontal -d 'Split horizontally'
-complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from break move join' -a '(__ship_targets)' -d 'Target pane or terminal'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move join unstack' -s v -l vertical -d 'Split vertically'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from move join unstack' -s h -l horizontal -d 'Split horizontally'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from stack unstack' -l pane -r -d 'Target pane to stack or unstack'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from stack' -l target -r -d 'Target tile to stack onto'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from stack unstack' -l focus -d 'Focus moved pane'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from stack unstack' -l no-focus -d 'Keep current focus'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from stack unstack' -l json -d 'Force JSON output'
+complete -c ship -n '__fish_seen_subcommand_from pane; and __fish_seen_subcommand_from break move join stack unstack' -a '(__ship_targets)' -d 'Target pane or terminal'
 
 # send / toast / pin / unread / do / completion
 complete -c ship -n '__fish_seen_subcommand_from send' -s f -l force -d 'Bypass blocked/working guard and human shield'
