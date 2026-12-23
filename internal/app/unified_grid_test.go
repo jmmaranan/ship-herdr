@@ -243,12 +243,13 @@ func TestM1BLeaveDockFocusMatrixAndInvariants(t *testing.T) {
 	t.Cleanup(func() { vt1.Close() })
 	tab0.Layout.SetFocus(p1ID)
 	focusDock(state.DockSpacesPaneID)
+	a.state.Toast = nil
 	sendPrefix(tcell.KeyRune, '[', tcell.ModNone)
-	if a.state.Mode != state.ModeCopy || a.state.FocusedDockPane != 0 {
-		t.Fatalf("prefix+[ from SPACES must enter CopyMode with dock cleared: mode=%v dock=%v",
-			a.state.Mode, a.state.FocusedDockPane)
+	if a.state.Mode != state.ModeNormal || a.state.FocusedDockPane != state.DockSpacesPaneID || a.state.Toast == nil || a.state.Toast.Message != "Action requires a terminal pane" {
+		t.Fatalf("prefix+[ from SPACES must guard terminal-only action and keep dock focus: mode=%v dock=%v toast=%+v",
+			a.state.Mode, a.state.FocusedDockPane, a.state.Toast)
 	}
-	a.exitCopyMode()
+	a.returnFocusToTerminal()
 
 	// 8. L2: ZoomedPaneID remains dock-only (0) on tab zoom; EffectiveZoomedPaneID tracks focus.
 	tab0.Layout.SetFocus(p1ID)

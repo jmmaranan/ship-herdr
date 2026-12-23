@@ -318,8 +318,8 @@ func TestWidgetPaneReviewRegressions(t *testing.T) {
 	// N3: ActionKeepToggle on a focused widget sets an error toast without panicking or calling hc with "".
 	a.state.FocusLocation(state.PaneLocation{WorkspaceIdx: 0, TabIdx: 0, PaneID: wf.ID})
 	a.executeBinding(ctx, config.Binding{Action: config.ActionKeepToggle})
-	if a.state.Toast == nil || !strings.Contains(a.state.Toast.Message, "widget") {
-		t.Fatalf("N3: expected widget toast from ActionKeepToggle, got %+v", a.state.Toast)
+	if a.state.Toast == nil || a.state.Toast.Message != "Action requires a terminal pane" {
+		t.Fatalf("N3: expected terminal-only guard toast from ActionKeepToggle, got %+v", a.state.Toast)
 	}
 
 	// M4 + L4: switching from workspace A (terminal focused) back to workspace B (widget focused)

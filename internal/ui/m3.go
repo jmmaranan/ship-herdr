@@ -54,12 +54,12 @@ func BuildRowActionItems(m *state.ModalState) []RowActionItem {
 			if isSplit {
 				modeLbl = "Switch to Tabbed View"
 			}
-			items = append(items, RowActionItem{ID: "left:toggle_mode", Label: modeLbl, Sublabel: "Toggle SPACES / HERD layout", Shortcut: "v"})
+			items = append(items, RowActionItem{ID: "left:toggle_mode", Label: modeLbl, Sublabel: "Toggle SPACES / HERD layout", Shortcut: "m"})
 		}
 		items = append(items,
 			RowActionItem{ID: "left:board", Label: "Agent Board…", Sublabel: "Kanban triage across all agents", Shortcut: "i"},
 			RowActionItem{ID: "left:worktrees", Label: "Worktrees…", Sublabel: "List, create, or remove git worktrees", Shortcut: "w"},
-			RowActionItem{ID: "left:machines", Label: "Machines…", Sublabel: "Manage local and SSH machines", Shortcut: "m"},
+			RowActionItem{ID: "left:machines", Label: "Machines…", Sublabel: "Manage local and SSH machines", Shortcut: "M"},
 			RowActionItem{ID: "left:herd_group", Label: "Cycle HERD Group", Sublabel: "Change grouping mode", Shortcut: "g"},
 			RowActionItem{ID: "left:herd_sort", Label: "Cycle HERD Sort", Sublabel: "Change sort order", Shortcut: "s"},
 			RowActionItem{ID: "left:herd_attn", Label: "Toggle Attention Filter", Sublabel: "Show only agents needing attention", Shortcut: "f"},
@@ -69,8 +69,13 @@ func BuildRowActionItems(m *state.ModalState) []RowActionItem {
 			if strings.Contains(m.Extra, "zoom=on") {
 				zoomLbl = "Unzoom Spaces & Herd"
 			}
-			items = append(items, RowActionItem{ID: "left:zoom", Label: zoomLbl, Sublabel: "Expand or restore panel full-width", Shortcut: "z"})
+			items = append(items,
+				RowActionItem{ID: "left:zoom", Label: zoomLbl, Sublabel: "Expand or restore panel full-width", Shortcut: "z"},
+				RowActionItem{ID: "left:swap", Label: "Swap Panel Sides", Sublabel: "Flip Left↔Right or Top↔Bottom", Shortcut: "b"},
+				RowActionItem{ID: "left:orient", Label: "Panel Orientation", Sublabel: "Cycle auto / horizontal / vertical", Shortcut: "o"},
+			)
 		}
+		items = append(items, RowActionItem{ID: "left:close", Label: "Close Panel", Sublabel: "Hide Spaces & Herd panel", Shortcut: "x", Danger: true})
 		return items
 	case "right_drawer":
 		isMobile := strings.Contains(m.Extra, "mobile")
@@ -81,7 +86,7 @@ func BuildRowActionItems(m *state.ModalState) []RowActionItem {
 			if isSplit {
 				modeLbl = "Switch to Tabbed View"
 			}
-			items = append(items, RowActionItem{ID: "right:toggle_mode", Label: modeLbl, Sublabel: "Toggle FILES / CHANGES layout", Shortcut: "v"})
+			items = append(items, RowActionItem{ID: "right:toggle_mode", Label: modeLbl, Sublabel: "Toggle FILES / CHANGES layout", Shortcut: "m"})
 		}
 		hiddenLbl := "Show Hidden Files (.dot)"
 		if strings.Contains(m.Extra, "hidden=on") {
@@ -101,8 +106,13 @@ func BuildRowActionItems(m *state.ModalState) []RowActionItem {
 			if strings.Contains(m.Extra, "zoom=on") {
 				zoomLbl = "Unzoom Files & Changes"
 			}
-			items = append(items, RowActionItem{ID: "right:zoom", Label: zoomLbl, Sublabel: "Expand or restore panel full-width", Shortcut: "z"})
+			items = append(items,
+				RowActionItem{ID: "right:zoom", Label: zoomLbl, Sublabel: "Expand or restore panel full-width", Shortcut: "z"},
+				RowActionItem{ID: "right:swap", Label: "Swap Panel Sides", Sublabel: "Flip Left↔Right or Top↔Bottom", Shortcut: "b"},
+				RowActionItem{ID: "right:orient", Label: "Panel Orientation", Sublabel: "Cycle auto / horizontal / vertical", Shortcut: "o"},
+			)
 		}
+		items = append(items, RowActionItem{ID: "right:close", Label: "Close Panel", Sublabel: "Hide Files & Changes panel", Shortcut: "x", Danger: true})
 		return items
 	case "workspace":
 		pinLbl := "Pin Space"

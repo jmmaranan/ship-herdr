@@ -60,6 +60,8 @@ const (
 	ActionSwapPaneRight
 	ActionCyclePaneNext
 	ActionCyclePanePrevious
+	ActionStackNext
+	ActionStackPrev
 	ActionLastPane
 	ActionZoom
 	ActionZenMode
@@ -197,6 +199,8 @@ func DefaultKeyBindings() KeysConfig {
 		SwapPaneRight:          []string{"prefix+shift+l"},
 		CyclePaneNext:          []string{"prefix+tab"},
 		CyclePanePrevious:      []string{"prefix+shift+tab"},
+		StackNext:              []string{"prefix+]", "prefix+}"},
+		StackPrev:              []string{"prefix+{"},
 		Zoom:                   []string{"prefix+z"},
 		ZenMode:                []string{"prefix+shift+z"},
 		ToggleBroadcast:        []string{"prefix+b"},
@@ -334,6 +338,8 @@ func BuildKeymap(cfg KeysConfig) (*Keymap, []string) {
 	addList("swap_pane_right", ActionSwapPaneRight, cfg.SwapPaneRight, false)
 	addList("cycle_pane_next", ActionCyclePaneNext, cfg.CyclePaneNext, false)
 	addList("cycle_pane_previous", ActionCyclePanePrevious, cfg.CyclePanePrevious, false)
+	addList("stack_next", ActionStackNext, cfg.StackNext, false)
+	addList("stack_prev", ActionStackPrev, cfg.StackPrev, false)
 	addList("last_pane", ActionLastPane, cfg.LastPane, false)
 	addList("zoom", ActionZoom, cfg.Zoom, false)
 	addList("zen_mode", ActionZenMode, cfg.ZenMode, false)
@@ -682,6 +688,8 @@ func ActionCatalog() []ActionMeta {
 		{Action: ActionSwapPaneRight, Field: "swap_pane_right", Group: "panes & sidebar", Label: "swap pane right"},
 		{Action: ActionCyclePaneNext, Field: "cycle_pane_next", Group: "panes & sidebar", Label: "cycle pane next"},
 		{Action: ActionCyclePanePrevious, Field: "cycle_pane_previous", Group: "panes & sidebar", Label: "cycle pane previous"},
+		{Action: ActionStackNext, Field: "stack_next", Group: "panes & sidebar", Label: "next tab in stack / dock"},
+		{Action: ActionStackPrev, Field: "stack_prev", Group: "panes & sidebar", Label: "previous tab in stack / dock"},
 		{Action: ActionLastPane, Field: "last_pane", Group: "panes & sidebar", Label: "jump to last pane"},
 		{Action: ActionZoom, Field: "zoom", Group: "panes & sidebar", Label: "zoom / unzoom pane or focused panel"},
 		{Action: ActionZenMode, Field: "zen_mode", Group: "panes & sidebar", Label: "zen mode (focus terminal only)"},
@@ -809,6 +817,10 @@ func actionSpecsPtr(keys *KeysConfig, field string) *[]string {
 		return &keys.CyclePaneNext
 	case "cycle_pane_previous":
 		return &keys.CyclePanePrevious
+	case "stack_next":
+		return &keys.StackNext
+	case "stack_prev":
+		return &keys.StackPrev
 	case "last_pane":
 		return &keys.LastPane
 	case "zoom":

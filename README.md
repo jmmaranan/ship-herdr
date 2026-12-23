@@ -129,7 +129,7 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 - [**Squads & Recipes**](https://github.com/jmmaranan/ship-herdr/wiki/Squads-and-Recipes) — Multi-agent Squad tabs, per-pane model picker, `[[recipe]]` templates & `{{task}}`
 - [**Agent Board & HERD**](https://github.com/jmmaranan/ship-herdr/wiki/Agent-Board-and-Herd) — HERD inbox triage, Kanban Board, working timers, pins, snooze & notifications
 - [**CLI & Doctor**](https://github.com/jmmaranan/ship-herdr/wiki/CLI-and-Doctor) — Live socket CLI (`ship ls`, `tab`, `split`, `do`, `resume`, `resume-emit`, `hook install`), headless fallbacks, `ship doctor --report` & completions
-- **Hybrid Agent Resume (`OSC 7577` + Fallback):** Run `ship hook install all` (or `claude` / `antigravity` / `codex`; Codex prompts to trust the new hook on next launch) to emit `herdr-core`'s native `OSC 7577` resume reports (plus owner-validated `ship.resume_*` labels). Configure `resume_agents` (`"prompt"` default, `"auto"`, `"off"` — `"auto"` still prompts with the exact command when only label evidence exists), `resume_delay_ms`, and per-agent `[agents.<key>]` `resume_args` / `continue_args` in `config.toml`; interrupted panes show a `↻` badge in SPACES, HERD, pane headers, and `ship ls`, and can be resumed via Agent Board (`R` / Resume chip), Pane Menu (`R` / Resume), HERD row menu (`m`), Command Palette → *Resume interrupted agents*, or `ship resume` / `ship do agent.resume`. Clear stale resume metadata anytime via `ship resume --clear <terminal>` (or `--all`), `ship do agent.resume_clear`, Command Palette → *Clear resume metadata*, or Pane Menu (`C`).
+- **Hybrid Agent Resume (`OSC 7577` + Fallback):** Run `ship hook install all` (or `claude` / `antigravity` / `codex`; Codex prompts to trust the new hook on next launch) to emit `herdr-core`'s native `OSC 7577` resume reports (plus owner-validated `ship.resume_*` labels). Configure `resume_agents` (`"prompt"` default, `"auto"`, `"off"` — `"auto"` still prompts with the exact command when only label evidence exists), `resume_delay_ms`, and per-agent `[agents.<key>]` `resume_args` / `continue_args` in `config.toml`; interrupted panes show a `↻` badge in SPACES, HERD, pane headers, and `ship ls`, and can be resumed via Agent Board (`R` / Resume chip), Pane Menu (`R` / Resume), HERD row menu (`m`), Command Palette → *Resume interrupted agents*, or `ship resume` / `ship do agent.resume`. Clear stale resume metadata anytime via `ship resume --clear <terminal>` (or `--all`), `ship do agent.resume_clear`, Command Palette → *Clear resume metadata*, or Pane Menu (`C`, shown when pending resume); toggle `--keep` via Pane Menu (`K`).
 - [**Remote SSH & Worktrees**](https://github.com/jmmaranan/ship-herdr/wiki/Remote-SSH-and-Worktrees) — Remote `hc` hosts, `ship wt` layouts, `.ship.toml` trust hooks & clipboard image paste
 
 ---
@@ -168,7 +168,8 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 | `prefix N` / `W` / `D` | New (browse or create folder) / rename / close workspace |
 | `prefix H/J/K/L` | Swap pane left / down / up / right |
 | `prefix !` / `prefix M` / `prefix E` | Break pane to new tab / Move pane picker / Cycle BSP layout presets |
-| `prefix r` | Interactive pane resize mode |
+| `prefix ]` (or `}`) / `prefix {` | Next / previous tab in focused BSP **Stack** or outer dock (`stack_next` / `stack_prev`) |
+| `prefix r` | Interactive pane / dock resize mode |
 | `prefix b` | Toggle Broadcast / Sync Panes for the active tab |
 | `prefix B` / `prefix O` | Swap panel sides (Left↔Right / Top↔Bottom) / Rotate panel orientation |
 | `prefix G` / `S` / `F` | Cycle sidebar grouping (`type`/`agent`/`none`), sort, or attention filter (`!`) |
@@ -177,7 +178,9 @@ Full guides and field-by-field references live in the [**ship-herdr Wiki**](http
 | `prefix m` / `t` (or `A`) / `:` | Machines / Agent & Template Launcher / Run custom command |
 | `prefix *` / `prefix u` / `prefix ctrl+k` / `prefix ctrl+n` | Pin agent / Toggle read-unread / Toggle `--keep` / Rename agent |
 | `^l` / `^a` / `^x` / `^w` *(in Launcher)* | Pick agent model / Queue pane in Multi-Agent Squad tab / Pop pane / Save Squad as `[[recipe]]` |
-| `z` *(in SPACES / Files / Changes)* | Zoom / unzoom focused panel group full-width (drag border past min to collapse) |
+| `z` *(in SPACES / Files / Changes)* | Zoom / unzoom focused panel group full-width on outer docks, or `tab.Zoomed` on tab-tiled widgets |
+| `q` *(in PaneWidgets / docks)* | Close tab-tiled `PaneWidget` leaf, or hide outer dock (same as `prefix x`) |
+| `m` / `v` *(in outer docks)* | Toggle Split / Tabbed layout (also inside dock `⋮` menu; ignored inside tab-tiled `PaneWidget`s) |
 | `z` / `e` *(in HERD / Board)* | Cycle agent snooze (`+15m` / `+1h` / until change) / Toggle settle into shelf |
 | `H` / `/` *(in Changes drawer)* | Toggle **Working ↔ History** commit diff viewer / Filter commits |
 | `↵` / `d` / `a` / `c` / `x` *(in Queued Inbox)* | Deliver selected / Deliver all for pane / Copy text / Discard queued `ship send` message |

@@ -207,6 +207,8 @@ type KeysConfig struct {
 	SwapPaneRight          []string              `toml:"swap_pane_right"`
 	CyclePaneNext          []string              `toml:"cycle_pane_next"`
 	CyclePanePrevious      []string              `toml:"cycle_pane_previous"`
+	StackNext              []string              `toml:"stack_next"`
+	StackPrev              []string              `toml:"stack_prev"`
 	LastPane               []string              `toml:"last_pane"`
 	Zoom                   []string              `toml:"zoom"`
 	ZenMode                []string              `toml:"zen_mode"`
@@ -449,6 +451,26 @@ func Load(path string) (Config, *Keymap, []string) {
 			if specClaimedByCustomCommands(cfg.Keys.Commands, "prefix+.") || len(FindKeyConflicts(cfg.Keys, "pane_menu", "prefix+.")) > 0 {
 				cfg.Keys.PaneMenu = nil
 			}
+		}
+
+		if !md.IsDefined("keys", "stack_next") {
+			var kept []string
+			for _, spec := range cfg.Keys.StackNext {
+				if !specClaimedByCustomCommands(cfg.Keys.Commands, spec) && len(FindKeyConflicts(cfg.Keys, "stack_next", spec)) == 0 {
+					kept = append(kept, spec)
+				}
+			}
+			cfg.Keys.StackNext = kept
+		}
+
+		if !md.IsDefined("keys", "stack_prev") {
+			var kept []string
+			for _, spec := range cfg.Keys.StackPrev {
+				if !specClaimedByCustomCommands(cfg.Keys.Commands, spec) && len(FindKeyConflicts(cfg.Keys, "stack_prev", spec)) == 0 {
+					kept = append(kept, spec)
+				}
+			}
+			cfg.Keys.StackPrev = kept
 		}
 	}
 

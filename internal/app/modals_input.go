@@ -969,18 +969,35 @@ func (a *App) confirmCloseWorkspaceModal(wsIdx int) *state.ModalState {
 	}
 	ws := a.state.Workspaces[wsIdx]
 	paneCount := 0
+	termCount := 0
 	for _, tab := range ws.Tabs {
 		if tab != nil && tab.Layout != nil {
 			paneCount += tab.Layout.PaneCount()
 		} else if tab != nil {
 			paneCount += len(tab.Panes)
 		}
+		if tab != nil {
+			for _, p := range tab.Panes {
+				if p != nil && !p.IsWidget() {
+					termCount++
+				}
+			}
+		}
 	}
-	msg := fmt.Sprintf("Close workspace %q and kill %s (%s)?",
-		ws.Name,
-		pluralCount(len(ws.Tabs), "tab", "tabs"),
-		pluralCount(paneCount, "pane", "panes"),
-	)
+	var msg string
+	if termCount == 0 {
+		msg = fmt.Sprintf("Close workspace %q (%s, %s)?",
+			ws.Name,
+			pluralCount(len(ws.Tabs), "tab", "tabs"),
+			pluralCount(paneCount, "pane", "panes"),
+		)
+	} else {
+		msg = fmt.Sprintf("Close workspace %q and kill %s (%s)?",
+			ws.Name,
+			pluralCount(len(ws.Tabs), "tab", "tabs"),
+			pluralCount(paneCount, "pane", "panes"),
+		)
+	}
 	return &state.ModalState{
 		Kind:           state.ModalConfirm,
 		Title:          "Close Workspace",
@@ -1016,7 +1033,7 @@ func (a *App) confirmCloseTabModal(wsIdx, tabIdx int) *state.ModalState {
 }
 
 func (a *App) confirmClosePaneModal(pane *state.Pane) *state.ModalState {
-	if pane == nil {
+	if pane == nil || pane.IsWidget() {
 		return nil
 	}
 	t := a.state.Terminals[pane.TerminalAddr]

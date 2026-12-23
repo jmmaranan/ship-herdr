@@ -2359,7 +2359,7 @@ func (a *App) handleModalMouse(ctx context.Context, ev *tcell.EventMouse) {
 			m.WorktreeFocusField = 1
 		case "tab:switch", "tab:new", "tab:rename", "tab:close":
 			a.handleTabListModalAction(ctx, m, b.ID)
-		case "pane:focus", "pane:inbox", "pane:resume", "pane:clear_resume", "pane:split_v", "pane:split_h", "pane:stack_new", "pane:stack_neighbor", "pane:unstack", "pane:stack_prev", "pane:stack_next", "pane:zoom", "pane:rename", "pane:break", "pane:close":
+		case "pane:focus", "pane:inbox", "pane:resume", "pane:clear_resume", "pane:split_v", "pane:split_h", "pane:stack_new", "pane:stack_neighbor", "pane:unstack", "pane:stack_prev", "pane:stack_next", "pane:zoom", "pane:keep", "pane:rename", "pane:break", "pane:widget_hidden", "pane:widget_wrap", "pane:widget_refresh", "pane:widget_group", "pane:widget_sort", "pane:widget_attn", "pane:widget_worktrees", "pane:close":
 			a.handlePaneListModalAction(ctx, m, b.ID)
 		case "board:search", "board:shelved", "board:all", "board:focus", "board:resume", "board:yes", "board:no", "board:reply", "board:interrupt", "board:pin", "board:settle", "board:snooze":
 			a.handleBoardModalAction(ctx, m, b.ID)

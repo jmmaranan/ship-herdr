@@ -488,25 +488,38 @@ func TestPanelZoomModalPrefixBindingsInvariantAndPreZoomRestore(t *testing.T) {
 		{"copy_mode", tcell.NewEventKey(tcell.KeyRune, '[', tcell.ModNone)},
 		{"search_scrollback", tcell.NewEventKey(tcell.KeyRune, '/', tcell.ModNone)},
 	}
+	//    gh#79: terminal-only prefix actions (prefix+[, prefix+/) from a zoomed dock guard with a toast
+	//    instead of entering copy mode on a hidden background terminal; clearing zoom + entering copy mode
+	//    directly still keeps PanelZoom cleared.
 	for _, tgt := range targets {
 		for _, ck := range copyKeys {
 			step := tgt.name + "+" + ck.name
+			a.state.Toast = nil
 			a.setPanelZoom(ctx, tgt.name, "on")
 			a.renderNow()
 			a.handleKey(ctx, tcell.NewEventKey(tcell.KeyCtrlB, 0, tcell.ModCtrl))
 			a.handleKey(ctx, ck.ev)
 			a.renderNow()
-			if a.state.Mode != state.ModeCopy || a.state.CopyMode == nil {
-				t.Fatalf("%s: expected ModeCopy active, got mode=%v copy=%+v", step, a.state.Mode, a.state.CopyMode)
+			if a.state.Mode != state.ModeNormal || a.state.CopyMode != nil {
+				t.Fatalf("%s: expected terminal-only guard to keep ModeNormal, got mode=%v copy=%+v", step, a.state.Mode, a.state.CopyMode)
 			}
-			if a.state.EffectivePanelZoom() != "" || a.geom.PanelZoom != "" || a.geom.TerminalArea.Empty() || len(a.geom.Panes) == 0 {
-				t.Fatalf("%s: copy mode must clear PanelZoom so pane is visible: statePZ=%q geomPZ=%q term=%+v panes=%d",
-					step, a.state.EffectivePanelZoom(), a.geom.PanelZoom, a.geom.TerminalArea, len(a.geom.Panes))
+			if a.state.Toast == nil || a.state.Toast.Message != "Action requires a terminal pane" {
+				t.Fatalf("%s: expected terminal-only guard toast, got %+v", step, a.state.Toast)
 			}
-			a.exitCopyMode()
+			if a.state.EffectivePanelZoom() != tgt.name {
+				t.Fatalf("%s: expected PanelZoom %q preserved on guarded action, got %q", step, tgt.name, a.state.EffectivePanelZoom())
+			}
+			a.setPanelZoom(ctx, tgt.name, "off")
 			a.renderNow()
 		}
 	}
+	a.enterCopyMode()
+	a.renderNow()
+	if a.state.Mode != state.ModeCopy || a.state.CopyMode == nil || a.state.EffectivePanelZoom() != "" {
+		t.Fatalf("expected direct enterCopyMode on terminal pane to enter ModeCopy with empty PanelZoom, mode=%v pz=%q", a.state.Mode, a.state.EffectivePanelZoom())
+	}
+	a.exitCopyMode()
+	a.renderNow()
 }
 
 // gh#69: clicking TabZoomRect toggles Zen Mode (hiding/restoring sidebars cleanly) and desktop

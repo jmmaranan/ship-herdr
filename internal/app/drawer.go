@@ -1942,9 +1942,11 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 		} else if a.geom.IsMobile {
 			a.closeDrawer(ctx)
 		} else {
-			// Return keyboard focus to terminal while keeping desktop panel docked open.
-			a.returnFocusToTerminal()
-			a.recomputeAndSync(ctx)
+			// Return keyboard focus to last terminal while keeping desktop panel docked open.
+			if !a.focusLastTerminalPane(ctx) {
+				a.returnFocusToTerminal()
+				a.recomputeAndSync(ctx)
+			}
 		}
 		return
 
@@ -2062,6 +2064,10 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 	switch ev.Rune() {
 	case 'q':
 		a.closeDrawer(ctx)
+		if !a.focusLastTerminalPane(ctx) {
+			a.returnFocusToTerminal()
+			a.recomputeAndSync(ctx)
+		}
 	case '1':
 		d.Tab = int(ui.DrawerTabFiles)
 		d.Focus = int(ui.DrawerFocusList)
@@ -2162,7 +2168,7 @@ func (a *App) handleDrawerKey(ctx context.Context, ev *tcell.EventKey) {
 		}
 	case 'r':
 		a.refreshDrawer(ctx, false)
-	case 'm':
+	case 'm', 'v':
 		a.toggleDrawerPanelMode(ctx)
 	case 's':
 		if d.Tab == int(ui.DrawerTabChanges) && !d.HistoryMode {

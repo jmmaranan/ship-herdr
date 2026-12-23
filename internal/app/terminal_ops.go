@@ -1021,7 +1021,7 @@ func (a *App) closeFocusedPaneNow(ctx context.Context, killTerminal bool) {
 		return
 	}
 	a.disposePaneRuntime(paneID)
-	quitting := killTerminal && len(a.state.Workspaces) == 0
+	quitting := len(a.state.Workspaces) == 0
 	if killTerminal && addr != "" {
 		a.killTerminalsForClose([]string{addr}, quitting)
 	} else if !killTerminal && addr != "" {

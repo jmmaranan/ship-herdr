@@ -64,10 +64,14 @@ ship recipe save fullstack --desc "Agent + tests"
 - Set `SHIP_DOC_NAME=<name>` (default `ship-herdr`) to isolate layout
   persistence when running a dev/v0.4 build alongside a stable `ship` session.
 - In the TUI, spatial `prefix+h/j/k/l` crosses seamlessly between tab panes and
-  outer pinned docks (`SPACES`, `HERD`, `FILES`, `CHANGES`); `prefix+.`
-  (`pane_menu`) opens the `⋮` menu for the focused pane, tab widget, or dock;
-  `toggle_spaces`, `toggle_herd`, `toggle_files`, `toggle_changes`, and
-  `toggle_board` remap core widget restore toggles in `[keys]`.
+  outer docks (`SPACES`, `HERD`, `FILES`, `CHANGES`); `prefix+.` (`pane_menu`)
+  opens the contextual `⋮` menu for the focused pane, tab widget, or dock;
+  `prefix+]`/`prefix+}` (`stack_next`) and `prefix+{` (`stack_prev`) cycle tabs
+  in both focused BSP `Stack` tiles and outer docks; `prefix+x` closes the
+  focused tab pane or hides the focused outer dock; `prefix+r` resizes the
+  focused pane or dock; `toggle_spaces`, `toggle_herd`, `toggle_files`,
+  `toggle_changes`, and `toggle_board` remap core widget restore toggles in
+  `[keys]`.
 
 ## Focus, panels, triage, and notify
 
@@ -141,7 +145,7 @@ ship do ui.toast --message "PR ready for review"
 `ship` supports hybrid agent recovery across reboots and `herdr-core` restarts:
 - **Layer 1 (Native OSC 7577):** `ship resume-emit [--pid <pid>] [--cwd <dir>] [--agent <key>] [--session <id>] [--from-claude-hook|--from-agy-hook|--from-codex-hook] [--clear] [-- <argv...>]` signs and writes `herdr-core`'s OSC 7577 sequence when `$OSC7577_TOKEN` is set (so `hc` resumes the agent natively via `hc __resume`) and also tags `ship.resume_*` labels (including `ship.resume_shell_pid` and `ship.resume_owner_pid`) on the terminal.
 - **Hook installer:** `ship hook install [claude|antigravity|agy|codex|all]` (or `uninstall` / `status`, `--dry-run`) installs native resume hooks for Claude Code (`~/.claude/settings.json`), Antigravity (`~/.gemini/config/hooks.json`), and Codex (`~/.codex/hooks.json` + `[features] hooks = true`; Codex prompts to trust the new hook on next start).
-- **Layer 2 (Fallback & Reset):** `ship resume [terminal]` (or Command Palette → *Resume interrupted agents* / `ship do agent.resume`) resumes interrupted panes that came back at a bare shell (marked with `↻` in SPACES, HERD, pane headers, and `ship ls`), using config-driven `resume_args` / `continue_args` templates under `[agents.<key>]` (default `resume_agents = "prompt"`; set `"auto"` or `"off"` in `config.toml`; `"auto"` still prompts with the exact command when only label evidence exists). Use `ship resume --clear <terminal>` or `ship resume --clear --all` (or `ship do agent.resume_clear --terminal <id>` / `--all true`, Command Palette → *Clear resume metadata*, or Pane Menu `C`) to clear saved resume metadata and `hc` `ship.resume_*` labels.
+- **Layer 2 (Fallback & Reset):** `ship resume [terminal]` (or Command Palette → *Resume interrupted agents* / `ship do agent.resume`) resumes interrupted panes that came back at a bare shell (marked with `↻` in SPACES, HERD, pane headers, and `ship ls`), using config-driven `resume_args` / `continue_args` templates under `[agents.<key>]` (default `resume_agents = "prompt"`; set `"auto"` or `"off"` in `config.toml`; `"auto"` still prompts with the exact command when only label evidence exists). Use `ship resume --clear <terminal>` or `ship resume --clear --all` (or `ship do agent.resume_clear --terminal <id>` / `--all true`, Command Palette → *Clear resume metadata*, or Pane Menu `C` when pending resume) to clear saved resume metadata and `hc` `ship.resume_*` labels; toggle `--keep` in the Pane Menu with `K`.
 
 Run `ship commands` (or `ship do <command> --help`) to inspect every command and its exact arguments, `ship doctor [--report|--json]` to verify `hc` daemon, control socket, config, and agent health, `ship report [--crash|--preview|--json|--copy]` (or `ship do app.report_issue` to open the TUI review modal for the user) to inspect sanitized bug/crash diagnostics, `ship prompt` / `ship pick` for interactive user prompts, and `ship skill install` to install or update this skill file.
 

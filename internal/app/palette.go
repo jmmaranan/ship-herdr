@@ -17,10 +17,15 @@ import (
 // --- Fuzzy Command Palette (`prefix+ctrl+p`) ---
 
 func (a *App) openCommandPalette() {
+	a.openCommandPaletteFromDock(0)
+}
+
+func (a *App) openCommandPaletteFromDock(prevDock layout.PaneID) {
 	a.state.Modal = &state.ModalState{
 		Kind:         state.ModalPalette,
 		Title:        "Command Palette",
 		PaletteItems: a.buildPaletteItems(""),
+		TargetPane:   prevDock,
 	}
 }
 
@@ -43,7 +48,7 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 	var out []state.PaletteItem
 	// 1. All single-trigger actions from ActionCatalog.
 	for _, meta := range config.ActionCatalog() {
-		if meta.IsPrefix || meta.Indexed || meta.Action == config.ActionCommandPalette || meta.Action == config.ActionOpenInbox || meta.Action == config.ActionNone {
+		if meta.IsPrefix || meta.Indexed || meta.Action == config.ActionCommandPalette || meta.Action == config.ActionOpenInbox || meta.Action == config.ActionStackNext || meta.Action == config.ActionStackPrev || meta.Action == config.ActionNone {
 			continue
 		}
 		cat := "Action"
@@ -76,9 +81,20 @@ func (a *App) buildPaletteItems(query string) []state.PaletteItem {
 		inboxLabel = fmt.Sprintf("Queued messages / pane inbox (%d)", totalQ)
 	}
 
+	stackNextSC := ""
+	if ls := a.keymap.ByAction[config.ActionStackNext]; len(ls) > 0 {
+		stackNextSC = strings.Join(ls, " / ")
+	}
+	stackPrevSC := ""
+	if ls := a.keymap.ByAction[config.ActionStackPrev]; len(ls) > 0 {
+		stackPrevSC = strings.Join(ls, " / ")
+	}
+
 	// 2. Direct sidebar, pane & config helpers.
 	extras := []state.PaletteItem{
 		{ID: "cmd:open_inbox", Category: "Agent", Label: inboxLabel, Shortcut: inboxShortcut},
+		{ID: "cmd:stack_next", Category: "Pane", Label: "Next tab in stack / dock", Shortcut: stackNextSC},
+		{ID: "cmd:stack_prev", Category: "Pane", Label: "Previous tab in stack / dock", Shortcut: stackPrevSC},
 		{ID: "cmd:join_pane", Category: "Pane", Label: "Join pane from another tab into current tab"},
 		{ID: "pane_layout:equalize", Category: "Pane", Label: "Pane layout: equalize split ratios", Value: layout.PresetEqualize},
 		{ID: "pane_layout:even-horizontal", Category: "Pane", Label: "Pane layout: even-horizontal (columns)", Value: layout.PresetEvenHorizontal},
@@ -225,14 +241,19 @@ func (a *App) confirmPaletteSelection(ctx context.Context, m *state.ModalState) 
 		idx = len(items) - 1
 	}
 	it := items[idx]
+	prevDock := m.TargetPane
 	a.state.Modal = nil
-	a.executePaletteItem(ctx, it)
+	a.executePaletteItemWithPrevDock(ctx, it, prevDock)
 }
 
 func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
+	a.executePaletteItemWithPrevDock(ctx, it, 0)
+}
+
+func (a *App) executePaletteItemWithPrevDock(ctx context.Context, it state.PaletteItem, prevDock layout.PaneID) {
 	switch {
 	case it.Action != 0:
-		a.executeBinding(ctx, config.Binding{Action: config.Action(it.Action)})
+		a.executeBindingWithPrevDock(ctx, config.Binding{Action: config.Action(it.Action)}, state.ModeNormal, prevDock)
 	case strings.HasPrefix(it.ID, "theme:"):
 		a.cfg.Theme = it.Value
 		a.palette = config.PaletteForConfig(a.cfg)
@@ -256,6 +277,10 @@ func (a *App) executePaletteItem(ctx context.Context, it state.PaletteItem) {
 		}
 		a.recomputeAndSync(ctx)
 		a.state.SetToast("Layout: "+it.Value, false, 1500*time.Millisecond)
+	case it.ID == "cmd:stack_next":
+		a.cycleStackOrDock(ctx, prevDock, 1)
+	case it.ID == "cmd:stack_prev":
+		a.cycleStackOrDock(ctx, prevDock, -1)
 	case it.ID == "cmd:join_pane":
 		a.openPaneTransferModal("join")
 	case strings.HasPrefix(it.ID, "pane_layout:"):

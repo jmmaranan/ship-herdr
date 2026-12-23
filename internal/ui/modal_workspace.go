@@ -11,7 +11,6 @@ import (
 	"github.com/jmmaranan/ship-herdr/internal/hc"
 	"github.com/jmmaranan/ship-herdr/internal/layout"
 	"github.com/jmmaranan/ship-herdr/internal/programs"
-	"github.com/jmmaranan/ship-herdr/internal/resume"
 	"github.com/jmmaranan/ship-herdr/internal/state"
 )
 
@@ -1055,7 +1054,7 @@ func renderPaneListModal(
 	}
 	desiredH := modalChromeH + paneCount*modalRowPitch(full, paneCount) + numActionRows + 2
 	box := anchoredModalRect(full, 96, minInt(22, desiredH), m)
-	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter focus  v/- split  t/u stack  z zoom  ! break  r rename  d close  esc", "tap · v split · u unstack · r rename · d close"), pal)
+	inner, mg := drawBox(screen, box, title, modalFooter(box.W, "↑↓ select  enter focus  v/- split  t/u stack  K keep  z zoom  ! break  r rename  d close  esc", "tap · v split · u unstack · K keep · r rename · d close"), pal)
 	if inner.Empty() {
 		return mg
 	}
@@ -1150,6 +1149,9 @@ func renderPaneListModal(
 			}
 			if addr != "" && inner.W >= 42 {
 				rightMeta = append(rightMeta, addr)
+			}
+			if t != nil && t.Keep {
+				rightMeta = append(rightMeta, "keep")
 			}
 			if isFocused {
 				if tab.Zoomed {
@@ -1252,7 +1254,6 @@ func paneListActionButtons(
 	var btns []modalActionBtn
 	hasPanes := tab != nil && len(paneIDs) > 0
 	hasPendingResume := selPane != nil && selPane.PendingResume != nil
-	hasResumeMeta := selPane != nil && (selPane.PendingResume != nil || selPane.LastAgent != nil || hasTerminalResumeLabels(st.Terminals[selPane.TerminalAddr]))
 	selQueued := 0
 	if selPane != nil {
 		selQueued = st.TerminalQueuedCount(selPane.TerminalAddr)
@@ -1272,6 +1273,67 @@ func paneListActionButtons(
 	if tab != nil && tab.Zoomed {
 		zoomLbl = "Unzoom"
 	}
+	isWidget := selPane != nil && selPane.IsWidget()
+	canKeep := !isWidget && selPane != nil && selPane.TerminalAddr != ""
+	var selTerm *hc.Terminal
+	if canKeep {
+		selTerm = st.Terminals[selPane.TerminalAddr]
+	}
+	kept := selTerm != nil && selTerm.Keep
+	keepBtn := func(compact bool) modalActionBtn {
+		lbl, tone := "+Keep", ChipIdle
+		if compact {
+			lbl = "+Kp"
+		}
+		if kept {
+			lbl, tone = "-Keep", ChipActive
+			if compact {
+				lbl = "-Kp"
+			}
+		}
+		return modalActionBtn{"pane:keep", HotkeyChip{KeyHint: "K", Label: lbl, HotkeyIdx: -1, Tone: tone}}
+	}
+	appendWidgetChips := func(compact bool) {
+		if !isWidget {
+			return
+		}
+		switch selPane.Widget {
+		case state.WidgetFiles, state.WidgetChanges:
+			if compact {
+				btns = append(btns,
+					modalActionBtn{"pane:widget_hidden", HotkeyChip{KeyHint: ".", Label: "Dot", HotkeyIdx: -1, Tone: ChipIdle}},
+					modalActionBtn{"pane:widget_wrap", HotkeyChip{KeyHint: "w", Label: "Wrap", HotkeyIdx: -1, Tone: ChipIdle}},
+					modalActionBtn{"pane:widget_refresh", HotkeyChip{KeyHint: "r", Label: "Ref", HotkeyIdx: -1, Tone: ChipIdle}},
+				)
+			} else {
+				btns = append(btns,
+					modalActionBtn{"pane:widget_hidden", HotkeyChip{KeyHint: ".", Label: "Hidden", HotkeyIdx: -1, Tone: ChipIdle}},
+					modalActionBtn{"pane:widget_wrap", HotkeyChip{KeyHint: "w", Label: "Wrap", HotkeyIdx: -1, Tone: ChipIdle}},
+					modalActionBtn{"pane:widget_refresh", HotkeyChip{KeyHint: "r", Label: "Refresh", HotkeyIdx: -1, Tone: ChipIdle}},
+				)
+			}
+		case state.WidgetHerd:
+			if compact {
+				btns = append(btns,
+					modalActionBtn{"pane:widget_group", HotkeyChip{KeyHint: "g", Label: "Grp", HotkeyIdx: -1, Tone: ChipIdle}},
+					modalActionBtn{"pane:widget_sort", HotkeyChip{KeyHint: "o", Label: "Srt", HotkeyIdx: -1, Tone: ChipIdle}},
+					modalActionBtn{"pane:widget_attn", HotkeyChip{KeyHint: "f", Label: "Attn", HotkeyIdx: -1, Tone: ChipIdle}},
+				)
+			} else {
+				btns = append(btns,
+					modalActionBtn{"pane:widget_group", HotkeyChip{KeyHint: "g", Label: "Group", HotkeyIdx: -1, Tone: ChipIdle}},
+					modalActionBtn{"pane:widget_sort", HotkeyChip{KeyHint: "o", Label: "Sort", HotkeyIdx: -1, Tone: ChipIdle}},
+					modalActionBtn{"pane:widget_attn", HotkeyChip{KeyHint: "f", Label: "Attn", HotkeyIdx: -1, Tone: ChipIdle}},
+				)
+			}
+		case state.WidgetSpaces:
+			lbl := "Worktrees"
+			if compact {
+				lbl = "WT"
+			}
+			btns = append(btns, modalActionBtn{"pane:widget_worktrees", HotkeyChip{KeyHint: "w", Label: lbl, HotkeyIdx: -1, Tone: ChipIdle}})
+		}
+	}
 	switch {
 	case innerW >= 88:
 		if hasPanes {
@@ -1282,10 +1344,9 @@ func paneListActionButtons(
 		}
 		if hasPendingResume {
 			btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Resume", HotkeyIdx: -1, Tone: resumeTone}})
-		}
-		if hasResumeMeta {
 			btns = append(btns, modalActionBtn{"pane:clear_resume", HotkeyChip{KeyHint: "C", Label: "Clear Resume", HotkeyIdx: -1, Tone: ChipIdle}})
 		}
+		appendWidgetChips(false)
 		if inStack {
 			btns = append(btns, modalActionBtn{"pane:unstack", HotkeyChip{KeyHint: "u", Label: "Unstack", HotkeyIdx: -1, Tone: ChipActive}})
 			btns = append(btns, modalActionBtn{"pane:stack_prev", HotkeyChip{KeyHint: "[", Label: "Prev", HotkeyIdx: -1, Tone: ChipIdle}})
@@ -1306,7 +1367,12 @@ func paneListActionButtons(
 			btns = append(btns, modalActionBtn{"pane:break", HotkeyChip{KeyHint: "!", Label: "Break", HotkeyIdx: -1, Tone: ChipIdle}})
 		}
 		if hasPanes {
-			btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
+			if canKeep {
+				btns = append(btns, keepBtn(false))
+			}
+			if !isWidget {
+				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
+			}
 			btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Close Pane", HotkeyIdx: -1, Tone: ChipDanger}})
 		}
 	case innerW >= 62:
@@ -1318,10 +1384,9 @@ func paneListActionButtons(
 		}
 		if hasPendingResume {
 			btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Resume", HotkeyIdx: -1, Tone: resumeTone}})
-		}
-		if hasResumeMeta {
 			btns = append(btns, modalActionBtn{"pane:clear_resume", HotkeyChip{KeyHint: "C", Label: "Clr Res", HotkeyIdx: -1, Tone: ChipIdle}})
 		}
+		appendWidgetChips(false)
 		if inStack {
 			btns = append(btns, modalActionBtn{"pane:unstack", HotkeyChip{KeyHint: "u", Label: "Unstack", HotkeyIdx: -1, Tone: ChipActive}})
 			btns = append(btns, modalActionBtn{"pane:stack_prev", HotkeyChip{KeyHint: "[", Label: "Prev", HotkeyIdx: -1, Tone: ChipIdle}})
@@ -1342,7 +1407,12 @@ func paneListActionButtons(
 			btns = append(btns, modalActionBtn{"pane:break", HotkeyChip{KeyHint: "!", Label: "Break", HotkeyIdx: -1, Tone: ChipIdle}})
 		}
 		if hasPanes {
-			btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
+			if canKeep {
+				btns = append(btns, keepBtn(false))
+			}
+			if !isWidget {
+				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Rename", HotkeyIdx: -1, Tone: ChipIdle}})
+			}
 			btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Del", HotkeyIdx: -1, Tone: ChipDanger}})
 		}
 	case innerW >= 34:
@@ -1354,17 +1424,21 @@ func paneListActionButtons(
 		}
 		if hasPendingResume {
 			btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Resume", HotkeyIdx: -1, Tone: resumeTone}})
-		}
-		if hasResumeMeta {
 			btns = append(btns, modalActionBtn{"pane:clear_resume", HotkeyChip{KeyHint: "C", Label: "Clr", HotkeyIdx: -1, Tone: ChipIdle}})
 		}
+		appendWidgetChips(true)
 		if inStack {
 			btns = append(btns, modalActionBtn{"pane:unstack", HotkeyChip{KeyHint: "u", Label: "Unstack", HotkeyIdx: -1, Tone: ChipActive}})
 		}
 		btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Split", HotkeyIdx: -1, Tone: ChipIdle}})
 		if hasPanes {
 			btns = append(btns, modalActionBtn{"pane:stack_new", HotkeyChip{KeyHint: "t", Label: "+Stk", HotkeyIdx: -1, Tone: ChipIdle}})
-			btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Ren", HotkeyIdx: -1, Tone: ChipIdle}})
+			if canKeep {
+				btns = append(btns, keepBtn(false))
+			}
+			if !isWidget {
+				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Ren", HotkeyIdx: -1, Tone: ChipIdle}})
+			}
 			btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Del", HotkeyIdx: -1, Tone: ChipDanger}})
 		}
 	default:
@@ -1376,26 +1450,23 @@ func paneListActionButtons(
 		}
 		if hasPendingResume {
 			btns = append(btns, modalActionBtn{"pane:resume", HotkeyChip{KeyHint: "R", Label: "Res", HotkeyIdx: -1, Tone: resumeTone}})
-		}
-		if hasResumeMeta {
 			btns = append(btns, modalActionBtn{"pane:clear_resume", HotkeyChip{KeyHint: "C", Label: "Clr", HotkeyIdx: -1, Tone: ChipIdle}})
 		}
+		appendWidgetChips(true)
 		if inStack {
 			btns = append(btns, modalActionBtn{"pane:unstack", HotkeyChip{KeyHint: "u", Label: "Uns", HotkeyIdx: -1, Tone: ChipActive}})
 		}
 		btns = append(btns, modalActionBtn{"pane:split_v", HotkeyChip{KeyHint: "v", Label: "Spl", HotkeyIdx: -1, Tone: ChipIdle}})
 		if hasPanes {
-			btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Ren", HotkeyIdx: -1, Tone: ChipIdle}})
+			if canKeep {
+				btns = append(btns, keepBtn(true))
+			}
+			if !isWidget {
+				btns = append(btns, modalActionBtn{"pane:rename", HotkeyChip{KeyHint: "r", Label: "Ren", HotkeyIdx: -1, Tone: ChipIdle}})
+			}
 			btns = append(btns, modalActionBtn{"pane:close", HotkeyChip{KeyHint: "d", Label: "Del", HotkeyIdx: -1, Tone: ChipDanger}})
 		}
 	}
 	btns = append(btns, modalCloseBtn())
 	return btns
-}
-
-func hasTerminalResumeLabels(t *hc.Terminal) bool {
-	if t == nil {
-		return false
-	}
-	return resume.HasAnyLabel(t.Labels)
 }

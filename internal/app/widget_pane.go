@@ -102,6 +102,25 @@ func (a *App) syncModalToBoardState(m *state.ModalState) {
 	bs.ShowAll = m.BoardShowAll
 }
 
+// closeWidgetPaneGuarded closes a tab-tiled PaneWidget leaf cleanly without a kill confirm modal,
+// unless closing it would cascade to CloseWorkspace (last pane of last tab), in which case it
+// opens the Close Workspace confirmation modal instead of silently deleting the workspace.
+func (a *App) closeWidgetPaneGuarded(ctx context.Context, pane *state.Pane) {
+	if pane == nil || !pane.IsWidget() {
+		return
+	}
+	ws, tab, _ := a.state.FocusedPane()
+	if ws != nil && tab != nil && len(ws.Tabs) == 1 && tab.Layout != nil && tab.Layout.PaneCount() == 1 {
+		if m := a.confirmCloseWorkspaceModal(a.state.ActiveWorkspace); m != nil {
+			a.state.Modal = m
+			return
+		}
+		a.state.SetToast("Last pane in space — use close space", false, 2*time.Second)
+		return
+	}
+	a.closeFocusedPaneNow(ctx, false)
+}
+
 // handleWidgetPaneKey routes a key event in ModeNormal to the focused PaneWidget.
 // Enforces the Esc rule: inner sub-states (filter input, detail preview/diff, board search)
 // dismiss first; at the widget's root state, Esc jumps focus straight back to LastTerminalPane.
@@ -110,6 +129,55 @@ func (a *App) handleWidgetPaneKey(ctx context.Context, pane *state.Pane, ev *tce
 		return false
 	}
 	wg := a.geom.WidgetPanes[pane.ID]
+	inTextInput := a.widgetPaneHasActiveTextInput(pane)
+	if !inTextInput {
+		switch ev.Key() {
+		case tcell.KeyTab, tcell.KeyBacktab:
+			inDetail := (pane.Widget == state.WidgetFiles || pane.Widget == state.WidgetChanges) && a.state.Drawer.ShowDetail
+			if !inDetail && pane.Widget != state.WidgetBoard {
+				if tab := a.state.CurrentTab(); tab != nil && tab.Layout != nil {
+					if peers, _ := tab.Layout.StackPeers(pane.ID); len(peers) > 1 {
+						delta := 1
+						if ev.Key() == tcell.KeyBacktab {
+							delta = -1
+						}
+						if next := tab.Layout.CycleStack(pane.ID, delta); next != 0 {
+							if fp := tab.Panes[next]; fp != nil && fp.IsTerminal() {
+								a.state.RecordLastTerminalFocused()
+							}
+							a.state.MarkFocusedSeen()
+							a.state.StateDirty = true
+							a.recomputeAndSync(ctx)
+						}
+					}
+				}
+				return true
+			}
+		case tcell.KeyRune:
+			switch ev.Rune() {
+			case 'q':
+				a.closeWidgetPaneGuarded(ctx, pane)
+				return true
+			case 'z':
+				// Keep HERD and Board z = snooze triage (matching the [z Snooze] chip);
+				// other tab-tiled PaneWidgets toggle tab.Zoomed (prefix+z zooms everywhere).
+				if pane.Widget != state.WidgetHerd && pane.Widget != state.WidgetBoard {
+					if tab := a.state.CurrentTab(); tab != nil {
+						tab.Zoomed = !tab.Zoomed
+						if a.state.ZenZoomedTabID == tab.ID {
+							a.state.ZenZoomedTabID = ""
+						}
+						a.state.StateDirty = true
+						a.recomputeAndSync(ctx)
+					}
+					return true
+				}
+			case 'm', 'v':
+				a.state.SetToast("Split/tabbed toggle applies to docked sidebars — use prefix+. to stack panes", false, 2200*time.Millisecond)
+				return true
+			}
+		}
+	}
 
 	switch pane.Widget {
 	case state.WidgetSpaces, state.WidgetHerd:

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -437,6 +438,12 @@ func (a *App) handlePaneListModalKey(ctx context.Context, m *state.ModalState, e
 		paneIDs = tab.Layout.PaneIDs()
 	}
 	n := len(paneIDs)
+	var selWidget state.WidgetKind
+	if tab := a.state.CurrentTab(); tab != nil && m.Selected >= 0 && m.Selected < len(paneIDs) {
+		if sp := tab.Panes[paneIDs[m.Selected]]; sp != nil && sp.IsWidget() {
+			selWidget = sp.Widget
+		}
+	}
 	switch ev.Key() {
 	case tcell.KeyEscape:
 		a.state.Modal = nil
@@ -479,11 +486,40 @@ func (a *App) handlePaneListModalKey(ctx context.Context, m *state.ModalState, e
 		case 'z':
 			a.handlePaneListModalAction(ctx, m, "pane:zoom")
 		case 'r':
-			a.handlePaneListModalAction(ctx, m, "pane:rename")
+			if selWidget == state.WidgetFiles || selWidget == state.WidgetChanges {
+				a.handlePaneListModalAction(ctx, m, "pane:widget_refresh")
+			} else {
+				a.handlePaneListModalAction(ctx, m, "pane:rename")
+			}
+		case '.':
+			if selWidget == state.WidgetFiles || selWidget == state.WidgetChanges {
+				a.handlePaneListModalAction(ctx, m, "pane:widget_hidden")
+			}
+		case 'w':
+			switch selWidget {
+			case state.WidgetFiles, state.WidgetChanges:
+				a.handlePaneListModalAction(ctx, m, "pane:widget_wrap")
+			case state.WidgetSpaces:
+				a.handlePaneListModalAction(ctx, m, "pane:widget_worktrees")
+			}
+		case 'g':
+			if selWidget == state.WidgetHerd {
+				a.handlePaneListModalAction(ctx, m, "pane:widget_group")
+			}
+		case 'o':
+			if selWidget == state.WidgetHerd {
+				a.handlePaneListModalAction(ctx, m, "pane:widget_sort")
+			}
+		case 'f':
+			if selWidget == state.WidgetHerd {
+				a.handlePaneListModalAction(ctx, m, "pane:widget_attn")
+			}
 		case 'R':
 			a.handlePaneListModalAction(ctx, m, "pane:resume")
 		case 'C':
 			a.handlePaneListModalAction(ctx, m, "pane:clear_resume")
+		case 'K':
+			a.handlePaneListModalAction(ctx, m, "pane:keep")
 		case 'I', 'i':
 			a.handlePaneListModalAction(ctx, m, "pane:inbox")
 		case '!':
@@ -557,7 +593,7 @@ func (a *App) handlePaneListModalAction(ctx context.Context, m *state.ModalState
 			}
 		}
 	case "pane:clear_resume":
-		if pane := selectedPane(); pane != nil && pane.TerminalAddr != "" {
+		if pane := selectedPane(); pane != nil && pane.PendingResume != nil && pane.TerminalAddr != "" {
 			if addr, err := a.clearPaneResumeMetadata(pane.TerminalAddr); err != nil {
 				a.reportRuntimeError("resume", "Clear resume metadata: "+err.Error(), err, 3*time.Second)
 			} else {
@@ -587,8 +623,36 @@ func (a *App) handlePaneListModalAction(ctx context.Context, m *state.ModalState
 		} else {
 			a.state.Modal = nil
 		}
+	case "pane:keep":
+		pane := selectedPane()
+		if pane == nil || pane.IsWidget() || pane.TerminalAddr == "" {
+			a.state.SetToast("Action requires a terminal pane", false, 2*time.Second)
+			return
+		}
+		c := a.currentClient()
+		if c == nil || !a.state.CoreConnected {
+			a.state.SetToast("Not connected to herdr-core", true, 2*time.Second)
+			return
+		}
+		t := a.state.Terminals[pane.TerminalAddr]
+		nextKeep := true
+		if t != nil {
+			nextKeep = !t.Keep
+		}
+		if err := c.KeepTerminal(ctx, pane.TerminalAddr, nextKeep); err != nil {
+			a.reportRuntimeError("hc", "keep failed: "+err.Error(), err, 3*time.Second)
+			return
+		}
+		if t != nil {
+			t.Keep = nextKeep
+		}
+		a.state.SetToast(fmt.Sprintf("%s keep=%v", pane.TerminalAddr, nextKeep), false, 1800*time.Millisecond)
 	case "pane:rename":
 		if pane := selectedPane(); pane != nil {
+			if pane.IsWidget() {
+				a.state.SetToast("Cannot rename a widget pane", false, 2*time.Second)
+				return
+			}
 			t := a.state.Terminals[pane.TerminalAddr]
 			a.state.Modal = &state.ModalState{
 				Kind:        state.ModalInput,
@@ -693,9 +757,49 @@ func (a *App) handlePaneListModalAction(ctx context.Context, m *state.ModalState
 		} else {
 			a.state.Modal = nil
 		}
+	case "pane:widget_hidden":
+		a.state.Drawer.IncludeHidden = !a.state.Drawer.IncludeHidden
+		a.state.Modal = nil
+		a.refreshDrawer(ctx, false)
+	case "pane:widget_wrap":
+		a.state.Modal = nil
+		a.toggleDrawerPreviewWrap()
+	case "pane:widget_refresh":
+		a.state.Modal = nil
+		a.refreshDrawer(ctx, false)
+	case "pane:widget_group":
+		a.cfg.SidebarGroupBy = a.state.CycleSidebarGroupBy()
+		a.state.Modal = nil
+		a.recomputeAndSync(ctx)
+		a.state.SetToast(sidebarGroupToast(a.cfg.SidebarGroupBy), false, 1800*time.Millisecond)
+	case "pane:widget_sort":
+		a.cfg.SidebarSortBy, a.cfg.SidebarSortDir = a.state.CycleSidebarSort()
+		a.state.Modal = nil
+		a.recomputeAndSync(ctx)
+		a.state.SetToast(sidebarSortToast(a.cfg.SidebarSortBy, a.cfg.SidebarSortDir), false, 1800*time.Millisecond)
+	case "pane:widget_attn":
+		a.cfg.SidebarAttentionOnly = a.state.ToggleSidebarAttentionOnly()
+		a.state.Modal = nil
+		a.recomputeAndSync(ctx)
+		a.state.SetToast(sidebarFilterToast(a.cfg.SidebarAttentionOnly), false, 1800*time.Millisecond)
+	case "pane:widget_worktrees":
+		on := a.state.ToggleSpacesGroupWorktrees()
+		a.state.Modal = nil
+		a.recomputeAndSync(ctx)
+		a.ensureSelectedSpaceRowVisible()
+		if on {
+			a.state.SetToast("SPACES worktree clustering: on", false, 1800*time.Millisecond)
+		} else {
+			a.state.SetToast("SPACES worktree clustering: off", false, 1800*time.Millisecond)
+		}
 	case "pane:close":
 		if pane := selectedPane(); pane != nil {
-			if a.cfg.ConfirmClose {
+			if pane.IsWidget() {
+				if focusSelected() {
+					a.state.Modal = nil
+					a.closeWidgetPaneGuarded(ctx, pane)
+				}
+			} else if a.cfg.ConfirmClose {
 				a.state.Modal = a.confirmClosePaneModal(pane)
 			} else if focusSelected() {
 				a.state.Modal = nil
@@ -751,6 +855,15 @@ func (a *App) handleRowActionsModalKey(ctx context.Context, m *state.ModalState,
 		case 'j':
 			m.Selected = (m.Selected + 1) % len(items)
 		default:
+			if r == 'v' && (m.RowActionKind == "left_drawer" || m.RowActionKind == "right_drawer") {
+				wantID := m.RowActionKind[:strings.IndexByte(m.RowActionKind, '_')] + ":toggle_mode"
+				for i, it := range items {
+					if it.ID == wantID {
+						a.executeRowAction(ctx, m, i)
+						return
+					}
+				}
+			}
 			for i, it := range items {
 				runes := []rune(it.Shortcut)
 				if len(runes) == 1 && runes[0] == r {
@@ -914,6 +1027,12 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 		if !a.geom.IsMobile {
 			a.setPanelZoom(ctx, "sidebar", "toggle")
 		}
+	case "left:swap", "right:swap":
+		a.swapPanels(ctx)
+	case "left:orient", "right:orient":
+		a.rotatePanels(ctx)
+	case "left:close":
+		a.hideSidebarDock(ctx)
 	case "right:toggle_mode":
 		a.toggleDrawerPanelMode(ctx)
 	case "right:refresh":
@@ -926,6 +1045,12 @@ func (a *App) executeRowAction(ctx context.Context, m *state.ModalState, idx int
 	case "right:zoom":
 		if !a.geom.IsMobile {
 			a.setPanelZoom(ctx, "drawer", "toggle")
+		}
+	case "right:close":
+		a.closeDrawer(ctx)
+		if !a.focusLastTerminalPane(ctx) {
+			a.returnFocusToTerminal()
+			a.recomputeAndSync(ctx)
 		}
 	}
 }
