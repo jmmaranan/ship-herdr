@@ -116,6 +116,10 @@ func TestGitContextTickNoSkipAndUnfocusedZeroPoll(t *testing.T) {
 
 	a.gitExecFn = func(machine string) workspace.Executor {
 		return funcExecutor(func(_ context.Context, p hc.ExecParams) (hc.ExecResult, error) {
+			if len(p.Argv) >= 4 && p.Argv[2] == "config" {
+				code := int32(1)
+				return hc.ExecResult{Code: &code}, nil
+			}
 			if len(p.Argv) >= 4 && p.Argv[2] == "rev-parse" {
 				code := int32(0)
 				return hc.ExecResult{
@@ -396,6 +400,10 @@ func TestGitEventTriggersCoalescingFocusAndPaneCwd(t *testing.T) {
 	}
 	a.gitExecFn = func(string) workspace.Executor {
 		return funcExecutor(func(_ context.Context, p hc.ExecParams) (hc.ExecResult, error) {
+			if len(p.Argv) >= 4 && p.Argv[2] == "config" {
+				code := int32(1)
+				return hc.ExecResult{Code: &code}, nil
+			}
 			mu.Lock()
 			calls[p.Cwd]++
 			mu.Unlock()
@@ -654,7 +662,11 @@ func TestGitContextIdleBackoffAndReset(t *testing.T) {
 		return now
 	}
 	a.gitExecFn = func(string) workspace.Executor {
-		return funcExecutor(func(_ context.Context, _ hc.ExecParams) (hc.ExecResult, error) {
+		return funcExecutor(func(_ context.Context, p hc.ExecParams) (hc.ExecResult, error) {
+			if len(p.Argv) >= 4 && p.Argv[2] == "config" {
+				code := int32(1)
+				return hc.ExecResult{Code: &code}, nil
+			}
 			mu.Lock()
 			calls++
 			mu.Unlock()
@@ -818,4 +830,91 @@ func TestGitTabbedFilesTabAutoRefreshesChangesBadgeAndSwitch(t *testing.T) {
 	drainAllPendingActions(t, a, func() bool {
 		return !a.gitCtx.drawerChangesInFlight && len(a.state.Drawer.Repo.Files) == 1 && a.state.Drawer.Repo.Files[0].Path == "b.go"
 	})
+}
+
+func TestUntrackedFolderVisibleInChangesDrawerAndNoPingPong(t *testing.T) {
+	ctx := context.Background()
+	repoDir := t.TempDir()
+	runGitTestCmd(t, repoDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, repoDir, "add", ".")
+	runGitTestCmd(t, repoDir, "commit", "-m", "init")
+	if err := os.MkdirAll(filepath.Join(repoDir, "newdir", "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "newdir", "sub", "a.go"), []byte("package sub\n\nfunc Untracked() int { return 42 }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "newdir", "b.md"), []byte("# b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(140, 34)
+
+	a := New(sim, nil, Options{
+		ConfigPath: filepath.Join(t.TempDir(), "nonexistent.toml"),
+		InitialCwd: repoDir,
+	})
+	a.windowFocused = true
+	ws, _, _ := a.state.AddWorkspace("repo", repoDir, "", "t1")
+	a.state.Terminals["t1"] = &hc.Terminal{Address: "t1", State: "live", Cwd: repoDir}
+	a.state.SwitchWorkspace(0)
+	a.state.Drawer.Open = true
+	a.state.Drawer.Tab = int(ui.DrawerTabChanges)
+	a.state.Drawer.ShowDetail = true
+	a.state.Drawer.ShowStaged = true // Even with ShowStaged=true, untracked contents must display!
+	a.state.Drawer.RootDir = repoDir
+
+	a.refreshDrawer(ctx, false)
+	drainAllPendingActions(t, a, func() bool {
+		return !a.state.Drawer.Loading && a.state.Drawer.Repo.IsRepo && a.state.Drawer.Diff != nil
+	})
+
+	sum, err := workspace.InspectGitSummaryCached(ctx, workspace.LocalExecutor{}, "", repoDir, false, "")
+	if err != nil {
+		t.Fatalf("InspectGitSummaryCached: %v", err)
+	}
+	if !sum.EqualState(a.state.Drawer.Repo.Summary()) {
+		t.Fatalf("expected Drawer.Repo.Summary() == InspectGitSummaryCached(): drawer=%+v sum=%+v",
+			a.state.Drawer.Repo.Summary(), sum)
+	}
+	if len(a.state.Drawer.Repo.Files) != 2 {
+		t.Fatalf("expected 2 expanded untracked files in CHANGES, got %+v", a.state.Drawer.Repo.Files)
+	}
+	// Verify ShowStaged=true still shows untracked file contents.
+	var diffText strings.Builder
+	for _, l := range a.state.Drawer.Diff.Lines {
+		diffText.WriteString(l.Text)
+		diffText.WriteByte('\n')
+	}
+	if !strings.Contains(diffText.String(), "untracked file (not yet staged)") {
+		t.Fatalf("expected staged untracked note in CHANGES drawer diff, got:\n%s", diffText.String())
+	}
+
+	// L1: pressing 's' on an untracked file while ShowStaged==true MUST stage it (not toast "Unstaged ...").
+	a.state.Toast = nil
+	a.toggleStageSelectedChange(ctx, nil)
+	drainAllPendingActions(t, a, func() bool {
+		return a.state.Toast != nil
+	})
+	if !strings.HasPrefix(a.state.Toast.Message, "Staged ") {
+		t.Fatalf("L1: expected 'Staged ...' toast for untracked file in ShowStaged view, got %+v", a.state.Toast)
+	}
+
+	// Verify selectedDrawerFileAndLine reports isDir=true for trailing-slash untracked directory entries.
+	a.state.Drawer.Repo.Files = append(a.state.Drawer.Repo.Files, workspace.ChangedFile{Path: "subrepo/", Untracked: true})
+	a.state.Drawer.ChangeSelected = len(a.state.Drawer.Repo.Files) - 1
+	a.state.Drawer.HistoryMode = false
+	rel, _, isDir := a.selectedDrawerFileAndLine()
+	if rel != "subrepo/" || !isDir {
+		t.Fatalf("expected rel=subrepo/ isDir=true, got rel=%q isDir=%v", rel, isDir)
+	}
+	_ = ws
 }

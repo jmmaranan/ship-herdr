@@ -38,6 +38,8 @@ type gitContextTracker struct {
 	lastTarget               map[string]string
 	lastAttempt              map[string]time.Time
 	unchangedPolls           map[string]int
+	hasHideUntracked         map[string]bool
+	lastHideUntracked        map[string]bool
 	lastActiveWSID           string
 	lastActiveTab            string
 	drawerChangesInFlight    bool
@@ -47,11 +49,13 @@ type gitContextTracker struct {
 
 func newGitContextTracker() *gitContextTracker {
 	return &gitContextTracker{
-		inFlight:       make(map[string]bool),
-		gen:            make(map[string]uint64),
-		lastTarget:     make(map[string]string),
-		lastAttempt:    make(map[string]time.Time),
-		unchangedPolls: make(map[string]int),
+		inFlight:          make(map[string]bool),
+		gen:               make(map[string]uint64),
+		lastTarget:        make(map[string]string),
+		lastAttempt:       make(map[string]time.Time),
+		unchangedPolls:    make(map[string]int),
+		hasHideUntracked:  make(map[string]bool),
+		lastHideUntracked: make(map[string]bool),
 	}
 }
 
@@ -326,6 +330,10 @@ func (a *App) syncDrawerGitSummary(repo workspace.GitRepoInfo) {
 	dir, machine := a.workspaceGitTarget(ws, true)
 	tr.lastTarget[ws.ID] = machine + "|" + dir
 	tr.lastAttempt[ws.ID] = now
+	if summary.IsRepo {
+		tr.hasHideUntracked[ws.ID] = true
+		tr.lastHideUntracked[ws.ID] = summary.HideUntracked
+	}
 }
 
 func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown bool) {
@@ -358,9 +366,14 @@ func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown 
 	wsID := ws.ID
 	targetKey := machine + "|" + dir
 	knownIsWT, knownCommonDir := false, ""
+	hasUntrackedPref, cachedHideUntracked := false, false
 	if machine != "" && tr.lastTarget[wsID] == targetKey {
 		knownIsWT = ws.IsWorktree
 		knownCommonDir = ws.GitCommonDir
+		if tr.hasHideUntracked[wsID] {
+			hasUntrackedPref = true
+			cachedHideUntracked = tr.lastHideUntracked[wsID]
+		}
 	}
 	tr.inFlight[wsID] = true
 	tr.inFlightCount++
@@ -372,7 +385,7 @@ func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown 
 	a.safeGo("git-poll", func() {
 		gctx, cancel := context.WithTimeout(a.bgCtx(), workspace.DefaultGitSummaryTimeout)
 		defer cancel()
-		summary, err := workspace.InspectGitSummaryCached(gctx, ex, machine, dir, knownIsWT, knownCommonDir)
+		summary, err := workspace.InspectGitSummaryWithMeta(gctx, ex, machine, dir, knownIsWT, knownCommonDir, hasUntrackedPref, cachedHideUntracked)
 
 		a.post(func() {
 			curTr := a.ensureGitTracker()
@@ -407,6 +420,13 @@ func (a *App) refreshWorkspaceGit(ws *state.Workspace, isActive, bypassCooldown 
 				a.state.WorkspaceGit = make(map[string]workspace.GitSummary)
 			}
 			summary.UpdatedAt = curTr.now()
+			if summary.IsRepo {
+				curTr.hasHideUntracked[wsID] = true
+				curTr.lastHideUntracked[wsID] = summary.HideUntracked
+			} else {
+				delete(curTr.hasHideUntracked, wsID)
+				delete(curTr.lastHideUntracked, wsID)
+			}
 			prev, hadPrev := a.state.WorkspaceGit[wsID]
 			a.state.WorkspaceGit[wsID] = summary
 			metaChanged := false

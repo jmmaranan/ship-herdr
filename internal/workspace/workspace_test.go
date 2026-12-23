@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -805,7 +806,9 @@ func TestRemoteExecutorRoutingNeverTouchesLocalDisk(t *testing.T) {
 				return execOK([]byte(remoteRoot + "/.git\n" + remoteRoot + "/.git\n")), nil
 			case cmd == "git --no-optional-locks rev-parse --show-toplevel":
 				return execOK([]byte(remoteRoot + "\n")), nil
-			case cmd == "git --no-optional-locks status --porcelain=v2 --branch -z":
+			case cmd == "git --no-optional-locks config --get status.showUntrackedFiles":
+				return execFail(1, ""), nil
+			case cmd == "git --no-optional-locks status --porcelain=v2 --branch -z --untracked-files=all":
 				out := strings.Join([]string{
 					"# branch.oid deadbeef",
 					"# branch.head main",
@@ -1005,20 +1008,29 @@ func TestInspectGitSummaryLocalDetachedNonRepoAndRemote(t *testing.T) {
 	if !remSum.IsRepo || !remSum.IsWorktree || remSum.CommonDir != "/remote-repo/.git" || remSum.Branch != "release" || remSum.DirtyCount != 2 || remSum.Ahead != 3 || remSum.Behind != 1 {
 		t.Fatalf("unexpected remote GitSummary: %+v", remSum)
 	}
-	if len(mock.calls) != 2 {
-		t.Fatalf("expected 2 remote git calls (status + rev-parse common-dir), got %d", len(mock.calls))
+	if len(mock.calls) != 3 {
+		t.Fatalf("expected 3 remote git calls (config + status + rev-parse common-dir), got %d", len(mock.calls))
 	}
-	call := mock.calls[0].params
+	call := mock.calls[1].params
 	if call.On != "prod" || call.Cwd != remoteDir || call.Timeout == nil || *call.Timeout <= 0 {
 		t.Fatalf("unexpected remote exec params: %+v", call)
 	}
-	wantArgv := []string{"git", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"}
+	wantArgv := []string{"git", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"}
 	if !reflect.DeepEqual(call.Argv, wantArgv) {
 		t.Fatalf("remote argv = %v, want %v", call.Argv, wantArgv)
 	}
 	wantMetaArgv := []string{"git", "--no-optional-locks", "rev-parse", "--git-common-dir", "--git-dir"}
-	if !reflect.DeepEqual(mock.calls[1].params.Argv, wantMetaArgv) {
-		t.Fatalf("remote meta argv = %v, want %v", mock.calls[1].params.Argv, wantMetaArgv)
+	if !reflect.DeepEqual(mock.calls[2].params.Argv, wantMetaArgv) {
+		t.Fatalf("remote meta argv = %v, want %v", mock.calls[2].params.Argv, wantMetaArgv)
+	}
+
+	// Cached remote summary skips both config --get and rev-parse (1 git status call total).
+	mock.calls = nil
+	if _, err := InspectGitSummaryWithMeta(ctx, mock, "prod", remoteDir, true, "/remote-repo/.git", true, false); err != nil {
+		t.Fatalf("cached InspectGitSummaryWithMeta: %v", err)
+	}
+	if len(mock.calls) != 1 || !reflect.DeepEqual(mock.calls[0].params.Argv, wantArgv) {
+		t.Fatalf("expected 1 cached status call, got %+v", mock.calls)
 	}
 
 	// Timeout returns context.DeadlineExceeded.
@@ -1408,5 +1420,323 @@ func TestLiteralPathspecsGlobAndMagicFilenames(t *testing.T) {
 		if f := findFile(t, mRepo, "other.txt"); f.Staged {
 			t.Fatalf("expected other.txt NOT staged when staging :(exclude)x, got %+v", f)
 		}
+	}
+}
+
+func TestUntrackedFoldersDirectoryFallbackShowStagedEmptyAndTruncation(t *testing.T) {
+	ctx := context.Background()
+	findFile := func(t *testing.T, repo GitRepoInfo, path string) ChangedFile {
+		t.Helper()
+		for _, f := range repo.Files {
+			if f.Path == path {
+				return f
+			}
+		}
+		t.Fatalf("path %q not found in repo files: %+v", path, repo.Files)
+		return ChangedFile{}
+	}
+	dir := t.TempDir()
+	runGit(t, dir, "init")
+	if err := os.WriteFile(filepath.Join(dir, "tracked.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "add", "--", "tracked.txt")
+	runGit(t, dir, "commit", "-m", "init")
+
+	// (a) Untracked nested folder, empty file, binary file, empty dir, and nested git repo.
+	if err := os.MkdirAll(filepath.Join(dir, "newdir", "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "newdir", "sub", "a.go"), []byte("package sub\n\nfunc Hello() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "newdir", "b.md"), []byte("# Notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "empty.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bin.dat"), []byte{0x00, 0x01, 0x02, 0xff}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "emptydir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	subRepo := filepath.Join(dir, "subrepo")
+	if err := os.MkdirAll(subRepo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, subRepo, "init")
+	if err := os.WriteFile(filepath.Join(subRepo, "hello.txt"), []byte("nested\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subRepo, ".hidden"), []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repo, err := InspectRepo(ctx, LocalExecutor{}, "", dir)
+	if err != nil {
+		t.Fatalf("InspectRepo: %v", err)
+	}
+	sum, err := InspectGitSummaryCached(ctx, LocalExecutor{}, "", dir, false, "")
+	if err != nil {
+		t.Fatalf("InspectGitSummaryCached: %v", err)
+	}
+	// (d) InspectGitSummaryCached and InspectRepo MUST agree so git poller never ping-pongs.
+	if !sum.EqualState(repo.Summary()) {
+		t.Fatalf("summary mismatch (ping-pong risk): sum=%+v repoSum=%+v", sum, repo.Summary())
+	}
+	findFile(t, repo, "newdir/sub/a.go")
+	findFile(t, repo, "newdir/b.md")
+	findFile(t, repo, "empty.txt")
+	findFile(t, repo, "bin.dat")
+	subEntry := findFile(t, repo, "subrepo/")
+	if !subEntry.Untracked {
+		t.Fatalf("expected subrepo/ untracked, got %+v", subEntry)
+	}
+
+	// (b) Untracked file diff renders full + lines for both unstaged and staged=true.
+	aFile := findFile(t, repo, "newdir/sub/a.go")
+	diffU, err := ReadFileDiff(ctx, LocalExecutor{}, "", dir, aFile, false, DefaultDiffMaxBytes)
+	if err != nil {
+		t.Fatalf("ReadFileDiff(newdir/sub/a.go, unstaged): %v", err)
+	}
+	if len(diffU.Hunks) != 1 || diffU.Hunks[0].NewCount != 3 {
+		t.Fatalf("expected 1 hunk with 3 added lines, got %+v", diffU)
+	}
+	diffS, err := ReadFileDiff(ctx, LocalExecutor{}, "", dir, aFile, true, DefaultDiffMaxBytes)
+	if err != nil {
+		t.Fatalf("ReadFileDiff(newdir/sub/a.go, staged): %v", err)
+	}
+	var stagedText strings.Builder
+	for _, l := range diffS.Lines {
+		stagedText.WriteString(l.Text)
+		stagedText.WriteByte('\n')
+	}
+	if !strings.Contains(stagedText.String(), "untracked file (not yet staged)") || !strings.Contains(stagedText.String(), "func Hello() {}") {
+		t.Fatalf("expected staged untracked diff note and contents, got:\n%s", stagedText.String())
+	}
+
+	// (c) 0-byte empty and binary untracked files.
+	emptyDiff, err := ReadFileDiff(ctx, LocalExecutor{}, "", dir, ChangedFile{Path: "empty.txt", Untracked: true}, false, DefaultDiffMaxBytes)
+	if err != nil {
+		t.Fatalf("ReadFileDiff(empty.txt): %v", err)
+	}
+	foundEmptyNote := false
+	for _, l := range emptyDiff.Lines {
+		if strings.Contains(l.Text, "empty untracked file — 0 B") {
+			foundEmptyNote = true
+		}
+	}
+	if !foundEmptyNote {
+		t.Fatalf("expected empty untracked file note, got %+v", emptyDiff.Lines)
+	}
+	binDiff, err := ReadFileDiff(ctx, LocalExecutor{}, "", dir, ChangedFile{Path: "bin.dat", Untracked: true}, true, DefaultDiffMaxBytes)
+	if err != nil {
+		t.Fatalf("ReadFileDiff(bin.dat): %v", err)
+	}
+	if !binDiff.Binary {
+		t.Fatalf("expected Binary=true for binary untracked file, got %+v", binDiff)
+	}
+
+	// (e) Local nested git repo & empty untracked directory fallback.
+	subDiff, err := ReadFileDiff(ctx, LocalExecutor{}, "", dir, subEntry, false, DefaultDiffMaxBytes)
+	if err != nil {
+		t.Fatalf("ReadFileDiff(subrepo/): %v", err)
+	}
+	var subLines []string
+	for _, l := range subDiff.Lines {
+		if l.Kind == DiffAdd {
+			subLines = append(subLines, l.Text)
+		}
+	}
+	joined := strings.Join(subLines, ",")
+	if !strings.Contains(joined, "subrepo/hello.txt") || !strings.Contains(joined, "subrepo/.hidden") {
+		t.Fatalf("expected subrepo/ listing to include hello.txt and .hidden, got %+v", subLines)
+	}
+	emptyDirDiff, err := ReadFileDiff(ctx, LocalExecutor{}, "", dir, ChangedFile{Path: "emptydir/", Untracked: true}, false, DefaultDiffMaxBytes)
+	if err != nil {
+		t.Fatalf("ReadFileDiff(emptydir/): %v", err)
+	}
+	foundEmptyDir := false
+	for _, l := range emptyDirDiff.Lines {
+		if strings.Contains(l.Text, "empty untracked directory") {
+			foundEmptyDir = true
+		}
+	}
+	if !foundEmptyDir {
+		t.Fatalf("expected empty untracked directory note, got %+v", emptyDirDiff.Lines)
+	}
+
+	// (f) Remote trailing-slash untracked directory listing (and L2: no isDirPreviewError fallback without '/').
+	mockExec := &mockExecutor{
+		handler: func(p hc.ExecParams) (hc.ExecResult, error) {
+			if len(p.Argv) > 0 && p.Argv[0] == "head" {
+				return execFail(1, "head: error reading 'subrepo': Is a directory\n"), nil
+			}
+			if len(p.Argv) > 0 && p.Argv[0] == "git" && len(p.Argv) > 2 && p.Argv[2] == "ls-files" {
+				return execOK([]byte("one.go\x00two.go\x00")), nil
+			}
+			return execFail(1, ""), nil
+		},
+	}
+	remDiff, err := ReadFileDiff(ctx, mockExec, "remote-box", "/srv/repo", ChangedFile{Path: "subrepo/", Untracked: true}, false, DefaultDiffMaxBytes)
+	if err != nil {
+		t.Fatalf("remote ReadFileDiff dir listing: %v", err)
+	}
+	var remAdds []string
+	for _, l := range remDiff.Lines {
+		if l.Kind == DiffAdd {
+			remAdds = append(remAdds, l.Text)
+		}
+	}
+	if strings.Join(remAdds, ",") != "subrepo/one.go,subrepo/two.go" {
+		t.Fatalf("unexpected remote dir listing additions: %v", remAdds)
+	}
+	if _, err := ReadFileDiff(ctx, mockExec, "remote-box", "/srv/repo", ChangedFile{Path: "extlink", Untracked: true}, false, DefaultDiffMaxBytes); err == nil {
+		t.Fatalf("L2: expected remote non-trailing-slash dir/symlink error without fallback")
+	}
+
+	// (f2) Untracked symlink pointing to a directory outside repoRoot must NOT escape os.OpenRoot:
+	// extlink/ is refused by Lstat, and extlink renders "symlink -> <target>" without reading target contents.
+	if runtime.GOOS != "windows" {
+		outsideDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(outsideDir, "secret.txt"), []byte("top-secret\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		linkPath := filepath.Join(dir, "extlink")
+		if err := os.Symlink(outsideDir, linkPath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadFileDiff(ctx, LocalExecutor{}, "", dir, ChangedFile{Path: "extlink/", Untracked: true}, false, DefaultDiffMaxBytes); err == nil {
+			t.Fatalf("expected ReadFileDiff(extlink/) escaping repoRoot to fail")
+		}
+		symDiff, err := ReadFileDiff(ctx, LocalExecutor{}, "", dir, ChangedFile{Path: "extlink", Untracked: true}, false, DefaultDiffMaxBytes)
+		if err != nil {
+			t.Fatalf("expected ReadFileDiff(extlink) to render symlink target, got err=%v", err)
+		}
+		var symText strings.Builder
+		for _, l := range symDiff.Lines {
+			symText.WriteString(l.Text)
+			symText.WriteByte('\n')
+		}
+		if !strings.Contains(symText.String(), "symlink -> "+outsideDir) || strings.Contains(symText.String(), "secret.txt") {
+			t.Fatalf("expected symlink target only (no secret.txt), got:\n%s", symText.String())
+		}
+		// Internal symlinked subdir inside an untracked dir must not be followed during walk.
+		insideTarget := filepath.Join(dir, "newdir")
+		if err := os.Symlink(insideTarget, filepath.Join(subRepo, "loopdir")); err != nil {
+			t.Fatal(err)
+		}
+		loopDiff, err := ReadFileDiff(ctx, LocalExecutor{}, "", dir, subEntry, false, DefaultDiffMaxBytes)
+		if err != nil {
+			t.Fatalf("ReadFileDiff(subrepo/) with internal symlinked dir: %v", err)
+		}
+		for _, l := range loopDiff.Lines {
+			if strings.Contains(l.Text, "loopdir/sub/a.go") {
+				t.Fatalf("expected symlinked dir loopdir NOT followed, got %q", l.Text)
+			}
+		}
+	}
+
+	// (h) M1: explicit status.showUntrackedFiles=no suppresses untracked files in both paths with EqualState.
+	noUntrDir := t.TempDir()
+	runGit(t, noUntrDir, "init")
+	if err := os.WriteFile(filepath.Join(noUntrDir, "tracked.txt"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, noUntrDir, "add", "--", "tracked.txt")
+	runGit(t, noUntrDir, "commit", "-m", "init")
+	runGit(t, noUntrDir, "config", "status.showUntrackedFiles", "no")
+	if err := os.MkdirAll(filepath.Join(noUntrDir, "d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(noUntrDir, "a.txt"), []byte("untracked\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(noUntrDir, "d", "b.txt"), []byte("untracked\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	noRepo, err := InspectRepo(ctx, LocalExecutor{}, "", noUntrDir)
+	if err != nil {
+		t.Fatalf("InspectRepo(showUntrackedFiles=no): %v", err)
+	}
+	noSum, err := InspectGitSummaryCached(ctx, LocalExecutor{}, "", noUntrDir, false, "")
+	if err != nil {
+		t.Fatalf("InspectGitSummaryCached(showUntrackedFiles=no): %v", err)
+	}
+	if len(noRepo.Files) != 0 || !noRepo.HideUntracked || !noSum.HideUntracked || !noSum.EqualState(noRepo.Summary()) {
+		t.Fatalf("M1: expected 0 files & HideUntracked=true matching EqualState, repo=%+v sum=%+v", noRepo, noSum)
+	}
+
+	// (i) M2: nested repo honors .gitignore and preserves top-level files when bulk/ exceeds 500 cap
+	// (tested both via git ls-files AND via BFS os.OpenRoot fallback).
+	bigSub := filepath.Join(dir, "bigsub")
+	if err := os.MkdirAll(filepath.Join(bigSub, "bulk"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, bigSub, "init")
+	if err := os.WriteFile(filepath.Join(bigSub, ".gitignore"), []byte("ignored.log\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"a.txt", ".hidden", "zz.txt", "ignored.log"} {
+		if err := os.WriteFile(filepath.Join(bigSub, rel), []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 600; i++ {
+		if err := os.WriteFile(filepath.Join(bigSub, "bulk", fmt.Sprintf("f%03d.txt", i)), []byte("b\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bigDiff, err := ReadFileDiff(ctx, LocalExecutor{}, "", dir, ChangedFile{Path: "bigsub/", Untracked: true}, false, DefaultDiffMaxBytes)
+	if err != nil {
+		t.Fatalf("M2 git ls-files bigsub/: %v", err)
+	}
+	if !bigDiff.Truncated {
+		t.Fatalf("M2: expected Truncated=true for 600+ file nested repo")
+	}
+	var bigGot []string
+	for _, l := range bigDiff.Lines {
+		if l.Kind == DiffAdd {
+			bigGot = append(bigGot, l.Text)
+		}
+	}
+	bigJoined := strings.Join(bigGot, ",")
+	if len(bigGot) != 500 || !strings.Contains(bigJoined, "bigsub/a.txt") || !strings.Contains(bigJoined, "bigsub/.hidden") || !strings.Contains(bigJoined, "bigsub/zz.txt") || strings.Contains(bigJoined, "ignored.log") {
+		t.Fatalf("M2: expected 500 entries keeping top-level files and ignoring ignored.log, got len=%d sample=%v", len(bigGot), bigGot[:min(10, len(bigGot))])
+	}
+	failGit := &mockExecutor{handler: func(hc.ExecParams) (hc.ExecResult, error) { return execFail(1, "no git"), nil }}
+	bfsDiff, err := ReadFileDiff(ctx, failGit, "", dir, ChangedFile{Path: "bigsub/", Untracked: true}, false, DefaultDiffMaxBytes)
+	if err != nil {
+		t.Fatalf("M2 BFS fallback bigsub/: %v", err)
+	}
+	var bfsGot []string
+	for _, l := range bfsDiff.Lines {
+		if l.Kind == DiffAdd {
+			bfsGot = append(bfsGot, l.Text)
+		}
+	}
+	bfsJoined := strings.Join(bfsGot, ",")
+	if !bfsDiff.Truncated || len(bfsGot) != 500 || !strings.Contains(bfsJoined, "bigsub/a.txt") || !strings.Contains(bfsJoined, "bigsub/.hidden") || !strings.Contains(bfsJoined, "bigsub/zz.txt") {
+		t.Fatalf("M2 BFS: expected 500 entries keeping top-level files, got trunc=%v len=%d", bfsDiff.Truncated, len(bfsGot))
+	}
+
+	// (g) Truncated NUL-delimited porcelain v2 stdout parses cleanly without errors.
+	truncRaw := "# branch.head main\x00? ok.txt\x002 RM N... 100644 100644 100644 aaa bbb R100 new.txt\x00"
+	truncInfo, err := parsePorcelainV2(truncRaw, true)
+	if err != nil {
+		t.Fatalf("parsePorcelainV2 truncated rename missing origPath failed: %v", err)
+	}
+	if len(truncInfo.Files) != 1 || truncInfo.Files[0].Path != "ok.txt" {
+		t.Fatalf("expected only complete ok.txt from truncated rename stream, got %+v", truncInfo.Files)
+	}
+	truncPartial := "# branch.head main\x00? ok.txt\x001 .M N... 100644"
+	truncInfo2, err := parsePorcelainV2(truncPartial, true)
+	if err != nil {
+		t.Fatalf("parsePorcelainV2 truncated partial record failed: %v", err)
+	}
+	if len(truncInfo2.Files) != 1 || truncInfo2.Files[0].Path != "ok.txt" {
+		t.Fatalf("expected only complete ok.txt from partial stream, got %+v", truncInfo2.Files)
 	}
 }

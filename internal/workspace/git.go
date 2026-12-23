@@ -5,6 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,17 +21,32 @@ const (
 	DefaultDiffMaxBytes = 256 * 1024
 	// DefaultGitSummaryTimeout bounds lightweight git status queries for live UI badges.
 	DefaultGitSummaryTimeout = 3 * time.Second
+	// maxUntrackedDirEntries caps synthetic directory listings for untracked dirs (e.g. nested git repos).
+	maxUntrackedDirEntries = 500
+	// maxUntrackedDirDepth caps recursion depth when walking untracked directories locally.
+	maxUntrackedDirDepth = 32
 )
 
 // ParsePorcelainV2 parses output from `git status --porcelain=v2 --branch -z`
 // (and gracefully falls back to newline-delimited porcelain v2 if no NUL bytes are present).
 func ParsePorcelainV2(raw string) (GitRepoInfo, error) {
+	return parsePorcelainV2(raw, false)
+}
+
+func parsePorcelainV2(raw string, allowTruncated bool) (GitRepoInfo, error) {
 	info := GitRepoInfo{IsRepo: true}
 	if raw == "" {
 		return info, nil
 	}
 
 	nulDelimited := strings.ContainsRune(raw, '\x00')
+	if allowTruncated && nulDelimited && !strings.HasSuffix(raw, "\x00") {
+		if idx := strings.LastIndexByte(raw, '\x00'); idx >= 0 {
+			raw = raw[:idx+1]
+		} else {
+			return info, nil
+		}
+	}
 	var records []string
 	if nulDelimited {
 		records = strings.Split(raw, "\x00")
@@ -49,6 +68,9 @@ func ParsePorcelainV2(raw string) (GitRepoInfo, error) {
 			// 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
 			parts := strings.SplitN(rec, " ", 9)
 			if len(parts) < 9 || len(parts[1]) != 2 {
+				if allowTruncated {
+					continue
+				}
 				return GitRepoInfo{}, fmt.Errorf("invalid porcelain v2 ordinary record: %q", rec)
 			}
 			idxSt := normalizeStatusChar(string(parts[1][0]))
@@ -65,6 +87,9 @@ func ParsePorcelainV2(raw string) (GitRepoInfo, error) {
 			// 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>[\x00<origPath> | \t<origPath>]
 			parts := strings.SplitN(rec, " ", 10)
 			if len(parts) < 10 || len(parts[1]) != 2 {
+				if allowTruncated {
+					continue
+				}
 				return GitRepoInfo{}, fmt.Errorf("invalid porcelain v2 rename/copy record: %q", rec)
 			}
 			idxSt := normalizeStatusChar(string(parts[1][0]))
@@ -73,10 +98,17 @@ func ParsePorcelainV2(raw string) (GitRepoInfo, error) {
 			var origPath string
 			if nulDelimited {
 				if i+1 >= len(records) {
+					if allowTruncated {
+						continue
+					}
 					return GitRepoInfo{}, fmt.Errorf("porcelain v2 rename/copy record missing origPath: %q", rec)
 				}
 				i++
 				origPath = records[i]
+				if allowTruncated && origPath == "" && i == len(records)-1 {
+					// Truncated right after the NUL following <path> before <origPath>.
+					continue
+				}
 			} else if p, orig, ok := strings.Cut(filePath, "\t"); ok {
 				filePath = p
 				origPath = orig
@@ -94,6 +126,9 @@ func ParsePorcelainV2(raw string) (GitRepoInfo, error) {
 			// u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
 			parts := strings.SplitN(rec, " ", 11)
 			if len(parts) < 11 || len(parts[1]) != 2 {
+				if allowTruncated {
+					continue
+				}
 				return GitRepoInfo{}, fmt.Errorf("invalid porcelain v2 unmerged record: %q", rec)
 			}
 			idxSt := normalizeStatusChar(string(parts[1][0]))
@@ -447,6 +482,21 @@ func InspectGitSummary(ctx context.Context, ex Executor, machine, dir string) (G
 // InspectGitSummaryCached behaves like InspectGitSummary, but for remote machines skips the
 // extra `rev-parse --git-common-dir --git-dir` round-trip when knownCommonDir is already cached.
 func InspectGitSummaryCached(ctx context.Context, ex Executor, machine, dir string, knownIsWorktree bool, knownCommonDir string) (GitSummary, error) {
+	return InspectGitSummaryWithMeta(ctx, ex, machine, dir, knownIsWorktree, knownCommonDir, false, false)
+}
+
+// InspectGitSummaryWithMeta behaves like InspectGitSummaryCached and additionally allows remote
+// callers to cache the resolved `status.showUntrackedFiles` preference to avoid an extra round-trip
+// on every badge poll.
+func InspectGitSummaryWithMeta(
+	ctx context.Context,
+	ex Executor,
+	machine, dir string,
+	knownIsWorktree bool,
+	knownCommonDir string,
+	hasUntrackedPref bool,
+	cachedHideUntracked bool,
+) (GitSummary, error) {
 	if dir == "" {
 		return GitSummary{IsRepo: false, UpdatedAt: time.Now()}, nil
 	}
@@ -465,8 +515,16 @@ func InspectGitSummaryCached(ctx context.Context, ex Executor, machine, dir stri
 		timeoutSec = rem.Seconds()
 	}
 
+	hideUntracked := cachedHideUntracked
+	if machine == "" || !hasUntrackedPref {
+		hideUntracked = resolveHideUntracked(gctx, resolved, machine, dir, &timeoutSec)
+	}
+	statusArgv := []string{"git", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"}
+	if !hideUntracked {
+		statusArgv = append(statusArgv, "--untracked-files=all")
+	}
 	res, err := resolved.Exec(gctx, hc.ExecParams{
-		Argv:    []string{"git", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"},
+		Argv:    statusArgv,
 		On:      machine,
 		Cwd:     dir,
 		Timeout: &timeoutSec,
@@ -484,11 +542,12 @@ func InspectGitSummaryCached(ctx context.Context, ex Executor, machine, dir stri
 	if err != nil {
 		return GitSummary{}, err
 	}
-	info, err := ParsePorcelainV2(string(out))
+	info, err := parsePorcelainV2(string(out), res.Truncated)
 	if err != nil {
 		return GitSummary{}, err
 	}
 	info.IsRepo = true
+	info.HideUntracked = hideUntracked
 	if machine == "" {
 		info.IsWorktree, info.CommonDir = DetectLocalWorktreeMeta(dir)
 	} else if knownCommonDir != "" {
@@ -498,6 +557,32 @@ func InspectGitSummaryCached(ctx context.Context, ex Executor, machine, dir stri
 		info.IsWorktree, info.CommonDir = resolveRemoteGitMeta(gctx, resolved, machine, dir, &timeoutSec)
 	}
 	return info.Summary(), nil
+}
+
+func isUntrackedDisabledConfig(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "no", "false", "off", "0":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveHideUntracked(ctx context.Context, ex Executor, machine, dir string, timeoutSec *float64) bool {
+	res, err := ex.Exec(ctx, hc.ExecParams{
+		Argv:    []string{"git", "--no-optional-locks", "config", "--get", "status.showUntrackedFiles"},
+		On:      machine,
+		Cwd:     dir,
+		Timeout: timeoutSec,
+	})
+	if err != nil || res.TimedOut || res.Code == nil || *res.Code != 0 {
+		return false
+	}
+	out, err := decodeExecOutput(res.Stdout)
+	if err != nil {
+		return false
+	}
+	return isUntrackedDisabledConfig(string(out))
 }
 
 // InspectRepo inspects the git repository containing dir.
@@ -533,9 +618,15 @@ func InspectRepo(ctx context.Context, exec Executor, machine, dir string) (GitRe
 		return GitRepoInfo{IsRepo: false}, nil
 	}
 
-	// 2. Collect branch & changed-file status via porcelain v2 NUL-delimited output.
+	// 2. Collect branch & changed-file status via porcelain v2 NUL-delimited output,
+	// honoring explicit status.showUntrackedFiles = no/false/off/0.
+	hideUntracked := resolveHideUntracked(ctx, ex, machine, repoRoot, nil)
+	statusArgv := []string{"git", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"}
+	if !hideUntracked {
+		statusArgv = append(statusArgv, "--untracked-files=all")
+	}
 	stRes, err := ex.Exec(ctx, hc.ExecParams{
-		Argv: []string{"git", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"},
+		Argv: statusArgv,
 		On:   machine,
 		Cwd:  repoRoot,
 	})
@@ -551,12 +642,13 @@ func InspectRepo(ctx context.Context, exec Executor, machine, dir string) (GitRe
 		return GitRepoInfo{}, err
 	}
 
-	info, err := ParsePorcelainV2(string(stOut))
+	info, err := parsePorcelainV2(string(stOut), stRes.Truncated)
 	if err != nil {
 		return GitRepoInfo{}, err
 	}
 	info.IsRepo = true
 	info.Root = repoRoot
+	info.HideUntracked = hideUntracked
 	if machine == "" {
 		info.IsWorktree, info.CommonDir = DetectLocalWorktreeMeta(repoRoot)
 	} else {
@@ -605,6 +697,245 @@ func InspectRepo(ctx context.Context, exec Executor, machine, dir string) (GitRe
 	return info, nil
 }
 
+func buildUntrackedDirDiff(cleanPath string, staged bool, entries []string, truncated bool) FileDiff {
+	dirLabel := strings.TrimSuffix(cleanPath, "/") + "/"
+	diff := FileDiff{
+		Path:      cleanPath,
+		Staged:    staged,
+		Truncated: truncated,
+		Lines: []DiffLine{
+			{Kind: DiffMeta, Text: fmt.Sprintf("diff --git a/%s b/%s", dirLabel, dirLabel)},
+			{Kind: DiffMeta, Text: "untracked directory"},
+		},
+	}
+	if staged {
+		diff.Lines = append(diff.Lines, DiffLine{Kind: DiffMeta, Text: "untracked directory (not yet staged)"})
+	}
+	if len(entries) == 0 {
+		diff.Lines = append(diff.Lines, DiffLine{Kind: DiffMeta, Text: "(empty untracked directory)"})
+		return diff
+	}
+	hdr := fmt.Sprintf("@@ -0,0 +1,%d @@", len(entries))
+	diff.Hunks = []DiffHunk{{
+		Header:   hdr,
+		OldStart: 0,
+		OldCount: 0,
+		NewStart: 1,
+		NewCount: len(entries),
+		LineIdx:  len(diff.Lines),
+	}}
+	diff.Lines = append(diff.Lines, DiffLine{Kind: DiffHunkHeader, Text: hdr})
+	for i, entry := range entries {
+		diff.Lines = append(diff.Lines, DiffLine{
+			Kind:    DiffAdd,
+			OldLine: 0,
+			NewLine: i + 1,
+			Text:    dirLabel + entry,
+		})
+	}
+	return diff
+}
+
+func sortShallowestFirst(entries []string) {
+	sort.Slice(entries, func(i, j int) bool {
+		di := strings.Count(entries[i], "/")
+		dj := strings.Count(entries[j], "/")
+		if di != dj {
+			return di < dj
+		}
+		li, lj := strings.ToLower(entries[i]), strings.ToLower(entries[j])
+		if li != lj {
+			return li < lj
+		}
+		return entries[i] < entries[j]
+	})
+}
+
+func buildUntrackedSymlinkDiff(cleanPath, target string, staged bool) FileDiff {
+	diff := FileDiff{
+		Path:   cleanPath,
+		Staged: staged,
+		Lines: []DiffLine{
+			{Kind: DiffMeta, Text: fmt.Sprintf("diff --git a/%s b/%s", cleanPath, cleanPath)},
+			{Kind: DiffMeta, Text: "new file mode 120000"},
+			{Kind: DiffMeta, Text: "--- /dev/null"},
+			{Kind: DiffMeta, Text: "+++ b/" + cleanPath},
+		},
+	}
+	if staged {
+		diff.Lines = append(diff.Lines, DiffLine{Kind: DiffMeta, Text: "untracked symlink (not yet staged)"})
+	}
+	hdr := "@@ -0,0 +1,1 @@"
+	diff.Hunks = []DiffHunk{{
+		Header:   hdr,
+		OldStart: 0,
+		OldCount: 0,
+		NewStart: 1,
+		NewCount: 1,
+		LineIdx:  len(diff.Lines),
+	}}
+	diff.Lines = append(diff.Lines, DiffLine{Kind: DiffHunkHeader, Text: hdr})
+	diff.Lines = append(diff.Lines, DiffLine{
+		Kind:    DiffAdd,
+		OldLine: 0,
+		NewLine: 1,
+		Text:    "symlink -> " + target,
+	})
+	return diff
+}
+
+func readLocalUntrackedSymlink(repoRoot, cleanPath string) (string, bool, error) {
+	root, err := os.OpenRoot(filepath.Clean(repoRoot))
+	if err != nil {
+		return "", false, err
+	}
+	defer root.Close()
+	relOS := filepath.FromSlash(cleanPath)
+	fi, err := root.Lstat(relOS)
+	if err != nil {
+		return "", false, err
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		return "", false, nil
+	}
+	target, err := root.Readlink(relOS)
+	if err != nil {
+		return "", true, err
+	}
+	return target, true, nil
+}
+
+func listUntrackedDirEntries(ctx context.Context, exec Executor, machine, repoRoot, cleanPath string, maxEntries int) ([]string, bool, error) {
+	if maxEntries <= 0 {
+		maxEntries = maxUntrackedDirEntries
+	}
+	if machine != "" {
+		subDir := path.Join(repoRoot, cleanPath)
+		entries, truncated, err := ListFiles(ctx, exec, machine, subDir, ListOptions{
+			MaxEntries:    maxEntries,
+			IncludeHidden: true,
+		})
+		if err != nil {
+			return nil, false, err
+		}
+		sortShallowestFirst(entries)
+		return entries, truncated, nil
+	}
+
+	root, err := os.OpenRoot(filepath.Clean(repoRoot))
+	if err != nil {
+		return nil, false, err
+	}
+	defer root.Close()
+
+	relOS := filepath.FromSlash(cleanPath)
+	fi, err := root.Lstat(relOS)
+	if err != nil {
+		return nil, false, err
+	}
+	if !fi.IsDir() {
+		return nil, false, fmt.Errorf("path %q is not a directory", cleanPath)
+	}
+
+	// Prefer git ls-files inside the confined directory so nested repos honor .gitignore
+	// and match remote listing semantics; sort shallowest-first before applying maxEntries.
+	if ex, rerr := resolveExecutor(exec, ""); rerr == nil {
+		subDir := filepath.Join(filepath.Clean(repoRoot), relOS)
+		if gitRes, gitErr := ex.Exec(ctx, hc.ExecParams{
+			Argv: []string{"git", "--no-optional-locks", "ls-files", "--cached", "--others", "--exclude-standard", "-z"},
+			Cwd:  subDir,
+		}); gitErr == nil && gitRes.Code != nil && *gitRes.Code == 0 {
+			if raw, derr := decodeExecOutput(gitRes.Stdout); derr == nil {
+				allPaths, _ := collectNULPaths(raw, DefaultMaxListEntries*10, true)
+				sortShallowestFirst(allPaths)
+				truncated := gitRes.Truncated
+				if len(allPaths) > maxEntries {
+					allPaths = allPaths[:maxEntries]
+					truncated = true
+				}
+				sort.Strings(allPaths)
+				return allPaths, truncated, nil
+			}
+		}
+	}
+
+	// Fallback: deterministic, breadth-first os.OpenRoot walk (files before subdirs,
+	// skipping .git/node_modules and never following symlinked directories).
+	type queueItem struct {
+		relDir        string
+		displayPrefix string
+		depth         int
+	}
+	queue := []queueItem{{relDir: cleanPath, displayPrefix: "", depth: 0}}
+	var entries []string
+	truncated := false
+
+	for len(queue) > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		item := queue[0]
+		queue = queue[1:]
+
+		f, err := root.Open(filepath.FromSlash(item.relDir))
+		if err != nil {
+			if item.displayPrefix == "" {
+				return nil, false, err
+			}
+			continue
+		}
+		dirEntries, readErr := f.ReadDir(-1)
+		_ = f.Close()
+		if readErr != nil {
+			if item.displayPrefix == "" {
+				return nil, false, readErr
+			}
+			continue
+		}
+		sort.Slice(dirEntries, func(i, j int) bool {
+			li, lj := strings.ToLower(dirEntries[i].Name()), strings.ToLower(dirEntries[j].Name())
+			if li != lj {
+				return li < lj
+			}
+			return dirEntries[i].Name() < dirEntries[j].Name()
+		})
+
+		var subDirs []queueItem
+		for _, de := range dirEntries {
+			name := de.Name()
+			if name == ".git" || name == "node_modules" {
+				continue
+			}
+			childRel := item.relDir + "/" + name
+			disp := name
+			if item.displayPrefix != "" {
+				disp = item.displayPrefix + "/" + name
+			}
+			if de.IsDir() {
+				if item.depth >= maxUntrackedDirDepth {
+					truncated = true
+					continue
+				}
+				subDirs = append(subDirs, queueItem{
+					relDir:        childRel,
+					displayPrefix: disp,
+					depth:         item.depth + 1,
+				})
+				continue
+			}
+			if len(entries) >= maxEntries {
+				truncated = true
+				sort.Strings(entries)
+				return entries, truncated, nil
+			}
+			entries = append(entries, disp)
+		}
+		queue = append(queue, subDirs...)
+	}
+	sort.Strings(entries)
+	return entries, truncated, nil
+}
+
 // ReadFileDiff loads the unified diff for file inside repoRoot (staged or unstaged).
 // For untracked files, it generates a synthetic all-DiffAdd FileDiff with accurate NewLine numbers
 // (or Binary=true if the file is binary).
@@ -620,10 +951,23 @@ func ReadFileDiff(ctx context.Context, exec Executor, machine, repoRoot string, 
 		maxBytes = DefaultDiffMaxBytes
 	}
 
-	// Untracked files have no git diff; generate a synthetic all-additions diff for unstaged view.
+	// Untracked files/directories have no git diff; always generate a synthetic preview
+	// (even when staged==true, since untracked entries stay visible in CHANGES regardless of ShowStaged).
 	if file.Untracked {
-		if staged {
-			return FileDiff{Path: cleanPath, Staged: true}, nil
+		if strings.HasSuffix(strings.TrimSpace(file.Path), "/") {
+			entries, truncated, derr := listUntrackedDirEntries(ctx, exec, machine, repoRoot, cleanPath, maxUntrackedDirEntries)
+			if derr != nil {
+				return FileDiff{}, derr
+			}
+			return buildUntrackedDirDiff(cleanPath, staged, entries, truncated), nil
+		}
+		if machine == "" {
+			if target, isSym, serr := readLocalUntrackedSymlink(repoRoot, cleanPath); isSym {
+				if serr != nil {
+					return FileDiff{}, serr
+				}
+				return buildUntrackedSymlinkDiff(cleanPath, target, staged), nil
+			}
 		}
 		preview, err := ReadFilePreview(ctx, exec, machine, repoRoot, cleanPath, maxBytes, maxBytes)
 		if err != nil {
@@ -632,14 +976,14 @@ func ReadFileDiff(ctx context.Context, exec Executor, machine, repoRoot string, 
 		if preview.Binary {
 			return FileDiff{
 				Path:      cleanPath,
-				Staged:    false,
+				Staged:    staged,
 				Binary:    true,
 				Truncated: preview.Truncated,
 			}, nil
 		}
 		diff := FileDiff{
 			Path:      cleanPath,
-			Staged:    false,
+			Staged:    staged,
 			Truncated: preview.Truncated,
 			Lines: []DiffLine{
 				{Kind: DiffMeta, Text: fmt.Sprintf("diff --git a/%s b/%s", cleanPath, cleanPath)},
@@ -647,6 +991,9 @@ func ReadFileDiff(ctx context.Context, exec Executor, machine, repoRoot string, 
 				{Kind: DiffMeta, Text: "--- /dev/null"},
 				{Kind: DiffMeta, Text: "+++ b/" + cleanPath},
 			},
+		}
+		if staged {
+			diff.Lines = append(diff.Lines, DiffLine{Kind: DiffMeta, Text: "untracked file (not yet staged)"})
 		}
 		if len(preview.Lines) > 0 {
 			hdr := fmt.Sprintf("@@ -0,0 +1,%d @@", len(preview.Lines))
@@ -667,6 +1014,8 @@ func ReadFileDiff(ctx context.Context, exec Executor, machine, repoRoot string, 
 					Text:    txt,
 				})
 			}
+		} else {
+			diff.Lines = append(diff.Lines, DiffLine{Kind: DiffMeta, Text: "(empty untracked file — 0 B)"})
 		}
 		return diff, nil
 	}

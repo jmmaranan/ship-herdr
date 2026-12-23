@@ -433,7 +433,7 @@ func (a *App) refreshDrawer(ctx context.Context, resetSelection bool) {
 				}
 			}
 			a.clampDrawerSelections()
-			if cur.Open {
+			if cur.Open || a.hasVisibleFilesOrChangesWidget() {
 				if cur.HistoryMode && cur.Repo.IsRepo {
 					a.refreshDrawerHistory(ctx, resetSelection, false)
 				} else {
@@ -476,7 +476,7 @@ func (a *App) refreshDrawerChangesQuietly(ctx context.Context, forceReloadDiff b
 		return
 	}
 	d := &a.state.Drawer
-	if !d.Open || d.Loading || d.RootDir == "" {
+	if (!d.Open && !a.hasVisibleFilesOrChangesWidget()) || d.Loading || d.RootDir == "" {
 		return
 	}
 	targetRoot, targetMachine := a.drawerTarget()
@@ -511,7 +511,7 @@ func (a *App) refreshDrawerChangesQuietly(ctx context.Context, forceReloadDiff b
 			curTr := a.ensureGitTracker()
 			curTr.drawerChangesInFlight = false
 			cur := &a.state.Drawer
-			if !cur.Open || cur.Generation != gen || cur.RootDir != rootDir || cur.Machine != machine || repoErr != nil {
+			if (!cur.Open && !a.hasVisibleFilesOrChangesWidget()) || cur.Generation != gen || cur.RootDir != rootDir || cur.Machine != machine || repoErr != nil {
 				return
 			}
 
@@ -611,7 +611,7 @@ func (a *App) reloadDrawerDiffInPlace(ctx context.Context, cf workspace.ChangedF
 		diff, err := workspace.ReadFileDiff(rctx, ex, machine, repoRoot, cf, staged, workspace.DefaultDiffMaxBytes)
 		a.post(func() {
 			cur := &a.state.Drawer
-			if !cur.Open || !cur.ShowDetail || cur.Generation != gen || cur.DiffGen != diffGen || cur.DiffPath != cf.Path || cur.DiffStaged != staged {
+			if (!cur.Open && !a.hasVisibleFilesOrChangesWidget()) || !cur.ShowDetail || cur.Generation != gen || cur.DiffGen != diffGen || cur.DiffPath != cf.Path || cur.DiffStaged != staged {
 				return
 			}
 			if err != nil {
@@ -1053,6 +1053,8 @@ func (a *App) toggleStageSelectedChange(ctx context.Context, forceUnstage *bool)
 	unstage := false
 	if forceUnstage != nil {
 		unstage = *forceUnstage
+	} else if cf.Untracked {
+		unstage = false
 	} else {
 		unstage = d.ShowStaged || (cf.Staged && !cf.Unstaged)
 	}
@@ -1380,7 +1382,7 @@ func (a *App) selectedDrawerFileAndLine() (relPath string, line int, isDir bool)
 				}
 			}
 		}
-		return relPath, line, false
+		return relPath, line, strings.HasSuffix(strings.TrimSpace(relPath), "/")
 	}
 	if d.Focus == int(ui.DrawerFocusDetail) && d.PreviewPath != "" {
 		return d.PreviewPath, d.PreviewCursor, false
@@ -1500,6 +1502,9 @@ func (a *App) putDrawerFileToPane(ctx context.Context) {
 		return
 	}
 	rootDir := strings.TrimSpace(d.RootDir)
+	if d.Tab == int(ui.DrawerTabChanges) && strings.TrimSpace(d.Repo.Root) != "" {
+		rootDir = strings.TrimSpace(d.Repo.Root)
+	}
 	if rootDir == "" {
 		a.state.SetToast("No workspace directory loaded", true, 2*time.Second)
 		return

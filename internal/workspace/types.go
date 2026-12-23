@@ -246,6 +246,7 @@ type GitSummary struct {
 	Ahead             int
 	Behind            int
 	StatusFingerprint uint64
+	HideUntracked     bool
 	UpdatedAt         time.Time
 }
 
@@ -267,16 +268,17 @@ func (s GitSummary) EqualState(other GitSummary) bool {
 
 // GitRepoInfo summarizes repository metadata and changed files from git status/diff.
 type GitRepoInfo struct {
-	IsRepo     bool
-	IsWorktree bool
-	Root       string
-	CommonDir  string
-	Branch     string
-	HeadOID    string
-	Detached   bool
-	Ahead      int
-	Behind     int
-	Files      []ChangedFile
+	IsRepo        bool
+	IsWorktree    bool
+	Root          string
+	CommonDir     string
+	Branch        string
+	HeadOID       string
+	Detached      bool
+	Ahead         int
+	Behind        int
+	HideUntracked bool
+	Files         []ChangedFile
 }
 
 // Summary projects a full GitRepoInfo into a lightweight GitSummary.
@@ -303,6 +305,7 @@ func (r GitRepoInfo) Summary() GitSummary {
 		Ahead:             r.Ahead,
 		Behind:            r.Behind,
 		StatusFingerprint: computeGitStatusFingerprint(r),
+		HideUntracked:     r.HideUntracked,
 		UpdatedAt:         time.Now(),
 	}
 }

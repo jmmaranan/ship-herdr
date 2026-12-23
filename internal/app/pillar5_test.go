@@ -112,6 +112,10 @@ func TestAsyncGitContextDedupeStaleAndDrawerSync(t *testing.T) {
 	)
 	a.gitExecFn = func(machine string) workspace.Executor {
 		return funcExecutor(func(_ context.Context, p hc.ExecParams) (hc.ExecResult, error) {
+			if len(p.Argv) >= 4 && p.Argv[2] == "config" {
+				code := int32(1)
+				return hc.ExecResult{Code: &code}, nil
+			}
 			mu.Lock()
 			calls[p.Cwd]++
 			gate := gates[p.Cwd]
