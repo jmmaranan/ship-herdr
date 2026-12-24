@@ -1036,3 +1036,301 @@ func TestClearResumeMetadataPalettePaneMenuAndControl(t *testing.T) {
 		t.Fatalf("agent.resume_clear all=true mismatch: p2=%+v t1Labels=%+v cleared=%v", p2.LastAgent, a.state.Terminals["t1"].Labels, clearedAddrs)
 	}
 }
+
+func TestPiNestedSubagentFilterAndLayer2ContinueFallback(t *testing.T) {
+	nestedCases := [][]string{
+		{"pi", "-p", "summarize"},
+		{"/usr/local/bin/pi", "--print", "summarize"},
+		{"pi", "--print=summarize"},
+		{"pi", "--no-session"},
+		{"pi", "--mode", "json", "task"},
+		{"pi", "--mode", "rpc"},
+		{"pi", "--mode=json"},
+		{"pi", "--mode=RPC"},
+		{"node", "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js", "-p", "one-shot"},
+		{"node", "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js", "--no-session"},
+		{"node", "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js", "--mode=rpc"},
+		{"node", "/home/dev/.local/share/mise/installs/npm-earendil-works-pi-coding-agent/1.11.0/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", "-p", "bundled"},
+	}
+	for _, argv := range nestedCases {
+		if !isNestedSubagentArgv(argv) {
+			t.Errorf("expected isNestedSubagentArgv(%v) == true", argv)
+		}
+	}
+
+	interactiveCases := [][]string{
+		{"pi"},
+		{"pi", "--continue"},
+		{"pi", "--session", "/home/dev/.pi/agent/sessions/s1.jsonl"},
+		{"pi", "--model", "claude-sonnet-4-5"},
+		{"pi", "-m", "claude-sonnet-4-5"},
+		{"pi", "--mode", "tui"},
+		{"pi", "--mode=tui"},
+		{"pi", "--", "-p"},
+		{"node", "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js", "--continue"},
+	}
+	for _, argv := range interactiveCases {
+		if isNestedSubagentArgv(argv) {
+			t.Errorf("expected isNestedSubagentArgv(%v) == false", argv)
+		}
+	}
+
+	// Verify Layer 2 PendingResume for pi: exact session file path AND sole-pane --continue fallback.
+	a := newTestAppForResume(t)
+	a.cfg.ResumeAgents = "prompt"
+	a.state.AddWorkspace("exact-pi", "/srv/pi-a", "", "t1")
+	a.state.AddWorkspace("cont-pi", "/srv/pi-b", "", "t2")
+	a.state.Terminals["t1"] = &hc.Terminal{
+		Address:    "t1",
+		State:      "live",
+		Cwd:        "/srv/pi-a",
+		Foreground: &hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/pi-a"},
+	}
+	a.state.Terminals["t2"] = &hc.Terminal{
+		Address:    "t2",
+		State:      "live",
+		Cwd:        "/srv/pi-b",
+		Foreground: &hc.Foreground{Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/pi-b"},
+	}
+	_, p1, _ := a.state.FindPaneByTerminal("t1")
+	_, p2, _ := a.state.FindPaneByTerminal("t2")
+	p1.LastAgent = &state.PersistedAgentSession{
+		AgentKey:   "pi",
+		SessionID:  "/home/dev/.pi/agent/sessions/2026-12-24_abc.jsonl",
+		Cwd:        "/srv/pi-a",
+		WasRunning: true,
+	}
+	p2.LastAgent = &state.PersistedAgentSession{
+		AgentKey:   "pi",
+		Cwd:        "/srv/pi-b",
+		WasRunning: true,
+	}
+
+	a.evaluatePendingResumes(context.Background(), nil)
+
+	if p1.PendingResume == nil || !p1.PendingResume.ExactID || !slices.Equal(p1.PendingResume.Argv, []string{"pi", "--session", "/home/dev/.pi/agent/sessions/2026-12-24_abc.jsonl"}) {
+		t.Fatalf("p1 PendingResume = %+v, want exact pi --session <file>", p1.PendingResume)
+	}
+	if p2.PendingResume == nil || p2.PendingResume.ExactID || !slices.Equal(p2.PendingResume.Argv, []string{"pi", "--continue"}) {
+		t.Fatalf("p2 PendingResume = %+v, want sole-pane fallback pi --continue", p2.PendingResume)
+	}
+}
+
+func TestPiExitToBareShellOrReplacementProgramClearsLayer2WhileChildEditorPreserves(t *testing.T) {
+	a := newTestAppForResume(t)
+	a.cfg.ResumeAgents = "prompt"
+	var cleared []string
+	a.clearResumeLabelsFn = func(addr string) {
+		cleared = append(cleared, addr)
+	}
+
+	shellPID := uint32(100)
+	newShellPID := uint32(900)
+	a.state.AddWorkspace("pi-life", "/srv/pi", "", "t1")
+	_, pane, _ := a.state.FindPaneByTerminal("t1")
+
+	armPi := func() {
+		cleared = nil
+		a.resumeOwnerCache = nil
+		a.state.Terminals["t1"] = &hc.Terminal{
+			Address: "t1",
+			State:   "live",
+			Cwd:     "/srv/pi",
+			PID:     &shellPID,
+			Labels: map[string]string{
+				labelResumeAgent:    "pi",
+				labelResumeID:       "/srv/pi/s1.jsonl",
+				labelResumeArgv:     `["pi","--session","/srv/pi/s1.jsonl"]`,
+				labelResumeShellPID: "100",
+				labelResumeOwnerPID: "500",
+			},
+			Foreground: &hc.Foreground{
+				PID:  500,
+				Name: "node",
+				Argv: []string{"node", "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"},
+				Cwd:  "/srv/pi",
+			},
+		}
+		a.updatePaneAgentSession("t1")
+		if pane.LastAgent == nil || pane.LastAgent.AgentKey != "pi" || !pane.LastAgent.WasRunning || !pane.AgentSeenLive {
+			t.Fatalf("expected pi armed, got last=%+v seen=%v", pane.LastAgent, pane.AgentSeenLive)
+		}
+	}
+
+	// 1. Live pi spawns $EDITOR (nvim PID 600, parent = pi PID 500): must keep WasRunning=true & labels intact!
+	a.procInspectFn = func(pid uint32) (uint32, []string, bool) {
+		switch pid {
+		case 600:
+			return 500, []string{"nvim", "/tmp/msg.md"}, true
+		case 500:
+			return 100, []string{"node", "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"}, true
+		default:
+			return 0, nil, false
+		}
+	}
+	armPi()
+	a.state.Terminals["t1"].Foreground = &hc.Foreground{PID: 600, Name: "nvim", Argv: []string{"nvim", "/tmp/msg.md"}, Cwd: "/srv/pi"}
+	a.updatePaneAgentSession("t1")
+	if !pane.LastAgent.WasRunning || !hasAnyResumeLabel(a.state.Terminals["t1"]) || len(cleared) != 0 {
+		t.Fatalf("$EDITOR child under live pi must stay armed: last=%+v cleared=%v", pane.LastAgent, cleared)
+	}
+
+	// 2. Live pi exits cleanly to bare shell -> clears WasRunning and Layer 2 labels; next restore does not resume pi.
+	armPi()
+	a.state.Terminals["t1"].Foreground = &hc.Foreground{PID: 100, Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/pi"}
+	a.updatePaneAgentSession("t1")
+	if pane.LastAgent.WasRunning || pane.AgentSeenLive || hasAnyResumeLabel(a.state.Terminals["t1"]) || !slices.Equal(cleared, []string{"t1"}) {
+		t.Fatalf("expected bare-shell exit to clear pi WasRunning & labels: last=%+v labels=%+v cleared=%v", pane.LastAgent, a.state.Terminals["t1"].Labels, cleared)
+	}
+	a.state.Terminals["t1"].PID = &newShellPID
+	a.evaluatePendingResumes(context.Background(), nil)
+	if pane.PendingResume != nil {
+		t.Fatalf("expected no PendingResume after bare-shell exit, got %+v", pane.PendingResume)
+	}
+
+	// 3. Quitting pi (PID 500 gone) and immediately starting another non-shell program (nvim PID 700 directly under shell 100)
+	//    must clear WasRunning & Layer 2 labels so a subsequent restore does NOT resume pi!
+	a.procInspectFn = func(pid uint32) (uint32, []string, bool) {
+		switch pid {
+		case 700:
+			return 100, []string{"nvim", "README.md"}, true
+		default:
+			return 0, nil, false
+		}
+	}
+	armPi()
+	a.state.Terminals["t1"].Foreground = &hc.Foreground{PID: 700, Name: "nvim", Argv: []string{"nvim", "README.md"}, Cwd: "/srv/pi"}
+	a.updatePaneAgentSession("t1")
+	if pane.LastAgent.WasRunning || pane.AgentSeenLive || hasAnyResumeLabel(a.state.Terminals["t1"]) || !slices.Equal(cleared, []string{"t1"}) {
+		t.Fatalf("expected replacement program nvim (no live pi ancestor) to clear pi resume: last=%+v labels=%+v cleared=%v",
+			pane.LastAgent, a.state.Terminals["t1"].Labels, cleared)
+	}
+	a.state.Terminals["t1"].PID = &newShellPID
+	a.state.Terminals["t1"].Foreground = &hc.Foreground{PID: 900, Name: "bash", Argv: []string{"/usr/bin/bash"}, Cwd: "/srv/pi"}
+	a.evaluatePendingResumes(context.Background(), nil)
+	if pane.PendingResume != nil {
+		t.Fatalf("expected no PendingResume after pi quit -> nvim -> reboot, got %+v", pane.PendingResume)
+	}
+
+	// 4. Short-lived child exit / failed ancestor inspect must be treated as "unknown, keep"
+	//    so a race never wipes a live agent's exact Layer 2 resume record.
+	a.state.Terminals["t1"].PID = &shellPID
+	mustKeep := []struct {
+		name    string
+		agent   string
+		fgName  string
+		argv    []string
+		id      string
+		fg      *hc.Foreground
+		inspect func(uint32) (uint32, []string, bool)
+		zeroPID bool
+	}{
+		{
+			name:   "nvim 600 under live pi already exited",
+			agent:  "pi",
+			fgName: "node",
+			argv:   []string{"node", "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"},
+			id:     "/srv/pi/s1.jsonl",
+			fg:     &hc.Foreground{PID: 600, Name: "nvim", Argv: []string{"nvim", "/tmp/msg.md"}, Cwd: "/srv/pi"},
+			inspect: func(pid uint32) (uint32, []string, bool) {
+				if pid == 500 {
+					return 100, []string{"node", "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"}, true
+				}
+				return 0, nil, false
+			},
+		},
+		{
+			name:   "less 610 under live claude already exited",
+			agent:  "claude",
+			fgName: "claude",
+			argv:   []string{"claude"},
+			id:     "claude-sess-1",
+			fg:     &hc.Foreground{PID: 610, Name: "less", Argv: []string{"less"}, Cwd: "/srv/pi"},
+			inspect: func(pid uint32) (uint32, []string, bool) {
+				if pid == 500 {
+					return 100, []string{"claude"}, true
+				}
+				return 0, nil, false
+			},
+		},
+		{
+			name:   "git 620 with uninspectable intermediate parent 610 under pi 500",
+			agent:  "pi",
+			fgName: "node",
+			argv:   []string{"node", "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"},
+			id:     "/srv/pi/s1.jsonl",
+			fg:     &hc.Foreground{PID: 620, Name: "git", Argv: []string{"git", "status"}, Cwd: "/srv/pi"},
+			inspect: func(pid uint32) (uint32, []string, bool) {
+				switch pid {
+				case 620:
+					return 610, []string{"git", "status"}, true
+				case 500:
+					return 100, []string{"node", "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"}, true
+				default:
+					return 0, nil, false
+				}
+			},
+		},
+		{
+			name:    "unknown shell PID (0)",
+			agent:   "pi",
+			fgName:  "node",
+			argv:    []string{"node", "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"},
+			id:      "/srv/pi/s1.jsonl",
+			fg:      &hc.Foreground{PID: 700, Name: "nvim", Argv: []string{"nvim", "README.md"}, Cwd: "/srv/pi"},
+			zeroPID: true,
+			inspect: func(pid uint32) (uint32, []string, bool) {
+				if pid == 700 {
+					return 100, []string{"nvim", "README.md"}, true
+				}
+				return 0, nil, false
+			},
+		},
+	}
+	for _, tc := range mustKeep {
+		t.Run(tc.name, func(t *testing.T) {
+			cleared = nil
+			a.resumeOwnerCache = nil
+			a.procInspectFn = tc.inspect
+			var pidPtr *uint32
+			if !tc.zeroPID {
+				p := shellPID
+				pidPtr = &p
+			}
+			pane.LastAgent = nil
+			pane.AgentSeenLive = false
+			pane.PendingResume = nil
+			a.state.Terminals["t1"] = &hc.Terminal{
+				Address: "t1",
+				State:   "live",
+				Cwd:     "/srv/pi",
+				PID:     pidPtr,
+				Labels: map[string]string{
+					labelResumeAgent:    tc.agent,
+					labelResumeID:       tc.id,
+					labelResumeShellPID: "100",
+					labelResumeOwnerPID: "500",
+				},
+				Foreground: &hc.Foreground{
+					PID:  500,
+					Name: tc.fgName,
+					Argv: tc.argv,
+					Cwd:  "/srv/pi",
+				},
+			}
+			if tc.zeroPID {
+				delete(a.state.Terminals["t1"].Labels, labelResumeShellPID)
+			}
+			a.updatePaneAgentSession("t1")
+			if pane.LastAgent == nil || pane.LastAgent.AgentKey != tc.agent || pane.LastAgent.SessionID != tc.id || !pane.LastAgent.WasRunning || !pane.AgentSeenLive {
+				t.Fatalf("failed to arm %s: last=%+v seen=%v", tc.agent, pane.LastAgent, pane.AgentSeenLive)
+			}
+			a.state.Terminals["t1"].Foreground = tc.fg
+			a.updatePaneAgentSession("t1")
+			if !pane.LastAgent.WasRunning || !pane.AgentSeenLive || pane.LastAgent.SessionID != tc.id || !hasAnyResumeLabel(a.state.Terminals["t1"]) || len(cleared) != 0 {
+				t.Fatalf("must keep %s Layer 2 resume on %s: last=%+v seen=%v labels=%+v cleared=%v",
+					tc.agent, tc.name, pane.LastAgent, pane.AgentSeenLive, a.state.Terminals["t1"].Labels, cleared)
+			}
+		})
+	}
+}

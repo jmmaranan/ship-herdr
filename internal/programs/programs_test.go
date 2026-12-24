@@ -597,6 +597,7 @@ func TestResolveArgvGenericPathSegmentsDoNotFalseMatchAgents(t *testing.T) {
 		{[]string{"cursor-agent"}, "cursor"},
 		{[]string{"node", "/opt/tools/bin/agent.js"}, "cursor"},
 		{[]string{"pi"}, "pi"},
+		{[]string{"node", "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"}, "pi"},
 		{[]string{"env", "NODE_ENV=prod", "node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"}, "claude"},
 		{[]string{"node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"}, "claude"},
 		{[]string{"node", "/usr/lib/node_modules/@google/gemini-cli/dist/index.js"}, "gemini"},
@@ -615,5 +616,13 @@ func TestResolveArgvGenericPathSegmentsDoNotFalseMatchAgents(t *testing.T) {
 		if !got.IsAgent || got.Key != tc.wantKey {
 			t.Errorf("Resolve(%v) = {Key:%q IsAgent:%v}, want {Key:%q IsAgent:true}", tc.argv, got.Key, got.IsAgent, tc.wantKey)
 		}
+	}
+
+	piInfo := LookupByName("pi")
+	if piInfo.Key != "pi" || !reflect.DeepEqual(piInfo.ResumeArgs, []string{"--session", "{id}"}) || !reflect.DeepEqual(piInfo.ContinueArgs, []string{"--continue"}) {
+		t.Fatalf("unexpected pi ResumeArgs/ContinueArgs: %+v", piInfo)
+	}
+	if alias := LookupByName("pi-coding-agent"); alias.Key != "pi" {
+		t.Fatalf("expected pi-coding-agent alias to resolve to pi, got %+v", alias)
 	}
 }

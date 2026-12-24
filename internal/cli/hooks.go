@@ -20,6 +20,7 @@ Supported agents:
   claude              Installs a SessionStart hook in ~/.claude/settings.json
   antigravity (agy)   Installs SessionStart + PreInvocation hooks in ~/.gemini/config/hooks.json
   codex               Installs a SessionStart hook in ~/.codex/hooks.json (enables [features] hooks)
+  pi                  Installs a managed resume extension in ~/.pi/agent/extensions/ship-resume.ts
   all                 Applies to all supported agents (install skips missing config dirs)
 
 Flags:
@@ -27,10 +28,13 @@ Flags:
   --settings <path>    Override agent hook config file path (single agent only)`
 
 const (
-	claudeHookCommand = "ship resume-emit --from-claude-hook"
-	agyHookCommand    = "ship resume-emit --from-agy-hook"
-	codexHookCommand  = "ship resume-emit --from-codex-hook"
-	agyShipBlockName  = "ship"
+	claudeHookCommand   = "ship resume-emit --from-claude-hook"
+	agyHookCommand      = "ship resume-emit --from-agy-hook"
+	codexHookCommand    = "ship resume-emit --from-codex-hook"
+	piHookCommand       = "ship resume-emit --from-pi-hook"
+	agyShipBlockName    = "ship"
+	piHookManagedMarker = "// managed by ship-herdr (pi-resume-hook)"
+	piHookVersionHeader = "// ship-herdr-hook-version: 1"
 )
 
 type hookAdapter struct {
@@ -38,6 +42,7 @@ type hookAdapter struct {
 	aliases     []string
 	command     string
 	defaultPath func() (string, error)
+	configDir   func(path string) string
 	status      func(path string) (installed bool, note string, err error)
 	apply       func(path string, install, dryRun bool) (changed bool, note string, err error)
 }
@@ -88,6 +93,14 @@ func hookAdapters() []hookAdapter {
 			defaultPath: defaultCodexHookPath,
 			status:      codexHookStatus,
 			apply:       setCodexHook,
+		},
+		{
+			key:         "pi",
+			command:     piHookCommand,
+			defaultPath: defaultPiHookPath,
+			configDir:   piConfigDir,
+			status:      piHookStatus,
+			apply:       setPiHook,
 		},
 	}
 }
@@ -143,6 +156,50 @@ func defaultCodexHookPath() (string, error) {
 	return filepath.Join(home, ".codex", "hooks.json"), nil
 }
 
+func defaultPiHookPath() (string, error) {
+	if dir := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")); dir != "" {
+		expanded, err := expandLeadingTilde(dir)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(expanded, "extensions", "ship-resume.ts"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".pi", "agent", "extensions", "ship-resume.ts"), nil
+}
+
+func expandLeadingTilde(p string) (string, error) {
+	if p == "~" {
+		return os.UserHomeDir()
+	}
+	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, p[2:]), nil
+	}
+	return p, nil
+}
+
+func piConfigDir(path string) string {
+	dir := filepath.Dir(path)
+	if filepath.Base(dir) == "extensions" {
+		return filepath.Dir(dir)
+	}
+	return dir
+}
+
+func adapterConfigDir(ad hookAdapter, path string) string {
+	if ad.configDir != nil {
+		return ad.configDir(path)
+	}
+	return filepath.Dir(path)
+}
+
 func runHook(args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	args, opts = extractCommonFlags(args, opts)
 	if len(args) == 0 || hasHelpFlag(args) {
@@ -193,12 +250,12 @@ func runHook(args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 	}
 	adapters, ok := resolveHookTargets(target)
 	if !ok {
-		fmt.Fprintf(stderr, "ship hook: unsupported agent %q (supported: claude, antigravity, agy, codex, all)\n", target)
+		fmt.Fprintf(stderr, "ship hook: unsupported agent %q (supported: claude, antigravity, agy, codex, pi, all)\n", target)
 		return 2
 	}
 	isAll := target == "all"
 	if settingsPath != "" && isAll {
-		fmt.Fprintln(stderr, "ship hook: --settings requires a single agent target (e.g. claude, antigravity, or codex)")
+		fmt.Fprintln(stderr, "ship hook: --settings requires a single agent target (e.g. claude, antigravity, codex, or pi)")
 		return 2
 	}
 
@@ -230,14 +287,14 @@ func runHook(args []string, opts GlobalOptions, stdout, stderr io.Writer) int {
 			}
 			res.Installed = installed
 			res.Note = note
-			if !installed && note == "" && !dirExists(filepath.Dir(path)) {
+			if !installed && note == "" && !dirExists(adapterConfigDir(ad, path)) {
 				res.Note = "config dir not found"
 			}
 
 		case "install":
 			// When targeting `all`, skip agents whose config directory does not exist on this machine
 			// so `ship hook install all` never creates stray directories for uninstalled agents.
-			if isAll && !dirExists(filepath.Dir(path)) {
+			if isAll && !dirExists(adapterConfigDir(ad, path)) {
 				res.Skipped = true
 				res.Note = "config dir not found"
 				break
@@ -835,6 +892,268 @@ func parseSimpleTOMLKV(trimmed string) (key, val string, ok bool) {
 		return "", "", false
 	}
 	return strings.TrimSpace(k), strings.TrimSpace(v), true
+}
+
+// --- Pi (ship-resume.ts extension) adapter ---
+//
+// Note on Pi >= 1.11 vs older versions:
+// - Pi >= 1.11 natively emits Layer 1 OSC 7577 (ProgramResumeReporter) and deletes
+//   OSC7577_TOKEN from process.env at startup before extensions load; in that case
+//   this extension sees HC_TERMINAL_ID / HC_TERMINAL and supplies Layer 2 hc
+//   `ship.resume_*` labels without emitting duplicate OSC 7577 frames.
+// - On older Pi versions (where OSC7577_TOKEN remains in process.env), `ship resume-emit`
+//   emits both Layer 1 OSC 7577 and Layer 2 hc labels.
+// - Do NOT hook `session_shutdown` to emit `--clear`: Pi emits `session_shutdown`
+//   with `reason: "quit"` on SIGTERM/SIGHUP (machine reboot / daemon restart) as well
+//   as interactive exit. Native Pi clears OSC 7577 only on interactive user exit, and
+//   ship-herdr clears Layer 2 labels when the terminal foreground leaves the agent.
+
+const piHookScript = `// @ts-nocheck
+` + piHookManagedMarker + `
+` + piHookVersionHeader + `
+import { spawn } from "node:child_process";
+
+const EMIT_TIMEOUT_MS = 1500;
+
+function inHerdrEnv() {
+  return Boolean(
+    process.env.OSC7577_TOKEN ||
+      process.env.HC_TERMINAL_ID ||
+      process.env.HC_TERMINAL
+  );
+}
+
+function isAbsPath(p) {
+  return (
+    typeof p === "string" &&
+    (p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p))
+  );
+}
+
+function readSessionInfo(ctx) {
+  const sm = ctx?.sessionManager;
+  const persisted =
+    typeof sm?.isPersisted === "function" ? sm.isPersisted() !== false : true;
+  const rawFile =
+    typeof sm?.getSessionFile === "function" ? sm.getSessionFile() : "";
+  const rawId =
+    typeof sm?.getSessionId === "function" ? sm.getSessionId() : "";
+  const trimmedFile = typeof rawFile === "string" ? rawFile.trim() : "";
+  const sessionFile = isAbsPath(trimmedFile) ? trimmedFile : "";
+  const sessionId = typeof rawId === "string" ? rawId.trim() : "";
+  const trimmedCwd = typeof ctx?.cwd === "string" ? ctx.cwd.trim() : "";
+  const cwd = isAbsPath(trimmedCwd) ? trimmedCwd : process.cwd();
+  return {
+    persisted,
+    sessionFile,
+    sessionId,
+    ref: sessionFile || sessionId,
+    cwd,
+  };
+}
+
+function invokeShipEmit(payload) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      resolve();
+    };
+    let child;
+    try {
+      child = spawn("ship", ["resume-emit", "--from-pi-hook"], {
+        shell: false,
+        windowsHide: true,
+        stdio: ["pipe", "ignore", "ignore"],
+      });
+    } catch {
+      finish();
+      return;
+    }
+    timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {}
+      finish();
+    }, EMIT_TIMEOUT_MS);
+    if (typeof timer?.unref === "function") {
+      timer.unref();
+    }
+    child.on("error", finish);
+    child.on("close", finish);
+    if (child.stdin) {
+      child.stdin.on("error", () => {});
+      try {
+        child.stdin.end(JSON.stringify(payload));
+      } catch {
+        finish();
+      }
+    } else {
+      finish();
+    }
+    if (typeof child?.unref === "function") {
+      child.unref();
+    }
+  });
+}
+
+export default function shipResumeExtension(pi) {
+  if (!pi || typeof pi.on !== "function") return;
+
+  let armed = false;
+  let lastRef = "";
+  let lastCwd = "";
+  let queue = Promise.resolve();
+
+  const enqueue = (payload) => {
+    queue = queue.catch(() => {}).then(() => invokeShipEmit(payload));
+    return queue;
+  };
+
+  pi.on("session_start", (event, ctx) => {
+    try {
+      if (!inHerdrEnv() || ctx?.mode !== "tui") return;
+      const info = readSessionInfo(ctx);
+      if (!info.persisted) {
+        armed = false;
+        lastRef = "";
+        lastCwd = "";
+        return;
+      }
+      lastRef = info.ref;
+      lastCwd = info.cwd;
+      armed = Boolean(info.ref);
+      if (!info.ref) return;
+      void enqueue({
+        hook_event_name: "session_start",
+        reason: typeof event?.reason === "string" ? event.reason : "",
+        mode: "tui",
+        persisted: true,
+        session_file: info.sessionFile,
+        session_id: info.sessionId,
+        cwd: info.cwd,
+      });
+    } catch {}
+  });
+
+  pi.on("agent_start", (_event, ctx) => {
+    try {
+      if (!inHerdrEnv() || ctx?.mode !== "tui") return;
+      const info = readSessionInfo(ctx);
+      if (!info.persisted || !info.ref) return;
+      if (armed && info.ref === lastRef && info.cwd === lastCwd) return;
+      lastRef = info.ref;
+      lastCwd = info.cwd;
+      armed = true;
+      void enqueue({
+        hook_event_name: "agent_start",
+        mode: "tui",
+        persisted: true,
+        session_file: info.sessionFile,
+        session_id: info.sessionId,
+        cwd: info.cwd,
+      });
+    } catch {}
+  });
+}
+`
+
+func hasPiManagedMarker(content string) bool {
+	lines := strings.SplitN(content, "\n", 10)
+	for i := 0; i < len(lines) && i < 8; i++ {
+		if strings.TrimSpace(lines[i]) == piHookManagedMarker {
+			return true
+		}
+	}
+	return false
+}
+
+func inspectPiHookFile(path string) (exists, managed, current bool, err error) {
+	// #nosec G304 -- reads user pi extension file from PI_CODING_AGENT_DIR or explicit --settings path
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, false, false, nil
+		}
+		return false, false, false, err
+	}
+	raw, rerr := io.ReadAll(io.LimitReader(f, (64<<10)+1))
+	_ = f.Close()
+	if rerr != nil {
+		return false, false, false, rerr
+	}
+	if len(raw) > 64<<10 {
+		return true, false, false, nil
+	}
+	content := string(raw)
+	if !hasPiManagedMarker(content) {
+		return true, false, false, nil
+	}
+	return true, true, content == piHookScript, nil
+}
+
+func piHookStatus(path string) (bool, string, error) {
+	exists, managed, current, err := inspectPiHookFile(path)
+	if err != nil {
+		return false, "", err
+	}
+	if !exists {
+		if fi, lerr := os.Lstat(path); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return false, "dangling symlink exists", nil
+		}
+		return false, "", nil
+	}
+	if !managed {
+		return false, "unmanaged file exists (will not overwrite)", nil
+	}
+	if !current {
+		return true, "outdated managed hook (run `ship hook install pi` to upgrade)", nil
+	}
+	return true, "", nil
+}
+
+func setPiHook(path string, install, dryRun bool) (bool, string, error) {
+	exists, managed, current, err := inspectPiHookFile(path)
+	if err != nil {
+		return false, "", err
+	}
+	if install {
+		if exists && !managed {
+			return false, "", fmt.Errorf("refusing to overwrite unmanaged file %s", path)
+		}
+		if exists && managed && current {
+			return false, "", nil
+		}
+		note := ""
+		if exists && managed && !current {
+			if dryRun {
+				note = "would upgrade outdated managed hook"
+			} else {
+				note = "upgraded outdated managed hook"
+			}
+		}
+		if dryRun {
+			return true, note, nil
+		}
+		return true, note, writeBytesAtomicPrivate(path, []byte(piHookScript))
+	}
+
+	if !exists {
+		if fi, lerr := os.Lstat(path); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return false, "", fmt.Errorf("refusing to remove unmanaged symlink %s", path)
+		}
+		return false, "", nil
+	}
+	if !managed {
+		return false, "", fmt.Errorf("refusing to remove unmanaged file %s", path)
+	}
+	if dryRun {
+		return true, "", nil
+	}
+	return true, "", os.Remove(path)
 }
 
 // --- JSON & symlink-safe atomic file I/O ---

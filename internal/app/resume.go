@@ -108,6 +108,10 @@ func lookupAgentFromToken(tok string, checkParentDir bool) (programs.Info, bool)
 				}
 			}
 		}
+		// Match scoped/nested package-install roots (e.g. node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js).
+		if resolved := programs.Resolve(&hc.Terminal{Foreground: &hc.Foreground{Name: "node", Argv: []string{"node", tok}}}); resolved.IsAgent && resolved.Key != "" && resolved.Key != "agent" {
+			return resolved, true
+		}
 	}
 	return programs.Info{}, false
 }
@@ -175,6 +179,30 @@ func isNestedSubagentArgv(argv []string) bool {
 				return true
 			}
 		}
+	case "pi":
+		for i := 0; i < len(rest); i++ {
+			arg := rest[i]
+			if arg == "--" {
+				break
+			}
+			if arg == "-p" || arg == "--print" || strings.HasPrefix(arg, "--print=") || arg == "--no-session" {
+				return true
+			}
+			if arg == "--mode" && i+1 < len(rest) {
+				m := strings.ToLower(strings.TrimSpace(rest[i+1]))
+				if m == "json" || m == "rpc" {
+					return true
+				}
+				i++
+				continue
+			}
+			if val, ok := strings.CutPrefix(arg, "--mode="); ok {
+				m := strings.ToLower(strings.TrimSpace(val))
+				if m == "json" || m == "rpc" {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }
@@ -240,6 +268,57 @@ func ownerPIDMatchesForeground(ownerPID, fgPID, shellPID uint32, inspect func(ui
 			return true
 		}
 		cur = ppid
+	}
+	return false
+}
+
+// foregroundConfirmedNoAgentAncestor walks up from t.Foreground.PID to shellPID and returns
+// true ONLY on positive evidence that the foreground process is descended from shellPID with
+// no live non-nested coding agent in between. Any failure to inspect the foreground or an
+// ancestor, missing shell/foreground PID, cycle, cur<=1, or maxHops returns false ("unknown,
+// keep") so short process-exit races cannot wipe a live agent's exact Layer 2 resume record.
+func (a *App) foregroundConfirmedNoAgentAncestor(t *hc.Terminal, shellPID uint32) bool {
+	if t == nil || t.Foreground == nil || t.Foreground.PID == 0 || shellPID == 0 {
+		return false
+	}
+	fgPID := t.Foreground.PID
+	if fgPID == shellPID {
+		return false
+	}
+	inspect := inspectLocalProcess
+	if a != nil && a.procInspectFn != nil {
+		inspect = a.procInspectFn
+	}
+	ppid, _, ok := inspect(fgPID)
+	if !ok {
+		return false
+	}
+	if ppid == shellPID {
+		return true
+	}
+	const maxHops = 32
+	cur := ppid
+	visited := make(map[uint32]struct{}, 8)
+	visited[fgPID] = struct{}{}
+	for hop := 0; hop < maxHops && cur > 1; hop++ {
+		if cur == shellPID {
+			return true
+		}
+		if _, seen := visited[cur]; seen {
+			return false
+		}
+		visited[cur] = struct{}{}
+		nextPPID, curArgv, cok := inspect(cur)
+		if !cok {
+			return false
+		}
+		if len(curArgv) > 0 {
+			cand := &hc.Terminal{Foreground: &hc.Foreground{Name: filepath.Base(curArgv[0]), Argv: curArgv}}
+			if info := programs.Resolve(cand); info.IsAgent && info.Key != "" && info.Key != "agent" && !isNestedSubagentArgv(curArgv) {
+				return false
+			}
+		}
+		cur = nextPPID
 	}
 	return false
 }
@@ -573,6 +652,22 @@ func (a *App) updatePaneAgentSession(addr string) {
 		}
 	}
 	if agentKey == "" {
+		// If we previously observed a live agent in this pane (or live ship.resume_* labels exist),
+		// clear only on positive evidence that the current non-agent foreground process reached
+		// shellPID with no live agent ancestor in between (never clear on inspect races or unknown lineage).
+		if (pane.AgentSeenLive || hasAnyResumeLabel(t)) && !isRemoteTerminalAddr(addr) && a.foregroundConfirmedNoAgentAncestor(t, shellPID) {
+			pane.AgentSeenLive = false
+			if pane.LastAgent != nil && pane.LastAgent.WasRunning {
+				pane.LastAgent.WasRunning = false
+				pane.LastAgent.UpdatedMs = nowMs
+				a.state.StateDirty = true
+			}
+			pane.PendingResume = nil
+			if hasAnyResumeLabel(t) {
+				clearLocalResumeLabels(t)
+				a.clearResumeLabelsAsync(addr)
+			}
+		}
 		return
 	}
 

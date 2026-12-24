@@ -28,11 +28,12 @@ and record ship.resume_* labels on the current hc terminal for Layer 2 fallback.
 Flags:
   --pid <n>            Owner process PID (default: parent PID)
   --cwd <dir>          Absolute working directory for resume
-  --agent <key>        Canonical agent key (e.g. claude, codex, antigravity)
+  --agent <key>        Canonical agent key (e.g. claude, codex, antigravity, pi)
   --session <id>       Native agent session ID
   --from-claude-hook   Read session_id and cwd from Claude Code SessionStart JSON on stdin
   --from-agy-hook      Read conversationId and cwd from Antigravity hook JSON on stdin (prints {})
   --from-codex-hook    Read session_id and cwd from Codex SessionStart JSON on stdin
+  --from-pi-hook       Read session_file/session_id and cwd from Pi extension JSON on stdin
   --clear              Clear the current terminal's resume command
   --tty <path>         Override TTY device path for OSC 7577 output (default: /dev/tty)`
 
@@ -177,6 +178,7 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 		fromClaudeHook bool
 		fromAgyHook    bool
 		fromCodexHook  bool
+		fromPiHook     bool
 		clearMode      bool
 		ttyPath        = "/dev/tty"
 		ttyExplicit    = false
@@ -198,6 +200,8 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 			fromAgyHook = true
 		case "--from-codex-hook":
 			fromCodexHook = true
+		case "--from-pi-hook":
+			fromPiHook = true
 		case "--pid":
 			if i+1 >= len(args) {
 				fmt.Fprintln(stderr, "ship resume-emit: --pid requires a value")
@@ -254,6 +258,9 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 		hookModes++
 	}
 	if fromCodexHook {
+		hookModes++
+	}
+	if fromPiHook {
 		hookModes++
 	}
 	if hookModes > 1 {
@@ -374,6 +381,55 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 		}
 	}
 
+	if fromPiHook {
+		raw, err := io.ReadAll(io.LimitReader(stdin, (64<<10)+1))
+		if err != nil || len(raw) > 64<<10 {
+			return 0
+		}
+		var payload struct {
+			HookEventName string  `json:"hook_event_name"`
+			Reason        string  `json:"reason"`
+			Mode          *string `json:"mode"`
+			Persisted     *bool   `json:"persisted"`
+			SessionFile   string  `json:"session_file"`
+			SessionID     string  `json:"session_id"`
+			Cwd           string  `json:"cwd"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return 0
+		}
+		if payload.Mode != nil && strings.ToLower(strings.TrimSpace(*payload.Mode)) != "tui" {
+			return 0
+		}
+		switch strings.ToLower(strings.TrimSpace(payload.HookEventName)) {
+		case "", "session_start", "agent_start":
+			// Note: session_shutdown is intentionally ignored (never clears), because Pi
+			// emits session_shutdown with reason="quit" on SIGTERM/SIGHUP (reboot/restart).
+			if payload.Persisted != nil && !*payload.Persisted {
+				return 0
+			}
+			if agentKey == "" {
+				agentKey = "pi"
+			}
+			if sessionID == "" {
+				sf := strings.TrimSpace(payload.SessionFile)
+				if filepath.IsAbs(sf) && resume.ValidSessionID(sf) {
+					sessionID = sf
+				} else if sid := strings.TrimSpace(payload.SessionID); resume.ValidSessionID(sid) {
+					sessionID = sid
+				}
+			}
+			if cwd == "" && filepath.IsAbs(payload.Cwd) {
+				cwd = payload.Cwd
+			}
+			if !clearMode && len(argv) == 0 && resume.ValidSessionID(sessionID) {
+				argv = buildHookResumeArgv(opts.ConfigPath, agentKey, sessionID)
+			}
+		default:
+			return 0
+		}
+	}
+
 	if !clearMode && len(argv) == 0 {
 		// Nothing to emit (e.g. hook payload had no session_id); exit cleanly without disrupting the agent.
 		if fromHook {
@@ -385,6 +441,11 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 
 	if !pidExplicit {
 		pid = resolveHookOwnerPID(os.Getppid())
+		// Defense-in-depth for --from-pi-hook: never allow a headless/ephemeral sub-run
+		// (`pi -p`, `--print`, `--no-session`, `--mode json|rpc`) to clobber the parent pane.
+		if fromPiHook && isNonInteractivePiArgv(readProcessArgv(pid)) {
+			return 0
+		}
 	}
 
 	// Layer 1: Emit signed OSC 7577 sequence when $OSC7577_TOKEN is present.
@@ -398,7 +459,7 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 			seq, err = resume.FormatSet(pid, time.Now(), argv, cwd, token)
 		}
 		if err != nil {
-			if fromAgyHook {
+			if fromAgyHook || fromPiHook {
 				return 0
 			}
 			fmt.Fprintf(stderr, "ship resume-emit: %v\n", err)
@@ -410,7 +471,7 @@ func runResumeEmitWithIO(ctx context.Context, args []string, opts GlobalOptions,
 			fallback = nil
 		}
 		if wrote, err := writeOSC7577(ctx, ttyPath, ttyExplicit, pid, fallback, seq); err != nil {
-			if fromAgyHook {
+			if fromAgyHook || fromPiHook {
 				return 0
 			}
 			fmt.Fprintf(stderr, "ship resume-emit: write osc7577: %v\n", err)
@@ -684,4 +745,55 @@ func inspectShellWrapperProc(pid int) (ppid int, isShellWrapper bool) {
 		}
 	}
 	return 0, false
+}
+
+func readProcessArgv(pid int) []string {
+	if pid <= 1 {
+		return nil
+	}
+	if cmdRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil && len(cmdRaw) > 0 {
+		trimmed := strings.TrimRight(string(cmdRaw), "\x00")
+		if trimmed != "" {
+			return strings.Split(trimmed, "\x00")
+		}
+	}
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		pctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		// #nosec G204 -- pid is a positive integer formatted via strconv.Itoa
+		out, err := exec.CommandContext(pctx, "ps", "-o", "args=", "-p", strconv.Itoa(pid)).Output()
+		if err == nil {
+			return strings.Fields(string(out))
+		}
+	}
+	return nil
+}
+
+// isNonInteractivePiArgv reports whether a process argv contains headless or unpersisted
+// Pi flags (-p, --print, --no-session, --mode json|rpc) prior to "--".
+func isNonInteractivePiArgv(argv []string) bool {
+	for i := 1; i < len(argv); i++ {
+		arg := argv[i]
+		if arg == "--" {
+			break
+		}
+		if arg == "-p" || arg == "--print" || strings.HasPrefix(arg, "--print=") || arg == "--no-session" {
+			return true
+		}
+		if arg == "--mode" && i+1 < len(argv) {
+			m := strings.ToLower(strings.TrimSpace(argv[i+1]))
+			if m == "json" || m == "rpc" {
+				return true
+			}
+			i++
+			continue
+		}
+		if val, ok := strings.CutPrefix(arg, "--mode="); ok {
+			m := strings.ToLower(strings.TrimSpace(val))
+			if m == "json" || m == "rpc" {
+				return true
+			}
+		}
+	}
+	return false
 }
