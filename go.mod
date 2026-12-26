@@ -3,7 +3,7 @@ module github.com/jmmaranan/ship-herdr
 go 1.26.0
 
 require (
-	charm.land/cvt v1.0.0
+	charm.land/cvt v1.0.1
 	github.com/BurntSushi/toml v1.6.0
 	github.com/charmbracelet/ultraviolet v0.0.0-20261125122737-8ed499892fb4
 	github.com/charmbracelet/x/ansi v0.12.1
